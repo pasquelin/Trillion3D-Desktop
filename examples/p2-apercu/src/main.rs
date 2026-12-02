@@ -53,6 +53,10 @@ mod input;
 #[cfg(target_os = "macos")]
 mod labels;
 #[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
+mod panel_menu;
+#[cfg(target_os = "macos")]
 mod panels;
 // The windows of the system the editor opens over its main window.
 #[cfg(target_os = "macos")]

@@ -65,6 +65,7 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
+//! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
 //! | `AppMark` | the mark of the program, provisional | `draw` at a side |
@@ -125,6 +126,7 @@ mod panel_head;
 mod pointer;
 mod progress;
 mod property;
+mod rail_drag;
 mod rename;
 mod sash;
 mod scroll;
@@ -178,6 +180,7 @@ pub(crate) use property::{
     AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend, draw_readout,
     legend_height,
 };
+pub(crate) use rail_drag::RailDrag;
 pub(crate) use rename::{NameEdit, NameIntent};
 pub(crate) use sash::{Sash, SashAxis, SashSpec};
 pub(crate) use scroll::{ScrollBar, ScrollShown};
@@ -521,6 +524,9 @@ pub(crate) struct Look {
     pub(crate) control_inline: i64,
     /// The side of a button of a rail of panels, and of its glyph.
     pub(crate) rail_button: (i64, i64),
+    /// Where the icon of a rail carried lands: its dashes and their gaps, and its ground, the
+    /// accent at this share of 255.
+    pub(crate) rail_slot: (i64, u8),
     /// The space at the start of the head of a panel (before its title) and at its end.
     pub(crate) panel_head_inset: (i64, i64),
     /// A card (a template of a new document): its glyph, the space between two cards and between
@@ -841,6 +847,7 @@ impl Look {
             control: px(theme::CONTROL),
             control_inline: px(theme::CONTROL_INLINE),
             rail_button: (px(theme::RAIL_BUTTON), px(theme::RAIL_ICON)),
+            rail_slot: (px(theme::RAIL_SLOT.0), theme::RAIL_SLOT.1),
             panel_head_inset: (px(theme::PANEL_HEAD_INSET.0), px(theme::PANEL_HEAD_INSET.1)),
             card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
             panel_head_gap: px(theme::PANEL_HEAD_GAP),

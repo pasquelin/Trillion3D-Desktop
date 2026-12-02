@@ -205,6 +205,14 @@ pub(crate) const SASH_STEP: f64 = 16.0;
 pub(crate) const SCROLL_THUMB: (f64, f64, f64, f64, u8) = (7.0, 11.0, 24.0, 2.0, 89);
 /// The share of the right column its top half takes.
 pub(crate) const RIGHT_SPLIT: f64 = 0.5;
+/// The share of the left column its top half takes when its bottom half holds a panel too.
+pub(crate) const LEFT_SPLIT: f64 = 0.5;
+/// How far the pointer goes, in points, with the icon of a rail held, before the icon follows it:
+/// short of that, the press is a click that opens or closes the panel.
+pub(crate) const RAIL_DRAG_START: f64 = 4.0;
+/// Where the icon of a rail carried would land: its dashes and their gaps, in points, and its
+/// ground, the accent at this share (14 %).
+pub(crate) const RAIL_SLOT: (f64, u8) = (3.0, 36);
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.

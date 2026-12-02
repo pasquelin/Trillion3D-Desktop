@@ -8,7 +8,8 @@ use crate::canvas::Pixel;
 use crate::command::{self, Action};
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
-use crate::session::{Editor, PanelId, WindowKind};
+use crate::layout::Layout;
+use crate::session::{Editor, PanelId, PanelZone, WindowKind};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect, Tool};
@@ -20,7 +21,7 @@ use crate::widgets::{MenuEntry, MenuItem, ToolHost};
 pub(crate) enum Row {
     /// Plays an action.
     Act(Action),
-    /// Opens or closes a panel; ticked while open.
+    /// Shows a panel (back on its rail, open); ticked while its icon is on its rail.
     Panel(PanelId),
     /// The window of settings opened on the page of the shortcuts.
     Shortcuts,
@@ -316,7 +317,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             sub(Label::MenuBookmarkSet, MARK_SET),
             sub(Label::MenuBookmarkJump, MARK_JUMP),
             RULE,
-            inert(Label::MenuResetLayout, ""),
+            act(Action::ResetLayout, Label::MenuResetLayout, ""),
         ],
     ),
     (
@@ -358,11 +359,12 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
 ];
 
 impl Row {
-    /// The action it plays now, the editor as it stands, if any.
-    pub(crate) fn action(self, editor: &Editor) -> Option<Action> {
+    /// The action it plays, if any.
+    pub(crate) fn action(self) -> Option<Action> {
         match self {
             Self::Act(action) => Some(action),
-            Self::Panel(panel) => Some(Action::Panel(panel, !editor.open(panel))),
+            // A panel is never lost: its row puts its icon back on its rail and opens it.
+            Self::Panel(panel) => Some(Action::PanelShow(panel)),
             // The window of settings, whose page the menu chooses first.
             Self::Shortcuts => Some(Action::Settings(true)),
             // A box of the system, which the menu asks.
@@ -379,7 +381,7 @@ impl Row {
     /// Whether it is ticked, if it can be.
     pub(crate) fn ticked(self, editor: &Editor) -> Option<bool> {
         match self {
-            Self::Panel(panel) => Some(editor.open(panel)),
+            Self::Panel(panel) => Some(editor.layout.railed(panel)),
             _ => None,
         }
     }
@@ -613,96 +615,259 @@ fn labelled(
     paint.tagged_right(&tagged, (right, row.y, row.height))
 }
 
-/// A button of a rail: its icon, what it plays, and its state.
-struct RailButton {
-    icon: Icon,
-    hit: Hit,
-    tool: Tool,
+/// The glyph of the icon of `panel` on its rail.
+pub(crate) const fn panel_icon(panel: PanelId) -> Icon {
+    match panel {
+        PanelId::Palette => Icon::Create,
+        PanelId::Generation => Icon::Sparkle,
+        PanelId::SceneTree => Icon::Tree,
+        PanelId::Properties => Icon::Properties,
+        PanelId::Quality => Icon::Gauge,
+        PanelId::GameMode => Icon::Gamepad,
+        PanelId::Files => Icon::Files,
+        PanelId::Library => Icon::Library,
+        PanelId::Log => Icon::Log,
+        PanelId::Problems => Icon::Alert,
+        PanelId::History => Icon::History,
+    }
 }
 
-/// Paints the two rails (P3b): on each, the panels of its column at the top and those of the
-/// low zone at the bottom; a button is raised while its panel is open. The « + » that opens the
-/// window of a new document first, in the colour of creation.
-pub(crate) fn rails(paint: &mut Paint<'_>, (left, right): (Rect, Rect), editor: &Editor) {
-    paint.ground(left);
-    paint.ground(right);
-    let panel = |panel: PanelId, icon: Icon| RailButton {
-        icon,
-        hit: Hit::Act(Action::Panel(panel, !editor.open(panel))),
-        // Open, on the raised ground; open where the focus is, in the accent.
-        tool: Tool {
-            active: editor.open(panel),
-            accented: editor.focused_open(panel),
-            ..Tool::default()
-        },
+/// What stands at a place of a rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RailItem {
+    /// The « + » that opens the window of a new document.
+    Create,
+    /// The icon of a panel.
+    Panel(PanelId),
+    /// Where the icon carried lands.
+    Slot,
+    /// The rule after the « + », or between the two halves of a column.
+    Rule,
+}
+
+/// The most a group of a rail holds: every panel, the slot, the « + » and two rules.
+const RAIL_ITEMS: usize = crate::session::PANEL_COUNT + 4;
+
+/// A group of a rail, from its top: the column's at the top of the rail, the low band's at its
+/// foot.
+#[derive(Debug, Clone, Copy)]
+struct RailGroup {
+    items: [RailItem; RAIL_ITEMS],
+    count: usize,
+}
+
+impl RailGroup {
+    const EMPTY: Self = Self {
+        items: [RailItem::Rule; RAIL_ITEMS],
+        count: 0,
     };
-    let lay = RailLay::new(paint.scale);
-    // It opens what File › New… opens, the one window that makes a project or a document: the
-    // same gesture as that row of the menu.
-    let create = lay.top(left, 0);
-    let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
-    paint.note(create, new);
-    let hovered = paint.ui.look(new) != crate::ui::Look::Resting;
-    let look = paint.inputs.look;
-    crate::widgets::ToolButton::draw_create(
-        paint.canvas,
-        (paint.text, &look),
-        create.control(),
-        hovered,
-    );
-    let left_top = [
-        panel(PanelId::Palette, Icon::Create),
-        panel(PanelId::Generation, Icon::Sparkle),
-    ];
-    for (rank, entry) in (1..).zip(&left_top) {
-        paint.tool(
-            lay.top(left, rank),
-            entry.hit,
-            entry.icon,
-            ToolHost::Rail,
-            entry.tool,
-        );
+
+    fn push(&mut self, item: RailItem) {
+        if let Some(place) = self.items.get_mut(self.count) {
+            *place = item;
+            self.count += 1;
+        }
     }
-    let right_top = [
-        panel(PanelId::SceneTree, Icon::Tree),
-        panel(PanelId::Properties, Icon::Properties),
-        panel(PanelId::Quality, Icon::Gauge),
-        panel(PanelId::GameMode, Icon::Gamepad),
-    ];
-    for (rank, entry) in (0..).zip(&right_top) {
-        paint.tool(
-            lay.top(right, rank),
-            entry.hit,
-            entry.icon,
-            ToolHost::Rail,
-            entry.tool,
-        );
+
+    fn items(&self) -> &[RailItem] {
+        &self.items[..self.count]
     }
-    for rail in [left, right] {
-        let (x, y, width) = lay.rule(rail);
-        paint.rule(x, y, width);
-    }
-    let left_bottom = [
-        panel(PanelId::Files, Icon::Files),
-        panel(PanelId::Library, Icon::Library),
-    ];
-    let right_bottom = [
-        panel(PanelId::Log, Icon::Log),
-        panel(PanelId::Problems, Icon::Alert),
-        panel(PanelId::History, Icon::History),
-    ];
-    for (rail, buttons) in [(left, &left_bottom[..]), (right, &right_bottom[..])] {
-        let count = i64::try_from(buttons.len()).unwrap_or_default();
-        for (rank, entry) in (0..).zip(buttons) {
-            let rect = lay.bottom(rail, (rank, count));
-            paint.tool(rect, entry.hit, entry.icon, ToolHost::Rail, entry.tool);
+
+    /// Adds the icons of `zone` (the icon carried left out, the slot at the rank aimed at), a
+    /// rule before them when icons of the other half stand above.
+    fn zone(&mut self, layout: &Layout, zone: PanelZone, carried: Option<Carried>) {
+        let left_out = carried.map(|carried| carried.panel);
+        let aimed = carried
+            .filter(|carried| carried.aim.0 == zone)
+            .map(|carried| carried.aim.1);
+        let count = layout.railed_in(zone, left_out).count();
+        if count == 0 && aimed.is_none() {
+            return;
+        }
+        if self
+            .items()
+            .iter()
+            .any(|item| matches!(item, RailItem::Panel(_) | RailItem::Slot))
+        {
+            self.push(RailItem::Rule);
+        }
+        for (rank, panel) in layout.railed_in(zone, left_out).enumerate() {
+            if aimed == Some(rank) {
+                self.push(RailItem::Slot);
+            }
+            self.push(RailItem::Panel(panel));
+        }
+        if aimed.is_some_and(|rank| rank >= count) {
+            self.push(RailItem::Slot);
         }
     }
 }
 
+/// The icon of a rail carried by the pointer: its panel, and where it would land (a zone, a
+/// rank among its icons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Carried {
+    pub(crate) panel: PanelId,
+    pub(crate) aim: (PanelZone, usize),
+}
+
+/// The groups of the rail on the right (`right`) or on the left: at its top, its column's two
+/// halves (on the left after the « + » and its rule); at its foot, the low band's zone of its
+/// side.
+fn rail_groups(layout: &Layout, right: bool, carried: Option<Carried>) -> (RailGroup, RailGroup) {
+    let (mut top, mut foot) = (RailGroup::EMPTY, RailGroup::EMPTY);
+    if !right {
+        top.push(RailItem::Create);
+        top.push(RailItem::Rule);
+    }
+    for zone in PanelZone::ALL {
+        if zone.on_right() == right {
+            let group = if zone.at_foot() { &mut foot } else { &mut top };
+            group.zone(layout, zone, carried);
+        }
+    }
+    (top, foot)
+}
+
+/// Every item of the rail at `rail` (on the right if `right`) and where it lies, in pixels: a
+/// rule's rectangle is its line.
+fn rail_places(
+    lay: RailLay,
+    (rail, right): (Rect, bool),
+    layout: &Layout,
+    carried: Option<Carried>,
+) -> impl Iterator<Item = (RailItem, Rect)> {
+    let (top, foot) = rail_groups(layout, right, carried);
+    let from_top = lay.places(rail, top, false);
+    let from_foot = lay.places(rail, foot, true);
+    from_top.chain(from_foot)
+}
+
+/// Where the icon of `panel`, carried to the pointer at `at`, would land on the rails at `rails`
+/// (left, right): on the rail under the pointer, the place nearest it among those its halves
+/// offer (the two halves of a column holding icons, the first alone of an empty one, the low
+/// band's zone); none off the rails.
+pub(crate) fn rail_aim(
+    layout: &Layout,
+    (rails, scale): ((Rect, Rect), f64),
+    panel: PanelId,
+    at: (f64, f64),
+) -> Option<(PanelZone, usize)> {
+    let right = if rails.0.contains(at.0, at.1) {
+        false
+    } else if rails.1.contains(at.0, at.1) {
+        true
+    } else {
+        return None;
+    };
+    let rail = if right { rails.1 } else { rails.0 };
+    let lay = RailLay::new(scale);
+    let mut best: Option<((PanelZone, usize), f64)> = None;
+    for zone in PanelZone::ALL {
+        if zone.on_right() != right {
+            continue;
+        }
+        let count = layout.railed_in(zone, Some(panel)).count();
+        // The second half of a column holding nothing else is no place of its own.
+        let column_empty = zone
+            .other_half()
+            .is_some_and(|other| count == 0 && layout.railed_in(other, Some(panel)).count() == 0);
+        if column_empty && matches!(zone, PanelZone::LeftBottom | PanelZone::RightBottom) {
+            continue;
+        }
+        for rank in 0..=count {
+            let carried = Carried {
+                panel,
+                aim: (zone, rank),
+            };
+            let slot = rail_places(lay, (rail, right), layout, Some(carried))
+                .find(|(item, _)| *item == RailItem::Slot);
+            if let Some((_, slot)) = slot {
+                let middle = slot.y as f64 + slot.height as f64 / 2.0;
+                let distance = (middle - at.1).abs();
+                if best.is_none_or(|(_, nearest)| distance < nearest) {
+                    best = Some(((zone, rank), distance));
+                }
+            }
+        }
+    }
+    best.map(|(aim, _)| aim)
+}
+
+/// Where the icon of `panel` stands now: its zone and its rank there.
+pub(crate) fn rail_origin(layout: &Layout, panel: PanelId) -> (PanelZone, usize) {
+    let zone = layout.zone(panel);
+    let rank = layout
+        .railed_in(zone, None)
+        .position(|one| one == panel)
+        .unwrap_or_default();
+    (zone, rank)
+}
+
+/// Paints the two rails (P3b): on each, the panels of its column at the top (a rule between its
+/// two halves) and those of its side of the low zone at the bottom, in the order of the layout;
+/// a button is raised while its panel is open. The « + » that opens the window of a new document
+/// first, in the colour of creation. While an icon is carried, the place it would land shows
+/// where it is aimed.
+pub(crate) fn rails(
+    paint: &mut Paint<'_>,
+    (left, right): (Rect, Rect),
+    editor: &Editor,
+    carried: Option<Carried>,
+) {
+    paint.ground(left);
+    paint.ground(right);
+    let lay = RailLay::new(paint.scale);
+    let look = paint.inputs.look;
+    for (rail, on_right) in [(left, false), (right, true)] {
+        for (item, rect) in rail_places(lay, (rail, on_right), &editor.layout, carried) {
+            match item {
+                // It opens what File › New… opens, the one window that makes a project or a
+                // document: the same gesture as that row of the menu.
+                RailItem::Create => {
+                    let new = Hit::Act(Action::Window(WindowKind::NewDocument, true));
+                    paint.note(rect, new);
+                    let hovered = paint.ui.look(new) != crate::ui::Look::Resting;
+                    crate::widgets::ToolButton::draw_create(
+                        paint.canvas,
+                        (paint.text, &look),
+                        rect.control(),
+                        hovered,
+                    );
+                }
+                // Open, on the raised ground; open where the focus is, in the accent.
+                RailItem::Panel(panel) => {
+                    let tool = Tool {
+                        active: editor.open(panel),
+                        accented: editor.focused_open(panel),
+                        ..Tool::default()
+                    };
+                    let hit = Hit::Rail(panel);
+                    paint.tool(rect, hit, panel_icon(panel), ToolHost::Rail, tool);
+                }
+                RailItem::Slot => {
+                    crate::widgets::RailDrag::draw_slot(paint.canvas, &look, rect.control());
+                }
+                RailItem::Rule => paint.rule(rect.x, rect.y, rect.width),
+            }
+        }
+    }
+}
+
+/// Paints the icon of `panel` carried, its middle at the pointer `at`, over everything else.
+pub(crate) fn carried_icon(paint: &mut Paint<'_>, panel: PanelId, at: (f64, f64)) {
+    let look = paint.inputs.look;
+    crate::widgets::RailDrag::draw_carried(
+        paint.canvas,
+        (paint.text, &look),
+        panel_icon(panel),
+        (at.0 as i64, at.1 as i64),
+    );
+}
+
 /// Where the buttons of a rail lie, in pixels: their side, the room at the top and at the bottom
-/// of the rail, the space between two, the room at each side of the rule after the first button
-/// of the top group besides that space, the width of that rule and its height.
+/// of the rail, the space between two, the room at each side of a rule besides that space, the
+/// width of a rule and its height.
 #[derive(Debug, Clone, Copy)]
 struct RailLay {
     button: i64,
@@ -727,41 +892,39 @@ impl RailLay {
         }
     }
 
-    /// The button `rank` of the top group of `rail`, the rule after its first.
-    fn top(self, rail: Rect, rank: i64) -> Rect {
-        let ruled = if rank > 0 {
-            2 * self.rule_room + self.edge + self.gap
+    /// How far an item moves the next one down.
+    fn step(self, item: RailItem) -> i64 {
+        match item {
+            RailItem::Rule => 2 * self.rule_room + self.edge + self.gap,
+            _ => self.button + self.gap,
+        }
+    }
+
+    /// Where each item of `group` lies on `rail`: from its top, or ending at its foot (`foot`).
+    fn places(
+        self,
+        rail: Rect,
+        group: RailGroup,
+        foot: bool,
+    ) -> impl Iterator<Item = (RailItem, Rect)> {
+        let start = if foot {
+            let height: i64 = group.items().iter().map(|item| self.step(*item)).sum();
+            rail.bottom() - self.end - height + self.gap
         } else {
-            0
+            rail.y + self.end
         };
-        let y = rail.y + self.end + rank * (self.button + self.gap) + ruled;
-        Rect::new(
-            rail.x + (rail.width - self.button) / 2,
-            y,
-            self.button,
-            self.button,
-        )
-    }
-
-    /// The button `rank` of the `count` of the bottom group of `rail`, the last at its bottom.
-    fn bottom(self, rail: Rect, (rank, count): (i64, i64)) -> Rect {
-        let y = rail.bottom() - self.end - (count - rank) * (self.button + self.gap) + self.gap;
-        Rect::new(
-            rail.x + (rail.width - self.button) / 2,
-            y,
-            self.button,
-            self.button,
-        )
-    }
-
-    /// The rule after the first button of the top group of `rail`: its start, its top, its width.
-    fn rule(self, rail: Rect) -> (i64, i64, i64) {
-        let first = self.top(rail, 0);
-        (
-            rail.x + (rail.width - self.rule) / 2,
-            first.bottom() + self.gap + self.rule_room,
-            self.rule,
-        )
+        let x = rail.x + (rail.width - self.button) / 2;
+        let rule_x = rail.x + (rail.width - self.rule) / 2;
+        let mut y = start;
+        (0..group.count).map(move |index| {
+            let item = group.items[index];
+            let rect = match item {
+                RailItem::Rule => Rect::new(rule_x, y + self.rule_room, self.rule, self.edge),
+                _ => Rect::new(x, y, self.button, self.button),
+            };
+            y += self.step(item);
+            (item, rect)
+        })
     }
 }
 
@@ -1056,14 +1219,23 @@ mod tests {
         // of its bottom group 6 over its end.
         let lay = RailLay::new(1.0);
         let rail = Rect::new(0, 46, 48, 832);
-        let tops: Vec<(i64, i64)> = (0..4)
-            .map(|rank| lay.top(rail, rank))
-            .map(|button| (button.x, button.y))
+        let layout = Layout::OPENING;
+        let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
+        let tops: Vec<(i64, i64)> = places[..5]
+            .iter()
+            .filter(|(item, _)| *item != RailItem::Rule)
+            .map(|(_, button)| (button.x, button.y))
             .collect();
         assert_eq!(tops, [(6, 52), (6, 113), (6, 157), (6, 201)]);
-        assert_eq!(lay.top(rail, 0).width, 36);
-        assert_eq!(lay.rule(rail), (9, 100, 29));
-        let bottoms: Vec<i64> = (0..3).map(|rank| lay.bottom(rail, (rank, 3)).y).collect();
+        assert_eq!(
+            places[0],
+            (
+                RailItem::Panel(PanelId::SceneTree),
+                Rect::new(6, 52, 36, 36)
+            )
+        );
+        assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 100, 29, 1)));
+        let bottoms: Vec<i64> = places[5..].iter().map(|(_, button)| button.y).collect();
         assert_eq!(
             bottoms,
             [
@@ -1072,13 +1244,107 @@ mod tests {
                 rail.bottom() - 42
             ]
         );
+        // On the left, the « + » first, its rule, then the column's icons.
+        let left: Vec<RailItem> = rail_places(lay, (rail, false), &layout, None)
+            .map(|(item, _)| item)
+            .collect();
+        assert_eq!(
+            left[..4],
+            [
+                RailItem::Create,
+                RailItem::Rule,
+                RailItem::Panel(PanelId::Palette),
+                RailItem::Panel(PanelId::Generation)
+            ]
+        );
         // The « + » under the pointer or held: the darker green of creation.
         assert_eq!(theme::CREATE_HOVER, crate::canvas::rgb(14, 146, 0));
         // The rule is one point high: two pixels at two pixels to the point, the next button
         // lower by as much.
         let sharp = RailLay::new(2.0);
         assert_eq!(sharp.edge, 2);
-        assert_eq!(sharp.top(Rect::new(0, 92, 96, 1664), 1).y, 92 + 2 * 67);
+        let second = rail_places(sharp, (Rect::new(0, 92, 96, 1664), true), &layout, None).nth(2);
+        assert_eq!(second.map(|(_, button)| button.y), Some(92 + 2 * 67));
+    }
+
+    /// The middle of the icon of `panel` on the rail at `rail`, or of the slot when carried.
+    fn middle_of(
+        layout: &Layout,
+        (rail, right): (Rect, bool),
+        carried: Option<Carried>,
+        wanted: RailItem,
+    ) -> (f64, f64) {
+        let (_, rect) = rail_places(RailLay::new(1.0), (rail, right), layout, carried)
+            .find(|(item, _)| *item == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} on the rail"));
+        (
+            rect.x as f64 + rect.width as f64 / 2.0,
+            rect.y as f64 + rect.height as f64 / 2.0,
+        )
+    }
+
+    #[test]
+    fn an_icon_carried_aims_at_each_zone_and_each_half_of_each_rail_and_at_nothing_off_them() {
+        let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
+        let rails = ((left, right), 1.0);
+        let layout = Layout::OPENING;
+        let aim = |panel, at| rail_aim(&layout, rails, panel, at);
+        let over = |rail: Rect, panel| middle_of(&layout, (rail, rail == right), None, panel);
+        // Over an icon of another zone, at its rank; over the Palette's own place, back there.
+        let tree = over(right, RailItem::Panel(PanelId::SceneTree));
+        assert_eq!(aim(PanelId::Palette, tree), Some((PanelZone::RightTop, 0)));
+        let quality = over(right, RailItem::Panel(PanelId::Quality));
+        assert_eq!(
+            aim(PanelId::Palette, quality),
+            Some((PanelZone::RightBottom, 1))
+        );
+        // At the foot, the icons climb from the end of the rail: the slot under the pointer is
+        // after the icon that stood there, which moves up.
+        let log = over(right, RailItem::Panel(PanelId::Log));
+        assert_eq!(aim(PanelId::Palette, log), Some((PanelZone::LowEnd, 1)));
+        let files = over(left, RailItem::Panel(PanelId::Files));
+        assert_eq!(aim(PanelId::Log, files), Some((PanelZone::LowStart, 1)));
+        let carried = Carried {
+            panel: PanelId::Log,
+            aim: (PanelZone::LowStart, 1),
+        };
+        let slot = middle_of(&layout, (left, false), Some(carried), RailItem::Slot);
+        assert_eq!(slot, files, "the slot under the pointer");
+        // Under the last icon of the left column: its second half, empty but offered since the
+        // column holds the generation.
+        let generation = over(left, RailItem::Panel(PanelId::Generation));
+        let under = (generation.0, generation.1 + 80.0);
+        assert_eq!(aim(PanelId::Log, under), Some((PanelZone::LeftBottom, 0)));
+        // A column holding nothing but the icon carried offers its first half alone.
+        let mut alone = Layout::OPENING;
+        alone.place(PanelId::Generation, PanelZone::LowStart, 0);
+        let palette = middle_of(
+            &alone,
+            (left, false),
+            None,
+            RailItem::Panel(PanelId::Palette),
+        );
+        let below = (palette.0, palette.1 + 80.0);
+        assert_eq!(
+            rail_aim(&alone, rails, PanelId::Palette, below),
+            Some((PanelZone::Left, 0))
+        );
+        // Off the rails: no aim.
+        assert_eq!(aim(PanelId::Palette, (700.0, 400.0)), None);
+        // The place aimed at shows the slot where the icon would stand.
+        let carried = Carried {
+            panel: PanelId::Palette,
+            aim: (PanelZone::RightBottom, 1),
+        };
+        let slot = middle_of(&layout, (right, true), Some(carried), RailItem::Slot);
+        assert_eq!(
+            slot, quality,
+            "the slot takes the place of the icon it goes before"
+        );
+        assert_eq!(
+            rail_origin(&layout, PanelId::Quality),
+            (PanelZone::RightBottom, 1)
+        );
     }
 
     #[test]
@@ -1203,7 +1469,7 @@ mod tests {
         });
         for (menu, place, row) in rows {
             let row = &row;
-            let Some(action) = row.action(&session.editor) else {
+            let Some(action) = row.action() else {
                 // A box of the system is asked, not a command played.
                 assert!(
                     matches!(
@@ -1224,7 +1490,11 @@ mod tests {
             if matches!(action, Action::Quit) {
                 continue;
             }
-            let was_open = matches!(row, Row::Panel(panel) if session.editor.open(*panel));
+            // A row of a panel shows it: taken off its rail and closed first, it is found again.
+            if let Row::Panel(panel) = row {
+                session.editor.layout.set_railed(*panel, false);
+                session.editor.set_open(*panel, false);
+            }
             let (name, args) = action.request(session.swarm.paused());
             if let Some(refused) = host.call(name, args) {
                 panic!("{name}, refused at once: {:?}", refused.status);
@@ -1233,11 +1503,11 @@ mod tests {
             let answer = host.answer().unwrap_or_else(|| panic!("{name} answers"));
             assert_eq!(host.name_of(&answer), name);
             if let Row::Panel(panel) = row {
-                assert_ne!(
-                    session.editor.open(*panel),
-                    was_open,
-                    "{name} turns its panel"
+                assert!(
+                    session.editor.open(*panel) && session.editor.layout.railed(*panel),
+                    "{name} shows its panel on its rail"
                 );
+                assert_eq!(row.ticked(&session.editor), Some(true));
             }
             played += 1;
         }

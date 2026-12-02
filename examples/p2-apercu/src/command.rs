@@ -18,7 +18,7 @@ use t3dd_reflect::Reflect;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
-use crate::session::{PanelId, WindowKind};
+use crate::session::{PanelId, PanelZone, WindowKind};
 
 /// An entity named in the arguments of a command: its index and its generation.
 #[t3dd_command::command_args]
@@ -123,6 +123,19 @@ pub struct PanelArgs {
     #[reflect(range(0..=10))]
     pub panel: u32,
     pub open: bool,
+}
+
+/// A panel, by its number, moved to a zone, by its number ([`crate::session::PanelZone::ALL`]),
+/// at a rank among the icons of that zone (past the last: last).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.panel_move_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PanelMoveArgs {
+    #[reflect(range(0..=10))]
+    pub panel: u32,
+    #[reflect(range(0..=5))]
+    pub zone: u32,
+    pub rank: u32,
 }
 
 /// A count of lines of a wheel (up for a positive count).
@@ -265,11 +278,11 @@ pub mod preview {
 
     use super::{
         BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
-        MoveArgs, NameArgs, PanelArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
+        MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
         SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
     };
     use crate::history::Edit;
-    use crate::session::{PanelId, Session, WindowKind};
+    use crate::session::{PanelId, PanelZone, Session, WindowKind};
     use crate::space::Camera;
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
 
@@ -862,30 +875,86 @@ pub mod preview {
     fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
-            // The panels of one zone take it in turn: one opened closes the others.
-            if args.open {
-                for other in PanelId::ALL {
-                    if other.zone() == panel.zone() {
-                        editor.panels[other.index()] = false;
-                    }
-                }
-            }
-            editor.panels[panel.index()] = args.open;
-            // A panel opened takes the focus; the last of a part closed lets it go.
-            let part = panel.zone().part();
-            if args.open {
-                editor.focused = Some(part);
-            } else if !PanelId::ALL
-                .into_iter()
-                .any(|other| other.zone().part() == part && editor.open(other))
-            {
-                editor.focused = editor.focused.filter(|focused| *focused != part);
-            }
+            editor.set_open(panel, args.open);
         }
         Ok(NoResult::default())
     }
     #[plan]
     fn panel_set_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Move a panel to a zone, at a rank among the icons of that zone on its rail; open, it
+    /// opens there.
+    #[command(name = "preview.panel.move", effect = control,
+              example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
+    fn panel_move(
+        args: &PanelMoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let (Some(panel), Some(zone)) = (PanelId::of(args.panel), PanelZone::of(args.zone)) {
+            let open = editor.open(panel);
+            editor.set_open(panel, false);
+            let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
+            editor.layout.place(panel, zone, rank);
+            if open {
+                editor.set_open(panel, true);
+            }
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_move_plan(args: &PanelMoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put a panel's icon on its rail, or take it off (the panel closes; the menu Window keeps
+    /// it).
+    #[command(name = "preview.panel_rail.set", effect = control,
+              example(args = r#"{"panel": 4, "open": false}"#))]
+    fn panel_rail(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(panel) = PanelId::of(args.panel) {
+            if !args.open {
+                editor.set_open(panel, false);
+            }
+            editor.layout.set_railed(panel, args.open);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_rail_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show a panel: its icon back on its rail if it was taken off, the panel open in its zone.
+    #[command(name = "preview.panel.open", effect = control,
+              example(args = r#"{"panel": 4, "open": true}"#))]
+    fn panel_show(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if let Some(panel) = PanelId::of(args.panel) {
+            editor.layout.set_railed(panel, true);
+            editor.set_open(panel, true);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn panel_show_plan(args: &PanelArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
+    #[command(name = "preview.layout.restore", effect = control, example(args = "{}"))]
+    fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.layout = crate::layout::Layout::OPENING;
+        editor.panels = crate::session::OPENING_PANELS;
+        editor.focused = None;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn layout_reset_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -1278,6 +1347,14 @@ pub(crate) enum Action {
     Show(EntityHandle, bool),
     /// A panel opened or closed.
     Panel(PanelId, bool),
+    /// A panel moved to a zone, at a rank among its icons.
+    PanelMove(PanelId, PanelZone, u32),
+    /// A panel's icon put on its rail, or taken off.
+    PanelRail(PanelId, bool),
+    /// A panel shown: back on its rail, open.
+    PanelShow(PanelId),
+    /// Every panel back where it lay at the opening.
+    ResetLayout,
     /// The tree scrolled by lines of a wheel.
     Scroll(f32),
     /// The root of the tree of the scene opened, or folded.
@@ -1311,6 +1388,14 @@ fn colour_args(entity: EntityHandle, [red, green, blue]: [u8; 3]) -> Box<dyn Ref
         red: u32::from(red),
         green: u32::from(green),
         blue: u32::from(blue),
+    })
+}
+
+/// The arguments of `panel` and of its switch `open`.
+fn panel_args(panel: PanelId, open: bool) -> Box<dyn Reflect> {
+    Box::new(PanelArgs {
+        panel: u32::try_from(panel.index()).unwrap_or_default(),
+        open,
     })
 }
 
@@ -1382,13 +1467,18 @@ impl Action {
                     shown,
                 }),
             ),
-            Self::Panel(panel, open) => (
-                "preview.panel.set",
-                Box::new(PanelArgs {
+            Self::Panel(panel, open) => ("preview.panel.set", panel_args(panel, open)),
+            Self::PanelMove(panel, zone, rank) => (
+                "preview.panel.move",
+                Box::new(PanelMoveArgs {
                     panel: u32::try_from(panel.index()).unwrap_or_default(),
-                    open,
+                    zone: u32::try_from(zone.index()).unwrap_or_default(),
+                    rank,
                 }),
             ),
+            Self::PanelRail(panel, open) => ("preview.panel_rail.set", panel_args(panel, open)),
+            Self::PanelShow(panel) => ("preview.panel.open", panel_args(panel, true)),
+            Self::ResetLayout => ("preview.layout.restore", none()),
             Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
             Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
             Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
@@ -1444,7 +1534,11 @@ impl Action {
             Self::ChooseNone => Label::ChooseNone,
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
             Self::Show(..) => Label::ToggleShown,
-            Self::Panel(panel, _) => panel_title(panel),
+            Self::Panel(panel, _)
+            | Self::PanelMove(panel, ..)
+            | Self::PanelRail(panel, _)
+            | Self::PanelShow(panel) => panel_title(panel),
+            Self::ResetLayout => Label::MenuResetLayout,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
@@ -2298,6 +2392,72 @@ mod tests {
         assert!(session.editor.focused_open(PanelId::Quality), "one is left");
         play(Action::Panel(PanelId::Quality, false), &mut session);
         assert_eq!(session.editor.focused, None, "the last closed lets it go");
+    }
+
+    #[test]
+    fn a_panel_moved_lands_in_its_zone_open_if_it_was_and_the_layout_of_the_opening_comes_back() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            assert_eq!(host.boundary(session), 1, "{name} applied");
+        };
+        let editor = |session: &crate::session::Session| {
+            let editor = &session.editor;
+            (
+                editor.layout.zone(PanelId::Palette),
+                editor.open(PanelId::Palette),
+            )
+        };
+        // Open, it opens in its new zone and closes the panel that stood there.
+        play(
+            Action::PanelMove(PanelId::Palette, PanelZone::RightBottom, 0),
+            &mut session,
+        );
+        assert_eq!(editor(&session), (PanelZone::RightBottom, true));
+        assert!(
+            !session.editor.open(PanelId::Properties),
+            "the zone taken in turn"
+        );
+        assert_eq!(
+            session.editor.open_in(PanelZone::Left),
+            None,
+            "its old zone empty"
+        );
+        // Closed, it moves on paper alone.
+        play(Action::Panel(PanelId::Palette, false), &mut session);
+        play(
+            Action::PanelMove(PanelId::Palette, PanelZone::LowEnd, 0),
+            &mut session,
+        );
+        assert_eq!(editor(&session), (PanelZone::LowEnd, false));
+        // Taken off its rail, it closes; shown again by its row of the menu, it is back and open.
+        play(
+            Action::PanelMove(PanelId::Log, PanelZone::LeftBottom, 0),
+            &mut session,
+        );
+        play(Action::Panel(PanelId::Log, true), &mut session);
+        play(Action::PanelRail(PanelId::Log, false), &mut session);
+        assert!(!session.editor.layout.railed(PanelId::Log));
+        assert!(!session.editor.open(PanelId::Log));
+        play(Action::PanelShow(PanelId::Log), &mut session);
+        assert!(session.editor.layout.railed(PanelId::Log) && session.editor.open(PanelId::Log));
+        assert_eq!(
+            session.editor.layout.zone(PanelId::Log),
+            PanelZone::LeftBottom
+        );
+        // The layout of the opening: places, sizes, the panels open.
+        session.editor.layout.sizes.left = 500.0;
+        play(Action::ResetLayout, &mut session);
+        assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
     }
 
     #[test]
