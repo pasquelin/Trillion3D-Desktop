@@ -32,7 +32,7 @@ use crate::BridgeError;
 #[cfg(target_os = "macos")]
 use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSButton, NSView, NSWindowButton, NSWindowStyleMask};
+use objc2_app_kit::{NSButton, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 
@@ -42,6 +42,26 @@ use crate::surface::{appkit_view, view_of};
 /// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
 #[cfg(target_os = "macos")]
 pub(crate) const BUTTONS: usize = 3;
+
+/// Fixed (structure): the rank of close among the three buttons.
+#[cfg(target_os = "macos")]
+pub(crate) const CLOSE: usize = 0;
+
+/// Fixed (structure): the rank of minimize among the three buttons.
+#[cfg(target_os = "macos")]
+pub(crate) const MINIMIZE: usize = 1;
+
+/// Fixed (structure): the rank of zoom (the green button) among the three buttons.
+#[cfg(target_os = "macos")]
+pub(crate) const ZOOM: usize = 2;
+
+/// Fixed (structure): the kinds of the three buttons, in their ranks.
+#[cfg(target_os = "macos")]
+pub(crate) const KINDS: [NSWindowButton; BUTTONS] = [
+    NSWindowButton::CloseButton,
+    NSWindowButton::MiniaturizeButton,
+    NSWindowButton::ZoomButton,
+];
 
 /// Fixed (format): the parts of a rectangle given out, in this order: left, top, width, height.
 pub(crate) const RECT_PARTS: usize = 4;
@@ -289,6 +309,50 @@ impl Rect {
     pub(crate) fn right(&self) -> f64 {
         self.left + self.width
     }
+
+    /// The rectangle given out: left, top, width, height.
+    pub(crate) fn parts(&self) -> [f64; RECT_PARTS] {
+        [self.left, self.top, self.width, self.height]
+    }
+}
+
+/// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner, in a
+/// window `window_height` high.
+#[cfg(target_os = "macos")]
+pub(crate) fn top_left_of(window_height: f64, rect: NSRect) -> Rect {
+    Rect {
+        left: rect.origin.x,
+        top: window_height - (rect.origin.y + rect.size.height),
+        width: rect.size.width,
+        height: rect.size.height,
+    }
+}
+
+/// A rectangle from the window's top-left corner, in the window's coordinates, in a window
+/// `window_height` high.
+#[cfg(target_os = "macos")]
+pub(crate) fn window_rect_of(window_height: f64, rect: &Rect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(rect.left, window_height - rect.top - rect.height),
+        NSSize::new(rect.width, rect.height),
+    )
+}
+
+/// The three standard buttons of `window`, in their ranks; `None` if one is missing.
+#[cfg(target_os = "macos")]
+pub(crate) fn standard_buttons(window: &NSWindow) -> Option<[Retained<NSButton>; BUTTONS]> {
+    let [Some(close), Some(minimize), Some(zoom)] =
+        KINDS.map(|kind| window.standardWindowButton(kind))
+    else {
+        return None;
+    };
+    Some([close, minimize, zoom])
+}
+
+/// The top of a button `height` high, centred in `row`, from the window's top.
+#[cfg(target_os = "macos")]
+pub(crate) fn top_in_row(row: &ButtonRow, height: f64) -> f64 {
+    row.top_pt + (row.height_pt - height) * HALF
 }
 
 /// The side the buttons start from: the left, or the right in a language written from right to
@@ -349,7 +413,7 @@ impl From<Answer<Weak<NSView>>> for ButtonsPlacement {
                 moved,
                 before,
             } => ButtonsPlacement::Placed {
-                group_pt: [group.left, group.top, group.width, group.height],
+                group_pt: group.parts(),
                 moved,
                 before: before.map(|held| TitleBarPlace {
                     bar: held.bar,
@@ -401,7 +465,7 @@ trait BarFrames {
 /// The side the buttons start from, read from their frames.
 #[cfg(target_os = "macos")]
 pub(crate) fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
-    if buttons[0].left > buttons[2].left {
+    if buttons[CLOSE].left > buttons[ZOOM].left {
         Side::Right
     } else {
         Side::Left
@@ -451,7 +515,7 @@ fn target_place(
         .iter_mut()
         .zip(buttons.iter().zip(read.offsets))
     {
-        offset.down = row.top_pt + (row.height_pt - button.height) * HALF - bar.top;
+        offset.down = top_in_row(row, button.height) - bar.top;
         offset.across = first + (was.across - read.offsets[0].across);
     }
     target
@@ -681,11 +745,7 @@ impl TitleBar {
         if !style.contains(NSWindowStyleMask::Titled) {
             return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         }
-        let (Some(close), Some(minimize), Some(zoom)) = (
-            window.standardWindowButton(NSWindowButton::CloseButton),
-            window.standardWindowButton(NSWindowButton::MiniaturizeButton),
-            window.standardWindowButton(NSWindowButton::ZoomButton),
-        ) else {
+        let Some([close, minimize, zoom]) = standard_buttons(&window) else {
             return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         };
         if close.isHidden() {
@@ -724,20 +784,12 @@ impl TitleBar {
 
     /// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner.
     fn top_left(&self, rect: NSRect) -> Rect {
-        Rect {
-            left: rect.origin.x,
-            top: self.window_size.height - (rect.origin.y + rect.size.height),
-            width: rect.size.width,
-            height: rect.size.height,
-        }
+        top_left_of(self.window_size.height, rect)
     }
 
     /// A rectangle from the window's top-left corner, in the window's coordinates.
     fn window_rect(&self, rect: Rect) -> NSRect {
-        NSRect::new(
-            NSPoint::new(rect.left, self.window_size.height - rect.top - rect.height),
-            NSSize::new(rect.width, rect.height),
-        )
+        window_rect_of(self.window_size.height, &rect)
     }
 }
 

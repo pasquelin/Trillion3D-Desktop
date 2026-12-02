@@ -34,8 +34,7 @@ use crate::window_buttons::{ButtonRow, RECT_PARTS, check_row};
 use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
-    NSApplication, NSButton, NSView, NSWindow, NSWindowButton, NSWindowOrderingMode,
-    NSWindowStyleMask,
+    NSApplication, NSButton, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
 };
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -43,27 +42,10 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 #[cfg(target_os = "macos")]
 use crate::surface::{appkit_view, view_of};
 #[cfg(target_os = "macos")]
-use crate::window_buttons::{BUTTONS, HALF, Rect, Side, check_fits, group_of, near, side_of};
-
-/// Fixed (structure): the rank of close among the three buttons.
-#[cfg(target_os = "macos")]
-const CLOSE: usize = 0;
-
-/// Fixed (structure): the rank of minimize among the three buttons.
-#[cfg(target_os = "macos")]
-const MINIMIZE: usize = 1;
-
-/// Fixed (structure): the rank of zoom (the green button) among the three buttons.
-#[cfg(target_os = "macos")]
-const ZOOM: usize = 2;
-
-/// Fixed (structure): the kinds of the three buttons, in their ranks.
-#[cfg(target_os = "macos")]
-const KINDS: [NSWindowButton; BUTTONS] = [
-    NSWindowButton::CloseButton,
-    NSWindowButton::MiniaturizeButton,
-    NSWindowButton::ZoomButton,
-];
+use crate::window_buttons::{
+    BUTTONS, CLOSE, HALF, KINDS, MINIMIZE, Rect, Side, ZOOM, check_fits, group_of, near, side_of,
+    standard_buttons, top_in_row, top_left_of, window_rect_of,
+};
 
 /// What the band of the menu bar is made of, read; nothing is written. Points, except
 /// `menu_bar_reported`, whose unit is the one the main menu reports.
@@ -401,7 +383,7 @@ impl From<Core> for HeadAnswer {
     fn from(core: Core) -> Self {
         match core {
             Core::Held { group, bar, wrote } => HeadAnswer::Held {
-                group_pt: [group.left, group.top, group.width, group.height],
+                group_pt: group.parts(),
                 bar,
                 wrote,
             },
@@ -474,7 +456,7 @@ fn targets_of(
 ) -> [Rect; BUTTONS] {
     let mut targets = *sizes;
     for (target, offset) in targets.iter_mut().zip(offsets) {
-        target.top = row.top_pt + (row.height_pt - target.height) * HALF;
+        target.top = top_in_row(row, target.height);
         target.left = match side {
             Side::Left => row.left_pt + offset,
             Side::Right => window_width - row.left_pt - offset - target.width,
@@ -573,54 +555,42 @@ fn hold_on<S: HeadSide>(
         side.hide_bar();
         wrote = true;
     }
-    if !wrote {
-        return (
-            Ok(Core::Held {
-                group: group_of(&frames),
-                bar,
-                wrote,
-            }),
-            Some(buttons),
-        );
-    }
-    // Step 10: read back; off the target, all the call wrote is undone.
-    let back = buttons.each_ref().map(|button| side.frame(button));
-    let holds = back
-        .iter()
-        .zip(&targets)
-        .all(|(frame, target)| at(frame, target, row.tolerance_pt))
-        && buttons
+    // Step 10, once written: read back; off the target, all the call wrote is undone.
+    let group = if wrote {
+        let back = buttons.each_ref().map(|button| side.frame(button));
+        let holds = back
             .iter()
             .zip(&targets)
-            .all(|(button, target)| side.hits(button, target));
-    if !holds {
-        if hide {
-            side.unhide_bar();
-        }
-        if fresh {
-            for button in &buttons {
-                side.remove(button);
+            .all(|(frame, target)| at(frame, target, row.tolerance_pt))
+            && buttons
+                .iter()
+                .zip(&targets)
+                .all(|(button, target)| side.hits(button, target));
+        if !holds {
+            if hide {
+                side.unhide_bar();
             }
-            return (Ok(Core::Unheld(UnheldWhy::OffTarget)), None);
-        }
-        for ((button, frame), moved) in buttons.iter().zip(&frames).zip(moved) {
-            if moved {
-                side.set_frame(button, frame);
+            if fresh {
+                for button in &buttons {
+                    side.remove(button);
+                }
+                return (Ok(Core::Unheld(UnheldWhy::OffTarget)), None);
             }
+            for ((button, frame), moved) in buttons.iter().zip(&frames).zip(moved) {
+                if moved {
+                    side.set_frame(button, frame);
+                }
+            }
+            return (Ok(Core::Unheld(UnheldWhy::OffTarget)), Some(buttons));
         }
-        return (Ok(Core::Unheld(UnheldWhy::OffTarget)), Some(buttons));
-    }
-    if new_bar {
-        side.keep_bar();
-    }
-    (
-        Ok(Core::Held {
-            group: group_of(&back),
-            bar,
-            wrote,
-        }),
-        Some(buttons),
-    )
+        if new_bar {
+            side.keep_bar();
+        }
+        group_of(&back)
+    } else {
+        group_of(&frames)
+    };
+    (Ok(Core::Held { group, bar, wrote }), Some(buttons))
 }
 
 /// The steps of presentation.md 16.4 on the view of an AppKit handle: the window found, then the
@@ -686,11 +656,7 @@ impl AppKitHead {
         if !style.contains(NSWindowStyleMask::FullScreen) {
             return Err(HeadAnswer::NotFullScreen);
         }
-        let [Some(close), Some(minimize), Some(zoom)] =
-            KINDS.map(|kind| window.standardWindowButton(kind))
-        else {
-            return Err(HeadAnswer::NoButtons);
-        };
+        let [close, minimize, zoom] = standard_buttons(&window).ok_or(HeadAnswer::NoButtons)?;
         if close.isHidden() {
             return Err(HeadAnswer::NoButtons);
         }
@@ -727,20 +693,12 @@ impl AppKitHead {
 
     /// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner.
     fn top_left(&self, rect: NSRect) -> Rect {
-        Rect {
-            left: rect.origin.x,
-            top: self.window_size.height - (rect.origin.y + rect.size.height),
-            width: rect.size.width,
-            height: rect.size.height,
-        }
+        top_left_of(self.window_size.height, rect)
     }
 
     /// A rectangle from the window's top-left corner, in the window's coordinates.
     fn window_rect(&self, rect: &Rect) -> NSRect {
-        NSRect::new(
-            NSPoint::new(rect.left, self.window_size.height - rect.top - rect.height),
-            NSSize::new(rect.width, rect.height),
-        )
+        window_rect_of(self.window_size.height, rect)
     }
 }
 
@@ -828,17 +786,16 @@ impl HeadSide for AppKitHead {
 
     /// The point is the centre of `frame` in the window's coordinates: the coordinates of the
     /// parent of the content view, the frame of the window, which covers it from its origin
-    /// (presentation.md 16.4 step 8, to be checked by 16.12 (k)).
+    /// (presentation.md 16.4 step 8, to be checked by 16.12 (k)). A view is a descendant of
+    /// itself: the button hit, or a view within it, both answer yes.
     fn hits(&self, button: &Retained<NSButton>, frame: &Rect) -> bool {
         let centre = NSPoint::new(
             frame.left + frame.width * HALF,
             self.window_size.height - (frame.top + frame.height * HALF),
         );
-        self.content.hitTest(centre).is_some_and(|hit| {
-            let hit_view: &NSView = &hit;
-            let button_view: &NSView = button;
-            core::ptr::eq(hit_view, button_view) || hit.isDescendantOf(button)
-        })
+        self.content
+            .hitTest(centre)
+            .is_some_and(|hit| hit.isDescendantOf(button))
     }
 
     fn remove(&mut self, button: &Retained<NSButton>) {

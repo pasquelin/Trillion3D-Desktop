@@ -402,6 +402,17 @@ mod apple {
 
         /// Runs the loop until the window's frame has stayed the same for `turns` turns.
         fn still_for(&mut self, window: &NSWindow, turns: u32) -> Result<(), String> {
+            self.still_for_each_turn(window, turns, &mut |_| Ok(()))
+        }
+
+        /// Runs the loop until the window's frame has stayed the same for `turns` turns,
+        /// `each_turn` run after each turn.
+        fn still_for_each_turn(
+            &mut self,
+            window: &NSWindow,
+            turns: u32,
+            each_turn: &mut dyn FnMut(&mut Self) -> Result<(), String>,
+        ) -> Result<(), String> {
             let start = Instant::now();
             let mut last = window.frame();
             let mut same = 0;
@@ -410,6 +421,7 @@ mod apple {
                     return Err("the window never stood still".to_owned());
                 }
                 self.turn()?;
+                each_turn(self)?;
                 let now = window.frame();
                 same = if now == last { same + 1 } else { 0 };
                 last = now;
@@ -440,6 +452,17 @@ mod apple {
         /// does, its animation done. A change AppKit gives up (another animation under way, such
         /// as the change of space of a window just shown) is asked again; the delay bounds a fault.
         fn full_screen(&mut self, made: &Made, on: bool) -> Result<(), String> {
+            self.full_screen_each_turn(made, on, &mut |_| Ok(()))
+        }
+
+        /// The window taken to full screen (`true`) or out of it, as [`Session::full_screen`]
+        /// does, `each_turn` run after each turn of the loop while it waits.
+        fn full_screen_each_turn(
+            &mut self,
+            made: &Made,
+            on: bool,
+            each_turn: &mut dyn FnMut(&mut Self) -> Result<(), String>,
+        ) -> Result<(), String> {
             let start = Instant::now();
             let mut asked = 0;
             while made
@@ -453,7 +476,7 @@ mod apple {
                 }
                 made.appkit.toggleFullScreen(None);
                 asked += 1;
-                self.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
+                self.still_for_each_turn(&made.appkit, FULL_SCREEN_STILL_TURNS, each_turn)?;
             }
             if asked > 1 {
                 println!("    note: full screen {on} asked {asked} times");
@@ -549,7 +572,7 @@ mod apple {
         /// The window taken to full screen (`on`) or out of it by AppKit, as the green button
         /// does, a moment run at each event at which a caller asks for the buttons again, and at
         /// those only (presentation.md 15.4, 16.6), until the frame stands still; each moment
-        /// noted in `moments`. A change AppKit gives up is asked again; the delay bounds a fault.
+        /// noted in `moments`.
         fn full_screen_with_moments(
             &mut self,
             made: &Made,
@@ -557,35 +580,14 @@ mod apple {
             head: &mut Option<FullScreenHead>,
             moments: &mut Vec<String>,
         ) -> Result<(), String> {
-            let start = Instant::now();
-            while made
-                .appkit
-                .styleMask()
-                .contains(NSWindowStyleMask::FullScreen)
-                != on
-            {
-                if start.elapsed() > FAULT_DELAY {
-                    return Err(format!("never: full screen {on}"));
+            let mut seen = self.windows.layout_events;
+            self.full_screen_each_turn(made, on, &mut |session| {
+                if session.windows.layout_events != seen {
+                    seen = session.windows.layout_events;
+                    moments.push(session.moment(made, head)?);
                 }
-                made.appkit.toggleFullScreen(None);
-                let mut seen = self.windows.layout_events;
-                let mut last = made.appkit.frame();
-                let mut same = 0;
-                while same < FULL_SCREEN_STILL_TURNS {
-                    if start.elapsed() > FAULT_DELAY {
-                        return Err("the window never stood still".to_owned());
-                    }
-                    self.turn()?;
-                    if self.windows.layout_events != seen {
-                        seen = self.windows.layout_events;
-                        moments.push(self.moment(made, head)?);
-                    }
-                    let now = made.appkit.frame();
-                    same = if now == last { same + 1 } else { 0 };
-                    last = now;
-                }
-            }
-            Ok(())
+                Ok(())
+            })
         }
     }
 
@@ -800,16 +802,21 @@ mod apple {
             .ok_or_else(|| "the button and the content share no view".to_owned())
     }
 
+    /// A rectangle in the coordinates of a window `window_height` high (origin at the bottom), from
+    /// its top-left corner.
+    fn from_top_left(window_height: f64, rect: NSRect) -> Frame {
+        Frame {
+            left: rect.origin.x,
+            top: window_height - rect.origin.y - rect.size.height,
+            width: rect.size.width,
+            height: rect.size.height,
+        }
+    }
+
     /// The frames of the title bar of `window`, as the test reads them.
     fn seen(window: &NSWindow) -> Result<Seen, String> {
         let size = window.frame().size;
-        let height = size.height;
-        let top_left = |rect: NSRect| Frame {
-            left: rect.origin.x,
-            top: height - rect.origin.y - rect.size.height,
-            width: rect.size.width,
-            height: rect.size.height,
-        };
+        let top_left = |rect: NSRect| from_top_left(size.height, rect);
         let buttons = buttons_of(window)?;
         let bar = buttons.iter().find_map(|button| {
             let frame = frame_view(window, button).ok()?;
@@ -1448,27 +1455,21 @@ mod apple {
     const MINIMIZE: usize = 1;
     const ZOOM: usize = 2;
 
-    /// A rectangle in the window's coordinates (origin at the bottom), from its top-left corner.
-    fn from_top_left(window: &NSWindow, rect: NSRect) -> Frame {
-        let height = window.frame().size.height;
-        Frame {
-            left: rect.origin.x,
-            top: height - rect.origin.y - rect.size.height,
-            width: rect.size.width,
-            height: rect.size.height,
-        }
+    /// The buttons among the children of the content view of `window`: the ones made by AppKit.
+    fn buttons_in_content(window: &NSWindow) -> Result<Vec<Retained<NSButton>>, String> {
+        let content = window.contentView().ok_or("no content view")?;
+        Ok(content
+            .subviews()
+            .iter()
+            .filter_map(|child| child.downcast::<NSButton>().ok())
+            .collect())
     }
 
     /// The buttons made by AppKit in the content view of `window`, read by the test among the
     /// children of the content view, in their order from the starting side of `side`: close,
     /// minimize, zoom. Red if there are not three.
     fn made_buttons(window: &NSWindow, side: Side) -> Result<[Retained<NSButton>; 3], String> {
-        let content = window.contentView().ok_or("no content view")?;
-        let mut found: Vec<Retained<NSButton>> = content
-            .subviews()
-            .iter()
-            .filter_map(|child| child.downcast::<NSButton>().ok())
-            .collect();
+        let mut found = buttons_in_content(window)?;
         found.sort_by(|a, b| {
             let (a, b) = (a.frame().origin.x, b.frame().origin.x);
             match side {
@@ -1484,12 +1485,16 @@ mod apple {
 
     /// The frames of the buttons made, read by the test from the window's top-left corner.
     fn made_seen(window: &NSWindow, buttons: &[Retained<NSButton>; 3]) -> Seen {
+        let size = window.frame().size;
         Seen {
             bar: None,
             buttons: buttons.each_ref().map(|button| {
-                from_top_left(window, button.convertRect_toView(button.bounds(), None))
+                from_top_left(
+                    size.height,
+                    button.convertRect_toView(button.bounds(), None),
+                )
             }),
-            window_width: window.frame().size.width,
+            window_width: size.width,
         }
     }
 
@@ -1498,11 +1503,12 @@ mod apple {
     /// those of the window (presentation.md 16.4 step 8).
     fn hit_at_centre(window: &NSWindow, frame: &Frame) -> Result<Option<Retained<NSView>>, String> {
         let content = window.contentView().ok_or("no content view")?;
-        let height = window.frame().size.height;
-        Ok(content.hitTest(NSPoint::new(
+        Ok(hit_at(
+            &content,
+            window.frame().size.height,
             frame.left + frame.width / 2.0,
-            height - frame.centre_down(),
-        )))
+            frame.centre_down(),
+        ))
     }
 
     /// presentation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window
@@ -1864,13 +1870,7 @@ mod apple {
         for (index, moment) in moments.iter().enumerate() {
             println!("    note: moment {index}: {moment}");
         }
-        let left_made = made.appkit.contentView().map(|content| {
-            content
-                .subviews()
-                .iter()
-                .filter_map(|child| child.downcast::<NSButton>().ok())
-                .count()
-        });
+        let left_made = buttons_in_content(&made.appkit).map(|found| found.len());
         let still_held = head.is_some();
         if let Some(head) = head.take() {
             session.release(head);
@@ -1878,7 +1878,7 @@ mod apple {
         let out = session.full_screen(&made, false);
         ran?;
         out?;
-        let left_made = left_made.ok_or("no content view")?;
+        let left_made = left_made?;
         check(left_made == 0 && !still_held, || {
             format!(
                 "two sets of buttons after the full screen: {left_made} buttons made left in the \
