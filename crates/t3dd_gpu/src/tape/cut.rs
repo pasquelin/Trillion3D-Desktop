@@ -238,7 +238,7 @@ impl ObjectKind {
 }
 
 /// The kind of `object` as a word, and its handle.
-const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
+pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
     let (kind, raw) = match object {
         DeviceObject::Buffer(id) => (ObjectKind::Buffer, id.raw()),
         DeviceObject::Texture(id) => (ObjectKind::Texture, id.raw()),
@@ -250,7 +250,7 @@ const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
 }
 
 /// The object of kind `kind` and handle `raw`.
-fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
+pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
     let kind = ObjectKind::ALL.get(usize::try_from(kind).ok()?).copied()?;
     Some(match kind {
         ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
@@ -263,7 +263,7 @@ fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
 
 /// The handle of the two words `index` and `generation`; `None` for a generation of zero,
 /// which no handle has.
-fn raw_of(index: u32, generation: u32) -> Option<RawHandle> {
+pub(crate) fn raw_of(index: u32, generation: u32) -> Option<RawHandle> {
     Some(RawHandle::new(index, NonZeroU32::new(generation)?))
 }
 

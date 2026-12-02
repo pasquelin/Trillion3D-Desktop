@@ -1021,6 +1021,7 @@ pub(crate) mod tests {
             pass: rank + 1,
             queue: role,
             region: PassRegion::without(),
+            accesses: &[],
         };
         let mut pass = device
             .begin_copy(&header)
@@ -1244,6 +1245,7 @@ pub(crate) mod tests {
             pass: 1,
             queue: QueueRole::Main,
             region: PassRegion::without(),
+            accesses: &[],
         };
         let mut pass = device
             .begin_copy(&header)
@@ -1730,6 +1732,7 @@ pub(crate) mod tests {
             pass: 1,
             queue: role,
             region: PassRegion::without(),
+            accesses: &[],
         };
         device
             .begin_copy(&header)
@@ -1780,6 +1783,7 @@ pub(crate) mod tests {
             pass: 1,
             queue: QueueRole::Main,
             region: PassRegion::without(),
+            accesses: &[],
         };
         let clear = device
             .begin_render(

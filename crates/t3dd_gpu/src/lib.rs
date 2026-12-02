@@ -147,5 +147,6 @@ pub use tape::format::{
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{
-    CommandTape, PassHeader, PassKind, PassRecorder, PassRegion, TapeChunks, TapeReader,
+    CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
+    TapeChunks, TapeReader,
 };

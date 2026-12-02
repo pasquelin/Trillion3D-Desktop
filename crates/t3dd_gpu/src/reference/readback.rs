@@ -578,10 +578,11 @@ mod tests {
     /// Fixed (test): the word the source of these tests repeats.
     const PATTERN: u32 = 0x5A3C_96E1;
     /// The header of a pass of copies of these tests, on the main queue.
-    const HEADER: PassHeader = PassHeader {
+    const HEADER: PassHeader<'static> = PassHeader {
         pass: 7,
         queue: QueueRole::Main,
         region: PassRegion::without(),
+        accesses: &[],
     };
 
     /// A buffer of `BYTES` bytes filled with `PATTERN`, the fill executed, a source of copies.

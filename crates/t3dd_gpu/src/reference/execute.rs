@@ -1386,7 +1386,9 @@ impl ReferenceDevice {
                 Ok(())
             }
             Opcode::ReadBack => self.encode_read_back(handles, words, length, out, head),
+            // The reader yields neither the end of a chunk nor the head of declared accesses.
             Opcode::ChunkEnd
+            | Opcode::Accesses
             | Opcode::SetPipeline
             | Opcode::Draw
             | Opcode::DrawMesh

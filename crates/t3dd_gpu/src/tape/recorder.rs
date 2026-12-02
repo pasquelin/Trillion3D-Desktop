@@ -22,6 +22,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::device::GpuDevice;
+use crate::memory::kinds::DeviceObject;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::memory::upload_ring::{NO_REGION, OPEN};
@@ -32,6 +33,7 @@ use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
+use crate::tape::cut::{AccessMask, StageMask, object_of, object_word, raw_of};
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
     EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
@@ -52,9 +54,9 @@ pub enum PassKind {
 }
 
 /// What a tape says of its pass: the queue it is submitted on, the region of the upload ring
-/// its uploads take from, and its name for the reports.
+/// its uploads take from, its name for the reports, and the resources it declares.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct PassHeader {
+pub struct PassHeader<'a> {
     /// The name of the pass, as the render graph numbers it: what a report of a skipped
     /// command or a fault names.
     pub pass: u32,
@@ -62,6 +64,54 @@ pub struct PassHeader {
     pub queue: QueueRole,
     /// The region of the upload ring the pass uploads into.
     pub region: PassRegion,
+    /// The resources the pass declares and how it uses them (§3.9): written at the head of
+    /// its tape when the pass opens, read back by `CommandTape::accesses`.
+    pub accesses: &'a [DeclaredAccess],
+}
+
+/// A resource a pass declares and how it uses it (§3.9): the stages that touch it, the
+/// accesses they make, and whether one of them writes it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DeclaredAccess {
+    /// The resource: a buffer or a texture.
+    pub resource: DeviceObject,
+    /// The stages that touch it.
+    pub stages: StageMask,
+    /// The accesses they make.
+    pub accesses: AccessMask,
+    /// Whether the pass writes it; otherwise it only reads it.
+    pub writes: bool,
+}
+
+impl DeclaredAccess {
+    /// Its words in a tape: the kind and the handle of its resource, its stages, its accesses
+    /// and whether it writes.
+    fn write(&self, sink: &mut ChunkSink<'_>) {
+        let (kind, raw) = object_word(self.resource);
+        for word in [
+            kind,
+            raw.index(),
+            raw.generation().get(),
+            self.stages.0,
+            self.accesses.0,
+            u32::from(self.writes),
+        ] {
+            sink.word(word);
+        }
+    }
+
+    /// The access the words of `words` hold, read in the order `write` wrote them.
+    fn read(words: &mut CommandWords<'_>) -> Option<Self> {
+        let kind = words.word();
+        let (index, generation) = (words.word(), words.word());
+        let resource = object_of(kind, raw_of(index, generation)?)?;
+        Some(Self {
+            resource,
+            stages: StageMask(words.word()),
+            accesses: AccessMask(words.word()),
+            writes: words.word() != 0,
+        })
+    }
 }
 
 /// The region of the upload ring a pass uploads into, and the state an upload expects it in:
@@ -112,6 +162,9 @@ const WORD_LEN: usize = WORD_BYTES as usize;
 /// Fixed (format): the words of a copy between two buffers: its source range, its target and
 /// the offset in the target.
 const COPY_BUFFER_WORDS: u32 = RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS;
+/// Fixed (format): the words of a declared access: the kind of its resource, its handle, its
+/// stages, its accesses and whether it writes.
+const ACCESS_WORDS: u32 = 6;
 
 /// The tape being written: its chunks, where it is, and what it counted.
 #[derive(Debug)]
@@ -164,7 +217,8 @@ pub struct PassRecorder<'d> {
     words: u64,
     commands: u32,
     dropped: u32,
-    header: PassHeader,
+    /// Its pass, its declared accesses in its tape.
+    header: PassHeader<'static>,
     kind: PassKind,
     writes_readback: bool,
     names_upload_ring: bool,
@@ -200,16 +254,26 @@ impl WordSink for ChunkSink<'_> {
 }
 
 impl<'d> PassRecorder<'d> {
-    /// A recorder of a pass of `kind` on `device`, its first chunk taken; refused from the
-    /// start when the reservoir is empty.
-    fn new(device: &'d GpuDevice, header: &PassHeader, kind: PassKind) -> Self {
+    /// A recorder of a pass of `kind` on `device`, its first chunk taken, the declared accesses
+    /// of `header` written at the head of its tape; refused from the start when the reservoir
+    /// is empty.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.tape_full` when the declared accesses take more words than a command may (a chunk
+    /// less its header and its link): nothing is kept, the chunk given back.
+    fn new(
+        device: &'d GpuDevice,
+        header: &PassHeader<'_>,
+        kind: PassKind,
+    ) -> Result<Self, GpuError> {
         let pool = &device.tapes.pool;
         let first = pool.take();
         if first.is_none() {
             // The reservoir grows at the next service point: it is asked.
             device.objects.ask_service();
         }
-        Self {
+        let mut recorder = Self {
             device,
             pool,
             writing: first.map(|first| Writing {
@@ -222,15 +286,58 @@ impl<'d> PassRecorder<'d> {
             words: 0,
             commands: 0,
             dropped: u32::from(first.is_none()),
-            header: *header,
+            header: PassHeader {
+                accesses: &[],
+                ..*header
+            },
             kind,
             writes_readback: false,
             names_upload_ring: false,
-        }
+        };
+        recorder.write_accesses(header.accesses)?;
+        Ok(recorder)
     }
 
-    /// Its pass.
-    pub fn header(&self) -> &PassHeader {
+    /// Writes `accesses` at the head of the tape, in its first chunk, not counted as a command;
+    /// nothing for an empty list.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.tape_full` past the words of a command.
+    fn write_accesses(&mut self, accesses: &[DeclaredAccess]) -> Result<(), GpuError> {
+        if accesses.is_empty() {
+            return Ok(());
+        }
+        let words = u32::try_from(accesses.len())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(ACCESS_WORDS);
+        if words > self.command_words_limit() {
+            return Err(GpuError::TapeFull {
+                dropped: 1,
+                chunks: self.pool.chunks(),
+            });
+        }
+        // A recorder refused from the start writes nothing: its `finish` says it.
+        let Some(writing) = self.writing.as_mut() else {
+            return Ok(());
+        };
+        // The first chunk is empty and holds a command: no other chunk is taken.
+        let mut sink = ChunkSink {
+            words: writing.words,
+            at: writing.at,
+            names_upload_ring: false,
+        };
+        sink.word(header(Opcode::Accesses, words));
+        for access in accesses {
+            access.write(&mut sink);
+        }
+        writing.at = sink.at;
+        self.words += u64::from(1 + words);
+        Ok(())
+    }
+
+    /// Its pass; its declared accesses are in its tape (`CommandTape::accesses`).
+    pub fn header(&self) -> &PassHeader<'static> {
         &self.header
     }
 
@@ -764,18 +871,19 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// `gpu.invalid_description` for a pass without any attachment; nothing is taken.
+    /// `gpu.invalid_description` for a pass without any attachment; `gpu.tape_full` for
+    /// declared accesses past the words of a command: nothing is taken.
     pub fn begin_render(
         &self,
         pass: &RenderPassDesc<'_>,
-        header: &PassHeader,
+        header: &PassHeader<'_>,
     ) -> Result<PassRecorder<'_>, GpuError> {
         if pass.colors.is_empty() && pass.depth.is_none() {
             return Err(GpuError::InvalidDescription {
                 reason: "a render pass has an attachment",
             });
         }
-        let mut recorder = PassRecorder::new(self, header, PassKind::Render);
+        let mut recorder = PassRecorder::new(self, header, PassKind::Render)?;
         recorder.begin_pass(pass);
         Ok(recorder)
     }
@@ -784,18 +892,18 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// None today; the signature keeps the refusals of the passes of later lots.
-    pub fn begin_compute(&self, header: &PassHeader) -> Result<PassRecorder<'_>, GpuError> {
-        Ok(PassRecorder::new(self, header, PassKind::Compute))
+    /// `gpu.tape_full` for declared accesses past the words of a command: nothing is taken.
+    pub fn begin_compute(&self, header: &PassHeader<'_>) -> Result<PassRecorder<'_>, GpuError> {
+        PassRecorder::new(self, header, PassKind::Compute)
     }
 
     /// Begins recording a pass of copies, as `header` says.
     ///
     /// # Errors
     ///
-    /// None today; the signature keeps the refusals of the passes of later lots.
-    pub fn begin_copy(&self, header: &PassHeader) -> Result<PassRecorder<'_>, GpuError> {
-        Ok(PassRecorder::new(self, header, PassKind::Copy))
+    /// `gpu.tape_full` for declared accesses past the words of a command: nothing is taken.
+    pub fn begin_copy(&self, header: &PassHeader<'_>) -> Result<PassRecorder<'_>, GpuError> {
+        PassRecorder::new(self, header, PassKind::Copy)
     }
 
     /// The chunks of the reservoir of its tapes: how many, how many free now, and how many
@@ -841,7 +949,7 @@ pub(crate) struct TapeShape {
     /// The commands its recorder refused.
     pub(crate) dropped: u32,
     /// Its pass.
-    pub(crate) header: PassHeader,
+    pub(crate) header: PassHeader<'static>,
     /// The kind of its pass.
     pub(crate) kind: PassKind,
     /// Whether it writes a case of a ring of reading back.
@@ -929,9 +1037,33 @@ impl CommandTape {
         self.shape.dropped
     }
 
-    /// Its pass.
-    pub fn header(&self) -> &PassHeader {
+    /// Its pass; its declared accesses are read by `accesses`.
+    pub fn header(&self) -> &PassHeader<'static> {
         &self.shape.header
+    }
+
+    /// The resources its pass declared and their accesses, as written at the head of the tape;
+    /// none when the pass declared none.
+    pub fn accesses(&self) -> DeclaredAccesses<'_> {
+        let (words, left) = match self.head() {
+            Some((words, length)) => (words, length / ACCESS_WORDS),
+            None => (CommandWords::new(&[]), 0),
+        };
+        DeclaredAccesses { words, left }
+    }
+
+    /// The words of the declared accesses at the head of its first chunk, and their count;
+    /// `None` when its pass declared none.
+    fn head(&self) -> Option<(CommandWords<'_>, u32)> {
+        let words = self.pool.chunk(self.shape.first);
+        // Relaxed: see the module of the reservoir.
+        let first = words.first()?.load(Ordering::Relaxed);
+        let (opcode, length) = read_header(first)?;
+        if opcode != Opcode::Accesses || self.shape.words == 0 {
+            return None;
+        }
+        let held = words.get(1..widen(1 + length))?;
+        Some((CommandWords::new(held), length))
     }
 
     /// The kind of its pass.
@@ -949,14 +1081,30 @@ impl CommandTape {
         Arc::ptr_eq(&self.pool, &device.tapes.pool)
     }
 
-    /// Its commands, in their order.
+    /// Its commands, in their order, after the declared accesses at its head.
     pub fn read(&self) -> TapeReader<'_> {
         TapeReader {
             tape: self,
             chunk: Some(self.shape.first),
             words: self.pool.chunk(self.shape.first),
-            at: 0,
+            at: self.head().map_or(0, |(_, length)| 1 + length),
         }
+    }
+}
+
+/// The declared accesses at the head of a tape, read in their order.
+#[derive(Debug)]
+pub struct DeclaredAccesses<'t> {
+    words: CommandWords<'t>,
+    left: u32,
+}
+
+impl Iterator for DeclaredAccesses<'_> {
+    type Item = DeclaredAccess;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        DeclaredAccess::read(&mut self.words)
     }
 }
 
@@ -1030,10 +1178,11 @@ mod tests {
     }
 
     /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
-    const HEADER: PassHeader = PassHeader {
+    const HEADER: PassHeader<'static> = PassHeader {
         pass: 7,
         queue: QueueRole::Main,
         region: PassRegion::image(0),
+        accesses: &[],
     };
 
     /// The fills a chunk of the smallest size holds: its words less its link, cut in fills of
@@ -1654,5 +1803,74 @@ mod tests {
             .finish()
             .unwrap_or_else(|error| panic!("a tape: {error}"));
         assert!(copies_of(&tape).is_empty(), "no copy in a render pass");
+    }
+
+    #[test]
+    fn declared_accesses_ride_the_tape() {
+        use crate::memory::kinds::{DeviceObject, TextureDesc, TextureUsage};
+        let device = device_of(CHUNKS_LOWEST);
+        let buffer = device
+            .create_buffer(&buffer_desc(64), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let texture = device
+            .create_texture(
+                &TextureDesc {
+                    usage: TextureUsage::COPY_DESTINATION,
+                    ..crate::retire::tests::texture_desc(4)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let accesses = [
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(buffer),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_READ,
+                writes: false,
+            },
+            DeclaredAccess {
+                resource: DeviceObject::Texture(texture),
+                stages: StageMask::COPY,
+                accesses: AccessMask::COPY_WRITE,
+                writes: true,
+            },
+            DeclaredAccess {
+                resource: DeviceObject::Buffer(buffer),
+                stages: StageMask(StageMask::COMPUTE.0 | StageMask::FRAGMENT.0),
+                accesses: AccessMask::SHADER_READ,
+                writes: false,
+            },
+        ];
+        let range = BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 4,
+        };
+        let recorded = |accesses: &[DeclaredAccess]| {
+            let mut recorder = device.begin_copy(&PassHeader { accesses, ..HEADER })?;
+            recorder.fill_buffer(range, 7);
+            recorder.finish()
+        };
+        // Three accesses, read back as written; the commands after them, as recorded.
+        let tape = recorded(&accesses).unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(tape.accesses().collect::<Vec<_>>(), accesses);
+        assert_eq!(tape.commands(), 1);
+        let read: Vec<Opcode> = tape.read().map(|(opcode, _)| opcode).collect();
+        assert_eq!(read, [Opcode::FillBuffer]);
+        // None declared: nothing read.
+        let tape = recorded(&[]).unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(tape.accesses().count(), 0);
+        assert_eq!(tape.read().count(), 1);
+        // More than a command holds: the opening is refused, nothing kept.
+        let free = device.tape_chunks().free;
+        let limit = (CHUNK_BYTES_LOWEST / WORD_BYTES - LINK_WORDS - 1).min(MAX_COMMAND_WORDS);
+        let past = widen(limit / ACCESS_WORDS + 1);
+        let many = vec![accesses[0]; past];
+        assert!(matches!(recorded(&many), Err(GpuError::TapeFull { .. })));
+        assert_eq!(device.tape_chunks().free, free, "its chunk given back");
+        // As many as a command holds: written whole.
+        let most = vec![accesses[1]; past - 1];
+        let tape = recorded(&most).unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(tape.accesses().collect::<Vec<_>>(), most);
     }
 }

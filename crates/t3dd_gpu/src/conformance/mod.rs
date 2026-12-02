@@ -395,11 +395,12 @@ impl<'d> Stage<'d> {
     }
 
     /// The header of a pass of the suite on `role`.
-    const fn header(role: QueueRole) -> PassHeader {
+    const fn header(role: QueueRole) -> PassHeader<'static> {
         PassHeader {
             pass: PASS,
             queue: role,
             region: PassRegion::image(UPLOAD_REGION),
+            accesses: &[],
         }
     }
 

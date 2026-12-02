@@ -3726,6 +3726,7 @@ mod objects_served {
             pass: 1,
             queue: QueueRole::Main,
             region: PassRegion::without(),
+            accesses: &[],
         };
         let mut pass = device.begin_copy(&header)?;
         let whole = BufferRange {

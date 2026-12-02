@@ -29,10 +29,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
-const HEADER: PassHeader = PassHeader {
+const HEADER: PassHeader<'static> = PassHeader {
     pass: 3,
     queue: QueueRole::Main,
     region: PassRegion::image(0),
+    accesses: &[],
 };
 
 /// A buffer of `bytes` bytes on `device`, a source and a target of copies.

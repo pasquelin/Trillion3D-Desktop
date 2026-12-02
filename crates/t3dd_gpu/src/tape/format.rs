@@ -83,11 +83,14 @@ pub enum Opcode {
     EndTiming,
     /// Copies a source into a slot of a readback ring.
     ReadBack,
+    /// The resources the pass declares and their accesses: at the head of its tape only,
+    /// never read as a command (`CommandTape::accesses`).
+    Accesses,
 }
 
 impl Opcode {
     /// Fixed (format): every code, in the order of its value.
-    pub const ALL: [Opcode; 19] = [
+    pub const ALL: [Opcode; 20] = [
         Self::ChunkEnd,
         Self::BeginRender,
         Self::Cuts,
@@ -107,6 +110,7 @@ impl Opcode {
         Self::BeginTiming,
         Self::EndTiming,
         Self::ReadBack,
+        Self::Accesses,
     ];
 
     /// The code of the value `value`, if the format has one.
@@ -136,6 +140,7 @@ impl Opcode {
             Self::BeginTiming => "begin_timing",
             Self::EndTiming => "end_timing",
             Self::ReadBack => "read_back",
+            Self::Accesses => "accesses",
         }
     }
 }
