@@ -10,7 +10,8 @@ pub mod button_plan;
 pub mod menu_band;
 
 pub use button_plan::{
-    ButtonsOnRow, PlaceBack, PlaceKept, RectPt, SystemButtonsRow, TitleBarDecision,
-    TitleBarReading, TitleBarWriting, button_group,
+    ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
+    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, RectPt, SystemButtonsRow,
+    TitleBarDecision, TitleBarReading, TitleBarWriting, button_group,
 };
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};

@@ -1,13 +1,15 @@
-//! The place of the three buttons of the system in a row of the header, out of full screen
-//! (`docs/design/presentation.md` 15.3, 15.13 and 16.16 (a)).
+//! The place of the three buttons of the system in a row of the header, out of full screen and in
+//! the full screen of the system (`docs/design/presentation.md` 15.3, 15.13, 16.4 and 16.16 (a)).
 //!
 //! The boundary with the system reads, writes and reads back; it computes nothing. Everything
 //! decided about the place of the buttons is decided here, by small pure machines the caller hands
 //! to the boundary through a copy of their fields: [`ButtonsOnRow`] places the buttons in a row,
-//! [`PlaceBack`] puts a place kept back. Each takes what the boundary read and gives what it must
-//! write, step by step, during one call of the boundary. They read nothing, write nothing, allocate
-//! nothing and never panic, on any value; they are the same on every target, so their tests run
-//! everywhere. [`button_group`] gives the rectangle of the three buttons.
+//! [`PlaceBack`] puts a place kept back, [`HeadOnRow`] holds the head of a window in full screen
+//! (the three buttons made for it on the row, the detached title bar hidden). Each takes what the
+//! boundary read and gives what it must write, step by step, during one call of the boundary. They
+//! read nothing, write nothing, allocate nothing and never panic, on any value; they are the same
+//! on every target, so their tests run everywhere. [`button_group`] gives the rectangle of the
+//! three buttons.
 //!
 //! A rectangle is `[left, top, width, height]`, in points from the window's top-left corner, `top`
 //! going down.
@@ -26,6 +28,9 @@ const BUTTONS: usize = 3;
 
 /// Fixed (structure): the rank of close among the three buttons.
 const CLOSE: usize = 0;
+
+/// Fixed (structure): the rank of minimize among the three buttons.
+const MINIMIZE: usize = 1;
 
 /// Fixed (structure): the rank of zoom among the three buttons.
 const ZOOM: usize = 2;
@@ -154,6 +159,22 @@ fn near(a: f64, b: f64, tolerance: f64) -> bool {
 /// A tolerance finite and above zero.
 fn tolerance_holds(tolerance_pt: f64) -> bool {
     tolerance_pt.is_finite() && tolerance_pt > 0.0
+}
+
+/// A row judged alone, with its tolerance: every value of the row finite and not negative, of some
+/// height, its bottom finite; the tolerance finite and above zero.
+fn row_holds(row: &SystemButtonsRow, tolerance_pt: f64) -> bool {
+    [row.top_pt, row.height_pt, row.left_pt]
+        .iter()
+        .all(|value| value.is_finite() && *value >= 0.0)
+        && row.height_pt > 0.0
+        && (row.top_pt + row.height_pt).is_finite()
+        && tolerance_holds(tolerance_pt)
+}
+
+/// Whether a row is lower than one of `buttons`.
+fn lower_than_a_button(row: &SystemButtonsRow, buttons: &[Rect; BUTTONS]) -> bool {
+    buttons.iter().any(|button| row.height_pt < button.height)
 }
 
 /// Whether two rectangles are the same, to the tolerance.
@@ -401,13 +422,7 @@ impl ButtonsOnRow {
     /// zero.
     #[must_use]
     pub fn judge_alone(&mut self) -> bool {
-        let row = &self.row;
-        [row.top_pt, row.height_pt, row.left_pt]
-            .iter()
-            .all(|value| value.is_finite() && *value >= 0.0)
-            && row.height_pt > 0.0
-            && (row.top_pt + row.height_pt).is_finite()
-            && tolerance_holds(self.moving.tolerance_pt)
+        row_holds(&self.row, self.moving.tolerance_pt)
     }
 
     /// The first reading: a container whose frame differs in its parent and in the window, or
@@ -421,10 +436,7 @@ impl ButtonsOnRow {
             return TitleBarDecision::OtherForm;
         }
         let buttons = read.buttons_pt.map(Rect::of);
-        if buttons
-            .iter()
-            .any(|button| self.row.height_pt < button.height)
-        {
+        if lower_than_a_button(&self.row, &buttons) {
             return TitleBarDecision::Refused;
         }
         let before = read_place(&bar, &buttons, starts_from_right(&buttons));
@@ -510,6 +522,307 @@ impl PlaceBack {
     #[must_use]
     pub fn as_before(&mut self, back: &TitleBarReading) -> bool {
         self.moving.as_before(back)
+    }
+}
+
+/// The two values of the detached title bar of a window in full screen that a call writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetachedBarValues {
+    /// Its content view is hidden.
+    pub hidden: bool,
+    /// Its window ignores the mouse.
+    pub ignores_mouse: bool,
+}
+
+impl DetachedBarValues {
+    /// A bar hidden, ignoring the mouse: as a call leaves it.
+    pub const HIDDEN: DetachedBarValues = DetachedBarValues {
+        hidden: true,
+        ignores_mouse: true,
+    };
+}
+
+/// The detached title bar, as the boundary found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetachedBarReading {
+    /// Found by the guard of the boundary: a bar to hide, its two values as read.
+    Guarded(DetachedBarValues),
+    /// The guard does not hold: nothing is ever written on the bar.
+    NotFound,
+    /// The close button of the window is still in the window itself: no detached bar.
+    InWindow,
+}
+
+/// The detached bar the head of the window already holds, compared part by part, by their
+/// references, to the bar found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldBarReading {
+    /// The head holds no bar.
+    None,
+    /// The head holds a bar.
+    Held {
+        /// Its window is the window of the bar found.
+        same_window: bool,
+        /// Its content view is the content view of the bar found.
+        same_content: bool,
+        /// Its values from before the head hid it.
+        kept: DetachedBarValues,
+    },
+}
+
+/// What the boundary read of the head of a window in full screen, copied by the caller; nothing in
+/// it is decided. Rectangles are `[left, top, width, height]`, points from the window's top-left
+/// corner, except those of the window's own buttons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadReading {
+    /// The width and the height of the window.
+    pub window_pt: [f64; PAIR_PARTS],
+    /// The frames of the window's own close, minimize and zoom, in their common parent: what
+    /// counts of them is their gaps along the row and their heights.
+    pub system_buttons_pt: [RectPt; BUTTONS],
+    /// The frames of the buttons of the head: those it holds, or those the boundary just made,
+    /// in no view yet.
+    pub buttons_pt: [RectPt; BUTTONS],
+    /// The buttons were just made by the boundary, for this call.
+    pub made: bool,
+    /// Minimize is enabled (read on buttons just made).
+    pub minimise_enabled: bool,
+    /// A button the head holds is not hit at the centre of its frame read: a view lies above it.
+    pub covered: [bool; BUTTONS],
+    /// The detached bar found.
+    pub bar: DetachedBarReading,
+    /// The bar the head holds, compared to the one found.
+    pub held_bar: HeldBarReading,
+}
+
+/// What the boundary writes for the head, in this order: the buttons just made put above
+/// everything (always, for buttons just made), minimize greyed, the origins given, the buttons
+/// held put above again, the bar found hidden; once the call holds, the parts of the bar held
+/// given back, and the bar found kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadWriting {
+    /// The origin (left, top) to write for each button off its target; `None`: not written.
+    pub origins_pt: [Option<[f64; PAIR_PARTS]>; BUTTONS],
+    /// Each button the head holds to put above the other views again.
+    pub raise: [bool; BUTTONS],
+    /// Grey minimize.
+    pub grey_minimise: bool,
+    /// Hide the bar found.
+    pub hide_bar: bool,
+    /// The values from before the head keeps for the bar found, once the call holds; `None`: the
+    /// head keeps the bar it holds.
+    pub keep_bar: Option<DetachedBarValues>,
+    /// The parts of the bar held to give back their values, once the call holds: its content
+    /// view, then its window.
+    pub give_back_held: [bool; PAIR_PARTS],
+}
+
+/// Fixed (structure): a writing with nothing in it, from which a decision is built.
+const NO_HEAD_WRITING: HeadWriting = HeadWriting {
+    origins_pt: [None; BUTTONS],
+    raise: [false; BUTTONS],
+    grey_minimise: false,
+    hide_bar: false,
+    keep_bar: None,
+    give_back_held: [false; PAIR_PARTS],
+};
+
+/// Fixed (format): the rank of the content view among the two parts of a bar in
+/// [`HeadWriting::give_back_held`].
+const CONTENT_PART: usize = 0;
+
+/// Fixed (format): the rank of the window among the two parts of a bar in
+/// [`HeadWriting::give_back_held`].
+const WINDOW_PART: usize = 1;
+
+/// What [`HeadOnRow`] decides on the first reading of a call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HeadDecision {
+    /// The row cannot hold the buttons (lower than one of the window's own), or a value to write
+    /// would not be finite: refused, nothing written.
+    Refused,
+    /// The gap the system puts between the window's own buttons is not read, or is not
+    /// positive: not held, nothing written.
+    NoSystemGap,
+    /// Nothing to write: the buttons at their targets, the bar as it must be.
+    Keep,
+    /// Write this.
+    Write(HeadWriting),
+}
+
+/// What the boundary read back once it wrote: the frames of the head's buttons, and whether each
+/// is not hit at the centre of its frame read back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadReadBack {
+    /// The frames of the buttons of the head, read back.
+    pub buttons_pt: [RectPt; BUTTONS],
+    /// A button not hit at the centre of its frame read back.
+    pub covered: [bool; BUTTONS],
+}
+
+/// A length read that is not finite counts as zero: the plan never gives a value to write that is
+/// not finite because of one.
+fn length_or_zero(length: f64) -> f64 {
+    if length.is_finite() { length } else { 0.0 }
+}
+
+/// The values from before of the bar found, `read`: those read, except for a part it shares with
+/// the bar the head holds (AppKit kept its window, or its content view): the value the head kept
+/// for that part, the one read there being the head's own.
+fn before_of(read: DetachedBarValues, held: HeldBarReading) -> DetachedBarValues {
+    match held {
+        HeldBarReading::Held {
+            same_window,
+            same_content,
+            kept,
+        } => DetachedBarValues {
+            hidden: if same_content {
+                kept.hidden
+            } else {
+                read.hidden
+            },
+            ignores_mouse: if same_window {
+                kept.ignores_mouse
+            } else {
+                read.ignores_mouse
+            },
+        },
+        HeldBarReading::None => read,
+    }
+}
+
+/// Whether the bar the head holds is the bar found: its window and its content view both.
+fn same_bar(held: HeldBarReading) -> bool {
+    matches!(
+        held,
+        HeldBarReading::Held {
+            same_window: true,
+            same_content: true,
+            ..
+        }
+    )
+}
+
+/// The head of a window in the full screen of the system held on a row of its header
+/// (`docs/design/presentation.md` 16.3 (b), 16.4 and 16.16 (a)): each button centred in the row,
+/// the first at the margin from the side the window's own buttons start from, the others at the
+/// gaps the system put between those; the detached title bar hidden, with the values from before
+/// the head keeps. Its steps are those of the plan of the boundary.
+#[derive(Debug, Clone, Copy)]
+pub struct HeadOnRow {
+    row: SystemButtonsRow,
+    tolerance_pt: f64,
+    /// The targets of the first reading, against which the read back is judged.
+    targets: [Rect; BUTTONS],
+}
+
+impl HeadOnRow {
+    /// A head held in `row`, a frame read counting as at its target within `tolerance_pt`.
+    #[must_use]
+    pub const fn new(row: SystemButtonsRow, tolerance_pt: f64) -> Self {
+        HeadOnRow {
+            row,
+            tolerance_pt,
+            targets: [NO_RECT; BUTTONS],
+        }
+    }
+
+    /// The row and the tolerance judged alone, before anything is read: the same judgement as
+    /// [`ButtonsOnRow::judge_alone`].
+    #[must_use]
+    pub fn judge_alone(&mut self) -> bool {
+        row_holds(&self.row, self.tolerance_pt)
+    }
+
+    /// The first reading. A row lower than one of the window's own buttons is refused; a gap of
+    /// the system not read (not finite) or not positive gives [`HeadDecision::NoSystemGap`]; else
+    /// the target of each button, and what to write: the origin of each button off its target, to
+    /// the tolerance; a held button covered put above again; minimize greyed if the buttons were
+    /// just made and it is enabled; the bar found hidden unless it is the bar held, hidden
+    /// already; the values from before to keep (a part shared with the bar held takes the head's)
+    /// and the parts of the bar held it does not share given back, unless it is the bar held.
+    /// Nothing to write: [`HeadDecision::Keep`]; buttons just made are always written (put into
+    /// their view). A value to write not finite (finite reads whose sum overflows) is refused.
+    #[must_use]
+    pub fn first(&mut self, read: &HeadReading) -> HeadDecision {
+        let system = read.system_buttons_pt.map(Rect::of);
+        if lower_than_a_button(&self.row, &system) {
+            return HeadDecision::Refused;
+        }
+        let from_right = starts_from_right(&system);
+        let offsets = system.map(|button| {
+            if from_right {
+                system[CLOSE].right() - button.right()
+            } else {
+                button.left - system[CLOSE].left
+            }
+        });
+        if !offsets.iter().all(|offset| offset.is_finite()) || offsets[MINIMIZE] <= 0.0 {
+            return HeadDecision::NoSystemGap;
+        }
+        let window_width = length_or_zero(read.window_pt[0]);
+        let mut write = NO_HEAD_WRITING;
+        for (index, frame) in read.buttons_pt.map(Rect::of).iter().enumerate() {
+            let width = length_or_zero(frame.width);
+            let height = length_or_zero(frame.height);
+            let target = Rect {
+                left: if from_right {
+                    window_width - self.row.left_pt - offsets[index] - width
+                } else {
+                    self.row.left_pt + offsets[index]
+                },
+                top: self.row.top_pt + (self.row.height_pt - height) * HALF,
+                width,
+                height,
+            };
+            self.targets[index] = target;
+            if !same_rect(frame, &target, self.tolerance_pt) {
+                write.origins_pt[index] = Some([target.left, target.top]);
+            }
+            write.raise[index] = !read.made && read.covered[index];
+        }
+        write.grey_minimise = read.made && read.minimise_enabled;
+        if let DetachedBarReading::Guarded(values) = read.bar {
+            let same = same_bar(read.held_bar);
+            write.hide_bar = !same || values != DetachedBarValues::HIDDEN;
+            if !same {
+                write.keep_bar = Some(before_of(values, read.held_bar));
+                if let HeldBarReading::Held {
+                    same_window,
+                    same_content,
+                    ..
+                } = read.held_bar
+                {
+                    write.give_back_held[CONTENT_PART] = !same_content;
+                    write.give_back_held[WINDOW_PART] = !same_window;
+                }
+            }
+        }
+        if !write
+            .origins_pt
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|value| value.is_finite())
+        {
+            return HeadDecision::Refused;
+        }
+        if !read.made && write == NO_HEAD_WRITING {
+            HeadDecision::Keep
+        } else {
+            HeadDecision::Write(write)
+        }
+    }
+
+    /// Whether the frames read back are at their targets, to the tolerance, and each button is hit
+    /// at its centre.
+    #[must_use]
+    pub fn holds(&mut self, back: &HeadReadBack) -> bool {
+        back.buttons_pt
+            .iter()
+            .zip(&self.targets)
+            .all(|(frame, target)| same_rect(&Rect::of(*frame), target, self.tolerance_pt))
+            && !back.covered.iter().any(|covered| *covered)
     }
 }
 
@@ -850,10 +1163,15 @@ mod tests {
             (ROW, -0.5),
             (ROW, f64::NAN),
         ];
+        assert!(HeadOnRow::new(ROW, TOLERANCE).judge_alone());
         for (row, tolerance) in refused {
             assert!(
                 !ButtonsOnRow::new(row, tolerance).judge_alone(),
                 "{row:?}, tolerance {tolerance}"
+            );
+            assert!(
+                !HeadOnRow::new(row, tolerance).judge_alone(),
+                "the head: {row:?}, tolerance {tolerance}"
             );
         }
         assert!(PlaceBack::new(TOLERANCE).judge_alone());
@@ -920,6 +1238,329 @@ mod tests {
                         "field {field} at {value}: {put:?}"
                     );
                 }
+            }
+        }
+
+        // The head: every field read, one at a time; a size of a button of the head not finite
+        // counts as zero, and the head is still written, finite.
+        let base = head_reading(false);
+        let fields = 2 + 4 * BUTTONS + 4 * BUTTONS;
+        for field in 0..fields {
+            for value in odd {
+                let mut read = base;
+                let slot = match field {
+                    0..2 => &mut read.window_pt[field],
+                    2..14 => &mut read.system_buttons_pt[(field - 2) / 4][(field - 2) % 4],
+                    _ => &mut read.buttons_pt[(field - 14) / 4][(field - 14) % 4],
+                };
+                *slot = value;
+                let mut plan = HeadOnRow::new(ROW, TOLERANCE);
+                let decision = plan.first(&read);
+                if let HeadDecision::Write(write) = decision {
+                    assert!(
+                        write
+                            .origins_pt
+                            .iter()
+                            .flatten()
+                            .flatten()
+                            .all(|v| v.is_finite()),
+                        "head, field {field} at {value}: {write:?}"
+                    );
+                }
+                let size_of_a_button = field >= 14 && (field - 14) % 4 >= 2;
+                if size_of_a_button && !value.is_finite() {
+                    assert!(
+                        matches!(decision, HeadDecision::Write(_)),
+                        "head, field {field} at {value}: {decision:?}"
+                    );
+                }
+                let _ = plan.holds(&HeadReadBack {
+                    buttons_pt: read.buttons_pt,
+                    covered: [false; BUTTONS],
+                });
+            }
+        }
+
+        // Finite reads whose sum is not: the largest window, a button of the head of the largest
+        // negative width, from the right; refused, nothing to write.
+        let mut read = head_reading(true);
+        read.window_pt[0] = f64::MAX;
+        read.buttons_pt[CLOSE][2] = -f64::MAX;
+        assert_eq!(
+            HeadOnRow::new(ROW, TOLERANCE).first(&read),
+            HeadDecision::Refused
+        );
+    }
+
+    /// The width and the height of the window of the head, in points.
+    const HEAD_WINDOW: [f64; 2] = [1512.0, 982.0];
+
+    /// The width of the parent of the window's own buttons, in the detached bar.
+    const PARENT_WIDTH: f64 = 1512.0;
+
+    /// A detached bar shown, taking the mouse.
+    const SHOWN: DetachedBarValues = DetachedBarValues {
+        hidden: false,
+        ignores_mouse: false,
+    };
+
+    /// The window's own buttons in their parent, from the right if `from_right`.
+    fn head_system_buttons(from_right: bool) -> [RectPt; BUTTONS] {
+        SYSTEM_ACROSS.map(|across| {
+            [
+                if from_right {
+                    PARENT_WIDTH - across - BUTTON[0]
+                } else {
+                    across
+                },
+                SYSTEM_TOP,
+                BUTTON[0],
+                BUTTON[1],
+            ]
+        })
+    }
+
+    /// The first reading of a head: its buttons just made, in no view, at the origin; minimize
+    /// enabled by the factory; the bar found shown, no bar held.
+    fn head_reading(from_right: bool) -> HeadReading {
+        HeadReading {
+            window_pt: HEAD_WINDOW,
+            system_buttons_pt: head_system_buttons(from_right),
+            buttons_pt: [[0.0, 0.0, BUTTON[0], BUTTON[1]]; BUTTONS],
+            made: true,
+            minimise_enabled: true,
+            covered: [false; BUTTONS],
+            bar: DetachedBarReading::Guarded(SHOWN),
+            held_bar: HeldBarReading::None,
+        }
+    }
+
+    fn head_written(decision: HeadDecision) -> HeadWriting {
+        match decision {
+            HeadDecision::Write(write) => write,
+            other => panic!("{other:?} where Write was due"),
+        }
+    }
+
+    /// The reading of a head after `write`: every origin written, the buttons held, the bar found
+    /// as `bar`, held as `held_bar`.
+    fn head_after(
+        read: &HeadReading,
+        write: &HeadWriting,
+        bar: DetachedBarReading,
+        held_bar: HeldBarReading,
+    ) -> HeadReading {
+        let mut buttons_pt = read.buttons_pt;
+        for (button, origin) in buttons_pt.iter_mut().zip(write.origins_pt) {
+            if let Some([left, top]) = origin {
+                button[0] = left;
+                button[1] = top;
+            }
+        }
+        HeadReading {
+            buttons_pt,
+            made: false,
+            minimise_enabled: false,
+            bar,
+            held_bar,
+            ..*read
+        }
+    }
+
+    /// `head_plan_in_order`: the steps of the head in their order. Buttons just made: centred in
+    /// the row, the first at the margin from the side the window's own buttons start from, the
+    /// others at their gaps, on both sides; minimize greyed, the bar hidden and its values kept;
+    /// the read back holds at the targets, not off them nor covered. A gap of zero: no gap of the
+    /// system. A row lower than a button of the window: refused. The same bar held, hidden: kept,
+    /// nothing written. A bar replaced in part: the part shared keeps the value the head kept, only
+    /// the part not shared is given back. A held button covered is put above again, one not
+    /// covered is not. Red if the side is inverted, a gap of zero accepted, a low row accepted,
+    /// the same bar hidden again, the part shared taken from the reading or given back, or a
+    /// button not covered put above.
+    #[test]
+    fn head_plan_in_order() {
+        let centre = ROW.top_pt + ROW.height_pt * HALF;
+        for from_right in [false, true] {
+            let read = head_reading(from_right);
+            let mut plan = HeadOnRow::new(ROW, TOLERANCE);
+            assert!(plan.judge_alone());
+            let write = head_written(plan.first(&read));
+            for (index, origin) in write.origins_pt.iter().enumerate() {
+                let Some([left, top]) = origin else {
+                    panic!("{from_right}: button {index} not written");
+                };
+                assert_near(top + BUTTON[1] * HALF, centre, "centred");
+                let across = if from_right {
+                    HEAD_WINDOW[0] - (left + BUTTON[0])
+                } else {
+                    *left
+                };
+                assert_near(
+                    across,
+                    ROW.left_pt + SYSTEM_ACROSS[index] - SYSTEM_ACROSS[CLOSE],
+                    "the margin and the gaps of the system",
+                );
+            }
+            assert_eq!(write.raise, [false; BUTTONS], "buttons just made raised");
+            assert!(write.grey_minimise && write.hide_bar);
+            assert_eq!(write.keep_bar, Some(SHOWN));
+            assert_eq!(write.give_back_held, [false; 2]);
+            let held = head_after(&read, &write, read.bar, read.held_bar);
+            let mut back = HeadReadBack {
+                buttons_pt: held.buttons_pt,
+                covered: [false; BUTTONS],
+            };
+            assert!(plan.holds(&back), "{from_right}: the targets read back");
+            back.covered[ZOOM] = true;
+            assert!(!plan.holds(&back), "{from_right}: a button covered held");
+            back.covered[ZOOM] = false;
+            back.buttons_pt[MINIMIZE][1] += 2.0 * TOLERANCE;
+            assert!(!plan.holds(&back), "{from_right}: a button off held");
+        }
+
+        // Minimize at close's place: no gap of the system.
+        let mut no_gap = head_reading(false);
+        no_gap.system_buttons_pt[MINIMIZE] = no_gap.system_buttons_pt[CLOSE];
+        assert_eq!(
+            HeadOnRow::new(ROW, TOLERANCE).first(&no_gap),
+            HeadDecision::NoSystemGap
+        );
+
+        // A row lower than one of the window's own buttons: refused; as high as it: not.
+        let mut taller = head_reading(false);
+        taller.system_buttons_pt[ZOOM][3] = BUTTON[1] + 2.0;
+        let short = SystemButtonsRow {
+            height_pt: BUTTON[1] + 1.0,
+            ..ROW
+        };
+        assert_eq!(
+            HeadOnRow::new(short, TOLERANCE).first(&taller),
+            HeadDecision::Refused
+        );
+        let enough = SystemButtonsRow {
+            height_pt: BUTTON[1] + 2.0,
+            ..ROW
+        };
+        assert_ne!(
+            HeadOnRow::new(enough, TOLERANCE).first(&taller),
+            HeadDecision::Refused
+        );
+
+        // Minimize greyed by the factory: not greyed again.
+        let mut grey = head_reading(false);
+        grey.minimise_enabled = false;
+        assert!(!head_written(HeadOnRow::new(ROW, TOLERANCE).first(&grey)).grey_minimise);
+
+        // A second call: the buttons held at their targets, the same bar held, hidden.
+        let read = head_reading(false);
+        let write = head_written(HeadOnRow::new(ROW, TOLERANCE).first(&read));
+        let same = HeldBarReading::Held {
+            same_window: true,
+            same_content: true,
+            kept: SHOWN,
+        };
+        let hidden = DetachedBarReading::Guarded(DetachedBarValues::HIDDEN);
+        let second = head_after(&read, &write, hidden, same);
+        assert_eq!(
+            HeadOnRow::new(ROW, TOLERANCE).first(&second),
+            HeadDecision::Keep
+        );
+        // The same bar shown again by AppKit: hidden again, the values kept by the head kept.
+        let shown_again = HeadReading {
+            bar: DetachedBarReading::Guarded(SHOWN),
+            ..second
+        };
+        let again = head_written(HeadOnRow::new(ROW, TOLERANCE).first(&shown_again));
+        assert!(again.hide_bar);
+        assert_eq!((again.keep_bar, again.give_back_held), (None, [false; 2]));
+
+        // A bar replaced in part: the window kept, a new content view hidden by AppKit; then the
+        // content view kept, in a new window that ignores the mouse.
+        let replaced = [
+            (
+                (true, false),
+                DetachedBarValues::HIDDEN,
+                DetachedBarValues {
+                    hidden: true,
+                    ignores_mouse: false,
+                },
+                [true, false],
+            ),
+            (
+                (false, true),
+                DetachedBarValues::HIDDEN,
+                DetachedBarValues {
+                    hidden: false,
+                    ignores_mouse: true,
+                },
+                [false, true],
+            ),
+            ((false, false), SHOWN, SHOWN, [true, true]),
+        ];
+        for ((same_window, same_content), read_values, before, given_back) in replaced {
+            let held_bar = HeldBarReading::Held {
+                same_window,
+                same_content,
+                kept: SHOWN,
+            };
+            let reading = head_after(
+                &read,
+                &write,
+                DetachedBarReading::Guarded(read_values),
+                held_bar,
+            );
+            let write = head_written(HeadOnRow::new(ROW, TOLERANCE).first(&reading));
+            assert!(write.hide_bar, "{held_bar:?}");
+            assert_eq!(
+                write.keep_bar,
+                Some(before),
+                "{held_bar:?}: the values kept"
+            );
+            assert_eq!(write.give_back_held, given_back, "{held_bar:?}: given back");
+        }
+
+        // A held button covered is put above again; the others are not; nothing else written.
+        let mut covered = second;
+        covered.covered[MINIMIZE] = true;
+        let write = head_written(HeadOnRow::new(ROW, TOLERANCE).first(&covered));
+        assert_eq!(write.raise, [false, true, false]);
+        assert_eq!(write.origins_pt, [None; BUTTONS]);
+        assert!(!write.hide_bar && !write.grey_minimise);
+
+        // No bar found: nothing written on a bar, nothing given back.
+        for bar in [DetachedBarReading::NotFound, DetachedBarReading::InWindow] {
+            let reading = HeadReading { bar, ..second };
+            assert_eq!(
+                HeadOnRow::new(ROW, TOLERANCE).first(&reading),
+                HeadDecision::Keep,
+                "{bar:?}"
+            );
+        }
+    }
+
+    /// `same_bar_only_with_both_parts`: the bar the head holds is the bar found only if its window
+    /// and its content view are both the ones found; a bar found hidden is then kept as it is,
+    /// and otherwise hidden and kept anew. Red if the content view, or the window, is not compared.
+    #[test]
+    fn same_bar_only_with_both_parts() {
+        let read = head_reading(false);
+        let write = head_written(HeadOnRow::new(ROW, TOLERANCE).first(&read));
+        let hidden = DetachedBarReading::Guarded(DetachedBarValues::HIDDEN);
+        for (same_window, same_content) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let held_bar = HeldBarReading::Held {
+                same_window,
+                same_content,
+                kept: SHOWN,
+            };
+            let decision =
+                HeadOnRow::new(ROW, TOLERANCE).first(&head_after(&read, &write, hidden, held_bar));
+            if same_window && same_content {
+                assert_eq!(decision, HeadDecision::Keep);
+            } else {
+                let write = head_written(decision);
+                assert!(write.hide_bar && write.keep_bar.is_some(), "{held_bar:?}");
             }
         }
     }
