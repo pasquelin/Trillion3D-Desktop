@@ -1,21 +1,30 @@
-//! The reservoir of chunks of a device: every chunk reserved at the opening
-//! (`gpu.tape.chunks` chunks of `gpu.tape.chunk_bytes`), the free ones in a queue without a
+//! The reservoir of chunks of a device: the chunks of the opening (`gpu.tape.chunks` chunks of
+//! `gpu.tape.chunk_bytes`) make its first segment, the free ones wait in a queue without a
 //! lock. A recorder takes a chunk with one pop and writes it alone; a tape thrown away gives
-//! its chunks back, one push each. Nothing is made, grown or locked while an image records:
-//! an empty reservoir refuses the chunk, and the recorder refuses its whole pass.
+//! its chunks back, one push each. Nothing is made, grown or locked while an image records: an
+//! empty reservoir refuses the chunk, and the recorder refuses its whole pass.
 //!
-//! The words of the chunks are one array of atomic words. A chunk is written by the one
-//! recorder that took it, then read once its tape is finished: every access is relaxed, a
-//! plain load or store on every machine; the queue of the free chunks orders a chunk given back
-//! before its next taking, and the handing of a finished tape orders its writes before its
-//! reading.
+//! **Growth by segments set once** (§3.10). At the service point after a refusal, one segment
+//! of as many chunks as the first is set in a place reserved at the opening, and its chunks
+//! pushed into the queue, which is reserved at its bound of growth: no live chunk moves, the
+//! queue never changes. At most `gpu.tape.max_growth_factor` segments; past them, the refusal
+//! stays said. A segment set stays until the device closes. The number of a chunk says its
+//! segment (the number ÷ the chunks of a segment) and its place in it (the rest).
+//!
+//! The words of a chunk are atomic words. A chunk is written by the one recorder that took it,
+//! then read once its tape is finished: every access is relaxed, a plain load or store on every
+//! machine; the queue of the free chunks orders a chunk given back before its next taking, and
+//! the handing of a finished tape orders its writes before its reading. A segment is set before
+//! its chunks enter the queue, and the queue orders the entry of a chunk before its taking: a
+//! taking always finds its segment set.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use t3dd_collections::BoundedQueue;
 
+use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::retire::widen;
 use crate::settings::tape::{TapeOptions, TapeSizes};
@@ -48,33 +57,53 @@ impl Tapes {
     }
 }
 
+/// The words of a segment of `chunks` chunks of `chunk_words` words, all zero.
+fn segment_words(chunks: u32, chunk_words: u32) -> Box<[AtomicU32]> {
+    (0..widen(chunks).saturating_mul(widen(chunk_words)))
+        .map(|_| AtomicU32::new(0))
+        .collect()
+}
+
 /// The reservoir of chunks of a device.
 pub(crate) struct ChunkPool {
-    /// The words of every chunk, chunk after chunk.
-    words: Box<[AtomicU32]>,
+    /// The words of the segment of the opening, chunk after chunk.
+    first: Box<[AtomicU32]>,
+    /// The places of the segments a service point grows, each set once.
+    grown: Box<[OnceLock<Box<[AtomicU32]>>]>,
     /// The words of one chunk, its link word last.
     chunk_words: u32,
+    /// The chunks of a segment.
+    segment_chunks: u32,
     free: BoundedQueue<u32>,
     /// The chunks refused for want of one, since the opening.
     refused: AtomicU64,
+    /// The refusals the last growth saw: the service point grows only past them.
+    refused_seen: AtomicU64,
+    /// The segments set, the one of the opening included.
+    segments: AtomicU32,
 }
 
 impl ChunkPool {
-    /// The reservoir of `sizes`: every chunk free.
+    /// The reservoir of `sizes`: every chunk of the first segment free, the queue and the
+    /// places of the growth reserved.
     pub(crate) fn new(sizes: &TapeSizes) -> Self {
-        let chunks = widen(sizes.chunks);
-        let free = BoundedQueue::new(NonZeroUsize::new(chunks).unwrap_or(NonZeroUsize::MIN));
+        let bound = widen(sizes.chunks).saturating_mul(widen(sizes.growth_factor.max(1)));
+        let free = BoundedQueue::new(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
         for chunk in 0..sizes.chunks {
             // The queue holds every chunk: none is refused.
             let _ = free.push(chunk);
         }
         Self {
-            words: (0..chunks.saturating_mul(widen(sizes.chunk_words)))
-                .map(|_| AtomicU32::new(0))
+            first: segment_words(sizes.chunks, sizes.chunk_words),
+            grown: (1..sizes.growth_factor.max(1))
+                .map(|_| OnceLock::new())
                 .collect(),
             chunk_words: sizes.chunk_words,
+            segment_chunks: sizes.chunks.max(1),
             free,
             refused: AtomicU64::new(0),
+            refused_seen: AtomicU64::new(0),
+            segments: AtomicU32::new(1),
         }
     }
 
@@ -83,9 +112,18 @@ impl ChunkPool {
         self.chunk_words
     }
 
-    /// Its chunks.
+    /// Its chunks, those of every segment set.
     pub(crate) fn chunks(&self) -> u32 {
-        u32::try_from(self.words.len() / widen(self.chunk_words).max(1)).unwrap_or(u32::MAX)
+        // Relaxed: a count read alone.
+        self.segments
+            .load(Ordering::Relaxed)
+            .saturating_mul(self.segment_chunks)
+    }
+
+    /// The segments grown since the opening.
+    pub(crate) fn grown(&self) -> u32 {
+        // Relaxed: a count read alone.
+        self.segments.load(Ordering::Relaxed).saturating_sub(1)
     }
 
     /// The chunks free now.
@@ -123,15 +161,58 @@ impl ChunkPool {
         }
     }
 
-    /// The index of the word `at` of `chunk` in the array.
-    fn index(&self, chunk: u32, at: u32) -> usize {
-        widen(chunk) * widen(self.chunk_words) + widen(at)
+    /// Sets one segment more when chunks were refused since the last growth, and pushes its
+    /// chunks: at the service point only, by one thread. `true` when it grew; `false` with
+    /// nothing refused, and at the bound of growth, where the refusal stays said.
+    pub(crate) fn grow(&self) -> bool {
+        let refused = self.refused.load(Ordering::Relaxed);
+        if self.refused_seen.swap(refused, Ordering::Relaxed) == refused {
+            return false;
+        }
+        // Relaxed: one thread grows; the queue orders the chunks after their segment.
+        let set = self.segments.load(Ordering::Relaxed);
+        let Some(place) = self.grown.get(widen(set).saturating_sub(1)) else {
+            return false;
+        };
+        if place
+            .set(segment_words(self.segment_chunks, self.chunk_words))
+            .is_err()
+        {
+            return false;
+        }
+        self.segments.store(set + 1, Ordering::Relaxed);
+        let start = set.saturating_mul(self.segment_chunks);
+        for chunk in start..start.saturating_add(self.segment_chunks) {
+            // The queue is reserved at the bound of growth: none is refused.
+            let _ = self.free.push(chunk);
+        }
+        true
+    }
+
+    /// The words of `chunk`, its link word last: one division, and for a grown segment one
+    /// acquire load of its place. Empty for a chunk the reservoir has not.
+    #[inline]
+    pub(crate) fn chunk(&self, chunk: u32) -> &[AtomicU32] {
+        let segment = chunk / self.segment_chunks;
+        let at = chunk % self.segment_chunks;
+        let words = if segment == 0 {
+            Some(&*self.first)
+        } else {
+            self.grown
+                .get(widen(segment) - 1)
+                .and_then(OnceLock::get)
+                .map(|words| &**words)
+        };
+        let start = widen(at) * widen(self.chunk_words);
+        words
+            .and_then(|words| words.get(start..start + widen(self.chunk_words)))
+            .unwrap_or(&[])
     }
 
     /// Writes `word` at `at` of `chunk`, a chunk the caller took.
     #[inline]
     pub(crate) fn store(&self, chunk: u32, at: u32, word: u32) {
-        if let Some(cell) = self.words.get(self.index(chunk, at)) {
+        if let Some(cell) = self.chunk(chunk).get(widen(at)) {
             // Relaxed: see the module.
             cell.store(word, Ordering::Relaxed);
         }
@@ -144,27 +225,19 @@ impl ChunkPool {
 
     /// The chunk `chunk` links to, if any.
     pub(crate) fn link(&self, chunk: u32) -> Option<u32> {
-        self.words
-            .get(self.index(chunk, self.chunk_words - 1))
+        self.chunk(chunk)
+            .get(widen(self.chunk_words - 1))
             // Relaxed: see the module.
             .and_then(|cell| cell.load(Ordering::Relaxed).checked_sub(1))
     }
+}
 
-    /// The words of `chunk` from `from` to `to`, excluded.
-    #[inline]
-    pub(crate) fn words(&self, chunk: u32, from: u32, to: u32) -> &[AtomicU32] {
-        self.words
-            .get(self.index(chunk, from)..self.index(chunk, to))
-            .unwrap_or(&[])
-    }
-
-    /// The word `at` of `chunk`.
-    #[inline]
-    pub(crate) fn load(&self, chunk: u32, at: u32) -> u32 {
-        self.words
-            .get(self.index(chunk, at))
-            // Relaxed: see the module.
-            .map_or(0, |cell| cell.load(Ordering::Relaxed))
+impl GpuDevice {
+    /// The work of the service point on the reservoir of chunks of its tapes: one segment more
+    /// when a recorder found it empty since the last one, counted (`TapeChunks::grown`), up to
+    /// `gpu.tape.max_growth_factor` segments. Off the frame; `true` when it grew.
+    pub fn serve_tapes(&self) -> bool {
+        self.tapes.pool.grow()
     }
 }
 
@@ -182,17 +255,18 @@ impl core::fmt::Debug for ChunkPool {
 mod tests {
     use super::*;
 
-    fn pool(chunks: u32) -> ChunkPool {
+    fn pool(chunks: u32, growth_factor: u32) -> ChunkPool {
         ChunkPool::new(&TapeSizes {
             chunk_words: 8,
             chunks,
+            growth_factor,
             push_words: 32,
         })
     }
 
     #[test]
     fn an_empty_reservoir_refuses_and_counts() {
-        let pool = pool(2);
+        let pool = pool(2, 1);
         let first = pool.take();
         let second = pool.take();
         assert!(first.is_some() && second.is_some());
@@ -205,5 +279,25 @@ mod tests {
         // A chunk taken again has its link cleared.
         let again = pool.take().unwrap_or(0);
         assert_eq!(pool.link(again), None);
+    }
+
+    #[test]
+    fn the_reservoir_grows_no_further_than_its_factor() {
+        let pool = pool(2, 2);
+        // Nothing refused: nothing grows.
+        assert!(!pool.grow());
+        let held = [pool.take(), pool.take()];
+        assert!(held.iter().all(Option::is_some));
+        assert_eq!(pool.take(), None);
+        // One growth: a second segment, its chunks free.
+        assert!(pool.grow());
+        assert_eq!((pool.chunks(), pool.grown(), pool.free_chunks()), (4, 1, 2));
+        assert!(pool.take().is_some() && pool.take().is_some());
+        assert_eq!(pool.take(), None);
+        // At the bound: refused again, no segment more, the refusal still counted.
+        assert!(!pool.grow());
+        assert_eq!((pool.chunks(), pool.grown()), (4, 1));
+        assert_eq!(pool.take(), None);
+        assert_eq!(pool.refused(), 3);
     }
 }

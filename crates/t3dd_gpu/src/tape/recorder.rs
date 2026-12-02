@@ -14,7 +14,7 @@
 //! away, it gives them back; it knows its words, the cost of its encoding, without an
 //! estimate. A recorder dropped before `finish` gives its chunks back too.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::device::GpuDevice;
@@ -22,6 +22,7 @@ use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::queue::QueueRole;
+use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::format::{
@@ -74,9 +75,11 @@ const WORD_LEN: usize = WORD_BYTES as usize;
 
 /// The tape being written: its chunks, where it is, and what it counted.
 #[derive(Debug)]
-struct Writing {
+struct Writing<'d> {
     first: u32,
     current: u32,
+    /// The words of the current chunk, read once at its taking: nothing per word.
+    words: &'d [AtomicU32],
     /// The next word of the current chunk.
     at: u32,
 }
@@ -87,7 +90,7 @@ pub struct PassRecorder<'d> {
     device: &'d GpuDevice,
     pool: &'d Arc<ChunkPool>,
     /// `None` once refused, or once the tape is handed out.
-    writing: Option<Writing>,
+    writing: Option<Writing<'d>>,
     /// The first chunk taken, kept to give back when the tape is refused.
     refused_first: Option<u32>,
     words: u64,
@@ -100,15 +103,17 @@ pub struct PassRecorder<'d> {
 
 /// The words of a command being written into a chunk.
 struct ChunkSink<'p> {
-    pool: &'p ChunkPool,
-    chunk: u32,
+    words: &'p [AtomicU32],
     at: u32,
 }
 
 impl WordSink for ChunkSink<'_> {
     #[inline]
     fn word(&mut self, word: u32) {
-        self.pool.store(self.chunk, self.at, word);
+        if let Some(cell) = self.words.get(widen(self.at)) {
+            // Relaxed: see the module of the reservoir.
+            cell.store(word, Ordering::Relaxed);
+        }
         self.at += 1;
     }
 }
@@ -119,12 +124,17 @@ impl<'d> PassRecorder<'d> {
     fn new(device: &'d GpuDevice, header: &PassHeader, kind: PassKind) -> Self {
         let pool = &device.tapes.pool;
         let first = pool.take();
+        if first.is_none() {
+            // The reservoir grows at the next service point: it is asked.
+            device.objects.ask_service();
+        }
         Self {
             device,
             pool,
             writing: first.map(|first| Writing {
                 first,
                 current: first,
+                words: pool.chunk(first),
                 at: 0,
             }),
             refused_first: None,
@@ -147,33 +157,35 @@ impl<'d> PassRecorder<'d> {
     /// too: a recorder never writes one.
     #[inline]
     fn command(&mut self, opcode: Opcode, words: u32, write: impl FnOnce(&mut ChunkSink<'_>)) {
-        let room = self.pool.chunk_words() - LINK_WORDS;
+        let pool: &'d ChunkPool = self.pool;
+        let room = pool.chunk_words() - LINK_WORDS;
         let fits = words < room && words <= MAX_COMMAND_WORDS;
         let Some(writing) = self.writing.as_mut().filter(|_| fits) else {
             self.dropped = self.dropped.saturating_add(1);
             return;
         };
+        let mut sink = ChunkSink {
+            words: writing.words,
+            at: writing.at,
+        };
         if writing.at + 1 + words > room {
-            let Some(next) = self.pool.take() else {
+            let Some(next) = pool.take() else {
                 let first = writing.first;
                 self.refuse(first);
                 return;
             };
             if writing.at < room {
-                self.pool
-                    .store(writing.current, writing.at, header(Opcode::ChunkEnd, 0));
+                sink.word(header(Opcode::ChunkEnd, 0));
             }
-            self.pool.set_link(writing.current, next);
+            pool.set_link(writing.current, next);
             writing.current = next;
-            writing.at = 0;
+            writing.words = pool.chunk(next);
+            sink = ChunkSink {
+                words: writing.words,
+                at: 0,
+            };
         }
-        self.pool
-            .store(writing.current, writing.at, header(opcode, words));
-        let mut sink = ChunkSink {
-            pool: self.pool,
-            chunk: writing.current,
-            at: writing.at + 1,
-        };
+        sink.word(header(opcode, words));
         write(&mut sink);
         writing.at = sink.at;
         self.words += u64::from(1 + words);
@@ -187,6 +199,8 @@ impl<'d> PassRecorder<'d> {
         self.writing = None;
         self.refused_first = Some(first);
         self.dropped = self.dropped.saturating_add(1);
+        // The reservoir grows at the next service point: it is asked.
+        self.device.objects.ask_service();
     }
 
     /// Opens the render pass `pass`: its attachments and their actions.
@@ -517,6 +531,7 @@ impl GpuDevice {
             chunks: pool.chunks(),
             free: pool.free_chunks(),
             refused: pool.refused(),
+            grown: pool.grown(),
         }
     }
 }
@@ -524,12 +539,14 @@ impl GpuDevice {
 /// The chunks of the reservoir of the tapes of a device.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TapeChunks {
-    /// Its chunks, set by `gpu.tape.chunks`.
+    /// Its chunks: `gpu.tape.chunks` per segment set.
     pub chunks: u32,
     /// Those free now.
     pub free: u32,
     /// The chunks a recorder found missing since the opening, each refusing its pass.
     pub refused: u64,
+    /// The segments the service points grew since the opening.
+    pub grown: u32,
 }
 
 /// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back.
@@ -589,6 +606,7 @@ impl CommandTape {
         TapeReader {
             tape: self,
             chunk: Some(self.first),
+            words: self.pool.chunk(self.first),
             at: 0,
         }
     }
@@ -605,6 +623,8 @@ impl Drop for CommandTape {
 pub struct TapeReader<'t> {
     tape: &'t CommandTape,
     chunk: Option<u32>,
+    /// The words of the current chunk, read once when the reader enters it.
+    words: &'t [AtomicU32],
     at: u32,
 }
 
@@ -612,7 +632,7 @@ impl<'t> Iterator for TapeReader<'t> {
     type Item = (Opcode, CommandWords<'t>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let pool = &*self.tape.pool;
+        let pool: &'t ChunkPool = &self.tape.pool;
         let room = pool.chunk_words() - LINK_WORDS;
         loop {
             let chunk = self.chunk?;
@@ -620,16 +640,21 @@ impl<'t> Iterator for TapeReader<'t> {
                 self.chunk = None;
                 return None;
             }
-            let header_word = (self.at < room).then(|| pool.load(chunk, self.at));
+            let header_word = (self.at < room)
+                .then(|| self.words.get(widen(self.at)))
+                .flatten()
+                // Relaxed: see the module of the reservoir.
+                .map(|cell| cell.load(Ordering::Relaxed));
             match header_word.and_then(read_header) {
                 Some((Opcode::ChunkEnd, _)) | None => {
                     self.chunk = pool.link(chunk);
+                    self.words = self.chunk.map_or(&[], |next| pool.chunk(next));
                     self.at = 0;
                 }
                 Some((opcode, words)) => {
                     let start = self.at + 1;
                     self.at = start + words;
-                    let held: &'t [AtomicU32] = pool.words(chunk, start, self.at);
+                    let held = self.words.get(widen(start)..widen(self.at)).unwrap_or(&[]);
                     return Some((opcode, CommandWords::new(held)));
                 }
             }
@@ -866,6 +891,123 @@ mod tests {
             other.upload(10, &mut |_| {}),
             Err(GpuError::UsageMismatch { .. })
         ));
+    }
+
+    /// Holds every free chunk of `device` in recorders that wrote nothing.
+    fn hold_every_chunk(device: &GpuDevice) -> Vec<PassRecorder<'_>> {
+        (0..device.tape_chunks().free)
+            .map(|_| {
+                device
+                    .begin_copy(&HEADER)
+                    .unwrap_or_else(|error| panic!("a pass: {error}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_reservoir_grows_at_the_next_service_point() {
+        let device = device_of(CHUNKS_LOWEST);
+        let range = BufferRange {
+            buffer: BufferRef::Upload,
+            offset: 0,
+            bytes: 4,
+        };
+        let pass = || {
+            let mut recorder = device
+                .begin_copy(&HEADER)
+                .unwrap_or_else(|error| panic!("a pass: {error}"));
+            recorder.fill_buffer(range, 1);
+            recorder.finish().map(|tape| tape.commands())
+        };
+        let holders = hold_every_chunk(&device);
+        assert!(matches!(pass(), Err(GpuError::TapeFull { .. })));
+        // The service point grows the reservoir by one segment, counted; the same pass is
+        // written.
+        assert!(device.serve_tapes());
+        let grown = device.tape_chunks();
+        assert_eq!((grown.chunks, grown.grown), (2 * CHUNKS_LOWEST, 1));
+        assert_eq!(pass(), Ok(1));
+        // Nothing refused since: the next service point grows nothing.
+        assert!(!device.serve_tapes());
+        drop(holders);
+        assert_eq!(device.tape_chunks().free, 2 * CHUNKS_LOWEST);
+    }
+
+    #[test]
+    fn a_tape_written_across_a_growth_reads_back_whole() {
+        let device = device_of(CHUNKS_LOWEST);
+        let range = BufferRange {
+            buffer: BufferRef::Upload,
+            offset: 0,
+            bytes: 4,
+        };
+        // The tape starts on the last chunk of the opening.
+        let mut holders = hold_every_chunk(&device);
+        let mut across = holders
+            .pop()
+            .unwrap_or_else(|| panic!("a chunk of the opening"));
+        let per_chunk = fills_per_chunk();
+        for value in 0..per_chunk {
+            across.fill_buffer(range, value);
+        }
+        // A pass refused, then the growth; the tape goes on into the chunks of the new segment.
+        let refused = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(refused.finish().is_err());
+        assert!(device.serve_tapes());
+        let fills = per_chunk * 3;
+        for value in per_chunk..fills {
+            across.fill_buffer(range, value);
+        }
+        let tape = across
+            .finish()
+            .unwrap_or_else(|error| panic!("the tape: {error}"));
+        assert_eq!(tape.commands(), fills);
+        let mut read = tape.read();
+        for value in 0..fills {
+            let Some((Opcode::FillBuffer, mut words)) = read.next() else {
+                panic!("the fill {value}");
+            };
+            assert_eq!(words.range().map(|(_, offset, _)| offset), Some(0));
+            assert_eq!(words.word(), value);
+        }
+        assert!(read.next().is_none());
+        drop(holders);
+    }
+
+    #[test]
+    fn an_image_of_its_worst_tapes_is_never_refused() {
+        use crate::settings::memory::GpuFlightSettings;
+        use crate::settings::tape::{GpuTapeSettings, WorstImage, chunks_rule};
+        let worst = WorstImage {
+            commands: GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
+            tapes: GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
+            images: GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+        };
+        // No tape kept: its chunks would hide a rule that forgets the end of each tape.
+        let device = device_of(chunks_rule(worst, CHUNK_BYTES_LOWEST, 0));
+        let per_tape = worst.commands / worst.tapes;
+        let typical = crate::tape::format::TYPICAL_COMMAND_WORDS;
+        // Every image in flight records its worst tapes, none given back.
+        let mut tapes = Vec::new();
+        for _ in 0..worst.images {
+            for _ in 0..worst.tapes {
+                let mut recorder = device
+                    .begin_copy(&HEADER)
+                    .unwrap_or_else(|error| panic!("a pass: {error}"));
+                for _ in 0..per_tape {
+                    recorder.encoded_command(Opcode::Cuts, typical - 1, |word| {
+                        for _ in 1..typical {
+                            word(0);
+                        }
+                    });
+                }
+                tapes.push(recorder.finish());
+            }
+        }
+        assert!(tapes.iter().all(Result::is_ok));
+        assert_eq!(device.tape_chunks().refused, 0);
     }
 
     #[test]

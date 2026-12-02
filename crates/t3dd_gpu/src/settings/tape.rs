@@ -31,6 +31,14 @@ pub(crate) const CHUNKS_HIGHEST: u32 = 1_048_576;
 pub(crate) const COMMANDS_LOWEST: u32 = 1_024;
 /// Setting bound (gpu.tape.commands_per_image): the most.
 pub(crate) const COMMANDS_HIGHEST: u32 = 16_777_216;
+/// Setting bound (gpu.tape.tapes_per_image): the fewest tapes of the worst image.
+pub(crate) const TAPES_LOWEST: u32 = 16;
+/// Setting bound (gpu.tape.tapes_per_image): the most.
+pub(crate) const TAPES_HIGHEST: u32 = 65_536;
+/// Setting bound (gpu.tape.max_growth_factor): no growth.
+pub(crate) const GROWTH_LOWEST: u32 = 1;
+/// Setting bound (gpu.tape.max_growth_factor): the most times the reservoir grows.
+pub(crate) const GROWTH_HIGHEST: u32 = 64;
 /// Setting bound (gpu.encode.min_block_words): no floor.
 pub(crate) const MIN_BLOCK_LOWEST: u32 = 0;
 /// Setting bound (gpu.encode.min_block_words): the most words of a floor.
@@ -56,6 +64,8 @@ const CHUNK_PERMILLE: &str = "gpu.tape.chunk_l2_permille";
 const CHUNK_BYTES: &str = "gpu.tape.chunk_bytes";
 /// The commands an image holds without a refusal.
 const COMMANDS: &str = "gpu.tape.commands_per_image";
+/// The tapes of the worst image.
+const TAPES: &str = "gpu.tape.tapes_per_image";
 /// The images in flight.
 const IMAGES: &str = "gpu.images_in_flight_capacity";
 /// The tapes kept.
@@ -66,14 +76,27 @@ fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
     view.setting(name).and_then(SettingValue::as_unsigned)
 }
 
-/// `gpu.tape.chunk_bytes`: the share `permille` of the cache of one core of the fastest level
-/// of cores in use, its second level (`l2_bytes ÷ cores_per_l2`), else its first level of data,
-/// else the page of the memory, rounded down to a power of two, within the bounds; with nothing
-/// read, the lowest bound.
-pub(crate) fn chunk_bytes_rule(view: &FactView<'_>) -> u32 {
-    let permille = setting_unsigned(view, CHUNK_PERMILLE)
+/// The unsigned setting `name` the view reads, else `default`.
+fn setting_or(view: &FactView<'_>, name: &str, default: u32) -> u32 {
+    setting_unsigned(view, name)
         .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(GpuTapeSettings::CHUNK_L2_PERMILLE_DEFAULT);
+        .unwrap_or(default)
+}
+
+/// W, the bytes of the worst image: `commands` commands of `TYPICAL_COMMAND_WORDS` words.
+fn worst_image_bytes(commands: u32) -> u64 {
+    u64::from(commands).saturating_mul(u64::from(TYPICAL_COMMAND_WORDS * WORD_BYTES))
+}
+
+/// The ceiling of a chunk: the share `permille` of the cache of one core of the fastest level
+/// of cores in use, its second level (`l2_bytes ÷ cores_per_l2`), else its first level of data,
+/// else the page of the memory; `None` with nothing read.
+fn cache_ceiling(view: &FactView<'_>) -> Option<u64> {
+    let permille = setting_or(
+        view,
+        CHUNK_PERMILLE,
+        GpuTapeSettings::CHUNK_L2_PERMILLE_DEFAULT,
+    );
     let level = view
         .levels(LEVELS)
         .iter()
@@ -87,14 +110,34 @@ pub(crate) fn chunk_bytes_rule(view: &FactView<'_>) -> u32 {
     let l1d = level
         .map(|level| level.l1d_bytes)
         .filter(|bytes| *bytes > 0);
-    let Some(cache) = l2_share.or(l1d).or_else(|| view.unsigned(PAGE)) else {
+    let cache = l2_share.or(l1d).or_else(|| view.unsigned(PAGE))?;
+    Some(cache.saturating_mul(u64::from(permille)) / PERMILLE)
+}
+
+/// `gpu.tape.chunk_bytes` under `ceiling`: the smaller of the ceiling and W ÷ `tapes` (the
+/// average tape of the worst image), rounded down to a power of two, within the bounds, so
+/// that the end of each tape loses at most one chunk and those ends sum to at most W; with no
+/// ceiling read, the lowest bound.
+pub(crate) fn chunk_bytes_of(ceiling: Option<u64>, commands: u32, tapes: u32) -> u32 {
+    let Some(ceiling) = ceiling else {
         return CHUNK_BYTES_LOWEST;
     };
-    let share = cache.saturating_mul(u64::from(permille)) / PERMILLE;
+    let average = worst_image_bytes(commands) / u64::from(tapes.max(1));
+    let share = ceiling.min(average);
     let power = share.checked_ilog2().map_or(0, |power| 1_u64 << power);
     u32::try_from(power)
         .unwrap_or(CHUNK_BYTES_HIGHEST)
         .clamp(CHUNK_BYTES_LOWEST, CHUNK_BYTES_HIGHEST)
+}
+
+/// `gpu.tape.chunk_bytes` on the facts and the settings the view reads: `chunk_bytes_of` under
+/// the ceiling of the cache.
+pub(crate) fn chunk_bytes_rule(view: &FactView<'_>) -> u32 {
+    chunk_bytes_of(
+        cache_ceiling(view),
+        setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
+        setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
+    )
 }
 
 /// `gpu.tape.chunk_bytes` as a default derived from the facts.
@@ -102,15 +145,26 @@ fn chunk_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(u64::from(chunk_bytes_rule(view)))
 }
 
-/// `gpu.tape.chunks`: the worst image (`commands_per_image` commands of
-/// `TYPICAL_COMMAND_WORDS` words) times the images in flight, cut in chunks of `chunk_bytes`,
-/// plus one chunk per tape kept, within the bounds.
-pub(crate) fn chunks_rule(commands: u32, images: u32, chunk_bytes: u32, kept_tapes: u32) -> u32 {
-    let bytes = u64::from(commands)
-        .saturating_mul(u64::from(TYPICAL_COMMAND_WORDS * WORD_BYTES))
-        .saturating_mul(u64::from(images));
-    let chunks = bytes
+/// The worst image the reservoir of chunks holds without a refusal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WorstImage {
+    /// Its commands, `gpu.tape.commands_per_image`.
+    pub(crate) commands: u32,
+    /// Its tapes, `gpu.tape.tapes_per_image`.
+    pub(crate) tapes: u32,
+    /// The images in flight, `gpu.images_in_flight_capacity`.
+    pub(crate) images: u32,
+}
+
+/// `gpu.tape.chunks`: per image in flight, the worst image cut in chunks of `chunk_bytes`
+/// (⌈W ÷ chunk⌉) plus one chunk per tape (the end each tape leaves partly empty), then one
+/// chunk per tape kept, within the bounds.
+pub(crate) fn chunks_rule(worst: WorstImage, chunk_bytes: u32, kept_tapes: u32) -> u32 {
+    let per_image = worst_image_bytes(worst.commands)
         .div_ceil(u64::from(chunk_bytes.max(1)))
+        .saturating_add(u64::from(worst.tapes));
+    let chunks = per_image
+        .saturating_mul(u64::from(worst.images))
         .saturating_add(u64::from(kept_tapes));
     u32::try_from(chunks)
         .unwrap_or(CHUNKS_HIGHEST)
@@ -120,19 +174,22 @@ pub(crate) fn chunks_rule(commands: u32, images: u32, chunk_bytes: u32, kept_tap
 /// `gpu.tape.chunks` as a default derived from the settings it reads; the size of a chunk is
 /// the one set, else the one of its own rule.
 fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let read = |name: &str, default: u32| {
-        setting_unsigned(view, name)
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(default)
-    };
     let chunk_bytes = setting_unsigned(view, CHUNK_BYTES)
         .and_then(|value| u32::try_from(value).ok())
         .unwrap_or_else(|| chunk_bytes_rule(view));
+    let worst = WorstImage {
+        commands: setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
+        tapes: setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
+        images: setting_or(
+            view,
+            IMAGES,
+            GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+        ),
+    };
     SettingValue::Unsigned(u64::from(chunks_rule(
-        read(COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
-        read(IMAGES, GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT),
+        worst,
         chunk_bytes,
-        read(KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
+        setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
     )))
 }
 
@@ -141,14 +198,16 @@ fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
 #[reflect(name = "gpu.tape_settings", version = 1, default)]
 #[settings(domain = "gpu.tape", group = none)]
 pub struct GpuTapeSettings {
-    /// The size of a chunk of a tape: the share `gpu.tape.chunk_l2_permille` of the
-    /// second-level cache of one core of the fastest level in use, rounded down to a power of
-    /// two; where the platform does not give that cache, its first-level data cache, and
-    /// failing both the memory page, never a size assumed.
+    /// The size of a chunk of a tape: the smaller of a ceiling and the average tape of the
+    /// worst image (its bytes ÷ `gpu.tape.tapes_per_image`), rounded down to a power of two.
+    /// The ceiling is the share `gpu.tape.chunk_l2_permille` of the second-level cache of one
+    /// core of the fastest level in use; where the platform does not give that cache, its
+    /// first-level data cache, and failing both the memory page, never a size assumed.
     #[reflect(range(CHUNK_BYTES_LOWEST..=CHUNK_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(chunk_bytes_setting_rule,
-                                reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille"]),
-              origin = "fact: cpu.levels, memory.page_bytes",
+                                reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
+                                         "gpu.tape.commands_per_image", "gpu.tape.tapes_per_image"]),
+              origin = "fact: cpu.levels, memory.page_bytes; the average tape of the worst image",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
     pub chunk_bytes: u32,
@@ -163,15 +222,18 @@ pub struct GpuTapeSettings {
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
     pub chunk_l2_permille: u32,
 
-    /// The chunks of the reservoir: the worst image of `gpu.tape.commands_per_image` commands
-    /// times the images in flight, cut in chunks, plus one chunk per tape kept. Empty of a
-    /// chunk, a recorder refuses its whole pass (`gpu.tape_full`).
+    /// The chunks of the reservoir: per image in flight, the worst image of
+    /// `gpu.tape.commands_per_image` commands cut in chunks, plus one chunk per tape of
+    /// `gpu.tape.tapes_per_image` (the end each leaves partly empty); then one chunk per tape
+    /// kept. Empty of a chunk, a recorder refuses its whole pass (`gpu.tape_full`), and the
+    /// reservoir grows at the next service point, up to `gpu.tape.max_growth_factor` times.
     #[reflect(range(CHUNKS_LOWEST..=CHUNKS_HIGHEST), unit = "count(chunks)")]
     #[setting(default = derived(chunks_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
                                          "gpu.tape.chunk_bytes", "gpu.tape.commands_per_image",
+                                         "gpu.tape.tapes_per_image",
                                          "gpu.images_in_flight_capacity", "gpu.kept.max_tapes"]),
-              origin = "reasoning: the worst image the reservoir holds without a refusal, cut in chunks, plus the tapes kept",
+              origin = "reasoning: the worst image the reservoir holds without a refusal, cut in chunks, plus the end of each of its tapes, plus the tapes kept",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
     pub chunks: u32,
@@ -185,6 +247,26 @@ pub struct GpuTapeSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
     pub commands_per_image: u32,
+
+    /// The tapes of the worst image held without a refusal: the passes of a whole image graph
+    /// count in hundreds. Each tape leaves its last chunk partly empty.
+    #[reflect(range(TAPES_LOWEST..=TAPES_HIGHEST), unit = "count(tapes)")]
+    #[setting(default = 512, machine = none,
+              origin = "to_measure: P3, bench/rendu-1m-instances; the passes of a whole image graph count in hundreds",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
+    pub tapes_per_image: u32,
+
+    /// The most times the reservoir of chunks grows, at a service point after a refusal, by
+    /// segments of `gpu.tape.chunks` chunks set once: a reservoir that had to grow fourfold no
+    /// longer answers a peak, the rule of `gpu.tape.commands_per_image` or of
+    /// `gpu.tape.tapes_per_image` is to raise; past it, the refusal stays said. 1: no growth.
+    #[reflect(range(GROWTH_LOWEST..=GROWTH_HIGHEST), unit = "count(times)")]
+    #[setting(default = 4, machine = none,
+              origin = "to_measure: P3, bench/rendu-1m-instances; a reservoir that had to grow fourfold no longer answers a peak",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the queue of the free chunks and the places of the segments are reserved at the opening"))]
+    pub max_growth_factor: u32,
 }
 
 /// The setting `gpu.encode.min_block_words`.
@@ -264,8 +346,10 @@ pub struct TapeOptions {
 pub struct TapeSizes {
     /// The words of a chunk, its link word included.
     pub chunk_words: u32,
-    /// The chunks of the reservoir.
+    /// The chunks of the reservoir at the opening: those of a segment.
     pub chunks: u32,
+    /// The most segments the reservoir holds, the one of the opening included.
+    pub growth_factor: u32,
     /// The words of the largest block of pushed data.
     pub push_words: u32,
 }
@@ -288,9 +372,15 @@ impl TapeOptions {
             GpuTapeSettings::CHUNKS_RANGE,
             self.tape.chunks,
         )?;
+        let growth_factor = within(
+            GpuTapeSettings::MAX_GROWTH_FACTOR,
+            GpuTapeSettings::MAX_GROWTH_FACTOR_RANGE,
+            self.tape.max_growth_factor,
+        )?;
         Ok(TapeSizes {
             chunk_words: chunk_bytes / WORD_BYTES,
             chunks,
+            growth_factor,
             push_words: PUSH_DATA_BYTES.div_ceil(WORD_BYTES),
         })
     }
@@ -317,12 +407,14 @@ mod tests {
         facts
     }
 
-    /// The rule of the size of a chunk on `facts`.
+    /// The ceiling of the cache on `facts`, the average tape of the worst image large enough
+    /// never to be the smaller.
     fn chunk_on(facts: &FactSet) -> u32 {
-        chunk_bytes_rule(&FactView::of_facts(
+        let ceiling = cache_ceiling(&FactView::of_facts(
             facts,
             &["cpu.levels", "memory.page_bytes"],
-        ))
+        ));
+        chunk_bytes_of(ceiling, COMMANDS_HIGHEST, TAPES_LOWEST)
     }
 
     #[test]
@@ -342,19 +434,28 @@ mod tests {
     }
 
     #[test]
-    fn the_reservoir_holds_the_worst_image_and_the_kept_tapes() {
-        let chunk = 64 << 10;
-        let worst = u64::from(COMMANDS_LOWEST * TYPICAL_COMMAND_WORDS * WORD_BYTES * 3);
-        let expected = u32::try_from(worst.div_ceil(u64::from(chunk))).unwrap_or(u32::MAX) + 100;
-        assert_eq!(
-            chunks_rule(COMMANDS_LOWEST, 3, chunk, 100),
-            expected.max(CHUNKS_LOWEST)
-        );
+    fn the_reservoir_rule_counts_the_worst_image_and_its_tapes() {
+        // The machine of measure: 16 MiB of second level shared by four cores, a ceiling of
+        // 1 MiB; the average tape of the worst image is under it.
+        let machine = facts(16 << 20, 4, 128 << 10);
+        let chunk = chunk_bytes_rule(&FactView::of_facts(&machine, &["cpu.levels"]));
+        assert_eq!(chunk, 4 << 10);
+        let worst = WorstImage {
+            commands: GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
+            tapes: GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
+            images: GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+        };
+        let kept = GpuKeptSettings::MAX_TAPES_DEFAULT;
+        // 3 × (960 + 512) + 512.
+        assert_eq!(chunks_rule(worst, chunk, kept), 4_928);
+        assert_eq!(chunks_rule(worst, chunk, 0), 4_416);
         // Never under the lowest bound.
-        assert_eq!(
-            chunks_rule(COMMANDS_LOWEST, 2, CHUNK_BYTES_HIGHEST, 0),
-            CHUNKS_LOWEST
-        );
+        let least = WorstImage {
+            commands: COMMANDS_LOWEST,
+            tapes: 0,
+            images: 1,
+        };
+        assert_eq!(chunks_rule(least, CHUNK_BYTES_HIGHEST, 0), CHUNKS_LOWEST);
     }
 
     #[test]

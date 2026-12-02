@@ -712,6 +712,7 @@ impl RunningModule for Running {
         // adapters take, each marking it written only when it writes.
         let mut state = ctx.world.resource_mut::<GpuState>().ok();
         live.objects.serve(&live.device, state.as_mut());
+        live.device.serve_tapes();
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {
