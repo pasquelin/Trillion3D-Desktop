@@ -27,6 +27,10 @@
 #[cfg(target_os = "macos")]
 mod main_thread_runner;
 
+/// The bound of the waits of the tests of the crate (`tests/fault_delay.rs`).
+#[cfg(target_os = "macos")]
+mod fault_delay;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
@@ -53,6 +57,7 @@ mod apple {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use winit::window::{Window, WindowAttributes, WindowId};
 
+    use super::fault_delay::FAULT_DELAY;
     use super::main_thread_runner::{self, Outcome, Ran, Test, check};
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
@@ -109,10 +114,6 @@ mod apple {
     /// animation of the system lasts under a second, and the frame may reach its end before the
     /// animation does.
     const FULL_SCREEN_STILL_TURNS: u32 = 150;
-
-    /// The bound of every wait of a window: never a condition of success, only the bound of a
-    /// fault (an animation of full screen lasts about a second).
-    const WINDOW_DELAY: Duration = Duration::from_secs(10);
 
     /// The time the system has to move the focus between the windows of the test: past it, the
     /// application is taken as not active (another one is in front), and the test says so.
@@ -266,7 +267,7 @@ mod apple {
 
         /// Runs the loop until `fact` holds; the delay only bounds a fault.
         fn until(&mut self, what: &str, fact: impl FnMut(&Windows) -> bool) -> Result<(), String> {
-            self.until_within(what, WINDOW_DELAY, fact)
+            self.until_within(what, FAULT_DELAY, fact)
         }
 
         /// Runs the loop until `fact` holds, for at most `delay`.
@@ -298,7 +299,7 @@ mod apple {
             let mut last = window.frame();
             let mut same = 0;
             while same < turns {
-                if start.elapsed() > WINDOW_DELAY {
+                if start.elapsed() > FAULT_DELAY {
                     return Err("the window never stood still".to_owned());
                 }
                 self.turn()?;
@@ -340,7 +341,7 @@ mod apple {
                 .contains(NSWindowStyleMask::FullScreen)
                 != on
             {
-                if start.elapsed() > WINDOW_DELAY {
+                if start.elapsed() > FAULT_DELAY {
                     return Err(format!("never: full screen {on}, asked {asked} times"));
                 }
                 made.appkit.toggleFullScreen(None);
