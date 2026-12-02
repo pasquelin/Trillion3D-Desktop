@@ -1260,6 +1260,60 @@ mod tests {
         }
     }
 
+    /// While the head holds its buttons, no call makes another set, whatever it answers: a row
+    /// refused, no gap of the system, buttons off the target, a bar rebuilt, a second call. Red if
+    /// a call lets go of the buttons it was given (the next call would make a second set, left in
+    /// the view beside the first: two sets of buttons on the window), or if the factory is called
+    /// more than once.
+    #[test]
+    fn one_set_made_while_the_head_holds_its_buttons() {
+        let mut double = Double::new(Side::Left);
+        let (_, mut head) = hold_on(&mut double, &ROW, None);
+        assert!(head.is_some(), "no buttons held by the first call");
+        let low = ButtonRow {
+            height_pt: BUTTON.1 - 1.0,
+            ..ROW
+        };
+        let (core, back) = hold_on(&mut double, &low, head);
+        assert_eq!(core, Err(BridgeError::ButtonRowInvalid));
+        assert!(back.is_some(), "a refused row let go of the buttons held");
+        head = back;
+        let laid_out = double.originals;
+        double.originals[MINIMIZE] = double.originals[CLOSE];
+        let (core, back) = hold_on(&mut double, &ROW, head);
+        assert_eq!(core, Ok(Core::Unheld(UnheldWhy::NoSystemGap)));
+        assert!(
+            back.is_some(),
+            "no gap of the system let go of the buttons held"
+        );
+        head = back;
+        double.originals = laid_out;
+        double.hit_refused = true;
+        let (core, back) = hold_on(&mut double, &ROW, head);
+        assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
+        assert!(
+            back.is_some(),
+            "buttons off the target let go of the buttons held"
+        );
+        head = back;
+        double.hit_refused = false;
+        double.held = HeldBar::Other;
+        let (core, back) = hold_on(&mut double, &ROW, head);
+        let _ = held(core);
+        assert!(back.is_some(), "a rebuilt bar let go of the buttons held");
+        head = back;
+        double.held = HeldBar::Same { hidden: true };
+        let (core, back) = hold_on(&mut double, &ROW, head);
+        let _ = held(core);
+        assert!(back.is_some(), "a second call let go of the buttons held");
+        let made = double
+            .steps
+            .iter()
+            .filter(|step| **step == Step::Made)
+            .count();
+        assert_eq!(made, 1, "sets of buttons made: {:?}", double.steps);
+    }
+
     /// The band read: the room above the window raw, in and out of full screen, the menu bar shown
     /// from the visible frame. Red if outside full screen the room is not the gap of the tops
     /// (set to zero there, a choice the bridge does not make), or if a value is not the difference

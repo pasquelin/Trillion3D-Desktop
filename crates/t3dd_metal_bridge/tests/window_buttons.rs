@@ -157,7 +157,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 26] = [
+    const TESTS: [Test<Body>; 27] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -269,6 +269,11 @@ mod apple {
             body: Body::WithSession(full_screen_head_given_back_then_system_buttons_back),
         },
         Test {
+            name: "full_screen_head_one_set_of_buttons_after_the_full_screen",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_one_set_of_buttons_after_the_full_screen),
+        },
+        Test {
             name: "full_screen_head_given_back_after_close",
             allocation: false,
             body: Body::WithSession(full_screen_head_given_back_after_close),
@@ -290,20 +295,31 @@ mod apple {
         },
     ];
 
-    /// The windows the loop of events makes, the changes of focus it saw, and the windows it saw
-    /// destroyed.
+    /// The windows the loop of events makes, the changes of focus it saw, the windows it saw
+    /// destroyed, and the count of the events at which a caller asks for the buttons again
+    /// (presentation.md 15.4: a new size, a new scale, a new theme, the focus).
     #[derive(Default)]
     struct Windows {
         asked: Option<WindowAttributes>,
         made: Option<Result<Window, String>>,
         focus: Vec<(WindowId, bool)>,
         destroyed: Vec<WindowId>,
+        layout_events: u32,
     }
 
     impl ApplicationHandler for Windows {
         fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
         fn window_event(&mut self, _loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            if matches!(
+                event,
+                WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+                    | WindowEvent::ThemeChanged(_)
+                    | WindowEvent::Focused(_)
+            ) {
+                self.layout_events += 1;
+            }
             match event {
                 WindowEvent::Focused(focused) => self.focus.push((id, focused)),
                 WindowEvent::Destroyed => self.destroyed.push(id),
@@ -512,6 +528,64 @@ mod apple {
                 }
                 ran
             })
+        }
+
+        /// A moment of a caller (presentation.md 16.6) on the window of `made`: the band read; out
+        /// of full screen, the head given back first, then the buttons placed on the row (F35); in
+        /// full screen, the head held on the row. What it saw, for the notes.
+        fn moment(&self, made: &Made, head: &mut Option<FullScreenHead>) -> Result<String, String> {
+            let band = read_menu_band(&handle_of(&made.window)?, self.main)
+                .map_err(|error| format!("read_menu_band refused: {error}"))?;
+            if band.full_screen {
+                return Ok(format!("in full screen: {:?}", self.hold(made, head)?));
+            }
+            let given = head.take().map(|head| self.release(head));
+            let placed = self.place(made, &ROW)?;
+            Ok(format!(
+                "out of full screen: given back {given:?}, placed {placed:?}"
+            ))
+        }
+
+        /// The window taken to full screen (`on`) or out of it by AppKit, as the green button
+        /// does, a moment run at each event at which a caller asks for the buttons again, and at
+        /// those only (presentation.md 15.4, 16.6), until the frame stands still; each moment
+        /// noted in `moments`. A change AppKit gives up is asked again; the delay bounds a fault.
+        fn full_screen_with_moments(
+            &mut self,
+            made: &Made,
+            on: bool,
+            head: &mut Option<FullScreenHead>,
+            moments: &mut Vec<String>,
+        ) -> Result<(), String> {
+            let start = Instant::now();
+            while made
+                .appkit
+                .styleMask()
+                .contains(NSWindowStyleMask::FullScreen)
+                != on
+            {
+                if start.elapsed() > FAULT_DELAY {
+                    return Err(format!("never: full screen {on}"));
+                }
+                made.appkit.toggleFullScreen(None);
+                let mut seen = self.windows.layout_events;
+                let mut last = made.appkit.frame();
+                let mut same = 0;
+                while same < FULL_SCREEN_STILL_TURNS {
+                    if start.elapsed() > FAULT_DELAY {
+                        return Err("the window never stood still".to_owned());
+                    }
+                    self.turn()?;
+                    if self.windows.layout_events != seen {
+                        seen = self.windows.layout_events;
+                        moments.push(self.moment(made, head)?);
+                    }
+                    let now = made.appkit.frame();
+                    same = if now == last { same + 1 } else { 0 };
+                    last = now;
+                }
+            }
+            Ok(())
         }
     }
 
@@ -1766,6 +1840,51 @@ mod apple {
         }
         let _ = placed(session.place(&made, &ROW)?)?;
         at_row(&seen(&made.appkit)?, &system)?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Two sets of buttons on a window back from full screen (the fault seen in the window of the
+    /// editor). The window placed on the row, taken to full screen and back as the green button
+    /// does, the head held and given back by the calls a caller makes at each event that asks for
+    /// the buttons again, and at those only (presentation.md 15.4, 16.6). Red if, the window back
+    /// and still, a button made by AppKit is left in its content view beside the buttons of the
+    /// window, or a head is still held. Notes give each moment (in full screen or not, and the
+    /// answer): a last moment that still read the full screen says that no such event came once
+    /// the window had left it, so that nothing gave the head back.
+    fn full_screen_head_one_set_of_buttons_after_the_full_screen(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let mut head = None;
+        let mut moments = vec![session.moment(&made, &mut head)?];
+        let ran = session
+            .full_screen_with_moments(&made, true, &mut head, &mut moments)
+            .and_then(|()| session.full_screen_with_moments(&made, false, &mut head, &mut moments));
+        for (index, moment) in moments.iter().enumerate() {
+            println!("    note: moment {index}: {moment}");
+        }
+        let left_made = made.appkit.contentView().map(|content| {
+            content
+                .subviews()
+                .iter()
+                .filter_map(|child| child.downcast::<NSButton>().ok())
+                .count()
+        });
+        let still_held = head.is_some();
+        if let Some(head) = head.take() {
+            session.release(head);
+        }
+        let out = session.full_screen(&made, false);
+        ran?;
+        out?;
+        let left_made = left_made.ok_or("no content view")?;
+        check(left_made == 0 && !still_held, || {
+            format!(
+                "two sets of buttons after the full screen: {left_made} buttons made left in the \
+                 content view, a head still held: {still_held}"
+            )
+        })?;
         Ok(Outcome::Passed)
     }
 
