@@ -565,7 +565,7 @@ pub(crate) fn quality(
             return;
         }
     }
-    scroll.end_seen = true;
+    scroll.end_seen = lines.ended();
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -1862,7 +1862,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         lines.asset(paint, Label::GmInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::GmControls, ASSET_SCENE_CONTROLS);
     }
-    scroll.end_seen = true;
+    scroll.end_seen = lines.ended();
 }
 
 /// The section of the panel of the game mode that names the sequence the game starts with: after
@@ -2687,7 +2687,7 @@ pub(crate) fn details(
                 _ => {}
             }
         }
-        texts.scroll.end_seen = true;
+        texts.scroll.end_seen = lines.ended();
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -2736,7 +2736,7 @@ pub(crate) fn details(
             }
         }
     }
-    texts.scroll.end_seen = true;
+    texts.scroll.end_seen = lines.ended();
 }
 
 /// The places of the vectors of the actor chosen in [`crate::ui::Inputs::vectors`].
@@ -2834,6 +2834,9 @@ struct Lines<'f> {
     /// modes of play): every chooser of it then keeps the columns of its glyph
     /// ([`crate::widgets::ChooserColumns`]). The section decides, each for itself.
     columns: bool,
+    /// Whether a line shown did not fit above the bottom of the area: the end of the lines was
+    /// not in view, and the panel still scrolls down.
+    cut: bool,
 }
 
 /// The sections a line of which wears a glyph of its own (a field of a file, a list of the modes
@@ -2879,11 +2882,25 @@ impl<'f> Lines<'f> {
             headed: false,
             section: Label::SectionScene,
             columns: false,
+            cut: false,
         }
     }
 }
 
 impl Lines<'_> {
+    /// Whether a line `height` pixels high fits where the next line starts, above the bottom of
+    /// the area; one that does not is remembered: the end of the lines is not in view.
+    fn fits(&mut self, height: i64) -> bool {
+        let fits = self.y + height <= self.area.bottom();
+        self.cut |= !fits;
+        fits
+    }
+
+    /// Whether every line shown so far fitted: the end of the lines laid is in view.
+    fn ended(&self) -> bool {
+        !self.cut
+    }
+
     /// The width of a line of property: the room of a section.
     fn row_width(&self) -> i64 {
         self.area.width - 2 * self.inset
@@ -2904,7 +2921,7 @@ impl Lines<'_> {
         open: bool,
         switch: Option<bool>,
     ) -> bool {
-        if self.y + self.control > self.area.bottom() {
+        if !self.fits(self.control) {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
@@ -2941,9 +2958,8 @@ impl Lines<'_> {
     /// The next line of property named `name`, `height` pixels high (a control that is higher
     /// than a field): the room of its control, if it fits.
     fn next_high(&mut self, paint: &mut Paint<'_>, name: Label, height: i64) -> Option<Rect> {
-        if self.y + height > self.area.bottom()
-            || !(self.title_holds || holds(paint.word(name), self.filter))
-        {
+        // A line the search leaves out is not shown: it cuts nothing.
+        if !(self.title_holds || holds(paint.word(name), self.filter)) || !self.fits(height) {
             return None;
         }
         let line = self.row_at(self.y, height);
@@ -2958,7 +2974,7 @@ impl Lines<'_> {
     /// The room of a block `height` pixels high, as wide as the lines, if it fits whole; passed
     /// when scrolled above the top of the panel.
     fn block(&mut self, height: i64) -> Option<Rect> {
-        if self.y + height > self.area.bottom() {
+        if !self.fits(height) {
             return None;
         }
         let block = self.row_at(self.y, height);
@@ -2972,14 +2988,16 @@ impl Lines<'_> {
         let (fields, count) = form_fields(place, paint.language);
         let fields = &fields[..count];
         let top = self.y;
-        let bottom = top + form_height(paint, place, fields);
+        let height = form_height(paint, place, fields);
+        let ended = self.fits(height);
+        let bottom = top + height;
         self.y = bottom;
         let shown = (top.max(self.area.y), bottom.min(self.area.bottom()));
         if shown.1 > shown.0 {
             let block = self.row_at(shown.0, shown.1 - shown.0);
             form(paint, (block, shown.0 - top), place, fields);
         }
-        bottom <= self.area.bottom()
+        ended
     }
 
     /// The folded groups `groups` of the section laid last, after its lines, each its title and
@@ -2993,7 +3011,7 @@ impl Lines<'_> {
             if !(self.title_holds || holds(paint.word(title), self.filter)) {
                 continue;
             }
-            if self.y + self.control > self.area.bottom() {
+            if !self.fits(self.control) {
                 return false;
             }
             if !first {
@@ -3020,7 +3038,7 @@ impl Lines<'_> {
         open: bool,
         ruled: bool,
     ) -> bool {
-        if self.y + self.control > self.area.bottom() {
+        if !self.fits(self.control) {
             return false;
         }
         if ruled {
@@ -3281,9 +3299,7 @@ impl Lines<'_> {
         else {
             return;
         };
-        if self.y + height > self.area.bottom()
-            || !(self.title_holds || holds(paint.word(name), self.filter))
-        {
+        if !(self.title_holds || holds(paint.word(name), self.filter)) || !self.fits(height) {
             return;
         }
         let row = self.row_at(self.y, self.control);
@@ -4822,6 +4838,8 @@ mod tests {
         rows: TreeRows,
         /// The width of the panel, in pixels (the room's, unless a test narrows it).
         width: i64,
+        /// The height of the panel, in pixels (the room's, unless a test lowers it).
+        height: i64,
     }
 
     /// The room of the panel, in pixels.
@@ -4855,13 +4873,42 @@ mod tests {
                 scroll: Scroll::default(),
                 rows: TreeRows::new(),
                 width: i64::from(BENCH.0),
+                height: i64::from(BENCH.1),
+            }
+        }
+
+        /// How far `panel` is scrolled.
+        fn scroll_of(&mut self, panel: PanelId) -> &mut Scroll {
+            if panel == PanelId::Properties {
+                &mut self.texts.scroll
+            } else {
+                &mut self.scroll
+            }
+        }
+
+        /// The first actor with a shape of the world chosen, every section of its properties
+        /// open.
+        fn choose_shaped(&mut self) {
+            let mut shaped = None;
+            let _ = self.session.swarm.visit(|entity, seen| {
+                if shaped.is_none() && seen.kind.has_shape() {
+                    shaped = Some(entity);
+                }
+            });
+            assert!(shaped.is_some(), "an actor with a shape");
+            self.session.editor.chosen = shaped;
+            let panel = PanelId::Properties;
+            for section in (ENTITY_FIRST..).take(ENTITY_SECTIONS.len()) {
+                if !self.folds.open(panel, section) {
+                    self.folds.toggle(Fold { panel, section });
+                }
             }
         }
 
         /// Paints `panel` again, whole, as the window paints its layer: its pieces noted again.
         fn paint(&mut self, panel: PanelId) {
             self.ui.begin_under();
-            let rect = Rect::new(0, 0, self.width, i64::from(BENCH.1));
+            let rect = Rect::new(0, 0, self.width, self.height);
             let mut paint = Paint {
                 canvas: &mut self.canvas,
                 text: &self.text,
@@ -5939,23 +5986,8 @@ mod tests {
     #[test]
     fn a_value_with_no_default_has_no_button_that_puts_one_back() {
         let mut bench = FoldBench::new();
-        let mut shaped = None;
-        let _ = bench.session.swarm.visit(|entity, seen| {
-            if shaped.is_none() && seen.kind.has_shape() {
-                shaped = Some(entity);
-            }
-        });
-        assert!(shaped.is_some(), "an actor with a shape");
-        bench.session.editor.chosen = shaped;
-        let panel = PanelId::Properties;
-        let look_section = ENTITY_FIRST + 1;
-        if !bench.folds.open(panel, look_section) {
-            bench.folds.toggle(Fold {
-                panel,
-                section: look_section,
-            });
-        }
-        bench.paint(panel);
+        bench.choose_shaped();
+        bench.paint(PanelId::Properties);
         let Some(field) = bench.ui.rect_of(Hit::Colour(0)) else {
             panic!("the colour of the actor drawn");
         };
@@ -5964,6 +5996,49 @@ mod tests {
             assert_eq!(bench.ui.at((x as f64, y)), None, "past the field at {x}");
         }
         assert_eq!(COLOUR_DEFAULTS[1], Some(theme::VIEWPORT));
+    }
+
+    /// The height of a panel lower than its lines, in pixels.
+    const LOW: i64 = 600;
+
+    /// Scrolled down step by step until it stops, a panel lower than its lines shows its last
+    /// one: the wheel stops only once the end of its lines is in view, never a line short of it,
+    /// whatever its last line is (a file, a row of three values, a form).
+    #[test]
+    fn a_panel_scrolled_to_its_end_shows_its_last_line() {
+        let cases = [
+            (PanelId::GameMode, false),
+            (PanelId::Properties, false),
+            (PanelId::Properties, true),
+            (PanelId::Quality, false),
+        ];
+        for (panel, actor) in cases {
+            let mut bench = FoldBench::new();
+            if actor {
+                bench.choose_shaped();
+            }
+            bench.height = LOW;
+            // Shorter than a line, as the wheel steps.
+            let step = 16;
+            let mut steps = 0;
+            loop {
+                bench.paint(panel);
+                if !bench.scroll_of(panel).by(-step) {
+                    break;
+                }
+                steps += 1;
+                assert!(steps < 2000, "{panel:?} stops scrolling");
+            }
+            assert!(steps > 0, "{panel:?} is lower than its lines");
+            // As far down, the panel taller: nothing of it lies under where it ended.
+            bench.height = i64::from(BENCH.1);
+            bench.paint(panel);
+            let x = (bench.width / 2) as f64;
+            for y in LOW..bench.height {
+                let below = bench.ui.at((x, y as f64));
+                assert_eq!(below, None, "{panel:?}, an actor {actor}: a line at {y}");
+            }
+        }
     }
 
     #[test]
