@@ -587,7 +587,7 @@ type ReadoutPiece<'w> = (&'w str, i64, bool, usize);
 
 /// The pieces of the readout of the header `words` writes, in their order, and its width: each
 /// number in a room of its widest value, so that a number gaining or losing a digit never moves
-/// the words around it (« FPS », the brackets, « RAM », the units), image after image; while the
+/// the words around it (« FPS », « ms », the separators, « RAM »), image after image; while the
 /// images a second show without a time of an image yet, its room is kept, empty.
 fn readout_pieces<'w>(
     text: &crate::text::Text,
@@ -609,7 +609,7 @@ fn readout_pieces<'w>(
         if line.is_empty() {
             // The time of an image not known yet while the rate shows: its room kept.
             if index == 1 && !words.rate.is_empty() {
-                let around = [crate::readout::WORK_OPEN, crate::readout::WORK_CLOSE];
+                let around = [crate::readout::SEPARATOR, crate::readout::MILLIS_UNIT];
                 let wide = around.iter().map(|part| text.width(READOUT_STYLE, part));
                 pieces[at].1 = cell + wide.sum::<i64>();
             }
@@ -630,7 +630,7 @@ fn readout_pieces<'w>(
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
 /// `words.rate` in the first of `inks`, no glyph before it, then `words.work` (the time of an
-/// image in brackets) in the second, then `words.memory` in the colour of text, each number in a
+/// image) in the second, then `words.memory` in the colour of text, each number in a
 /// room of its widest value ([`readout_pieces`]), ending at `header`, raised as `shown` says
 /// (under the pointer, held); `words.status` (muted) ending at `status`. Where the button lies.
 /// Cost: a few lines of text, drawn once already; no allocation.
@@ -1932,34 +1932,45 @@ mod tests {
         words
     }
 
-    /// A number of the readout gaining or losing digits never moves its words: « 8 FPS (120,0 ms) »
-    /// and « 120 FPS (8,3 ms) » take the same width, « FPS », « ( » and « RAM » at the same places.
+    /// A number of the readout gaining or losing digits never moves its words: « 9 FPS · 7,0 ms »,
+    /// « 99 FPS · 120,0 ms » and « 120 FPS · 8,3 ms » take the same width, « FPS », « ms », the
+    /// separators and « RAM » at the same places, no bracket.
     #[test]
     fn the_words_of_the_readout_never_move_as_its_numbers_change_their_digits() {
         let text = crate::widgets::test_kit::text(2.0);
-        let slow = readout_after(
-            std::time::Duration::from_millis(125),
-            std::time::Duration::from_millis(120),
-        );
-        let fast = readout_after(
-            std::time::Duration::from_micros(8_333),
-            std::time::Duration::from_micros(8_300),
-        );
         let line =
             |words: &crate::readout::Words| format!("{}{}{}", words.rate, words.work, words.memory);
-        assert!(
-            line(&slow).starts_with("8 FPS (120,0\u{a0}ms)"),
-            "{}",
-            line(&slow)
-        );
-        assert!(
-            line(&fast).starts_with("120 FPS (8,3\u{a0}ms)"),
-            "{}",
-            line(&fast)
-        );
-        let (slow_pieces, slow_width) = readout_pieces(&text, &slow);
-        let (fast_pieces, fast_width) = readout_pieces(&text, &fast);
-        assert_eq!(slow_width, fast_width, "the same width");
+        let shown = [
+            (111_111, 7_000, "9 FPS · 7,0\u{a0}ms · RAM "),
+            (10_101, 120_000, "99 FPS · 120,0\u{a0}ms · RAM "),
+            (8_333, 8_300, "120 FPS · 8,3\u{a0}ms · RAM "),
+        ]
+        .map(|(gap, work, said)| {
+            let words = readout_after(
+                std::time::Duration::from_micros(gap),
+                std::time::Duration::from_micros(work),
+            );
+            assert!(line(&words).starts_with(said), "{}", line(&words));
+            words
+        });
+        let (pieces, fast_width) = readout_pieces(&text, &shown[2]);
+        // The place of each piece from the start of the readout.
+        let from_start = |pieces: &[ReadoutPiece<'_>; 9], index: usize| {
+            pieces[..index].iter().map(|piece| piece.1).sum::<i64>()
+        };
+        for words in &shown {
+            let (other, width) = readout_pieces(&text, words);
+            assert_eq!(width, fast_width, "the same width: {}", line(words));
+            for (index, said) in [(2, " FPS"), (3, " · "), (5, "\u{a0}ms"), (6, " · RAM ")] {
+                assert_eq!(other[index].0, said);
+                assert_eq!(
+                    from_start(&other, index),
+                    from_start(&pieces, index),
+                    "{said:?} stays in place: {}",
+                    line(words)
+                );
+            }
+        }
         // The first images of a move, their time not known yet: its room kept, the same width.
         let first = readout_of(
             (std::time::Duration::from_micros(8_333), 3),
@@ -1975,18 +1986,6 @@ mod tests {
             fast_width,
             "no move a moment later"
         );
-        // The place of each piece from the end of the readout, which is set at the right.
-        let from_end = |pieces: &[ReadoutPiece<'_>; 9], width: i64, index: usize| {
-            width - pieces[..index].iter().map(|piece| piece.1).sum::<i64>()
-        };
-        for (index, said) in [(2, " FPS"), (3, " ("), (6, " · RAM ")] {
-            assert_eq!(slow_pieces[index].0, said);
-            assert_eq!(
-                from_end(&slow_pieces, slow_width, index),
-                from_end(&fast_pieces, fast_width, index),
-                "{said:?} stays in place"
-            );
-        }
     }
 
     /// The readout of the header starts with its figure, no glyph before it, whatever its way of
@@ -2005,7 +2004,7 @@ mod tests {
         let room = look.labelled_tool.0;
         // Moving, then at rest (the memory alone): the same button, no room for a glyph.
         for (rate, work, memory) in [
-            ("120 FPS", " (8,4\u{a0}ms)", " · RAM 235\u{a0}Mio"),
+            ("120 FPS", " · 8,4\u{a0}ms", " · RAM 235\u{a0}Mio"),
             ("", "", "RAM 235\u{a0}Mio"),
         ] {
             let words = crate::readout::Words {

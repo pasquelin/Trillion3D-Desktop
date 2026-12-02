@@ -1,6 +1,6 @@
 //! The readout of the engine, what a developer reads to know where the editor stands. In the
-//! header, « 86 FPS (11,6 ms) · RAM 413 Mio », no glyph before it: the images shown a second
-//! (never more than the screen shows) and the time of the work of an image in brackets, each in
+//! header, « 86 FPS · 11,6 ms · RAM 413 Mio », no glyph before it: the images shown a second
+//! (never more than the screen shows) and the time of the work of an image, each in
 //! the colour of a warning when the image nears the time the screen leaves between two images
 //! and of a refusal past it, then the memory; at rest (the editor draws only when something
 //! changed) no rate at all, the memory alone. Only an image that drew the view counts: one of the
@@ -85,7 +85,7 @@ const TENTHS: f64 = 10.0;
 const PERCENT: f64 = 100.0;
 
 /// Fixed (format): what stands between two figures of the header.
-const SEPARATOR: &str = " · ";
+pub(crate) const SEPARATOR: &str = " · ";
 
 /// The words of a size: those of `units` of the web editor.
 const UNITS: [Label; 4] = [
@@ -134,10 +134,8 @@ fn write_millis(out: &mut String, tenths: u32, unit: &str) -> Number {
 }
 
 /// Fixed (format): the unit of a time after its number; in the header, the time of an image is
-/// written in brackets after the images a second, between these two.
-const MILLIS_UNIT: &str = "\u{a0}ms";
-pub(crate) const WORK_OPEN: &str = " (";
-pub(crate) const WORK_CLOSE: &str = "\u{a0}ms)";
+/// written after the images a second, the separator of the figures before it.
+pub(crate) const MILLIS_UNIT: &str = "\u{a0}ms";
 
 /// Where a number lies in its words: its first byte and the byte after its last.
 pub(crate) type Number = (usize, usize);
@@ -147,13 +145,11 @@ pub(crate) type Number = (usize, usize);
 /// set at its end, never moves the words around it.
 pub(crate) type Cell = (u32, usize);
 
-/// Fixed (format): the digits the images a second have room for at least, whatever the rate of
-/// the screen (three: a hundred and more a second).
-const RATE_DIGITS_LEAST: u32 = 3;
-
-/// Fixed (format): the longest time of an image the header writes, in tenths of a millisecond
-/// (999,9 ms; a longer one is written so, in the colour of a refusal).
-const MOST_TENTHS: u32 = 9_999;
+/// The digits the images a second have room for at least, whatever the rate of the screen, and
+/// the longest time of an image the header writes, in tenths of a millisecond (a longer one is
+/// written so, in the colour of a refusal): the rooms of the two numbers.
+const RATE_DIGITS_LEAST: u32 = theme::READOUT_RATE_DIGITS;
+const MOST_TENTHS: u32 = theme::READOUT_MOST_TENTHS;
 
 /// The digits of `value`, one at least.
 fn digits(value: u64) -> u32 {
@@ -215,9 +211,9 @@ pub(crate) struct Figures {
     memory: Option<(usize, u64)>,
 }
 
-/// The words the readout writes: in the header its images a second, the time of an image in
-/// brackets right after them and the memory, each in its own colour (« 86 FPS (11,6 ms) · RAM
-/// 413 Mio »; the memory alone at rest); in its bubble, a sentence a figure; in the status bar.
+/// The words the readout writes: in the header its images a second, the time of an image right
+/// after them and the memory, each in its own colour (« 86 FPS · 11,6 ms · RAM 413 Mio »; the
+/// memory alone at rest); in its bubble, a sentence a figure; in the status bar.
 #[derive(Debug, Default)]
 pub(crate) struct Words {
     pub(crate) rate: String,
@@ -279,14 +275,14 @@ impl Words {
         ];
         let per_second = Label::PerSecond.text(language);
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
-        // image goes with the rate, in brackets right after it.
+        // image goes with the rate, right after it, a figure of its own.
         if let Some((images, _)) = figures.rate {
             let _ = write!(rate, "{images}");
             numbers[0] = (0, rate.len());
             let _ = write!(rate, " {per_second}");
             if let Some((tenths, _)) = figures.work {
-                work.push_str(WORK_OPEN);
-                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), WORK_CLOSE);
+                work.push_str(SEPARATOR);
+                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), MILLIS_UNIT);
             }
         }
         if let Some(size) = figures.memory {
@@ -667,12 +663,14 @@ mod tests {
             (start, Duration::from_micros(8_333), 30),
             work,
         );
-        // « N FPS (X ms) · RAM … »: the time of an image in brackets, no share in the header.
+        // « N FPS · X ms · RAM … »: three figures side by side, no bracket, no share in the
+        // header.
         let written = line(&words);
         assert!(
-            written.starts_with("120 FPS (2,4\u{a0}ms) · RAM "),
+            written.starts_with("120 FPS · 2,4\u{a0}ms · RAM "),
             "{written}"
         );
+        assert!(!written.contains(['(', ')']), "{written}");
         assert!(!written.contains('%'), "{written}");
         assert!(!written.contains("possible"), "{written}");
         // The bubble: a sentence a figure, the time the screen leaves read on it, the share there.
@@ -769,7 +767,7 @@ mod tests {
             );
             let written = line(&words);
             assert!(
-                written.starts_with("86 FPS (11,6\u{a0}ms) · RAM "),
+                written.starts_with("86 FPS · 11,6\u{a0}ms · RAM "),
                 "{mode:?} {written}"
             );
             assert!(!written.contains('%'), "{mode:?} {written}");
@@ -825,7 +823,7 @@ mod tests {
         }
         assert!(!works.is_empty());
         assert!(
-            works.iter().all(|work| work == " (2,5\u{a0}ms)"),
+            works.iter().all(|work| work == " · 2,5\u{a0}ms"),
             "{works:?}"
         );
         assert!(
