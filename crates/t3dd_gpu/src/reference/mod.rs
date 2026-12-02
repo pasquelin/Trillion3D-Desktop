@@ -9,6 +9,7 @@
 mod execute;
 mod memory;
 mod open;
+mod readback;
 mod retire;
 
 use core::any::Any;

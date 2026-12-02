@@ -50,6 +50,7 @@ mod model {
 }
 mod module;
 mod queue;
+mod readback;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
 mod retire;
@@ -57,6 +58,7 @@ mod settings {
     pub(crate) mod base;
     pub(crate) mod memory;
     pub(crate) mod tape;
+    pub(crate) mod watch;
 }
 mod system;
 mod tape {
@@ -108,6 +110,7 @@ pub use model::path::{
 pub use module::GpuModule;
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
+pub use readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 pub use retire::ServiceReport;
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,
@@ -125,13 +128,14 @@ pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
 };
+pub use settings::watch::{GpuReadbackSettings, WatchOptions};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
 pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, GROUP_AXES, HandleKind,
-    HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, RenderPassDesc, StoreAction,
-    TextureCopy, TextureRegion, TimingLabel,
+    HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderPassDesc,
+    StoreAction, TextureCopy, TextureRegion, TimingLabel,
 };
 pub use tape::recorder::{
     CommandTape, PassHeader, PassKind, PassRecorder, PassRegion, TapeChunks, TapeReader,

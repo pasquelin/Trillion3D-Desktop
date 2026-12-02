@@ -154,6 +154,29 @@ pub mod codes {
         /// that made it.
         pub WRONG_DEVICE = "gpu.wrong_device"
     );
+    t3dd_base::error_code!(
+        /// Every case of the ring of reading back is taken, each by a ticket not read nor
+        /// abandoned yet; counted, nothing recorded. What to do: read or abandon the tickets
+        /// already given, or make the ring with more cases.
+        pub READBACK_FULL = "gpu.readback_full"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back that a writer or a reader holds: written by a batch
+        /// not finished, borrowed, or abandoned while its copy runs on the card. The command
+        /// that would write it is skipped; the ring is not given back. What to do: read or
+        /// abandon its ticket, then try again after the next service point.
+        pub READBACK_IN_USE = "gpu.readback_in_use"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back that nothing was asked of: no copy written there,
+        /// or its bytes read already. What to do: read a ticket once, the one `read_back` gave.
+        pub READBACK_NOT_REQUESTED = "gpu.readback_not_requested"
+    );
+    t3dd_base::error_code!(
+        /// A case of a ring of reading back abandoned by its ticket: nothing is to read. What
+        /// to do: drop the ticket.
+        pub READBACK_ABANDONED = "gpu.readback_abandoned"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -181,6 +204,10 @@ pub mod codes {
         &TAPE_FULL,
         &QUEUE_BUSY,
         &WRONG_DEVICE,
+        &READBACK_FULL,
+        &READBACK_IN_USE,
+        &READBACK_NOT_REQUESTED,
+        &READBACK_ABANDONED,
     ];
 }
 
@@ -325,6 +352,17 @@ pub enum GpuError {
         /// What was given.
         object: &'static str,
     },
+    /// `gpu.readback_full`: every case of the ring of reading back is taken.
+    ReadbackFull {
+        /// The cases of the ring.
+        slots: u32,
+    },
+    /// `gpu.readback_in_use`: a case a writer or a reader holds.
+    ReadbackInUse,
+    /// `gpu.readback_not_requested`: a case nothing was asked of.
+    ReadbackNotRequested,
+    /// `gpu.readback_abandoned`: a case abandoned by its ticket.
+    ReadbackAbandoned,
 }
 
 impl HasErrorCode for GpuError {
@@ -354,6 +392,10 @@ impl HasErrorCode for GpuError {
             Self::TapeFull { .. } => codes::TAPE_FULL,
             Self::QueueBusy => codes::QUEUE_BUSY,
             Self::WrongDevice { .. } => codes::WRONG_DEVICE,
+            Self::ReadbackFull { .. } => codes::READBACK_FULL,
+            Self::ReadbackInUse => codes::READBACK_IN_USE,
+            Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED,
+            Self::ReadbackAbandoned => codes::READBACK_ABANDONED,
         }
     }
 }
@@ -463,6 +505,21 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the {object} is of another device; give it to the device that made it"
             ),
+            Self::ReadbackFull { slots } => write!(
+                f,
+                "{code}: the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
+            ),
+            Self::ReadbackInUse => write!(
+                f,
+                "{code}: the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
+            ),
+            Self::ReadbackNotRequested => write!(
+                f,
+                "{code}: nothing was asked of the case, or it was read already"
+            ),
+            Self::ReadbackAbandoned => {
+                write!(f, "{code}: the case was abandoned; drop the ticket")
+            }
         }
     }
 }
@@ -537,6 +594,10 @@ mod tests {
             },
             GpuError::QueueBusy,
             GpuError::WrongDevice { object: "batch" },
+            GpuError::ReadbackFull { slots: 64 },
+            GpuError::ReadbackInUse,
+            GpuError::ReadbackNotRequested,
+            GpuError::ReadbackAbandoned,
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

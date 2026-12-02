@@ -10,6 +10,7 @@ use crate::model::identity::GpuAdapterInfo;
 use crate::queue::QueueMap;
 use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::readback::ReferenceReadback;
 use crate::reference::retire::ReferenceObjects;
 use crate::system::find_adapter;
 
@@ -24,6 +25,8 @@ pub struct ReferenceDevice {
     pub(super) ring: ReferenceRing,
     /// What executes its batches and wakes its waits.
     pub(super) execution: ReferenceExecution,
+    /// Its rings of reading back.
+    pub(super) readback: ReferenceReadback,
     adapter: AdapterId,
     capabilities: GpuCapabilities,
     runtime: Option<RuntimeConstraints>,
@@ -70,6 +73,7 @@ pub(super) fn open(
         objects,
         ring,
         execution,
+        readback: ReferenceReadback::new(options.watch.max_rings()?),
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),

@@ -45,6 +45,7 @@ use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
     TapeOptions,
 };
+use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::system::{AdapterChoice, GpuSystem};
 
 /// Fixed (format): the journal channel of the module.
@@ -79,6 +80,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuKeptSettings::DECL,
     GpuPushSettings::DECL,
     GpuPoolSettings::DECL,
+    GpuReadbackSettings::DECL,
 ];
 
 /// The module `gpu`: the realizations the binary holds for its platform, and the reference
@@ -422,6 +424,7 @@ struct Values {
     path: GpuPathSettings,
     objects: ObjectOptions,
     tapes: TapeOptions,
+    watch: WatchOptions,
 }
 
 impl Values {
@@ -453,6 +456,9 @@ impl Values {
                 encode: copy_of(context, GpuEncodeSettings::DECL),
                 kept: copy_of(context, GpuKeptSettings::DECL),
                 pools: copy_of(context, GpuPoolSettings::DECL),
+            },
+            watch: WatchOptions {
+                readback: copy_of(context, GpuReadbackSettings::DECL),
             },
         }
     }
@@ -490,6 +496,7 @@ impl Values {
             runtime: None,
             objects: self.objects.clone(),
             tapes: self.tapes.clone(),
+            watch: self.watch.clone(),
         })
     }
 }

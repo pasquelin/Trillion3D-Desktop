@@ -391,6 +391,26 @@ impl CopyKind {
     }
 }
 
+/// The kinds of the source of a read back, as their word says them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum ReadKind {
+    /// A range of a buffer, copied whole into the case.
+    Buffer,
+    /// A place of a texture, its rows copied into the case at their pitch.
+    Texture,
+}
+
+impl ReadKind {
+    /// Fixed (format): every kind, in the order of its value.
+    const ALL: [ReadKind; 2] = [Self::Buffer, Self::Texture];
+
+    /// The kind its word says; `None` for a word no kind has.
+    pub fn of(word: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(word).ok()?).copied()
+    }
+}
+
 /// What a render pass does with an attachment at its start.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LoadAction {
@@ -491,6 +511,12 @@ pub(crate) const ATTACHMENT_WORDS: u32 = REGION_WORDS + 1 + 4 + 1;
 /// Fixed (format): the words of a batch of indirect draws: two ranges, the most draws and the
 /// bytes of a record.
 pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
+/// Fixed (format): the words of a read back before its source: the rank and the generation of
+/// its ring, its case, the kind of its source.
+pub(crate) const READ_BACK_HEAD_WORDS: u32 = 4;
+/// Fixed (format): the words of the source of a read back from a texture: its place, its
+/// extent, the bytes of a row in the case.
+pub(crate) const READ_TEXTURE_WORDS: u32 = REGION_WORDS + EXTENT_AXES as u32 + WIDE_WORDS;
 
 /// Fixed (format): the words of a typical command of the worst image the reservoir holds: an
 /// indirect draw, the end of the chain of fallbacks of the driving by the GPU (§3.10), its

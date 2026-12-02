@@ -18,6 +18,7 @@ use crate::model::path::PathForces;
 use crate::settings::base::{BackendChoice, MetalApi, VulkanBinding};
 use crate::settings::memory::ObjectOptions;
 use crate::settings::tape::TapeOptions;
+use crate::settings::watch::WatchOptions;
 
 pub use objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
@@ -58,6 +59,9 @@ pub struct DeviceOptions {
     pub objects: ObjectOptions,
     /// The sizes of its command tapes.
     pub tapes: TapeOptions,
+    /// What the parts that watch the card read at its opening: the table of the rings of
+    /// reading back.
+    pub watch: WatchOptions,
 }
 
 /// What a realization reads before it lists any adapter: one field per part of the layer that

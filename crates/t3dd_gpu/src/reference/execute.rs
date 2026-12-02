@@ -41,11 +41,12 @@ use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::model::error::GpuError;
 use crate::reference::open::ReferenceDevice;
+use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::retire::widen;
 use crate::settings::memory::ObjectSizes;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
-    PLACE_FIELDS, WordSink, header, read_header,
+    PLACE_FIELDS, ReadKind, WordSink, header, read_header,
 };
 use crate::tape::recorder::CommandTape;
 
@@ -178,12 +179,14 @@ impl Content {
     }
 }
 
-/// A case of a batch: its generation, whether a batch holds it, and its words.
+/// A case of a batch: its generation, whether a batch holds it, its words, and the head of the
+/// chain of the cases of reading back it writes (§3.13).
 #[derive(Debug)]
 struct BatchCase {
     generation: NonZeroU32,
     filled: bool,
     words: Vec<AtomicU32>,
+    readback: u64,
 }
 
 /// The words a batch records into its case.
@@ -411,6 +414,7 @@ impl ReferenceExecution {
                         generation: NonZeroU32::MIN,
                         filled: false,
                         words: Vec::new(),
+                        readback: CHAIN_END,
                     })
                 })
                 .collect(),
@@ -563,6 +567,7 @@ impl ReferenceExecution {
             })?;
             held.filled = true;
             held.words.clear();
+            held.readback = CHAIN_END;
             out.fill(case, held.generation, self.device)?;
             return Ok(case);
         };
@@ -602,6 +607,7 @@ impl ReferenceExecution {
     fn give_back(&self, case: u32, queue: NativeQueue, kind: BatchKind) {
         if let Some(mut held) = self.case(case) {
             held.words.clear();
+            held.readback = CHAIN_END;
             held.filled = false;
             held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
         }
@@ -611,15 +617,24 @@ impl ReferenceExecution {
         }
     }
 
-    /// Ends `batch`, checked, its case given back: what `discard` does to one batch.
-    fn end(&self, batch: &mut NativeBatch) -> Result<(), GpuError> {
+    /// Ends `batch`, checked, its case given back: what `discard` does to one batch. The head
+    /// of the chain of its cases of reading back, taken out before.
+    fn end(&self, batch: &mut NativeBatch) -> Result<u64, GpuError> {
         let (queue, kind) = (batch.queue(), batch.kind());
         let Some((case, generation, device)) = batch.take() else {
-            return Ok(());
+            return Ok(CHAIN_END);
         };
         self.check(case, generation, device, queue, kind)?;
+        let head = self.chain_of(case);
         self.give_back(case, queue, kind);
-        Ok(())
+        Ok(head)
+    }
+
+    /// Takes out the head of the chain of the cases of reading back of the batch case `case`.
+    fn chain_of(&self, case: u32) -> u64 {
+        self.case(case).map_or(CHAIN_END, |mut held| {
+            core::mem::replace(&mut held.readback, CHAIN_END)
+        })
     }
 
     /// Wakes the thread asleep in `wait_any`, if one is: a value was reached.
@@ -818,13 +833,15 @@ impl ReferenceDevice {
     }
 
     /// Encodes one command into `out`, each handle resolved: what it recorded, or why it is
-    /// skipped. A render pass refused skips the rest of its tape.
+    /// skipped. A render pass refused skips the rest of its tape. A read back takes its case
+    /// and puts it at the head of the chain `head` of the batch.
     fn encode_command(
         &self,
         handles: &HandleTable<'_>,
         opcode: Opcode,
         mut words: CommandWords<'_>,
         out: &mut Vec<AtomicU32>,
+        head: &mut u64,
     ) -> Result<(), Skip> {
         let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
         match opcode {
@@ -941,6 +958,7 @@ impl ReferenceDevice {
                 sink.word(stride);
                 Ok(())
             }
+            Opcode::ReadBack => self.encode_read_back(handles, words, length, out, head),
             Opcode::ChunkEnd
             | Opcode::SetPipeline
             | Opcode::Draw
@@ -949,8 +967,7 @@ impl ReferenceDevice {
             | Opcode::DispatchIndirect
             | Opcode::BuildAccel
             | Opcode::BeginTiming
-            | Opcode::EndTiming
-            | Opcode::ReadBack => Err((
+            | Opcode::EndTiming => Err((
                 SkipReason::PathBlocked,
                 GpuError::PathBlocked {
                     capability: opcode.as_str(),
@@ -1005,6 +1022,137 @@ impl ReferenceDevice {
             sink.attachment_at(native, place, load, stored);
         }
         Ok(())
+    }
+
+    /// Encodes a read back: its source resolved and checked, then its case taken, free to
+    /// writing, and put at the head of the chain `head`.
+    fn encode_read_back(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: CommandWords<'_>,
+        length: u32,
+        out: &mut Vec<AtomicU32>,
+        head: &mut u64,
+    ) -> Result<(), Skip> {
+        let ring = ReadRingId::new(words.word(), words.word());
+        let slot = words.word();
+        let kind = ReadKind::of(words.word()).ok_or(faulty(OUTSIDE))?;
+        let (source, bytes) = match kind {
+            ReadKind::Buffer => {
+                let range = words.range().ok_or(faulty(OUTSIDE))?;
+                let (native, _) = self.native_range(handles, range)?;
+                (
+                    (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0),
+                    range.2,
+                )
+            }
+            ReadKind::Texture => {
+                let place = read_place(&mut words).ok_or(faulty(OUTSIDE))?;
+                let extent = [words.word(), words.word()];
+                let row_bytes = words.wide();
+                let (native, shape) = self.native_place(handles, place, extent)?;
+                let row = u64::from(extent[0]) * shape.texel();
+                if row_bytes < row {
+                    return Err(faulty(OUTSIDE));
+                }
+                let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
+                ((native, place.place, 0, extent, row_bytes), bytes)
+            }
+        };
+        let target = self
+            .readback
+            .begin_write(&self.objects, ring, slot, bytes)
+            .map_err(|error| match error {
+                GpuError::StaleHandle { .. } => (SkipReason::StaleHandle, error),
+                _ => faulty(error),
+            })?;
+        *head = ReferenceReadback::chain(&target, ring.rank(), slot, *head);
+        let (native, place, offset, extent, row_bytes) = source;
+        let mut sink = Recorded(out);
+        sink.word(header(Opcode::ReadBack, length));
+        sink.word(ring.rank());
+        sink.word(ring.generation());
+        sink.word(slot);
+        sink.word(kind as u32);
+        match kind {
+            ReadKind::Buffer => sink.span(native, offset, bytes),
+            ReadKind::Texture => {
+                sink.place(native, place);
+                for axis in extent {
+                    sink.word(axis);
+                }
+                sink.wide(row_bytes);
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes a read back: its source copied into its case, under the lock of the case,
+    /// taken after the one of the source.
+    fn execute_read_back(&self, mut words: CommandWords<'_>) -> Option<()> {
+        let rank = words.word();
+        let _generation = words.word();
+        let slot = words.word();
+        let ring = self.readback.ring(rank)?;
+        match ReadKind::of(words.word())? {
+            ReadKind::Buffer => {
+                let (from, offset, bytes) = words.range()?;
+                self.copy_out(from, &ring, slot, core::iter::once((offset, 0, bytes)))
+            }
+            ReadKind::Texture => {
+                let place = read_place(&mut words)?;
+                let [width, height] = [words.word(), words.word()];
+                let row_bytes = words.wide();
+                let shape = self.live(place.texture)?;
+                let row = u64::from(width) * shape.texel();
+                let [mip, layer, x, y] = place.place;
+                let rows = (0..height).map(move |at| {
+                    (
+                        shape.texel_at(mip, layer, x, y + at),
+                        u64::from(at) * row_bytes,
+                        row,
+                    )
+                });
+                self.copy_out(place.texture, &ring, slot, rows)
+            }
+        }
+    }
+
+    /// Copies `rows`, each (source offset, case offset, bytes), from `from` into the case
+    /// `slot` of `ring`; the upload ring is read under its own lock.
+    fn copy_out(
+        &self,
+        from: HandleWord,
+        ring: &ReadRing,
+        slot: u32,
+        rows: impl Iterator<Item = (u64, u64, u64)> + Clone,
+    ) -> Option<()> {
+        let span = |offset: u64, bytes: u64| -> Option<core::ops::Range<usize>> {
+            Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
+        };
+        let copy = |source: &[u8], case: &mut [u8], base: u64| {
+            for (at_source, at, bytes) in rows.clone() {
+                let source = source.get(span(at_source.checked_sub(base)?, bytes)?)?;
+                case.get_mut(span(at, bytes)?)?.copy_from_slice(source);
+            }
+            Some(())
+        };
+        if from.kind == HandleKind::Upload {
+            let first = rows.clone().map(|(source, ..)| source).min()?;
+            let end = rows
+                .clone()
+                .map(|(source, _, bytes)| source + bytes)
+                .max()?;
+            let mut done = None;
+            let read = self.ring.read(first, end - first, &mut |source| {
+                done = ring.write(slot, |case| copy(source, case, first));
+            });
+            return read.ok().and(done);
+        }
+        let shape = self.live(from)?;
+        let mut content = self.execution.content(from.index)?;
+        let source = content.of(from.generation, shape.bytes);
+        ring.write(slot, |case| copy(source, case, 0))
     }
 
     /// Executes the words of one batch, in order.
@@ -1115,6 +1263,7 @@ impl ReferenceDevice {
                     .fetch_add(u64::from(draws), Ordering::Relaxed);
                 Some(())
             }
+            Opcode::ReadBack => self.execute_read_back(words),
             _ => Some(()),
         }
     }
@@ -1224,6 +1373,11 @@ impl SubmitBackend for ReferenceDevice {
         let Some(mut held) = self.execution.case(case) else {
             return report;
         };
+        let BatchCase {
+            words: out,
+            readback,
+            ..
+        } = &mut *held;
         for tape in block {
             let mut skipping = false;
             for (opcode, words) in tape.read() {
@@ -1232,7 +1386,7 @@ impl SubmitBackend for ReferenceDevice {
                         what: "a command of a render pass refused",
                     }))
                 } else {
-                    self.encode_command(handles, opcode, words, &mut held.words)
+                    self.encode_command(handles, opcode, words, out, readback)
                 };
                 match encoded {
                     Ok(()) => report.commands += 1,
@@ -1299,6 +1453,8 @@ impl SubmitBackend for ReferenceDevice {
             let _ = self.discard(batches);
             return Err(error);
         }
+        // The value is noted on the cases of reading back before they pass to written.
+        let value = self.simulate_submission(queue);
         for mut batch in batches.drain() {
             let kind = batch.kind();
             let Some((case, ..)) = batch.take() else {
@@ -1307,9 +1463,10 @@ impl SubmitBackend for ReferenceDevice {
             if let Some(held) = execution.case(case) {
                 self.execute(&held.words);
             }
+            let head = execution.chain_of(case);
+            self.readback.end_chain(head, Some((queue, value)));
             execution.give_back(case, queue, kind);
         }
-        let value = self.simulate_submission(queue);
         let holding = execution
             .held_queues
             .get(widen(queue.0))
@@ -1323,8 +1480,11 @@ impl SubmitBackend for ReferenceDevice {
     fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
         let mut refused = None;
         for mut batch in batches.drain() {
-            if let Err(error) = self.execution.end(&mut batch) {
-                refused.get_or_insert(error);
+            match self.execution.end(&mut batch) {
+                Ok(head) => self.readback.end_chain(head, None),
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
             }
         }
         refused.map_or(Ok(()), Err)
@@ -1357,25 +1517,25 @@ impl SubmitBackend for ReferenceDevice {
         }
     }
 
-    fn create_readback_ring(&self, _slots: u32, _slot_bytes: u64) -> Result<ReadRingId, GpuError> {
-        Err(not_carried_yet("create_readback_ring"))
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.readback.create(&self.objects, slots, slot_bytes)
     }
 
-    fn release_readback_ring(&self, _ring: ReadRingId) -> Result<(), GpuError> {
-        Err(not_carried_yet("release_readback_ring"))
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.readback.release(&self.objects, ring)
     }
 
     fn read_slot(
         &self,
-        _ring: ReadRingId,
-        _slot: u32,
-        _read: &mut dyn FnMut(&[u8]),
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
     ) -> Result<SlotRead, GpuError> {
-        Err(not_carried_yet("read_slot"))
+        self.readback.read(&self.objects, ring, slot, read)
     }
 
-    fn abandon_slot(&self, _ring: ReadRingId, _slot: u32) -> Result<(), GpuError> {
-        Err(not_carried_yet("abandon_slot"))
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.readback.abandon(ring, slot)
     }
 }
 

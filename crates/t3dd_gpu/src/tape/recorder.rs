@@ -23,14 +23,16 @@ use crate::memory::upload_ring::{NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::queue::QueueRole;
+use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, CommandWords, DrawArgs,
     EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
-    RANGE_WORDS, REGION_WORDS, RenderPassDesc, TEXELS_WORDS, TextureCopy, TimingLabel, WIDE_WORDS,
-    WordSink, accel_word, header, pipeline_word, read_header, texture_copy_kind,
+    RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS, ReadKind, RenderPassDesc,
+    TEXELS_WORDS, TextureCopy, TimingLabel, WIDE_WORDS, WordSink, accel_word, header,
+    pipeline_word, read_header, texture_copy_kind,
 };
 
 /// The kinds of pass a tape records.
@@ -460,6 +462,85 @@ impl<'d> PassRecorder<'d> {
             sink.range(&build.scratch);
             sink.word(u32::from(build.update));
         });
+    }
+
+    /// Copies `from` into a free case of `ring`, which the processor reads once the copy is
+    /// done (`ReadbackRing::try_take`): the ticket of the case. The case is taken now; it comes
+    /// back to the free ones once read or abandoned.
+    ///
+    /// # Errors
+    ///
+    /// Nothing recorded, no case taken: `gpu.wrong_device` for a ring of another device;
+    /// `gpu.out_of_bounds` for more bytes than a case holds; `gpu.stale_handle` for a texture
+    /// gone; `gpu.readback_full`, counted, when every case is taken; `gpu.tape_full` when the
+    /// tape is refused.
+    pub fn read_back(
+        &mut self,
+        ring: &ReadbackRing,
+        from: ReadSource,
+    ) -> Result<ReadTicket, GpuError> {
+        if !ring.is_of(self.device) {
+            return Err(GpuError::WrongDevice {
+                object: "readback ring",
+            });
+        }
+        let past = GpuError::OutOfBounds {
+            what: "a read back past the bytes of a case",
+        };
+        let (bytes, row_bytes, words) = match from {
+            ReadSource::Buffer(range) => (range.bytes, range.bytes, RANGE_WORDS),
+            ReadSource::Texture { from, extent } => {
+                let texel = self.device.texel_bytes_of(from.texture)?;
+                let align = u64::from(
+                    self.device
+                        .capabilities()
+                        .profile()
+                        .limits
+                        .upload_align_bytes,
+                )
+                .max(1);
+                let row = u64::from(extent[0])
+                    .checked_mul(texel)
+                    .and_then(|row| row.checked_next_multiple_of(align))
+                    .ok_or(past)?;
+                let bytes = u64::from(extent[1]).checked_mul(row).ok_or(past)?;
+                (bytes, row, READ_TEXTURE_WORDS)
+            }
+        };
+        if bytes > ring.slot_bytes() {
+            return Err(past);
+        }
+        let slot = ring.take_slot()?;
+        let id = ring.id();
+        self.command(Opcode::ReadBack, READ_BACK_HEAD_WORDS + words, |sink| {
+            sink.word(id.rank());
+            sink.word(id.generation());
+            sink.word(slot);
+            match from {
+                ReadSource::Buffer(range) => {
+                    sink.word(ReadKind::Buffer as u32);
+                    sink.range(&range);
+                }
+                ReadSource::Texture { from, extent } => {
+                    sink.word(ReadKind::Texture as u32);
+                    sink.region(&from);
+                    for axis in extent {
+                        sink.word(axis);
+                    }
+                    sink.wide(row_bytes);
+                }
+            }
+        });
+        if self.writing.is_none() {
+            // The tape is refused: its case was never written.
+            ring.put_back(slot);
+            return Err(GpuError::TapeFull {
+                dropped: self.dropped,
+                chunks: self.pool.chunks(),
+            });
+        }
+        self.writes_readback = true;
+        Ok(ReadTicket::new(id, slot, bytes, row_bytes))
     }
 
     /// Opens a range of timing.

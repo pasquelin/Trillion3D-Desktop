@@ -1,0 +1,701 @@
+//! The rings of reading back of a device of the reference backend (§3.13), without `unsafe`.
+//!
+//! **The table.** `gpu.readback.max_rings` places, reserved at the opening; a ring takes a
+//! place of its own, its rank, and a rank given back comes again with one generation more. A
+//! ring holds its native object, a buffer of kind `Readback` of all its bytes made by the
+//! objects of the device and counted as any buffer, and its cases, made at its creation, off
+//! the frame.
+//!
+//! **A case** holds one atomic word of state (free, writing, written, borrowed, abandoned while
+//! written or once submitted), the queue and the value of its writer, written before the state
+//! passes to written (release) and read after it (acquire), the link to the next case of its
+//! batch, and its bytes under a lock that is never disputed: its state already gives one writer
+//! or one reader, the lock is there only so that the language proves it. The encoding takes a
+//! case from free to writing and puts it at the head of the chain of its batch; the submission
+//! and the discard follow the chain, each link read before the state of its case changes.
+//! A reading borrows a written case once its queue reached its value, lends its bytes, then
+//! frees it by a guard that runs even when the reader panics; a callback that submits on the
+//! same device never takes the lock of a borrowed case, which no writer can aim at.
+
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::backend::objects::{CreateRequest, NativeQueue, NativeSlot, NotYet};
+use crate::backend::submit::{ReadRingId, SlotRead};
+use crate::memory::heap::account_and_name;
+use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
+use crate::model::error::GpuError;
+use crate::reference::retire::ReferenceObjects;
+use crate::retire::widen;
+
+/// Fixed (format): the link that ends a chain of cases.
+pub(super) const CHAIN_END: u64 = u64::MAX;
+/// Fixed (format): the account and the name of the native objects of the rings.
+const READBACK_ACCOUNT: &str = "gpu.readback";
+
+/// Fixed (structure): a case nothing is asked of.
+const FREE: u32 = 0;
+/// Fixed (structure): a case a batch encoded writes.
+const WRITING: u32 = 1;
+/// Fixed (structure): a case whose batch is submitted.
+const WRITTEN: u32 = 2;
+/// Fixed (structure): a case a reader holds.
+const BORROWED: u32 = 3;
+/// Fixed (structure): a case abandoned while its batch is not submitted yet.
+const WRITING_DROPPED: u32 = 4;
+/// Fixed (structure): a case abandoned once its batch is submitted.
+const DROPPED: u32 = 5;
+
+/// The link to the case `slot` of the ring `rank`.
+fn link(rank: u32, slot: u32) -> u64 {
+    u64::from(rank) << u32::BITS | u64::from(slot)
+}
+
+/// The ring and the case a link names.
+fn unlink(link: u64) -> (u32, u32) {
+    let (high, low) = (link >> u32::BITS, link & u64::from(u32::MAX));
+    (
+        u32::try_from(high).unwrap_or(u32::MAX),
+        u32::try_from(low).unwrap_or(u32::MAX),
+    )
+}
+
+/// One case of a ring.
+#[derive(Debug)]
+struct Case {
+    state: AtomicU32,
+    queue: AtomicU32,
+    value: AtomicU64,
+    next: AtomicU64,
+    bytes: Mutex<Box<[u8]>>,
+}
+
+/// A ring: its native object and its cases.
+#[derive(Debug)]
+pub(super) struct ReadRing {
+    native: NativeSlot,
+    slot_bytes: u64,
+    cases: Box<[Case]>,
+    /// Its cases abandoned once submitted.
+    dropped: AtomicU32,
+    /// Taken by its release: an encoding that finds it set gives its case back.
+    closing: AtomicBool,
+}
+
+impl ReadRing {
+    /// The case `slot`, or `gpu.out_of_bounds`.
+    fn case(&self, slot: u32) -> Result<&Case, GpuError> {
+        self.cases.get(widen(slot)).ok_or(GpuError::OutOfBounds {
+            what: "a case of a ring of reading back",
+        })
+    }
+
+    /// Copies what `write` writes into the bytes of the case `slot`, under its lock: what the
+    /// execution of a read back does.
+    pub(super) fn write(
+        &self,
+        slot: u32,
+        write: impl FnOnce(&mut [u8]) -> Option<()>,
+    ) -> Option<()> {
+        let case = self.cases.get(widen(slot))?;
+        let mut bytes = case.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        write(&mut bytes)
+    }
+}
+
+/// A place of the table.
+#[derive(Debug, Default)]
+struct Place {
+    generation: u32,
+    ring: Option<Arc<ReadRing>>,
+    /// The native object of a ring given back whose release waits for the card: the place is
+    /// taken again only once it is released.
+    retiring: Option<NativeSlot>,
+}
+
+/// Frees a borrowed case when dropped: after its reader, even when the reader panics.
+struct FreeOnDrop<'c>(&'c AtomicU32);
+
+impl Drop for FreeOnDrop<'_> {
+    fn drop(&mut self) {
+        // Release: the reading of the bytes happens before a writer takes the case again
+        // (acquire).
+        self.0.store(FREE, Ordering::Release);
+    }
+}
+
+/// The rings of reading back of a device of the reference backend: see the module.
+#[derive(Debug)]
+pub(super) struct ReferenceReadback {
+    places: Box<[Mutex<Place>]>,
+    /// The cases of the device abandoned once submitted: nothing to visit at a service point
+    /// while it is zero.
+    dropped: AtomicU32,
+    /// The places whose native object waits for its release.
+    retiring: AtomicU32,
+}
+
+impl ReferenceReadback {
+    /// A table of `max_rings` places, reserved now, off the frame.
+    pub(super) fn new(max_rings: NonZeroU32) -> Self {
+        Self {
+            places: (0..max_rings.get())
+                .map(|_| Mutex::new(Place::default()))
+                .collect(),
+            dropped: AtomicU32::new(0),
+            retiring: AtomicU32::new(0),
+        }
+    }
+
+    /// The place `rank`, locked.
+    fn place(&self, rank: u32) -> Option<MutexGuard<'_, Place>> {
+        Some(
+            self.places
+                .get(widen(rank))?
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// The live ring of the rank `rank`, whatever its generation: what a chain names, whose
+    /// ring cannot be given back while a case of it is writing.
+    pub(super) fn ring(&self, rank: u32) -> Option<Arc<ReadRing>> {
+        self.place(rank)?.ring.clone()
+    }
+
+    /// The live ring `id`, or `gpu.stale_handle`.
+    fn ring_of(&self, id: ReadRingId) -> Result<Arc<ReadRing>, GpuError> {
+        let stale = GpuError::StaleHandle {
+            object: "readback ring",
+        };
+        let place = self.place(id.rank()).ok_or(stale)?;
+        if place.generation != id.generation() {
+            return Err(stale);
+        }
+        place.ring.clone().ok_or(stale)
+    }
+
+    /// Makes a ring of `slots` cases of `slot_bytes` bytes, its native object made by
+    /// `objects`.
+    pub(super) fn create(
+        &self,
+        objects: &ReferenceObjects,
+        slots: u32,
+        slot_bytes: u64,
+    ) -> Result<ReadRingId, GpuError> {
+        if slots == 0 || slot_bytes == 0 {
+            return Err(GpuError::InvalidDescription {
+                reason: "a ring of reading back has cases and bytes",
+            });
+        }
+        let total = u64::from(slots)
+            .checked_mul(slot_bytes)
+            .ok_or(GpuError::OutOfBounds {
+                what: "the bytes of a ring of reading back",
+            })?;
+        let case_bytes = usize::try_from(slot_bytes).map_err(|_| GpuError::OutOfBounds {
+            what: "the bytes of a case of reading back",
+        })?;
+        let found = self.places.iter().enumerate().find_map(|(rank, place)| {
+            let held = place.lock().unwrap_or_else(PoisonError::into_inner);
+            (held.ring.is_none() && held.retiring.is_none()).then_some((rank, held))
+        });
+        let Some((rank, mut place)) = found else {
+            return Err(GpuError::TableFull {
+                table: "readback rings",
+                capacity: u32::try_from(self.places.len()).unwrap_or(u32::MAX),
+                setting: "gpu.readback.max_rings",
+            });
+        };
+        let (account, name) = account_and_name(READBACK_ACCOUNT)?;
+        let desc = BufferDesc {
+            bytes: total,
+            kind: MemoryKind::Readback,
+            usage: BufferUsage::COPY_DESTINATION,
+            account,
+            name,
+        };
+        let native = objects.create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: false,
+        })?;
+        let cases = (0..slots)
+            .map(|_| Case {
+                state: AtomicU32::new(FREE),
+                queue: AtomicU32::new(0),
+                value: AtomicU64::new(0),
+                next: AtomicU64::new(CHAIN_END),
+                bytes: Mutex::new(vec![0; case_bytes].into_boxed_slice()),
+            })
+            .collect();
+        place.ring = Some(Arc::new(ReadRing {
+            native,
+            slot_bytes,
+            cases,
+            dropped: AtomicU32::new(0),
+            closing: AtomicBool::new(false),
+        }));
+        Ok(ReadRingId::new(
+            u32::try_from(rank).unwrap_or(u32::MAX),
+            place.generation,
+        ))
+    }
+
+    /// Frees the case `case` of `ring` when it is abandoned and its writer is done: the value
+    /// noted read on the counter of its queue, then abandoned to free. Whether it is free.
+    fn free_dropped(&self, objects: &ReferenceObjects, ring: &ReadRing, case: &Case) -> bool {
+        if case.state.load(Ordering::Acquire) != DROPPED {
+            return false;
+        }
+        // Relaxed: ordered after the acquire load of the state, which their release store
+        // published.
+        let queue = NativeQueue(case.queue.load(Ordering::Relaxed));
+        if objects.completed(queue) < case.value.load(Ordering::Relaxed) {
+            return false;
+        }
+        let freed = case
+            .state
+            .compare_exchange(DROPPED, FREE, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
+        if freed {
+            ring.dropped.fetch_sub(1, Ordering::Relaxed);
+            self.dropped.fetch_sub(1, Ordering::Relaxed);
+        }
+        freed
+    }
+
+    /// Gives the ring `id` back, once no case of it is held: its abandoned cases whose writer
+    /// is done freed first; its native object retired and released, or released at a later
+    /// service point when the card has not reached it yet.
+    pub(super) fn release(
+        &self,
+        objects: &ReferenceObjects,
+        id: ReadRingId,
+    ) -> Result<(), GpuError> {
+        let ring = self.ring_of(id)?;
+        // SeqCst with the encoding: either it sees the ring closing, or this sees its case
+        // writing.
+        if ring
+            .closing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(GpuError::StaleHandle {
+                object: "readback ring",
+            });
+        }
+        for case in &ring.cases {
+            self.free_dropped(objects, &ring, case);
+        }
+        if ring
+            .cases
+            .iter()
+            .any(|case| case.state.load(Ordering::SeqCst) != FREE)
+        {
+            ring.closing.store(false, Ordering::SeqCst);
+            return Err(GpuError::ReadbackInUse);
+        }
+        let mut place = self.place(id.rank()).ok_or(GpuError::StaleHandle {
+            object: "readback ring",
+        })?;
+        place.ring = None;
+        place.generation = place.generation.wrapping_add(1);
+        objects.retire(ring.native)?;
+        if objects.release(ring.native) == Err(NotYet) {
+            place.retiring = Some(ring.native);
+            self.retiring.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Takes the case `slot` of the ring `id` for a writer of `bytes`, free to writing, or
+    /// abandoned and done to free then writing: its ring, to chain it.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle` for a ring given back or closing; `gpu.out_of_bounds` for a case
+    /// outside the ring or more bytes than it holds; `gpu.readback_in_use` for a case held.
+    pub(super) fn begin_write(
+        &self,
+        objects: &ReferenceObjects,
+        id: ReadRingId,
+        slot: u32,
+        bytes: u64,
+    ) -> Result<Arc<ReadRing>, GpuError> {
+        let ring = self.ring_of(id)?;
+        let case = ring.case(slot)?;
+        // The size of the ring, never the lock of the case: a reader may hold it.
+        if bytes > ring.slot_bytes {
+            return Err(GpuError::OutOfBounds {
+                what: "a read back past the bytes of a case",
+            });
+        }
+        self.free_dropped(objects, &ring, case);
+        // SeqCst: see `release`.
+        if case
+            .state
+            .compare_exchange(FREE, WRITING, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err(GpuError::ReadbackInUse);
+        }
+        if ring.closing.load(Ordering::SeqCst) {
+            case.state.store(FREE, Ordering::SeqCst);
+            return Err(GpuError::StaleHandle {
+                object: "readback ring",
+            });
+        }
+        Ok(ring)
+    }
+
+    /// Puts the case `slot` of the ring `rank`, writing, at the head of the chain `head`: the
+    /// new head.
+    pub(super) fn chain(ring: &ReadRing, rank: u32, slot: u32, head: u64) -> u64 {
+        if let Some(case) = ring.cases.get(widen(slot)) {
+            // Relaxed: the case belongs to this writer alone while it is writing; the release
+            // of its state publishes the link.
+            case.next.store(head, Ordering::Relaxed);
+        }
+        link(rank, slot)
+    }
+
+    /// Ends the chain that starts at `head`: each case passes to written, or abandoned once
+    /// submitted, with `submitted`, the queue and the value of its batch; to free when the
+    /// batch ends without a submission (`None`). Each link is read before its case changes.
+    pub(super) fn end_chain(&self, mut head: u64, submitted: Option<(NativeQueue, u64)>) {
+        while head != CHAIN_END {
+            let (rank, slot) = unlink(head);
+            let Some(ring) = self.ring(rank) else {
+                return;
+            };
+            let Some(case) = ring.cases.get(widen(slot)) else {
+                return;
+            };
+            // Read before the state changes: once the case leaves writing, another batch may
+            // take it and write its link.
+            head = case.next.swap(CHAIN_END, Ordering::Relaxed);
+            if let Some((queue, value)) = submitted {
+                // Relaxed: published by the release exchange of the state below.
+                case.queue.store(queue.0, Ordering::Relaxed);
+                case.value.store(value, Ordering::Relaxed);
+            }
+            let mut state = case.state.load(Ordering::Relaxed);
+            loop {
+                let after = match (state, submitted) {
+                    (WRITING, Some(_)) => WRITTEN,
+                    (WRITING_DROPPED, Some(_)) => DROPPED,
+                    (WRITING | WRITING_DROPPED, None) => FREE,
+                    _ => break,
+                };
+                // Release: the queue, the value and the bytes the execution copied are seen by
+                // whoever reads the new state (acquire).
+                match case.state.compare_exchange_weak(
+                    state,
+                    after,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => {
+                        if after == DROPPED {
+                            ring.dropped.fetch_add(1, Ordering::Relaxed);
+                            self.dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                        break;
+                    }
+                    Err(now) => state = now,
+                }
+            }
+        }
+    }
+
+    /// Reads the case `slot` of the ring `id` without waiting: see the module.
+    pub(super) fn read(
+        &self,
+        objects: &ReferenceObjects,
+        id: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        let ring = self.ring_of(id)?;
+        let case = ring.case(slot)?;
+        // Acquire: the queue, the value and the bytes of the writer are seen with its state.
+        match case.state.load(Ordering::Acquire) {
+            FREE => return Err(GpuError::ReadbackNotRequested),
+            WRITING => return Ok(SlotRead::NotYet),
+            BORROWED => return Err(GpuError::ReadbackInUse),
+            WRITTEN => {}
+            _ => return Err(GpuError::ReadbackAbandoned),
+        }
+        let queue = NativeQueue(case.queue.load(Ordering::Relaxed));
+        if objects.completed(queue) < case.value.load(Ordering::Relaxed) {
+            return Ok(SlotRead::NotYet);
+        }
+        if case
+            .state
+            .compare_exchange(WRITTEN, BORROWED, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            // Abandoned or read meanwhile: as if read after it.
+            return match case.state.load(Ordering::Acquire) {
+                FREE => Err(GpuError::ReadbackNotRequested),
+                BORROWED => Err(GpuError::ReadbackInUse),
+                _ => Err(GpuError::ReadbackAbandoned),
+            };
+        }
+        let _freed = FreeOnDrop(&case.state);
+        let bytes = case.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        read(&bytes);
+        // The lock is given back before the case is free: `_freed` drops after `bytes`.
+        drop(bytes);
+        Ok(SlotRead::Read)
+    }
+
+    /// Abandons the case `slot` of the ring `id`: writing to abandoned while written, written
+    /// to abandoned once submitted.
+    pub(super) fn abandon(&self, id: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        let ring = self.ring_of(id)?;
+        let case = ring.case(slot)?;
+        let mut state = case.state.load(Ordering::Relaxed);
+        loop {
+            let after = match state {
+                WRITING => WRITING_DROPPED,
+                WRITTEN => DROPPED,
+                FREE => return Err(GpuError::ReadbackNotRequested),
+                BORROWED => return Err(GpuError::ReadbackInUse),
+                _ => return Err(GpuError::ReadbackAbandoned),
+            };
+            match case.state.compare_exchange_weak(
+                state,
+                after,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    if after == DROPPED {
+                        ring.dropped.fetch_add(1, Ordering::Relaxed);
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return Ok(());
+                }
+                Err(now) => state = now,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::backend::submit::{
+        BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason, SubmitBackend,
+    };
+    use crate::device::GpuDevice;
+    use crate::model::handles::BufferId;
+    use crate::queue::QueueRole;
+    use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::tape::format::{BufferRange, BufferRef};
+    use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
+
+    /// Fixed (test): the main native queue of the reference.
+    const MAIN: NativeQueue = NativeQueue(0);
+    /// Fixed (test): the bytes a read back of these tests copies.
+    const BYTES: u64 = 64;
+    /// Fixed (test): the word the source of these tests repeats.
+    const PATTERN: u32 = 0x5A3C_96E1;
+    /// The header of a pass of copies of these tests, on the main queue.
+    const HEADER: PassHeader = PassHeader {
+        pass: 7,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+    };
+
+    /// A buffer of `BYTES` bytes filled with `PATTERN`, the fill executed.
+    fn source(device: &GpuDevice) -> BufferId {
+        let buffer = device
+            .create_buffer(&buffer_desc(BYTES), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let fill = tape(device, |pass| pass.fill_buffer(whole(buffer), PATTERN));
+        let (batch, _) = encoded(device, &[&fill]);
+        assert!(submitted(device, batch).is_ok());
+        buffer
+    }
+
+    /// The whole of `buffer`.
+    fn whole(buffer: BufferId) -> BufferRange {
+        BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: BYTES,
+        }
+    }
+
+    /// A tape of a pass of copies on `device`, what `record` writes.
+    fn tape(
+        device: &GpuDevice,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        record(&mut recorder);
+        recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// A tape that reads `buffer` back into `ring`, and its ticket.
+    fn read_tape(
+        device: &GpuDevice,
+        ring: &ReadbackRing,
+        buffer: BufferId,
+    ) -> (CommandTape, ReadTicket) {
+        let mut ticket = None;
+        let tape = tape(device, |pass| {
+            ticket = pass
+                .read_back(ring, ReadSource::Buffer(whole(buffer)))
+                .map_err(|error| panic!("a read back: {error}"))
+                .ok();
+        });
+        (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+    }
+
+    /// Encodes `tapes` into a new batch of the image on the main queue.
+    fn encoded(device: &GpuDevice, tapes: &[&CommandTape]) -> (NativeBatch, EncodeReport) {
+        let mut batch = NativeBatch::empty(BatchKind::Image, MAIN);
+        let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
+        (batch, report)
+    }
+
+    /// Submits `batch` alone on the main queue: the value it signals.
+    fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        reference(device).submit(MAIN, &mut list, &[])
+    }
+
+    /// A ring of `slots` cases of `BYTES` bytes on `device`.
+    fn ring(device: &GpuDevice, slots: u32) -> ReadbackRing {
+        device
+            .create_readback_ring(slots, BYTES)
+            .unwrap_or_else(|error| panic!("a ring: {error}"))
+    }
+
+    /// Whether every word of `bytes` is `PATTERN`.
+    fn is_pattern(bytes: &[u8]) -> bool {
+        let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
+        bytes.len() == usize::try_from(BYTES).unwrap_or(0)
+            && rest.is_empty()
+            && words.iter().all(|word| *word == PATTERN.to_le_bytes())
+    }
+
+    #[test]
+    fn a_slot_is_read_once_its_writer_is_done() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 4);
+        reference(&device).hold_queue(MAIN, true);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, report) = encoded(&device, &[&copy]);
+        assert_eq!(report.commands, 1);
+        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let mut calls = 0;
+        let mut read = Vec::new();
+        let mut reader = |bytes: &[u8]| {
+            calls += 1;
+            read = bytes.to_vec();
+        };
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut reader),
+            ReadOutcome::NotYet
+        );
+        reference(&device).simulate_progress(MAIN, value);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut reader),
+            ReadOutcome::Ready
+        );
+        assert_eq!(
+            calls, 1,
+            "the reader is called once, after the writer is done"
+        );
+        assert!(is_pattern(&read), "the reader receives the copy: {read:?}");
+        assert_eq!(ring.free_slots(), 4, "the case is free again");
+    }
+
+    #[test]
+    fn readback_borrow_blocks_writer() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        assert!(submitted(&device, batch).is_ok());
+        let mut during = None;
+        let outcome = ring.try_take(&device, ticket, &mut |_| {
+            // The case borrowed is given to a writer as the filet would: the realization
+            // refuses it.
+            ring.put_back(ticket.slot());
+            let (writer, _) = read_tape(&device, &ring, buffer);
+            let (batch, report) = encoded(&device, &[&writer]);
+            let mut list = BatchList::with_capacity(1);
+            assert!(list.push(batch).is_ok());
+            assert!(reference(&device).discard(&mut list).is_ok());
+            during = Some(report);
+        });
+        assert_eq!(outcome, ReadOutcome::Ready);
+        let report = during.unwrap_or_else(|| panic!("the reader ran"));
+        assert_eq!(report.commands, 0);
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert_eq!(report.first_skip, Some(GpuError::ReadbackInUse));
+    }
+
+    #[test]
+    fn a_panicking_reader_frees_its_slot() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        assert!(submitted(&device, batch).is_ok());
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            ring.try_take(&device, ticket, &mut |_| panic!("a reader at fault"))
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(ring.free_slots(), 1, "the layer has its case back");
+        let (writer, _) = read_tape(&device, &ring, buffer);
+        let (batch, report) = encoded(&device, &[&writer]);
+        assert_eq!(report.commands, 1, "a writer takes the case: {report:?}");
+        assert!(submitted(&device, batch).is_ok());
+    }
+
+    #[test]
+    fn discarded_batch_frees_its_readback_slots() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let first = ring(&device, 1);
+        let second = ring(&device, 1);
+        let (one, one_ticket) = read_tape(&device, &first, buffer);
+        let (two, two_ticket) = read_tape(&device, &second, buffer);
+        let (batch, report) = encoded(&device, &[&one, &two]);
+        assert_eq!(report.commands, 2);
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert!(reference(&device).discard(&mut list).is_ok());
+        for (ring, ticket) in [(&first, one_ticket), (&second, two_ticket)] {
+            assert_eq!(
+                ring.try_take(&device, ticket, &mut |_| ()),
+                ReadOutcome::Refused(GpuError::ReadbackNotRequested),
+                "each case of the chain is free"
+            );
+            ring.put_back(ticket.slot());
+        }
+        let (again, _) = read_tape(&device, &first, buffer);
+        let (_, report) = encoded(&device, &[&again]);
+        assert_eq!(report.commands, 1, "a writer takes the case again");
+    }
+}
