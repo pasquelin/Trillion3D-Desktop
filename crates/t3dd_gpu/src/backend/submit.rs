@@ -338,7 +338,12 @@ impl KeptBatch {
 pub enum KeptStale {
     /// Of another device (`gpu.wrong_device`).
     WrongDevice,
-    /// Not ready yet: its encoding has not finished on its background task.
+    /// Not ready yet, in either of two senses the layer treats alike (nothing submitted, the
+    /// tape encoded in the batch of the image, the form neither retired nor asked again): its
+    /// encoding has not finished on its background task; or the copy this resubmission would
+    /// take has not reached the value of its previous submission, a realization that keeps
+    /// one copy per image in flight refusing it before the native call. The reference never
+    /// gives it: it encodes a form whole and runs it at the submission.
     Pending,
     /// It names an object retired or released since its encoding.
     Stale,
