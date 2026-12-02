@@ -1251,6 +1251,38 @@ fn a_button_is_pressed_by_a_click_on_it_and_not_when_it_cannot_be() {
     assert_eq!(state.cursor(), Cursor::NotAllowed);
 }
 
+/// A button drawn by a layer that knows where the pointer is shows lit as one the pointer moved
+/// over, and at rest as one it never touched: no event is made up for it.
+#[test]
+fn a_button_told_the_pointer_is_over_it_shows_as_one_the_pointer_moved_over() {
+    let (look, text) = (Look::chart(2.0), text(2.0));
+    let rect = Rect::new(4, 4, 120, look.control);
+    let drawn = |state: &ButtonState| {
+        let mut canvas = canvas(128, 80);
+        canvas.fill(0, 0, 128, 80, look.panel);
+        Button::draw(
+            &mut canvas,
+            &text,
+            &look,
+            rect,
+            ("Tout afficher", ButtonKind::Neutral),
+            state,
+        );
+        canvas
+    };
+    let mut moved = ButtonState::default();
+    let _ = moved.event(Event::Move((60.0, 10.0), NONE), rect);
+    assert!(moved.lit() && ButtonState::hovering(true).lit());
+    assert!(!ButtonState::hovering(false).over());
+    let (lit, rest) = (
+        drawn(&ButtonState::hovering(true)),
+        drawn(&ButtonState::hovering(false)),
+    );
+    assert!(lit.bytes() == drawn(&moved).bytes(), "lit as moved over");
+    assert!(rest.bytes() == drawn(&ButtonState::default()).bytes());
+    assert!(rest.bytes() != lit.bytes(), "the two differ");
+}
+
 #[test]
 fn every_glyph_of_a_control_is_kept_by_the_text_and_drawn_again_with_no_allocation() {
     use crate::icons::Icon;

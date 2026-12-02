@@ -725,14 +725,7 @@ impl Paint<'_> {
             rect.x + (rect.width - side) / 2,
             rect.y + (rect.height - side) / 2,
         );
-        // The mouse over it, as the component reads it: a move to its middle.
-        let mut button = widgets::ButtonState::default();
-        if look == Look::Hovered {
-            let middle = ((at.0 + side / 2) as f32, (at.1 + side / 2) as f32);
-            let mods = widgets::Mods::default();
-            let place = widgets::ToolButton::rect(&self.inputs.look, host, at);
-            let _ = button.event(widgets::Event::Move(middle, mods), place);
-        }
+        let button = widgets::ButtonState::hovering(look == Look::Hovered);
         widgets::ToolButton::draw_kept(
             self.canvas,
             (self.text, &self.inputs.look),

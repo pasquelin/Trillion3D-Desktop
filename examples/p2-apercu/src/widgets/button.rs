@@ -51,6 +51,15 @@ impl ButtonState {
         disabled: false,
     };
 
+    /// A button playable, under the pointer if `over`: one drawn again at each painting of a
+    /// layer that knows where the pointer is, and takes its clicks itself.
+    pub(crate) const fn hovering(over: bool) -> Self {
+        Self {
+            pointer: Pointer::hovering(over),
+            disabled: false,
+        }
+    }
+
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
         let pressed = match event {

@@ -19,6 +19,11 @@ impl Pointer {
         hover: false,
     };
 
+    /// Not down, over it if `hover`: as the layer that drew it knows the pointer.
+    pub(crate) const fn hovering(hover: bool) -> Self {
+        Self { down: false, hover }
+    }
+
     /// Takes `event` over `rect`: whether it completes a click (the main button down on it, then
     /// up on it). Keys are not the pointer's: the control takes them.
     pub(crate) fn click(&mut self, event: Event<'_>, rect: Rect) -> bool {

@@ -688,18 +688,7 @@ pub(crate) fn draw_readout(
     let width =
         crate::widgets::ToolButton::labelled_width(text, look, (READOUT_STYLE, ""), false) + wide;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
-    // The pointer over it, as the component reads it: a move to its middle.
-    let mut state = crate::widgets::ButtonState::default();
-    if shown != crate::ui::Look::Resting {
-        let middle = (
-            (rect.x + rect.width / 2) as f32,
-            (rect.y + rect.height / 2) as f32,
-        );
-        let _ = state.event(
-            crate::widgets::Event::Move(middle, crate::widgets::Mods::default()),
-            rect.control(),
-        );
-    }
+    let state = crate::widgets::ButtonState::hovering(shown != crate::ui::Look::Resting);
     crate::widgets::ToolButton::draw_labelled(
         canvas,
         (text, look),

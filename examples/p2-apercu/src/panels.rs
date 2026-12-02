@@ -4290,14 +4290,8 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
         let width = Button::width(paint.text, &look, words);
         let button = Rect::new(area.x + (area.width - width) / 2, under, width, row);
         paint.note(button, Hit::LogShowAll);
-        let mut state = ButtonState::default();
-        if paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting {
-            let (x, y) = button.middle();
-            let _ = state.event(
-                crate::widgets::Event::Move((x as f32, y as f32), crate::widgets::Mods::default()),
-                button.control(),
-            );
-        }
+        let state =
+            ButtonState::hovering(paint.ui.look(Hit::LogShowAll) != crate::ui::Look::Resting);
         Button::draw(
             paint.canvas,
             paint.text,
