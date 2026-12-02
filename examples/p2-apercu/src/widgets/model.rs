@@ -10,7 +10,7 @@ use std::cell::Ref;
 use super::empty::Align;
 use super::found::{Finds, holds};
 use super::scroll::{Rows, Scroller};
-use super::surface::{Closes, Side, Surface, SurfaceKeys};
+use super::surface::{Closes, Side, Surface};
 use super::tile::draw_picture_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
 use crate::canvas::Canvas;
@@ -140,7 +140,6 @@ impl ModelChoice {
             gap: look.menu_gap,
             size: (width, height),
             least: (width, height.min(head + look.tile_row)),
-            keys: SurfaceKeys::Shares,
             pointer_through: false,
             closes: Closes::ALL,
         }

@@ -107,6 +107,10 @@ pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
 pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
 /// The space inside a panel, and at the sides of a bar.
 pub(crate) const INSET: f64 = 8.0;
+/// The room the title of a window other than the main one keeps clear at each end of its bar, in
+/// points: the three buttons of the window and the air after them, so that the title, centred on
+/// the width, never runs under them.
+pub(crate) const WINDOW_TITLE_ROOM: f64 = 84.0;
 /// The space between two controls.
 pub(crate) const GAP: f64 = 8.0;
 /// The band along the edges of a window with no frame of the system that resizes it, in points

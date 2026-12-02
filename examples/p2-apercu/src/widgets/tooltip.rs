@@ -11,7 +11,7 @@
 //! reads the time itself, so that a test gives it the time it wants.
 
 use super::empty::{Align, draw_lines, lines_height, lines_width};
-use super::surface::{Closes, Side, Surface, SurfaceKeys};
+use super::surface::{Closes, Side, Surface};
 use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::text::Text;
@@ -175,7 +175,6 @@ impl Tooltip {
             gap: look.tooltip_offset,
             size,
             least: size,
-            keys: SurfaceKeys::Shares,
             pointer_through: true,
             closes: Closes::ALL,
         })
@@ -305,7 +304,6 @@ mod tests {
             (Side::Left, look.tooltip_offset)
         );
         assert!(surface.pointer_through);
-        assert_eq!(surface.keys, SurfaceKeys::Shares, "it never takes the keys");
         // A short one: its words and its padding, no wider.
         tip.say(&Tip {
             name: "Réglages",
