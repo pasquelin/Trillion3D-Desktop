@@ -1073,7 +1073,8 @@ fn run_turns(
 /// left for its rest, decided on the word in hand without a call nor a write, unless the task it
 /// just ran was of no band of an image: its rest reads the bit again. `after` is the band of the
 /// task it just ran, `None` with no task in hand; `slot` is the place `place`, held by the loop.
-/// Whether it leaves.
+/// With no task in hand, no request of priming is played here: only a departure is decided, by a
+/// call that takes the slot and the word alone. Whether it leaves.
 #[inline(always)]
 fn ends_turn(
     shared: &Shared,
@@ -1088,29 +1089,51 @@ fn ends_turn(
     if word == 0 {
         return false;
     }
-    let off_image = after.is_some_and(|band| !band.is_frame());
-    (word != super::PRIMING_ASKED || off_image) && asked_at_turn(shared, place, word, off_image)
+    match after {
+        None => word != super::PRIMING_ASKED && leaves_at_look(slot, word),
+        Some(band) => {
+            let off_image = !band.is_frame();
+            (word != super::PRIMING_ASKED || off_image)
+                && asked_at_turn(shared, slot, place, word, off_image)
+        }
+    }
 }
 
-/// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
-/// decides here; kept by a growth meanwhile, it stays. A request of priming is played now when
-/// the task it just ran was of no band of an image (`off_image`) — a step of the background, a
-/// task of service — and otherwise at its rest, which reads the bit: never between two tasks of
-/// an image. Whether it leaves. The slot of `place` is found here, not handed by the loop: one
-/// argument less to set at each of its calls.
+/// The word of departure of the worker of `slot`, read non-zero at the look of a turn with no
+/// task in hand, and not a request of priming alone: asked to leave, it decides here; kept by a
+/// growth meanwhile, it stays. Whether it leaves.
 #[cold]
 #[inline(never)]
-fn asked_at_turn(shared: &Shared, place: usize, word: u32, off_image: bool) -> bool {
+fn leaves_at_look(slot: &super::ParticipantSlot, word: u32) -> bool {
+    decides_to_leave(slot, word)
+}
+
+/// Whether the word of departure `word` of the worker of `slot` asks it to leave and it decides
+/// so; kept by a growth meanwhile, it stays.
+#[inline]
+fn decides_to_leave(slot: &super::ParticipantSlot, word: u32) -> bool {
+    super::departure_of(word) != super::STAYING && slot.state.decide_to_leave()
+}
+
+/// The word of departure of the worker of `place`, read non-zero at its look after a task. Asked
+/// to leave, it decides here; kept by a growth meanwhile, it stays. A request of priming is played
+/// now when the task it just ran was of no band of an image (`off_image`) — a step of the
+/// background, a task of service — and otherwise at its rest, which reads the bit: never between
+/// two tasks of an image. Whether it leaves.
+#[cold]
+#[inline(never)]
+fn asked_at_turn(
+    shared: &Shared,
+    slot: &super::ParticipantSlot,
+    place: usize,
+    word: u32,
+    off_image: bool,
+) -> bool {
     #[cfg(test)]
     if super::priming_asked(word) {
         shared.priming.asked_calls.fetch_add(1, Ordering::Relaxed);
     }
-    if super::departure_of(word) != super::STAYING
-        && shared
-            .slots
-            .get(place)
-            .is_some_and(|slot| slot.state.decide_to_leave())
-    {
+    if decides_to_leave(slot, word) {
         return true;
     }
     if super::priming_asked(word) && off_image {
