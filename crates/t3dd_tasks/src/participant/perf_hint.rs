@@ -177,10 +177,21 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
     let switched = shared.perf_hint_switch.swap(false, Ordering::AcqRel);
     if new_sink.is_some() || switched {
         if let Some(sink) = new_sink {
+            // The new sink in its place, and the session said absent, before the old sink is
+            // called: a panic of its `close` loses neither, and a panic of the `open` below
+            // leaves the session said absent, never active.
+            let mut old = core::mem::replace(&mut session.sink, sink);
+            shared
+                .perf_hint_state
+                .store(PerfHintState::Absent.to_u8(), Ordering::Release);
+            // Raised while the old sink closes and falls: should either panic, the next rest
+            // follows the setting and opens the new one. Gone, this rest does it, and lowers it.
+            shared.perf_hint_switch.store(true, Ordering::Release);
             if state == PerfHintState::Active {
-                session.sink.close();
+                old.close();
             }
-            session.sink = sink;
+            drop(old);
+            shared.perf_hint_switch.swap(false, Ordering::AcqRel);
             state = PerfHintState::Absent;
         }
         let wanted = shared.tunables.perf_hint.load(Ordering::Acquire);

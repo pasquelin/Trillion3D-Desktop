@@ -935,6 +935,96 @@ fn a_panicking_sink_of_the_hint_is_served_again() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A sink of the performance hint that notes its opening, and may panic as it opens or closes.
+struct FaultySink {
+    opened: Arc<AtomicBool>,
+    panics_on_open: bool,
+    panics_on_close: bool,
+}
+
+impl FaultySink {
+    /// A sink not opened yet, `opened` set when it opens.
+    fn new(opened: &Arc<AtomicBool>, panics_on_open: bool, panics_on_close: bool) -> Box<Self> {
+        Box::new(Self {
+            opened: Arc::clone(opened),
+            panics_on_open,
+            panics_on_close,
+        })
+    }
+}
+
+impl PerfHintSink for FaultySink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        assert!(
+            !self.panics_on_open,
+            "the sink of the test panics as it opens"
+        );
+        self.opened.store(true, Ordering::Release);
+        PerfHintState::Active
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {}
+
+    fn close(&mut self) {
+        assert!(
+            !self.panics_on_close,
+            "the sink of the test panics as it closes"
+        );
+    }
+}
+
+/// An active sink of the hint panics as it closes, replaced: the sink that replaces it is not
+/// lost with it, and opens at a later rest of the worker of service, which survives.
+#[test]
+fn a_sink_that_panics_as_it_closes_loses_not_the_next_one() {
+    within(|| {
+        let (scheduler, bodies) = counted(&with_hint(0, 1))?;
+        let first = Arc::new(AtomicBool::new(false));
+        scheduler.set_perf_hint(FaultySink::new(&first, false, true));
+        assert!(
+            until(|| first.load(Ordering::Acquire)),
+            "the first sink never opened"
+        );
+        let next = Arc::new(AtomicBool::new(false));
+        scheduler.set_perf_hint(FaultySink::new(&next, false, false));
+        assert!(
+            until(|| next.load(Ordering::Acquire)),
+            "the sink set after one that panicked as it closed never opened"
+        );
+        assert_eq!(scheduler.status().perf_hint, PerfHintState::Active);
+        assert!(bodies.none_ended(), "the worker of service ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// An active sink of the hint replaced by one that panics as it opens: the session is not said
+/// active, and the worker of service survives.
+#[test]
+fn a_sink_that_panics_as_it_opens_is_not_said_active() {
+    within(|| {
+        let (scheduler, bodies) = counted(&with_hint(0, 1))?;
+        let first = Arc::new(AtomicBool::new(false));
+        scheduler.set_perf_hint(FaultySink::new(&first, false, false));
+        assert!(
+            until(|| first.load(Ordering::Acquire)),
+            "the first sink never opened"
+        );
+        let refused = Arc::new(AtomicBool::new(false));
+        scheduler.set_perf_hint(FaultySink::new(&refused, true, false));
+        assert!(
+            until(|| scheduler.status().perf_hint == PerfHintState::Absent),
+            "a sink that panicked as it opened is said {:?}",
+            scheduler.status().perf_hint
+        );
+        assert!(bodies.none_ended(), "the worker of service ended");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// What a wait asked from the code of the application on the worker of service answered.
 type Answer = Arc<Mutex<Option<TaskError>>>;
 
