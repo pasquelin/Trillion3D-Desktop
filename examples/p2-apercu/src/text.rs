@@ -452,28 +452,27 @@ impl Text {
         prefer_fallbacks(&mut fonts, &HAN_FALLBACKS);
         let mono = mono.iter().find_map(|path| register(&mut fonts, path).ok());
         Ok(Self {
-            smooth: Some(RefCell::new(Smooth {
-                fonts,
-                shaper: LayoutContext::new(),
-                sans,
-                mono,
-                layouts: Layouts::new(CACHE_LAYOUTS),
-                glyphs: Glyphs::new(
-                    (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
-                    (
-                        CACHE_GLYPHS * CACHE_GLYPHS_GROWTH,
-                        CACHE_COVERAGE_BYTES * CACHE_GLYPHS_GROWTH,
-                    ),
-                    CACHE_HINTERS,
-                ),
-                chars: Chars::new(CACHE_DIRECT),
-                capitals: String::new(),
-                light: coverage_curve(LIGHT_TEXT_GAMMA),
-                #[cfg(test)]
-                shaped: 0,
-            })),
+            smooth: Some(RefCell::new(Smooth::new(fonts, sans, mono))),
             ..Self::dots()
         })
+    }
+
+    /// A text of the same fonts (shared, not read again), at the same scale of the text and with a
+    /// cache of icons of the same bounds, made ready for `scale` pixels to the point; its caches
+    /// its own. The text of a window on a screen of another density. Off the images.
+    pub(crate) fn at_density(&self, scale: f64) -> Self {
+        let mut text = Self {
+            smooth: self.smooth.as_ref().map(|smooth| {
+                let smooth = smooth.borrow();
+                let fonts = smooth.fonts.clone();
+                RefCell::new(Smooth::new(fonts, smooth.sans.clone(), smooth.mono.clone()))
+            }),
+            text_scale: self.text_scale,
+            icons: RefCell::new(self.icons.borrow().emptied()),
+            ..Self::dots()
+        };
+        text.prepare(scale);
+        text
     }
 
     /// The text of the font of dots alone.
@@ -609,6 +608,22 @@ impl Text {
         }
         self.scale = scale;
         self.reset();
+    }
+
+    /// Makes the text ready for `scale` pixels to the point at the scale of the text of `like`,
+    /// unless ready for both already: made again once, whichever changed.
+    pub(crate) fn prepare_like(&mut self, scale: f64, like: &Self) {
+        if self.scale == scale && self.text_scale == like.text_scale {
+            return;
+        }
+        self.scale = scale;
+        self.text_scale = like.text_scale;
+        self.reset();
+    }
+
+    /// The pixels to the point the glyphs are made for.
+    pub(crate) fn scale(&self) -> f64 {
+        self.scale
     }
 
     /// The scale of the text: the tests read it.
@@ -997,6 +1012,31 @@ struct Sizes {
 }
 
 impl Smooth {
+    /// The fonts `fonts`, of the sans-serif `sans` and the monospace `mono` if one was read, with
+    /// their caches empty, at their bounds. Off the images: the caches allocate their bounds.
+    fn new(fonts: FontContext, sans: String, mono: Option<String>) -> Self {
+        Self {
+            fonts,
+            shaper: LayoutContext::new(),
+            sans,
+            mono,
+            layouts: Layouts::new(CACHE_LAYOUTS),
+            glyphs: Glyphs::new(
+                (CACHE_GLYPHS, CACHE_COVERAGE_BYTES),
+                (
+                    CACHE_GLYPHS * CACHE_GLYPHS_GROWTH,
+                    CACHE_COVERAGE_BYTES * CACHE_GLYPHS_GROWTH,
+                ),
+                CACHE_HINTERS,
+            ),
+            chars: Chars::new(CACHE_DIRECT),
+            capitals: String::new(),
+            light: coverage_curve(LIGHT_TEXT_GAMMA),
+            #[cfg(test)]
+            shaped: 0,
+        }
+    }
+
     /// Makes sure the character `character` of `look` is in the table of the direct line, laid
     /// out alone by Parley the first time (its glyph, its font, its advance).
     fn hold(&mut self, look: &Look, sizes: Sizes, character: char) {

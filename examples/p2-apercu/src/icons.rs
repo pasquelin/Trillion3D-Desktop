@@ -1401,6 +1401,11 @@ impl IconCache {
         }
     }
 
+    /// An empty cache of the same bounds.
+    pub(crate) fn emptied(&self) -> Self {
+        Self::new(self.most_icons, self.most_bytes)
+    }
+
     /// The bytes of coverage it has room for, in its two generations.
     #[cfg(test)]
     pub(crate) fn room(&self) -> usize {
