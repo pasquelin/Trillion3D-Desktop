@@ -1071,11 +1071,13 @@ const fn number_field(name: Label, kind: crate::widgets::FormKind, default: f64)
 const SPEED: crate::widgets::FormKind = bounded(0.1, 1, (0.0, 20.0));
 
 /// The groups of the settings of the character of example the panel of the game mode folds: the
-/// title of each, whether it is open at the opening (what a game is tuned by first), its fields
-/// as a schema of the engine would declare them.
-pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
+/// title of each, what it holds (the sentence under its open head), whether it is open at the
+/// opening (what a game is tuned by first), its fields as a schema of the engine would declare
+/// them.
+pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = [
     (
         Label::GmWalking,
+        Label::GmWalkingHelp,
         true,
         &[
             number_field(Label::GmWalkSpeed, SPEED, 6.0),
@@ -1085,6 +1087,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmJumping,
+        Label::GmJumpingHelp,
         true,
         &[
             number_field(Label::GmJumpSpeed, SPEED, 4.2),
@@ -1094,6 +1097,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmBody,
+        Label::GmBodyHelp,
         false,
         &[number_field(
             Label::GmEyeHeight,
@@ -1103,6 +1107,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmView,
+        Label::GmViewHelp,
         true,
         &[
             number_field(Label::GmLookSpeed, bounded(0.05, 2, (0.05, 5.0)), 1.0),
@@ -1112,6 +1117,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmCrouching,
+        Label::GmCrouchingHelp,
         false,
         &[
             (
@@ -1125,6 +1131,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmSwimming,
+        Label::GmSwimmingHelp,
         false,
         &[
             number_field(Label::GmSwimSpeed, SPEED, 3.0),
@@ -1133,6 +1140,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmSimulation,
+        Label::GmSimulationHelp,
         false,
         &[number_field(
             Label::GmSubsteps,
