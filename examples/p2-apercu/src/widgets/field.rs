@@ -206,7 +206,7 @@ impl TextField {
 
     /// What is seen of it besides its text (whether edited, its caret and selection, the pointer
     /// over its button): two equal faces draw the same, for a control that says when it changed.
-    pub(super) fn face(&self) -> (bool, bool, bool, (usize, usize, usize)) {
+    pub(crate) fn face(&self) -> (bool, bool, bool, (usize, usize, usize)) {
         (
             self.editing,
             self.selecting,

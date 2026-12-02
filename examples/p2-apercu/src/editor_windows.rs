@@ -305,7 +305,70 @@ enum Content {
     },
 }
 
+/// What a pointer moved may change of what a window shows: the face of each of its controls (the
+/// one under the pointer, a press or a selection dragged). Two equal faces draw the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Face {
+    Modules {
+        search: (bool, bool, bool, (usize, usize, usize)),
+        switches: [Toggle; MODULE_COUNT],
+        bar: ScrollBar,
+    },
+    NewDocument {
+        nav: NavList,
+        name: (bool, bool, bool, (usize, usize, usize)),
+        templates: Tiles,
+        scene: RadioList,
+        project: ButtonState,
+        buttons: [ButtonState; 3],
+    },
+    Licences(Table),
+    About(ButtonState),
+}
+
+/// Whether a window that took `event` draws again, its face `before` it and `after`: a pointer
+/// moved only when the face of a control changed; anything else (a press, a key, the wheel) always.
+fn draws_again(event: Event<'_>, before: Face, after: Face) -> bool {
+    !matches!(event, Event::Move(..)) || before != after
+}
+
 impl Content {
+    /// Its face now: what a pointer moved may change of what it shows. No allocation.
+    fn face(&self) -> Face {
+        match self {
+            Self::Modules {
+                search,
+                switches,
+                bar,
+                ..
+            } => Face::Modules {
+                search: search.face(),
+                switches: std::array::from_fn(|place| {
+                    switches.get(place).copied().unwrap_or_default()
+                }),
+                bar: *bar,
+            },
+            Self::NewDocument {
+                nav,
+                name,
+                templates,
+                scene,
+                project,
+                buttons,
+                ..
+            } => Face::NewDocument {
+                nav: *nav,
+                name: name.field.face(),
+                templates: *templates,
+                scene: scene.list,
+                project: *project,
+                buttons: *buttons,
+            },
+            Self::Licences { table, .. } => Face::Licences(*table),
+            Self::About { licences, .. } => Face::About(*licences),
+        }
+    }
+
     /// Its field that held the keys keeps them, all its text selected.
     fn focus_back(&mut self) {
         match self {
@@ -882,14 +945,28 @@ impl EditorWindow {
     }
 
     /// Takes `event`, in the pixels of its window, the modules on as `modules` says: the action
-    /// it asks, if any.
+    /// it asks, if any. It draws again only when what it shows may have changed.
     pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        setup: (&Text, &Look),
+        modules: &[bool],
+    ) -> Option<Asked> {
+        let before = self.content.face();
+        let asked = self.take(event, setup, modules);
+        if draws_again(event, before, self.content.face()) {
+            self.pane.stale = true;
+        }
+        asked
+    }
+
+    /// Takes `event` as [`Self::event`] does, the drawing again left to it.
+    fn take(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         modules: &[bool],
     ) -> Option<Asked> {
-        self.pane.stale = true;
         if matches!(event, Event::Key(Key::Escape, _)) {
             return Some(Asked::Call(Action::Window(self.kind, false)));
         }
@@ -1682,6 +1759,35 @@ mod tests {
         };
         let _ = search.event(Event::Text("fol"), rect, &look, &text);
         assert_eq!(search.text(), "fol", "all of the search was selected");
+    }
+
+    /// A pointer moved over a window draws it again only when it changes the face of a control:
+    /// over nothing, or within the button it was already over, nothing is drawn.
+    #[test]
+    fn a_pointer_moved_over_nothing_draws_no_window_again() {
+        use super::{ButtonState, Content, Event, Rect, draws_again};
+        use crate::widgets::Mods;
+        let button = Rect::new(100, 100, 80, 24);
+        let mut content = Content::About {
+            licences: ButtonState::default(),
+            version: String::new(),
+        };
+        let moved = |content: &mut Content, at: (f32, f32)| {
+            let event = Event::Move(at, Mods::NONE);
+            let before = content.face();
+            if let Content::About { licences, .. } = content {
+                let _ = licences.event(event, button);
+            }
+            draws_again(event, before, content.face())
+        };
+        assert!(!moved(&mut content, (10.0, 10.0)), "over nothing");
+        assert!(!moved(&mut content, (20.0, 30.0)), "over nothing still");
+        assert!(moved(&mut content, (110.0, 110.0)), "onto the button");
+        assert!(!moved(&mut content, (120.0, 112.0)), "within the button");
+        assert!(moved(&mut content, (10.0, 10.0)), "off the button");
+        let face = content.face();
+        let pressed = Event::Down((10.0, 10.0), Mods::NONE);
+        assert!(draws_again(pressed, face, face), "a press draws again");
     }
 
     #[test]
