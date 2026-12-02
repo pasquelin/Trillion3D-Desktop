@@ -10,6 +10,7 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
 use crate::retire::DeviceObjects;
+use crate::submit::BackgroundWork;
 use crate::tape::chunk_pool::Tapes;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
@@ -26,6 +27,9 @@ pub struct GpuDevice {
     pub(crate) tapes: Tapes,
     /// What the nodes of an image change: dropped before the realization.
     pub(crate) image: ImageWork,
+    /// The deposits behind a held token, one queue per native queue: their batches discarded
+    /// by the realization as they drop, so dropped before it.
+    pub(crate) background: BackgroundWork,
     backend: Box<dyn DeviceBackend>,
 }
 
@@ -45,6 +49,11 @@ impl GpuDevice {
     ) -> Result<Self, GpuError> {
         let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
         let natives = objects.queues.native_count();
+        let background = BackgroundWork::new(
+            natives,
+            options.tapes.max_per_queue()?.get(),
+            options.objects.flight.images_in_flight_capacity,
+        );
         Ok(Self {
             adapter,
             identity,
@@ -54,6 +63,7 @@ impl GpuDevice {
                 options.objects.flight.images_in_flight_capacity,
             )?,
             image: ImageWork::new(&options.tapes, natives)?,
+            background,
             capabilities,
             backend,
         })

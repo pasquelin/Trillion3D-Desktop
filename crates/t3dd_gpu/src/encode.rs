@@ -217,6 +217,10 @@ pub(crate) struct ImageWork {
     starts: Box<[AtomicU32]>,
     /// `gpu.encode.min_block_words`, carried at each change.
     pub(crate) min_block_words: AtomicU32,
+    /// The region of image of the image in progress, written by `claim_image_cases` once its
+    /// checks passed and read by the submission for its case of image, the order of the graph
+    /// giving the before and after.
+    pub(crate) region: AtomicU32,
 }
 
 impl core::fmt::Debug for ImageWork {
@@ -259,6 +263,7 @@ impl ImageWork {
             max_per_queue,
             starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
             min_block_words: AtomicU32::new(options.encode.min_block_words),
+            region: AtomicU32::new(0),
         })
     }
 
@@ -289,6 +294,19 @@ impl ImageWork {
             warn,
             GPU_CHANNEL,
             "an image refused by {}: none of its batches submitted ({} images refused since the opening)",
+            code,
+            count
+        );
+    }
+
+    /// Counts an image whose deposited batches the submission refused by `code`, and says it
+    /// in the journal, channel `gpu`: its batches were discarded, its case says it refused.
+    pub(crate) fn say_deposit_refused(&self, code: ErrorCode) {
+        let count = self.refused_images.fetch_add(1, Ordering::Relaxed) + 1;
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "the deposited batches of an image refused by {}: discarded ({} images refused since the opening)",
             code,
             count
         );

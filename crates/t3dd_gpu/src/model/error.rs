@@ -183,6 +183,12 @@ pub mod codes {
         /// each image, or keep it without its reading back.
         pub KEPT_TAPE_WRITES_READBACK = "gpu.kept_tape_writes_readback"
     );
+    t3dd_base::error_code!(
+        /// A reservoir the image needs is empty: the image is skipped before anything is
+        /// recorded or submitted, and no image of the chain is taken. What to do: nothing for an
+        /// image; the refusal names the reservoir and the settings that size it.
+        pub POOL_EXHAUSTED = "gpu.pool_exhausted"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -215,6 +221,7 @@ pub mod codes {
         &READBACK_NOT_REQUESTED,
         &READBACK_ABANDONED,
         &KEPT_TAPE_WRITES_READBACK,
+        &POOL_EXHAUSTED,
     ];
 }
 
@@ -372,6 +379,13 @@ pub enum GpuError {
     ReadbackAbandoned,
     /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
     KeptTapeWritesReadback,
+    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped.
+    PoolExhausted {
+        /// The reservoir: `image_case`, the cases where an image deposits its batches.
+        reservoir: &'static str,
+        /// Its places.
+        size: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -406,6 +420,7 @@ impl HasErrorCode for GpuError {
             Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED,
             Self::ReadbackAbandoned => codes::READBACK_ABANDONED,
             Self::KeptTapeWritesReadback => codes::KEPT_TAPE_WRITES_READBACK,
+            Self::PoolExhausted { .. } => codes::POOL_EXHAUSTED,
         }
     }
 }
@@ -534,6 +549,10 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: a tape that reads back to the processor is recorded at each image, never kept"
             ),
+            Self::PoolExhausted { reservoir, size } => write!(
+                f,
+                "{code}: the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
+            ),
         }
     }
 }
@@ -613,6 +632,10 @@ mod tests {
             GpuError::ReadbackNotRequested,
             GpuError::ReadbackAbandoned,
             GpuError::KeptTapeWritesReadback,
+            GpuError::PoolExhausted {
+                reservoir: "image_case",
+                size: 3,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

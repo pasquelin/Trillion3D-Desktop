@@ -78,7 +78,9 @@ impl ObjectService {
         device: &GpuDevice,
         state: Option<&mut ResourceWrite<'_, GpuState>>,
     ) {
+        device.drain_every_queue();
         let report = device.serve_objects();
+        device.reread_every_queue();
         device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {
             let published = self
