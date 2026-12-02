@@ -2227,6 +2227,20 @@ pub(crate) struct TreeRows {
     /// The rows of the tree: its root, then every entity it shows.
     count: usize,
     name: String,
+    /// The words searched when the world was last walked for them, and what that walk read:
+    /// walked again only when the words, the world, a name or the rows in view changed.
+    searched: String,
+    walked: Option<TreeWalk>,
+}
+
+/// What a walk of the world for the words of a search read: the entities of the world (a world
+/// made again holds others), its edits and the names given then, and the rows of the tree in view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TreeWalk {
+    entities: u64,
+    changes: u64,
+    renames: u64,
+    view: (usize, usize),
 }
 
 /// The room of a name, in bytes: the longest a rename gives, and the room of a number after it.
@@ -2246,6 +2260,8 @@ impl TreeRows {
             first: 0,
             count: 1,
             name: String::with_capacity(NAME_BYTES),
+            searched: String::with_capacity(NAME_BYTES),
+            walked: None,
         }
     }
 
@@ -2343,7 +2359,8 @@ impl crate::widgets::Branches for SceneBranches<'_> {
 /// Reads into `rows` the entities of the tree at `list` that its rows in view show, as `tree`
 /// lays them: only those, and only the words of the search when it has some (the count of the
 /// rows of the tree is then known once they are walked: read again if it changed what is in
-/// view). One walk of the world; no allocation.
+/// view). One walk of the world, and none while the words, the world, its names and the rows in
+/// view stay as they were; no allocation.
 fn read_tree(
     session: &mut Session,
     rows: &mut TreeRows,
@@ -2355,13 +2372,26 @@ fn read_tree(
         rows.count = 1;
         rows.first = 0;
         rows.rows.clear();
+        rows.walked = None;
         return Ok(());
     }
     let filter = searched(&session.editor, PanelId::SceneTree);
+    let walk = |swarm: &swarm::Swarm, count: usize| {
+        let seen = tree.in_view(look, list, count);
+        TreeWalk {
+            entities: swarm.entities(),
+            changes: swarm.changes(),
+            renames: swarm.renames(),
+            view: (seen.start, seen.end),
+        }
+    };
     if filter.is_empty() {
+        rows.walked = None;
         rows.count = usize::try_from(session.swarm.entities())
             .unwrap_or(usize::MAX)
             .saturating_add(1);
+    } else if rows.searched == filter && rows.walked == Some(walk(&session.swarm, rows.count)) {
+        return Ok(());
     }
     loop {
         let seen = tree.in_view(look, list, rows.count);
@@ -2401,6 +2431,11 @@ fn read_tree(
     }
     for ((_, seen), name) in rows.rows.iter().zip(rows.names.iter_mut()) {
         write_name(name, seen.naming, session.names.all());
+    }
+    if !filter.is_empty() {
+        rows.searched.clear();
+        rows.searched.push_str(filter);
+        rows.walked = Some(walk(&session.swarm, rows.count));
     }
     Ok(())
 }
@@ -6103,6 +6138,47 @@ mod tests {
         let inked = (area..area + height / 2)
             .any(|y| (inset..bench.width - inset).any(|x| bench.canvas.pixel(x, y) != ground));
         assert!(inked, "what is left of the note is drawn under the head");
+    }
+
+    /// A search of the tree of the scene walks the world once, then again only when something it
+    /// read changed: its words, the world, a name; painted again, it walks nothing.
+    #[test]
+    fn a_search_of_the_tree_walks_the_world_only_when_what_it_read_changed() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::SceneTree;
+        let place = crate::ui::search_of(panel).map(usize::from);
+        let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place))
+        else {
+            panic!("the search of the tree");
+        };
+        filter.push('e');
+        bench.paint(panel);
+        let walked = bench.session.swarm.visits;
+        assert!(walked > 0, "walked for the words");
+        assert!(bench.rows.count() > 1, "found entities");
+        bench.paint(panel);
+        bench.paint(panel);
+        assert_eq!(bench.session.swarm.visits, walked, "nothing changed");
+        let Some(entity) = bench.rows.entity(1) else {
+            panic!("the first row read");
+        };
+        let Some(naming) = bench.session.names.naming("Zeta") else {
+            panic!("a name given");
+        };
+        assert!(bench.session.swarm.name(entity, naming));
+        bench.paint(panel);
+        assert_eq!(bench.session.swarm.visits, walked + 1, "a name given");
+        bench.paint(panel);
+        assert_eq!(bench.session.swarm.visits, walked + 1);
+        if let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place)) {
+            filter.push('t');
+        }
+        bench.paint(panel);
+        let again = bench.session.swarm.visits;
+        assert!(again > walked + 1, "other words");
+        assert_eq!(bench.rows.count(), 2, "the name given alone holds « et »");
+        bench.paint(panel);
+        assert_eq!(bench.session.swarm.visits, again);
     }
 
     #[test]

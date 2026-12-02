@@ -432,11 +432,16 @@ pub(crate) struct Swarm {
     /// The edits made to what the view shows (a place, a colour, a visibility, an entity made or
     /// removed), counted: the view is drawn again only when it changed.
     changes: u64,
+    /// The names given, counted: what lists the entities by their names reads them again.
+    renames: u64,
     /// The direction of the sun last sought (none: to seek again, after an edit of a sun).
     sun: Option<Option<Vec3>>,
     /// For the tests: the walks that sought the sun.
     #[cfg(test)]
     sun_walks: u32,
+    /// For the tests: the walks of the whole world.
+    #[cfg(test)]
+    pub(crate) visits: u32,
 }
 
 impl Swarm {
@@ -549,9 +554,12 @@ impl Swarm {
                 anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
                 steps: 0,
                 changes: 0,
+                renames: 0,
                 sun: None,
                 #[cfg(test)]
                 sun_walks: 0,
+                #[cfg(test)]
+                visits: 0,
             },
             handles,
         ))
@@ -701,6 +709,10 @@ impl Swarm {
         &mut self,
         mut visit: impl FnMut(EntityHandle, Seen),
     ) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            self.visits += 1;
+        }
         self.visit_from(0, |entity, seen| {
             visit(entity, seen);
             true
@@ -830,10 +842,19 @@ impl Swarm {
 
     /// Gives `entity` the name `naming`; whether it lives.
     pub(crate) fn name(&mut self, entity: EntityHandle, naming: Naming) -> bool {
-        self.world
+        let named = self
+            .world
             .query(&mut self.naming, WorldVersion(0))
             .and_then(|mut query| query.get_mut(entity, |mut name| *name = naming))
-            .is_ok()
+            .is_ok();
+        // A name is not seen in the view: counted apart from its edits.
+        self.renames += u64::from(named);
+        named
+    }
+
+    /// The names given since the world was made.
+    pub(crate) fn renames(&self) -> u64 {
+        self.renames
     }
 
     /// Makes an entity of `values`, at once; its handle.
