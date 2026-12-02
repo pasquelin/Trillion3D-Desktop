@@ -1570,10 +1570,12 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
 /// What the field `name` of the form of place `place` does, as the web editor's tooltip of its
 /// line says it, when it is written here.
 fn form_help(place: u8, name: Label) -> Option<Label> {
+    if (FORM_CHARACTER_FIRST..FORM_RESOLUTION).contains(&place) {
+        return character_help(name);
+    }
     // A line per number of a group of numbers (the gains of the sky and of the air, the wind)
     // says what the whole group does, as the web editor's lines of its channels.
     Some(match (place, name) {
-        (FORM_CHARACTER_FIRST, Label::GmTurnSpeed) => Label::GmTurnSpeedHelp,
         (FORM_RESOLUTION, Label::QualityScale) => Label::QualityScaleHelp,
         (FORM_RESOLUTION, Label::QualityDynamic) => Label::QualityDynamicHelp,
         (FORM_ATMOSPHERE, Label::SkyHazeFar) => Label::SkyHazeFarHelp,
@@ -1627,6 +1629,58 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
         (FORM_HLOD, Label::HlodMedium) => Label::HlodMediumHelp,
         (FORM_HLOD, Label::HlodFar) => Label::HlodFarHelp,
         (FORM_HLOD, Label::HlodForever) => Label::HlodForeverHelp,
+        _ => return None,
+    })
+}
+
+/// What the setting `name` of the character does, as the web editor's tooltip of its line says it.
+fn character_help(name: Label) -> Option<Label> {
+    Some(match name {
+        Label::GmWalkSpeed => Label::GmWalkSpeedHelp,
+        Label::GmAcceleration => Label::GmAccelerationHelp,
+        Label::GmFootFriction => Label::GmFootFrictionHelp,
+        Label::GmGroundBraking => Label::GmGroundBrakingHelp,
+        Label::GmBrakeMultiplier => Label::GmBrakeMultiplierHelp,
+        Label::GmStickLeastSpeed => Label::GmStickLeastSpeedHelp,
+        Label::GmStepHeight => Label::GmStepHeightHelp,
+        Label::GmMaxSlope => Label::GmMaxSlopeHelp,
+        Label::GmTurnSpeed => Label::GmTurnSpeedHelp,
+        Label::GmJumpSpeed => Label::GmJumpSpeedHelp,
+        Label::GmJumps => Label::GmJumpsHelp,
+        Label::GmJumpHoldTime => Label::GmJumpHoldTimeHelp,
+        Label::GmHeldJumpGravity => Label::GmHeldJumpGravityHelp,
+        Label::GmKeepJumpSpeed => Label::GmKeepJumpSpeedHelp,
+        Label::GmSteerInAir => Label::GmSteerInAirHelp,
+        Label::GmAirBoost => Label::GmAirBoostHelp,
+        Label::GmAirBoostBelow => Label::GmAirBoostBelowHelp,
+        Label::GmGravityShare => Label::GmGravityShareHelp,
+        Label::GmAirBraking => Label::GmAirBrakingHelp,
+        Label::GmAirSideFriction => Label::GmAirSideFrictionHelp,
+        Label::GmFallSpeedMost => Label::GmFallSpeedMostHelp,
+        Label::GmEyeHeight => Label::GmEyeHeightHelp,
+        Label::GmMass => Label::GmMassHelp,
+        Label::GmPushStrength => Label::GmPushStrengthHelp,
+        Label::GmLookSpeed => Label::GmLookSpeedHelp,
+        Label::GmLookDown => Label::GmLookDownHelp,
+        Label::GmLookUp => Label::GmLookUpHelp,
+        Label::GmHeadBob => Label::GmHeadBobHelp,
+        Label::GmLandingDip => Label::GmLandingDipHelp,
+        Label::GmCanCrouch => Label::GmCanCrouchHelp,
+        Label::GmCrouchHeight => Label::GmCrouchHeightHelp,
+        Label::GmCrouchSpeed => Label::GmCrouchSpeedHelp,
+        Label::GmCrouchFromFeet => Label::GmCrouchFromFeetHelp,
+        Label::GmCanSwim => Label::GmCanSwimHelp,
+        Label::GmSwimSpeed => Label::GmSwimSpeedHelp,
+        Label::GmSwimBraking => Label::GmSwimBrakingHelp,
+        Label::GmBuoyancy => Label::GmBuoyancyHelp,
+        Label::GmFluidFriction => Label::GmFluidFrictionHelp,
+        Label::GmFlying => Label::GmFlyingHelp,
+        Label::GmFlySpeed => Label::GmFlySpeedHelp,
+        Label::GmFlyBraking => Label::GmFlyBrakingHelp,
+        Label::GmBrakingStep => Label::GmBrakingStepHelp,
+        Label::GmLongestStep => Label::GmLongestStepHelp,
+        Label::GmSubsteps => Label::GmSubstepsHelp,
+        Label::GmApexTries => Label::GmApexTriesHelp,
         _ => return None,
     })
 }
@@ -5541,6 +5595,19 @@ mod tests {
                 assert_eq!(names.len(), fields.len(), "{title:?} in {language:?}");
                 assert!(!title.text(language).is_empty() && !help.text(language).is_empty());
             }
+            // Each field says what it does, in its own words: never empty, never another's.
+            let mut helps: Vec<_> = (FORM_CHARACTER_FIRST..FORM_RESOLUTION)
+                .flat_map(|place| form_rows(place).iter().map(move |field| (place, field.0)))
+                .map(|(place, name)| match form_help(place, name) {
+                    Some(help) => help.text(language),
+                    None => panic!("{name:?} says nothing"),
+                })
+                .collect();
+            let count = helps.len();
+            assert!(helps.iter().all(|help| !help.is_empty()), "{language:?}");
+            helps.sort_unstable();
+            helps.dedup();
+            assert_eq!(helps.len(), count, "{language:?}");
         }
         // Painted, the walking open shows its last line, the turn, saying what it does.
         let panel = PanelId::GameMode;
