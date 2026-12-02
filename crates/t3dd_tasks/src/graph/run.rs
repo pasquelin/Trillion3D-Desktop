@@ -1649,16 +1649,10 @@ impl<'a> Exec<'a> {
         let run = &self.state.run;
         let failure = run.failure.load(Ordering::Acquire);
         let ended_by = run.ended_by.load(Ordering::Acquire);
-        let name = |node: u64| {
-            body.nodes
-                .get(usize::try_from(node).unwrap_or(usize::MAX))
-                .map_or("", |spec| spec.name)
-        };
+        let node_at = |node: u64| body.nodes.get(usize::try_from(node).unwrap_or(usize::MAX));
         let steps = run.steps.load(Ordering::Relaxed);
         let outcome = if failure != 0 {
-            let failing = body
-                .nodes
-                .get(usize::try_from((failure >> HALF_WORD) - 1).unwrap_or(usize::MAX));
+            let failing = node_at((failure >> HALF_WORD) - 1);
             RunOutcome::Failed {
                 node: failing.map_or("", |spec| spec.name),
                 origin: failing.map_or(NodeOrigin::System, |spec| spec.origin),
@@ -1668,7 +1662,7 @@ impl<'a> Exec<'a> {
             }
         } else if ended_by != 0 {
             RunOutcome::Ended {
-                node: name(u64::from(ended_by - 1)),
+                node: node_at(u64::from(ended_by - 1)).map_or("", |spec| spec.name),
                 steps_completed: steps,
             }
         } else {

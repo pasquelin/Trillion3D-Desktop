@@ -560,11 +560,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             // its place given back — the stop no longer waits for it —, then the panic goes on.
             // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
             // last participant behind a replacement leaves no body waiting for the next one.
-            gives_back_search_and_time(shared, place, family, &mut turns);
-            shared
-                .graphs
-                .at_rest(shared, place, &mut turns.stage.graphs, true);
-            leave(shared, place, start.thread_place);
+            gives_back_and_leaves(shared, place, family, &mut turns, start.thread_place);
             drop(turns);
             std::panic::resume_unwind(payload);
         }
@@ -575,11 +571,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if family == Family::Service {
         rests(shared, slot);
     }
-    gives_back_search_and_time(shared, place, family, &mut turns);
-    shared
-        .graphs
-        .at_rest(shared, place, &mut turns.stage.graphs, true);
-    leave(shared, place, start.thread_place);
+    gives_back_and_leaves(shared, place, family, &mut turns, start.thread_place);
 }
 
 /// What the loop of a worker keeps from one turn to the next, held outside its frontier: a turn
@@ -609,9 +601,16 @@ struct Turns {
     spins: u32,
 }
 
-/// Its count of search given back, by the rule of a worker that leaves, and its role of keeper
-/// of time handed over.
-fn gives_back_search_and_time(shared: &Shared, place: usize, family: Family, turns: &mut Turns) {
+/// The way out of a worker, ordinary or after a panic not taken up: its count of search given
+/// back, by the rule of a worker that leaves, its role of keeper of time handed over, its cache
+/// of the graphs said clean, then its place given back.
+fn gives_back_and_leaves(
+    shared: &Shared,
+    place: usize,
+    family: Family,
+    turns: &mut Turns,
+    thread_place: usize,
+) {
     // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
     // counted, a worker of service may have posted again, without a wake, the token of a job
     // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
@@ -631,6 +630,10 @@ fn gives_back_search_and_time(shared: &Shared, place: usize, family: Family, tur
     if core::mem::take(&mut turns.left_keeper) && family == Family::Service {
         keeper_leaves(shared, place);
     }
+    shared
+        .graphs
+        .at_rest(shared, place, &mut turns.stage.graphs, true);
+    leave(shared, place, thread_place);
 }
 
 /// The frontier of a worker (§3.24 « 1 bis »): what it keeps from one panic it caught to the

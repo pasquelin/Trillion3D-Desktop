@@ -3428,10 +3428,11 @@ fn urgent_first() {
             &mut harness,
             me,
             &mut |harness, budget| {
-                harness.me.pump(budget).map_or_else(
-                    |refused| panic!("the pump was refused: {refused}"),
-                    |report| report.ran,
-                )
+                harness
+                    .me
+                    .pump(budget)
+                    .unwrap_or_else(|refused| panic!("the pump was refused: {refused}"))
+                    .ran
             },
             "an attached participant",
         );
@@ -3448,10 +3449,9 @@ fn urgent_first() {
             &mut harness,
             main_id,
             &mut |_, budget| {
-                main.pump(budget).map_or_else(
-                    |refused| panic!("the pump was refused: {refused}"),
-                    |report| report.ran,
-                )
+                main.pump(budget)
+                    .unwrap_or_else(|refused| panic!("the pump was refused: {refused}"))
+                    .ran
             },
             "the main thread",
         );
