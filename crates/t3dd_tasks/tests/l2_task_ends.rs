@@ -86,15 +86,20 @@ impl ThreadProvider for CountingThreads {
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
         let ended = Arc::clone(&self.0.ended);
+        // Counted before its thread can end; given back if the system refuses the thread.
         self.0.started.fetch_add(1, Ordering::AcqRel);
-        NativeThreads.spawn(
+        let spawned = NativeThreads.spawn(
             name,
             stack_bytes,
             Box::new(move || {
                 let _end = EndOf(ended);
                 body();
             }),
-        )
+        );
+        if spawned.is_err() {
+            self.0.started.fetch_sub(1, Ordering::AcqRel);
+        }
+        spawned
     }
 
     fn max_threads(&self) -> u32 {
@@ -518,12 +523,16 @@ fn panicking() -> Body {
     Box::new(|_| panic!("a task of the test panics"))
 }
 
-/// Runs the tasks queued on `me`; whether a panic came out of them.
+/// Runs the tasks queued on `me`; whether a panic came out of them. A pump refused is a failure
+/// of the test, never read as one that did not panic.
 fn pump_caught(me: &mut AttachedThread) -> bool {
-    std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+    let pumped = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
         me.pump(NanoDuration(u64::MAX))
-    }))
-    .is_err()
+    }));
+    if let Ok(Err(refused)) = pumped {
+        panic!("the pump was refused: {refused}");
+    }
+    pumped.is_err()
 }
 
 /// CR2, on an attached thread: a task of the reserve that panics out of `pump` ends — its waiter
@@ -619,7 +628,13 @@ static NOTE_INSIDE: TaskKind = TaskKind {
     run: note_inside,
 };
 
+/// The parent is in its call that posts the task that panics.
+static PARENT_POSTING: AtomicBool = AtomicBool::new(false);
+/// The task that panics ran inside that call: on the spot, not queued.
+static PANICKED_IN_PARENT: AtomicBool = AtomicBool::new(false);
+
 fn panic_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    PANICKED_IN_PARENT.store(PARENT_POSTING.load(Ordering::Acquire), Ordering::Release);
     panic!("a task run inside its parent panics");
 }
 
@@ -642,11 +657,17 @@ fn a_task_run_inline_that_panics_gives_its_slot_back() {
                 while !RAN_INSIDE.load(Ordering::Acquire) {
                     let _ = ctx.spawn_fixed(&NOTE_INSIDE, TaskPayload::default(), Band::Frame);
                 }
+                PARENT_POSTING.store(true, Ordering::Release);
                 let _ = ctx.spawn_fixed(&PANIC_INSIDE, TaskPayload::default(), Band::Frame);
+                PARENT_POSTING.store(false, Ordering::Release);
             }),
         )?;
         assert!(pump_caught(&mut me), "the task inside did not panic");
         assert!(!pump_caught(&mut me));
+        assert!(
+            PANICKED_IN_PARENT.load(Ordering::Acquire),
+            "the task that panicked was queued, not run on the spot"
+        );
         assert_eq!(scheduler.status().pool_in_use, 0);
         Ok::<(), TaskError>(())
     })
@@ -665,7 +686,13 @@ static NOTE_CHILD_INSIDE: TaskKind = TaskKind {
     run: note_child_inside,
 };
 
+/// The batch of the node is in its call that posts the child that panics.
+static NODE_POSTING: AtomicBool = AtomicBool::new(false);
+/// The child that panics ran inside that call: on the spot, not queued.
+static CHILD_PANICKED_IN_NODE: AtomicBool = AtomicBool::new(false);
+
 fn child_panics_inside(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    CHILD_PANICKED_IN_NODE.store(NODE_POSTING.load(Ordering::Acquire), Ordering::Release);
     panic!("a child run inside the batch of its node panics");
 }
 
@@ -690,7 +717,9 @@ impl FrameTask for FillsThenPanics {
         while !CHILD_RAN_INSIDE.load(Ordering::Acquire) {
             let _ = ctx.spawn_child(&NOTE_CHILD_INSIDE, TaskPayload::default());
         }
+        NODE_POSTING.store(true, Ordering::Release);
         let _ = ctx.spawn_child(&CHILD_PANICS_INSIDE, TaskPayload::default());
+        NODE_POSTING.store(false, Ordering::Release);
         Ok(())
     }
 }
@@ -739,6 +768,10 @@ fn a_child_run_now_that_panics_gives_its_slot_back() {
             })
         );
         assert!(CHILD_RAN_INSIDE.load(Ordering::Acquire));
+        assert!(
+            CHILD_PANICKED_IN_NODE.load(Ordering::Acquire),
+            "the child that panicked was queued, not run on the spot"
+        );
         assert!(until(|| {
             assert!(!pump_caught(&mut me));
             scheduler.status().pool_in_use == 0
@@ -792,7 +825,7 @@ fn a_blocking_task_that_panics_gives_its_blocking_place_back() {
         let (scheduler, _bodies, mut me) = on_workers(&config)?;
         let blocking = TaskTraits {
             blocking: true,
-            family: None,
+            ..TaskTraits::default()
         };
         let first = scheduler.spawn_boxed(Band::Deferred, blocking, panicking())?;
         assert_eq!(me.wait_task(first), Err(TaskError::TaskPanicked));
@@ -1052,7 +1085,7 @@ fn a_panicking_sink_restores_its_mark() {
         // The sink and the task hold the scheduler a moment: the last handle may fall on the
         // worker, a stop without a wait.
         let _alone = alone();
-        let (scheduler, _bodies) = counted(&with_hint(0, 1))?;
+        let (scheduler, bodies) = counted(&with_hint(0, 1))?;
         let opened = Arc::new(AtomicBool::new(false));
         let from_sink: Answer = Arc::new(Mutex::new(None));
         let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_sink));
@@ -1074,6 +1107,10 @@ fn a_panicking_sink_restores_its_mark() {
         )?;
         assert!(until(|| read_noted(&from_task).is_some()));
         assert_eq!(read_noted(&from_task), Some(TaskError::WaitInsideTask));
+        // Every thread ended — the line of a stop that fell on the worker written — before the
+        // other stops without a wait count theirs.
+        drop(scheduler);
+        assert!(bodies.all_ended(), "a thread of the scheduler never ended");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -1256,9 +1293,10 @@ impl Drop for HeldStep {
     }
 }
 
-/// A step that runs through a stop that does not wait — asked by a task the test thread runs —
-/// answers `Continue` once the stop passed: it posts its job no more and lets it go, so that its
-/// drop gives its outcome, and every thread of the scheduler ends.
+/// A step that runs through a stop that does not wait — asked by a task, which the test thread
+/// or the worker of frame runs, whichever takes it first — answers `Continue` once the stop
+/// passed: it posts its job no more and lets it go, so that its drop gives its outcome, and every
+/// thread of the scheduler ends.
 #[test]
 fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
     within(|| {
@@ -1318,7 +1356,8 @@ fn a_step_running_through_a_stop_that_does_not_wait_gives_its_outcome() {
 /// The period of the timers of the tests of time kept.
 const TIMER_PERIOD: NanoDuration = NanoDuration(5_000_000);
 
-/// The rounds of `PANICS_ONCE` and of `KEEPS_TIME`, and whether the first panicked.
+/// The rounds of `PANICS_ONCE` and of `KEEPS_TIME`, and whether the first panicked: armed by
+/// `a_timer_that_panics_leaves_time_kept` alone.
 static PANICS_ONCE_FIRED: AtomicU32 = AtomicU32::new(0);
 static KEEPS_TIME_FIRED: AtomicU32 = AtomicU32::new(0);
 static TIMER_PANICKED: AtomicBool = AtomicBool::new(false);
@@ -1409,8 +1448,9 @@ fn a_one_shot_timer_that_panics_gives_its_place_back() {
             until(|| scheduler.timer_list().is_empty()),
             "the timer that panicked is still listed"
         );
+        // Timers that count nothing: the rounds of `KEEPS_TIME` are another test's measure.
         for _ in 0..config.timers.max_timers {
-            scheduler.arm_timer(timer(&scheduler, &KEEPS_TIME, true))?;
+            scheduler.arm_timer(timer(&scheduler, &NOTHING, true))?;
         }
         Ok::<(), TaskError>(())
     })
