@@ -1126,26 +1126,29 @@ const FORM_CHARACTER_FIRST: u8 = 1;
 
 /// The places of the forms of the quality of the rendering, after those of the character: its
 /// resolution, its diagnostics.
-const FORM_RESOLUTION: u8 = 8;
-const FORM_DIAGNOSTIC: u8 = 9;
+const FORM_RESOLUTION: u8 = FORM_CHARACTER_FIRST + CHARACTER_GROUPS.len() as u8;
+const FORM_DIAGNOSTIC: u8 = FORM_RESOLUTION + 1;
 
 /// The places of the forms of the details of the scene, after those of the quality: its world,
 /// then the grading, the vignette, the sharpening, the bloom and the depth of field of its image.
-const FORM_WORLD: u8 = 10;
-const FORM_GRADING: u8 = 11;
-const FORM_VIGNETTE: u8 = 12;
-const FORM_SHARPEN: u8 = 13;
-const FORM_BLOOM: u8 = 14;
-const FORM_FOCUS: u8 = 15;
+const FORM_WORLD: u8 = FORM_DIAGNOSTIC + 1;
+const FORM_GRADING: u8 = FORM_WORLD + 1;
+const FORM_VIGNETTE: u8 = FORM_WORLD + 2;
+const FORM_SHARPEN: u8 = FORM_WORLD + 3;
+const FORM_BLOOM: u8 = FORM_WORLD + 4;
+const FORM_FOCUS: u8 = FORM_WORLD + 5;
 
 /// The places of the forms of the five parts of the sky of the scene and of its HLOD, after those
 /// of its image: the atmosphere, the sun, the light of the sky, the fog of height, the clouds.
-const FORM_ATMOSPHERE: u8 = 16;
-const FORM_SUN: u8 = 17;
-const FORM_SKY_LIGHT: u8 = 18;
-const FORM_FOG: u8 = 19;
-const FORM_CLOUDS: u8 = 20;
-const FORM_HLOD: u8 = 21;
+const FORM_ATMOSPHERE: u8 = FORM_FOCUS + 1;
+const FORM_SUN: u8 = FORM_ATMOSPHERE + 1;
+const FORM_SKY_LIGHT: u8 = FORM_ATMOSPHERE + 2;
+const FORM_FOG: u8 = FORM_ATMOSPHERE + 3;
+const FORM_CLOUDS: u8 = FORM_ATMOSPHERE + 4;
+const FORM_HLOD: u8 = FORM_ATMOSPHERE + 5;
+
+/// How many forms the panels hold: the last is the HLOD's.
+pub(crate) const FORM_COUNT: usize = FORM_HLOD as usize + 1;
 /// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
 /// form of the part, the title of each of its groups and what the group holds. The preview has
 /// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
@@ -1537,6 +1540,7 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
     // A line per number of a group of numbers (the gains of the sky and of the air, the wind)
     // says what the whole group does, as the web editor's lines of its channels.
     Some(match (place, name) {
+        (FORM_CHARACTER_FIRST, Label::GmTurnSpeed) => Label::GmTurnSpeedHelp,
         (FORM_RESOLUTION, Label::QualityScale) => Label::QualityScaleHelp,
         (FORM_RESOLUTION, Label::QualityDynamic) => Label::QualityDynamicHelp,
         (FORM_ATMOSPHERE, Label::SkyHazeFar) => Label::SkyHazeFarHelp,
@@ -5382,6 +5386,53 @@ mod tests {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
         }
+    }
+
+    /// The character's settings are the web editor's, group by group: its eight groups in its
+    /// order (the weight and the push between the body and the view), each with as many fields,
+    /// and the walking ending on how fast the body turns, whose tooltip says what it does.
+    #[test]
+    fn the_character_holds_the_web_editor_s_groups_and_fields() {
+        let groups: Vec<_> = CHARACTER_GROUPS
+            .iter()
+            .map(|(title, _, _, fields)| (*title, fields.len()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (Label::GmWalking, 9),
+                (Label::GmJumping, 12),
+                (Label::GmBody, 1),
+                (Label::GmWeight, 2),
+                (Label::GmView, 5),
+                (Label::GmCrouching, 4),
+                (Label::GmSwimming, 8),
+                (Label::GmSimulation, 4),
+            ]
+        );
+        for language in (0..).map_while(Language::of_rank) {
+            for (title, help, _, fields) in &CHARACTER_GROUPS {
+                let mut names: Vec<_> = fields.iter().map(|field| field.0.text(language)).collect();
+                assert!(names.iter().all(|name| !name.is_empty()), "{title:?}");
+                names.sort_unstable();
+                names.dedup();
+                assert_eq!(names.len(), fields.len(), "{title:?} in {language:?}");
+                assert!(!title.text(language).is_empty() && !help.text(language).is_empty());
+            }
+        }
+        // Painted, the walking open shows its last line, the turn, saying what it does.
+        let panel = PanelId::GameMode;
+        let mut bench = FoldBench::new();
+        bench.paint(panel);
+        let turn = (0..i64::from(BENCH.1)).any(|y| {
+            (0..i64::from(BENCH.0)).step_by(10).any(|x| {
+                matches!(
+                    bench.ui.at((x as f64, y as f64)),
+                    Some(Hit::Unbuilt(_, Some(Label::GmTurnSpeedHelp)))
+                )
+            })
+        });
+        assert!(turn, "the turn of the body says what it does");
     }
 
     #[test]

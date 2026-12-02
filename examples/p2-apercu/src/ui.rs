@@ -484,7 +484,7 @@ pub(crate) struct Inputs {
 /// The count of the forms of the panels: the generation's, a group of the character each, the
 /// resolution and the diagnostics of the quality of the rendering, the world and the five effects
 /// of the image of the scene, the five parts of its sky and its HLOD.
-pub(crate) const FORMS: usize = 22;
+pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
