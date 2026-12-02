@@ -71,6 +71,27 @@ impl PanelHead {
         )
     }
 
+    /// Draws the head at `rect` of what is no panel and closes not (the centre with no document
+    /// open): its title alone, as a panel's.
+    pub(crate) fn draw_title(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        title: &str,
+    ) {
+        let (start, end) = look.panel_head_inset;
+        let top = text.centred(Style::Title, rect.y, rect.h);
+        text.draw_within(
+            canvas,
+            (rect.x + start, top),
+            Style::Title,
+            look.text,
+            title,
+            (rect.w - start - end).max(0),
+            Cut::End,
+        );
+    }
+
     /// Draws the head at `rect` titled `title`, with `tools`: `lit` the button under the pointer,
     /// a tool by its index or, past them, the button that closes.
     pub(crate) fn draw(

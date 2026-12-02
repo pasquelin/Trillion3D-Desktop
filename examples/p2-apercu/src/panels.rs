@@ -22,7 +22,7 @@ use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
 use crate::text::Style;
 use crate::theme;
-use crate::ui::{Fold, Hit, Paint, Rect, Tool};
+use crate::ui::{Fold, Hit, LibraryPlace, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
@@ -1292,11 +1292,15 @@ pub(crate) fn library_templates(
     (specs, count)
 }
 
+/// What the search of the library of the band holds.
+pub(crate) fn library_searched(session: &Session) -> &str {
+    crate::ui::search_of(PanelId::Library)
+        .and_then(|place| session.editor.filters.get(usize::from(place)))
+        .map_or("", String::as_str)
+}
+
 /// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
-/// button that closes; under it, three columns as in the files: the kinds of document, the
-/// templates of the kind chosen as tiles, and the template chosen (its picture, its name, its
-/// kind, the button that creates it, inert while the engine creates no document) or what to do
-/// to see one. The templates are those of a new document, of example.
+/// button that closes; under it, the library itself ([`library_browser`]).
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
@@ -1304,22 +1308,40 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
     let search = paint.p(theme::HEADER_SEARCH).min(right - x);
-    let place = crate::ui::search_of(PanelId::Library);
-    if let Some(place) = place
+    if let Some(place) = crate::ui::search_of(PanelId::Library)
         && search >= paint.p(theme::COLUMN_LEAST)
     {
         paint.search(Rect::new(x, y, search, control), place);
     }
     let area = Rect::new(body.x, body.y, body.width, body.height - inset);
+    library_browser(paint, area, (LibraryPlace::Band, library_searched(session)));
+}
+
+/// Paints the library shown at `place` in `area`, its templates those whose name holds `searched`:
+/// three columns as in the files, the kinds of document, the templates of the kind chosen as
+/// tiles, and the template chosen (its picture, its name, its kind, the button that creates it,
+/// inert while the engine creates no document) or what to do to see one. The templates are those
+/// of a new document, of example.
+pub(crate) fn library_browser(
+    paint: &mut Paint<'_>,
+    area: Rect,
+    (place, searched): (LibraryPlace, &str),
+) {
+    let control = paint.p(theme::CONTROL);
+    let inset = paint.p(theme::INSET);
     let (share, least, most) = theme::LIBRARY_KINDS;
     let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
     let look = paint.inputs.look;
     let language = paint.language;
     let kinds = library_kinds(language);
-    let kind = paint.inputs.library_kind.min(LIBRARY_KIND_COUNT - 1);
+    let kind = paint
+        .inputs
+        .library_at(place)
+        .kind
+        .min(LIBRARY_KIND_COUNT - 1);
     let column = Rect::new(area.x, area.y, kinds_width, area.height);
-    paint.note(column, Hit::LibraryKinds);
-    paint.inputs.library_kinds.draw(
+    paint.note(column, Hit::LibraryKinds(place));
+    paint.inputs.library_at(place).kinds.draw(
         paint.canvas,
         paint.text,
         &look,
@@ -1341,9 +1363,6 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
         let look = paint.inputs.look;
         crate::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.height);
     }
-    let searched = place
-        .and_then(|place| session.editor.filters.get(usize::from(place)))
-        .map_or("", String::as_str);
     let (specs, count) = library_templates(kind, searched, language);
     let tiles = Rect::new(
         column.right() + inset,
@@ -1361,8 +1380,8 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
             (Icon::Search, words, None),
         );
     } else {
-        paint.note(tiles, Hit::LibraryTiles);
-        paint.inputs.library_tiles.draw(
+        paint.note(tiles, Hit::LibraryTiles(place));
+        paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
             (paint.text, &look),
             (tiles.control(), 0),
@@ -1372,7 +1391,8 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     }
     let chosen = paint
         .inputs
-        .library_tiles
+        .library_at(place)
+        .tiles
         .chosen
         .and_then(|index| specs[..count].get(index));
     if !shows_preview {
@@ -3706,7 +3726,7 @@ mod tests {
         };
         let mut times = vec![image(&mut inputs, &mut ui), image(&mut inputs, &mut ui)];
         for kind in 1..LIBRARY_KIND_COUNT {
-            inputs.library_kind = kind;
+            inputs.library.kind = kind;
             times.push(image(&mut inputs, &mut ui));
         }
         times

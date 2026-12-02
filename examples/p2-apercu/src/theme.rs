@@ -72,8 +72,6 @@ pub(crate) const HANDLE_LIT: Pixel = rgb(0xff, 0xff, 0x00);
 pub(crate) const CONTROL: f64 = 28.0;
 /// The gutter of the frame between two panels.
 pub(crate) const GUTTER: f64 = 6.0;
-/// The line of the title of a panel.
-pub(crate) const HEADER: f64 = 40.0;
 /// The bar at the top of the window.
 pub(crate) const TITLE_BAR: f64 = 40.0;
 /// The status bar at the bottom: the line of its small text (11 on 16.5) and the gutter under it
@@ -322,10 +320,6 @@ pub(crate) const NEW_DOCUMENT_GAPS: (f64, f64, f64, f64, f64) = (16.0, 20.0, 16.
 pub(crate) const LIBRARY_KINDS: (f64, f64, f64) = (0.22, 144.0, 224.0);
 pub(crate) const LIBRARY_TILE: f64 = 80.0;
 pub(crate) const LIBRARY_PREVIEW: f64 = 240.0;
-/// The welcome, shown when no document is open (§7.3): the width of its column at most, and the
-/// side of the tile of a recent document, in points.
-pub(crate) const HOME_WIDTH: f64 = 1100.0;
-pub(crate) const HOME_TILE: f64 = 112.0;
 /// The glyph of the kind of a template on its picture, in points.
 pub(crate) const PREVIEW_GLYPH: f64 = 48.0;
 /// A switch: its width.

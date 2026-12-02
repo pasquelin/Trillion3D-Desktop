@@ -220,6 +220,11 @@ impl TileLay {
 }
 
 impl Tiles {
+    /// The tile under the pointer, if any.
+    pub(crate) fn hovered(&self) -> Option<usize> {
+        self.hover
+    }
+
     /// What the pointer looks like over it: the hand, every tile being chosen by a click.
     pub(crate) fn cursor(&self) -> super::Cursor {
         super::Cursor::hand(false)

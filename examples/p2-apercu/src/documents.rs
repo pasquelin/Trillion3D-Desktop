@@ -1,20 +1,22 @@
 //! The documents of the centre (`docs/references/trillion3d-interface.md` §4.8, §7.3): a tab per
 //! document open, the one chosen shown under the band. The scene shows the view; another kind
-//! shows its editor, an empty state while the engine edits none. With none open, the welcome: the
-//! project, its recent documents in tiles, and the button of a new document.
+//! shows its editor, an empty state while the engine edits none. With none open, the welcome, as
+//! the web editor's: the library of templates under a title that says what to do, opened on the
+//! scenes; and, over it, the recent documents of the project in tiles, with the button of a new
+//! document (the web editor's welcome has no recent documents yet).
 //!
 //! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
 //! no file yet.
 
 use crate::canvas::Canvas;
-use crate::labels::Label;
+use crate::labels::{Label, Language};
 use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
 use crate::text::{Style, Text};
 use crate::theme;
-use crate::ui::{Hit, Paint, Rect};
+use crate::ui::{Hit, LibraryPlace, LibraryView, Paint, Rect};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, EmptyState, Event, Intent, Look, Surface, Tab,
-    TabIntent, TabKind, TabStrip, TileIntent, TileLay, TileSpec, Tiles,
+    self, Button, ButtonKind, ButtonState, EmptyState, Event, Intent, Look, PanelHead, Rule,
+    Surface, Tab, TabIntent, TabKind, TabStrip, TileIntent, TileLay, TileSpec, Tiles,
 };
 
 /// The place of the scene the view shows among the documents of example.
@@ -55,6 +57,8 @@ pub(crate) struct Documents {
     new: ButtonState,
     /// Where the welcome lies, as last drawn.
     home: HomeLay,
+    /// What the library of the welcome looks at: on the scenes again each time the centre empties.
+    pub(crate) start: LibraryView,
 }
 
 impl Documents {
@@ -69,7 +73,24 @@ impl Documents {
             recent: Tiles::default(),
             new: ButtonState::AT_REST,
             home: HomeLay::default(),
+            start: LibraryView::scenes(),
         }
+    }
+
+    /// The recent document under the pointer in the welcome, as last drawn, where its tile lies
+    /// and the name of its kind in `language`: what its bubble says.
+    pub(crate) fn recent_tip(
+        &self,
+        setup: (&Text, &Look),
+        language: Language,
+    ) -> Option<(widgets::Rect, &'static str)> {
+        if !self.open.is_empty() {
+            return None;
+        }
+        let document = self.recent.hovered()?;
+        let (kind, _) = DOCUMENTS.get(document)?;
+        let tile = self.recent_place(setup, document);
+        Some((tile, NEW_KINDS[*kind].name.text(language)))
     }
 
     /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
@@ -125,6 +146,9 @@ impl Documents {
         }
         self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
         self.recent.chosen = None;
+        if self.open.is_empty() {
+            self.start = LibraryView::scenes();
+        }
     }
 
     /// The tabs of the documents open, the first `count` of them. No allocation.
@@ -278,11 +302,11 @@ impl Documents {
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
 /// the caller's); the welcome at `document` whole when none is open.
-pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), project: &str) {
+pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect)) {
     paint.card(document);
     if paint.inputs.documents.open.is_empty() {
         paint.note(document, Hit::Home);
-        home(paint, document, project);
+        home(paint, document);
         return;
     }
     let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
@@ -316,46 +340,45 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), proje
     );
 }
 
-/// Paints the welcome at `rect`, in a column at most as wide as the chart's: the name of the
-/// project, then the block of its recent documents, its button of a new document at its end, and
-/// their tiles.
-fn home(paint: &mut Paint<'_>, rect: Rect, project: &str) {
+/// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a
+/// template »), the block of the recent documents (its words and its button of a new document on
+/// a line, a row of their tiles under it), a rule, and the library of templates in the rest
+/// ([`crate::panels::library_browser`]), opened on the scenes.
+fn home(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
+    let head = Rect::new(rect.x, rect.y, rect.width, PanelHead::height(&look));
+    let title = paint.word(Label::LibraryStartTitle);
+    PanelHead::draw_title(paint.canvas, (paint.text, &look), head.control(), title);
     let inset = paint.p(theme::INSET);
-    let width = (rect.width - 4 * inset).min(paint.p(theme::HOME_WIDTH));
-    let column = Rect::new(
-        rect.x + (rect.width - width) / 2,
-        rect.y + 2 * inset,
-        width,
-        rect.height - 4 * inset,
-    );
     let control = look.control;
-    paint.write(
-        (column.x, column.y, paint.p(theme::HEADER)),
-        Style::Title,
-        theme::TEXT,
-        project,
-        column.width,
-    );
-    let block_y = column.y + paint.p(theme::HEADER) + inset;
+    let (start, end) = look.panel_head_inset;
+    let (left, right) = (rect.x + start, rect.right() - end);
+    let block_y = head.bottom();
     let new_words = paint.word(Label::MenuNewDocument);
     let new_width = Button::width(paint.text, &look, new_words);
-    let button = widgets::Rect::new(column.right() - new_width, block_y, new_width, control);
+    let button = widgets::Rect::new(right - new_width, block_y, new_width, control);
     let recent_words = paint.word(Label::HomeRecent);
     paint.write(
-        (column.x, block_y, control),
+        (left, block_y, control),
         Style::Block,
         theme::MUTED,
         recent_words,
-        button.x - column.x - inset,
+        button.x - left - inset,
     );
-    let tiles = widgets::Rect::new(
-        column.x,
-        block_y + control + inset,
-        column.width,
-        (column.bottom() - (block_y + control + inset)).max(0),
+    // One row of tiles, as high as a tile and its name.
+    let side = paint.p(theme::LIBRARY_TILE);
+    let row = widgets::Rect::new(left, block_y + control + inset, (right - left).max(0), 0);
+    let height = Tiles::place(paint.text, &look, (row, 0), TileLay::Grid(side), 0).h;
+    let tiles = widgets::Rect::new(row.x, row.y, row.w, height);
+    let rule_y = tiles.bottom() + inset;
+    Rule::across(paint.canvas, &look, (rect.x, rule_y), rect.width);
+    let library = Rect::new(
+        rect.x,
+        rule_y + look.edge,
+        rect.width,
+        (rect.bottom() - rule_y - look.edge - inset).max(0),
     );
-    let side = paint.p(theme::HOME_TILE);
+    crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));
     let language = paint.language;
     let specs = recent_tiles(language);
     let documents = &mut paint.inputs.documents;
@@ -399,6 +422,81 @@ fn recent_tiles(language: crate::labels::Language) -> [TileSpec<'static>; DOCUME
 mod tests {
     use super::*;
     use crate::icons::Icon;
+
+    /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
+    fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) {
+        let scale = 2.0;
+        let mut canvas = Canvas::with_capacity(2400 * 1600);
+        canvas.resize(2400, 1600);
+        let mut painter = Paint {
+            canvas: &mut canvas,
+            text,
+            scale,
+            language: Language::French,
+            ui,
+            inputs,
+        };
+        let centre = Rect::new(100, 100, 2000, 1400);
+        paint(&mut painter, (centre, centre));
+    }
+
+    #[test]
+    fn the_welcome_is_the_library_opened_on_the_scenes_under_its_title_the_recent_documents_over_it()
+     {
+        assert_eq!(
+            Label::LibraryStartTitle.text(Language::French),
+            "Pour commencer, choisissez un modèle"
+        );
+        let text = crate::widgets::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = Look::chart(2.0);
+        inputs.documents.close(0);
+        painted(&mut inputs, &mut ui, &text);
+        let (Some(kinds), Some(tiles)) = (
+            ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)),
+            ui.rect_of(Hit::LibraryTiles(LibraryPlace::Start)),
+        ) else {
+            panic!("the welcome shows the library");
+        };
+        // The recent documents over it, a row of tiles.
+        let recent = inputs.documents.home.tiles;
+        assert!(recent.h > 0 && recent.bottom() < kinds.y && recent.bottom() < tiles.y);
+        // On the scenes, the template a new scene starts from chosen (« Base »).
+        let start = inputs.documents.start;
+        assert_eq!((start.kind, start.tiles.chosen), (0, Some(1)));
+        // Its own: the library of the band does not move with it.
+        inputs.documents.start.kind = 8;
+        assert_eq!(inputs.library.kind, 0);
+        // Back to the scenes each time the centre empties.
+        inputs.documents.open_document(2);
+        inputs.documents.close(0);
+        assert_eq!(inputs.documents.start, LibraryView::scenes());
+    }
+
+    #[test]
+    fn the_bubble_of_a_recent_document_says_its_kind() {
+        let text = crate::widgets::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = Look::chart(2.0);
+        inputs.documents.close(0);
+        painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let setup = (&text, &look);
+        assert_eq!(inputs.documents.recent_tip(setup, Language::French), None);
+        let stone = inputs.documents.recent_place(setup, 1);
+        let middle = (
+            (stone.x + stone.w / 2) as f32,
+            (stone.y + stone.h / 2) as f32,
+        );
+        let moved = Event::Move(middle, widgets::Mods::default());
+        let _ = inputs.documents.event_home(moved, setup);
+        assert_eq!(
+            inputs.documents.recent_tip(setup, Language::French),
+            Some((stone, "Matière"))
+        );
+    }
 
     #[test]
     fn a_recent_document_wears_the_glyph_and_the_tint_of_its_kind_as_the_web_editor_inks_them() {

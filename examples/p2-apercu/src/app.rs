@@ -2860,7 +2860,22 @@ impl Running {
             log: self.log_tip(),
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
+            recent: self
+                .inputs
+                .documents
+                .recent_tip((&self.text, &self.inputs.look), self.language),
         }
+    }
+
+    /// The count of the templates the library at `place` shows: those of its kind chosen, whose
+    /// name holds its search (the centre's has none).
+    fn library_count(&self, place: crate::ui::LibraryPlace) -> usize {
+        let searched = match place {
+            crate::ui::LibraryPlace::Band => panels::library_searched(&self.session),
+            crate::ui::LibraryPlace::Start => "",
+        };
+        let kind = self.inputs.library_at(place).kind;
+        panels::library_templates(kind, searched, self.language).1
     }
 
     /// The search of the bar of a collection under the pointer, where it lies, and the place of
@@ -3910,32 +3925,28 @@ impl Running {
                 self.woken = true;
                 return true;
             }
-            Hit::LibraryKinds => {
+            Hit::LibraryKinds(place) => {
                 let kinds = panels::library_kinds(self.language);
-                let kind = self.inputs.library_kind;
+                let look = self.inputs.look;
+                let view = self.inputs.library_at_mut(place);
                 if let Intent::Chosen(index) =
-                    self.inputs
-                        .library_kinds
-                        .event(event, &self.inputs.look, rect, (&kinds, kind))
+                    view.kinds.event(event, &look, rect, (&kinds, view.kind))
                 {
                     // Another kind: its templates, none chosen.
-                    self.inputs.library_kind = index;
-                    self.inputs.library_tiles.chosen = None;
+                    view.kind = index;
+                    view.tiles.chosen = None;
                 }
                 self.layer_stale = true;
                 self.woken = true;
                 return true;
             }
-            Hit::LibraryTiles => {
-                let searched = crate::ui::search_of(PanelId::Library)
-                    .and_then(|place| self.session.editor.filters.get(usize::from(place)))
-                    .map_or("", String::as_str);
-                let (_, count) =
-                    panels::library_templates(self.inputs.library_kind, searched, self.language);
+            Hit::LibraryTiles(place) => {
+                let count = self.library_count(place);
                 let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
-                let _ = self.inputs.library_tiles.event(
+                let look = self.inputs.look;
+                let _ = self.inputs.library_at_mut(place).tiles.event(
                     event,
-                    (&self.text, &self.inputs.look),
+                    (&self.text, &look),
                     (rect, 0),
                     (widgets::TileLay::Grid(side), count),
                 );
@@ -4318,15 +4329,14 @@ impl Running {
                 let lay = (widgets::TileLay::Grid(side), count);
                 inputs.files_tiles.cursor_at(setup, (rect, 0), lay, point)
             }
-            Hit::LibraryTiles => {
-                let searched = crate::ui::search_of(PanelId::Library)
-                    .and_then(|place| self.session.editor.filters.get(usize::from(place)))
-                    .map_or("", String::as_str);
-                let (_, count) =
-                    panels::library_templates(inputs.library_kind, searched, self.language);
+            Hit::LibraryTiles(place) => {
+                let count = self.library_count(place);
                 let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
                 let lay = (widgets::TileLay::Grid(side), count);
-                inputs.library_tiles.cursor_at(setup, (rect, 0), lay, point)
+                inputs
+                    .library_at(place)
+                    .tiles
+                    .cursor_at(setup, (rect, 0), lay, point)
             }
             // The faces of the status bar keep the arrow, as a bar of the system's (those that
             // overhang it too).
@@ -4367,7 +4377,7 @@ impl Running {
             Hit::Act(_)
             | Hit::Fold(_)
             | Hit::FoldAll(..)
-            | Hit::LibraryKinds
+            | Hit::LibraryKinds(_)
             | Hit::Project
             | Hit::Tools(_)
             | Hit::LogShowAll
@@ -4491,7 +4501,7 @@ impl Running {
             &self.session.editor,
         );
         shell::status(&mut paint, zones.status, &state);
-        crate::documents::paint(&mut paint, (zones.document, zones.view), &self.project.name);
+        crate::documents::paint(&mut paint, (zones.document, zones.view));
         let editor = &self.session.editor;
         let (left, under, start, end) = (
             editor.open_in(PanelZone::Left),
@@ -5033,8 +5043,8 @@ impl App {
                             })
                             .collect(),
                         library: (
-                            running.inputs.library_kind,
-                            running.inputs.library_tiles.chosen,
+                            running.inputs.library.kind,
+                            running.inputs.library.tiles.chosen,
                         ),
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
@@ -5426,8 +5436,8 @@ impl App {
                     | Hit::Tree
                     | Hit::Crumbs
                     | Hit::Form(_)
-                    | Hit::LibraryKinds
-                    | Hit::LibraryTiles
+                    | Hit::LibraryKinds(_)
+                    | Hit::LibraryTiles(_)
                     | Hit::List(_)
                     | Hit::Model
                     | Hit::Asset(_)
@@ -6761,7 +6771,9 @@ impl App {
     /// arrow, then clicks the first template shown: as a person would.
     fn choose_in_library(&mut self, kind: usize) -> Result<(), String> {
         let first_kind = self.running.as_ref().and_then(|running| {
-            let rect = running.ui.rect_of(Hit::LibraryKinds)?;
+            let rect = running
+                .ui
+                .rect_of(Hit::LibraryKinds(crate::ui::LibraryPlace::Band))?;
             let look = &running.inputs.look;
             Some((
                 rect.x as f64 + rect.width as f64 / 2.0,
@@ -6784,7 +6796,7 @@ impl App {
         running.paint_layer()?;
         let tile = running
             .ui
-            .rect_of(Hit::LibraryTiles)
+            .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Band))
             .map(|rect| {
                 let side = crate::theme::px(crate::theme::LIBRARY_TILE, running.scale());
                 let place = widgets::Tiles::place(
@@ -7058,6 +7070,8 @@ struct TipSources<'a> {
     bar: Option<(widgets::Rect, u8)>,
     /// What the bubble of the scene of the header says.
     scene: &'a str,
+    /// The tile of the recent document of the welcome under the pointer, and the name of its kind.
+    recent: Option<(widgets::Rect, &'static str)>,
 }
 
 /// The bubble of the search of the bar of place `place`: its name, and what it finds.
@@ -7111,6 +7125,16 @@ fn tip_asked(
             explains: sources.scene,
         };
         return Some((anchor.control(), widgets::Placement::Bottom, tip, false));
+    }
+    // A recent document of the welcome: the kind of document it is.
+    if hit == Hit::Home {
+        let (tile, kind) = sources.recent?;
+        let tip = widgets::Tip {
+            name: kind,
+            shortcut: "",
+            explains: "",
+        };
+        return Some((tile, widgets::Placement::Bottom, tip, false));
     }
     let (name, shortcut, explains) = tip_of(hit)?;
     let language = sources.language;
@@ -7261,8 +7285,8 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Tree
         | Hit::Crumbs
         | Hit::Form(_)
-        | Hit::LibraryKinds
-        | Hit::LibraryTiles
+        | Hit::LibraryKinds(_)
+        | Hit::LibraryTiles(_)
         | Hit::List(_)
         | Hit::Model
         | Hit::Asset(_)

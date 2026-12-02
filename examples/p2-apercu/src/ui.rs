@@ -132,10 +132,10 @@ pub(crate) enum Hit {
     Shelves,
     /// A form of a panel, by its place in [`Inputs::forms`].
     Form(u8),
-    /// The list of the kinds of the library.
-    LibraryKinds,
-    /// The tiles of the templates of the library.
-    LibraryTiles,
+    /// The list of the kinds of a library, by the place it is shown at.
+    LibraryKinds(LibraryPlace),
+    /// The tiles of the templates of a library, by the place it is shown at.
+    LibraryTiles(LibraryPlace),
     /// A list of a panel, by its place in [`Inputs::lists`].
     List(u8),
     /// The choice of the model of the panel of generation.
@@ -350,6 +350,33 @@ impl Ui {
     }
 }
 
+/// The places a library of templates is shown at: the panel of the band, and the centre with no
+/// document open. Each keeps what it looks at, so that neither moves the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LibraryPlace {
+    Band,
+    Start,
+}
+
+/// What a library shown looks at: its list of kinds, the kind chosen (by its place in the kinds of
+/// a new document), its tiles of templates and the one chosen.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct LibraryView {
+    pub(crate) kinds: widgets::NavList,
+    pub(crate) kind: usize,
+    pub(crate) tiles: widgets::Tiles,
+}
+
+impl LibraryView {
+    /// The view of the centre with no document open: the scenes, the template a new scene starts
+    /// from already chosen, as what a project with nothing open most often wants.
+    pub(crate) fn scenes() -> Self {
+        let mut view = Self::default();
+        view.tiles.chosen = Some(crate::sample_data::NEW_KINDS[view.kind].first);
+        view
+    }
+}
+
 /// The controls of the window that take the keys (`widgets`): the lines of the transform of the
 /// actor chosen and the searches of the panels, and their look.
 pub(crate) struct Inputs {
@@ -396,10 +423,8 @@ pub(crate) struct Inputs {
     pub(crate) forms: [widgets::Form; FORMS],
     /// How far each form was scrolled up within its block when last drawn, in pixels.
     pub(crate) form_offsets: [i64; FORMS],
-    /// The library: its list of kinds, the kind chosen, its tiles of templates.
-    pub(crate) library_kinds: widgets::NavList,
-    pub(crate) library_kind: usize,
-    pub(crate) library_tiles: widgets::Tiles,
+    /// The library of the band (that of the centre is the documents').
+    pub(crate) library: LibraryView,
     /// The bars of the collections, by their places (`crate::panels::BAR_FILES`…): their
     /// searches, orders, views, sizes.
     pub(crate) bars: [widgets::BrowserBar; crate::panels::BARS],
@@ -434,6 +459,22 @@ pub(crate) const FORMS: usize = 10;
 const SEARCH_BYTES: usize = 64;
 
 impl Inputs {
+    /// The library shown at `place`.
+    pub(crate) fn library_at(&self, place: LibraryPlace) -> &LibraryView {
+        match place {
+            LibraryPlace::Band => &self.library,
+            LibraryPlace::Start => &self.documents.start,
+        }
+    }
+
+    /// The library shown at `place`, to change.
+    pub(crate) fn library_at_mut(&mut self, place: LibraryPlace) -> &mut LibraryView {
+        match place {
+            LibraryPlace::Band => &mut self.library,
+            LibraryPlace::Start => &mut self.documents.start,
+        }
+    }
+
     pub(crate) fn new() -> Self {
         let look = widgets::Look::chart(1.0);
         Self {
@@ -481,9 +522,7 @@ impl Inputs {
                 widgets::Form::new(&fields[..count], &[], &look)
             }),
             form_offsets: [0; FORMS],
-            library_kinds: widgets::NavList::default(),
-            library_kind: 0,
-            library_tiles: widgets::Tiles::default(),
+            library: LibraryView::default(),
         }
     }
 }
