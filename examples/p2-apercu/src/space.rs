@@ -58,21 +58,21 @@ const DRAG_TURN_PER_POINT: f32 = 0.006;
 const ZOOM_FACTOR: f32 = 1.12;
 
 /// The lines of the floor, every [`GRID_STEP`] metres, from minus this many steps to this many.
-const GRID_LINES: i32 = 12;
+const GRID_LINES: i32 = theme::FLOOR_LINES;
 
 /// The space between two lines of the floor, in metres.
 const GRID_STEP: f32 = 1.0;
 
 /// Every so many lines of the floor, one brighter.
-const GRID_MAJOR: i32 = 5;
+const GRID_MAJOR: i32 = theme::FLOOR_MAJOR;
 
 /// A line of the floor, and a brighter one.
 const GRID_INK: Pixel = theme::VIEWPORT_LINE;
 const GRID_MAJOR_INK: Pixel = theme::VIEWPORT_LINE_MAJOR;
 
 /// The thickness of a line of the floor, and of an axis of the floor, in points.
-const GRID_POINTS: f64 = 1.0;
-const AXIS_POINTS: f64 = 1.0;
+const GRID_POINTS: f64 = theme::FLOOR_LINE_POINTS;
+const AXIS_POINTS: f64 = theme::FLOOR_AXIS_POINTS;
 
 /// The height of the axes above the floor, in metres: above its lines, never mixed with them.
 const AXIS_LIFT: f32 = 0.01;
@@ -83,12 +83,12 @@ const FLOOR_AXES: [(Vec3, Pixel); 2] = [(Vec3::X, theme::AXIS_X), (Vec3::Z, them
 
 /// The handles that move the entity chosen, as the web editor's (its unit handle, an arrow, is a
 /// shaft to its tip and a cone): the share of the height of the view a handle stands, far from
-/// a small entity (a gizmo of size 1, a quarter of it times 1.9 times 0.6 over the height of the
-/// view, halved); at most this many times the half diagonal of the entity, so that the handles of
-/// a small entity reach no farther than it (the tip at 0.6 where the farthest handle stands at
-/// 0.5); the length of a tip, the radius of its cone at its base, and the radius of a shaft, in
-/// lengths of a handle.
-const HANDLE_SHARE: f32 = 0.1425;
+/// a small entity, seen straight ahead (a gizmo of the size the handles prefer, a quarter of it
+/// times 1.9 times 0.6 over the height of the view, halved); at most this many times the half
+/// diagonal of the entity, so that the handles of a small entity reach no farther than it (the tip
+/// at 0.6 where the farthest handle stands at 0.5); the length of a tip, the radius of its cone at
+/// its base, and the radius of a shaft, in lengths of a handle.
+const HANDLE_SHARE: f32 = 1.9 * 0.6 / 8.0 * theme::HANDLE_SIZE as f32;
 const HANDLE_REACH: f32 = 1.2;
 const HANDLE_TIP: f32 = 0.2 * 5.0 / 6.0;
 const HANDLE_TIP_RADIUS: f32 = HANDLE_TIP / 2.0 * 0.8;
@@ -686,11 +686,14 @@ impl Scene {
     }
 
     /// The length of a handle of the entity chosen at `at`, `half` its half size, in metres: the
-    /// share of the height of the view the web editor gives it, never past the reach it allows
-    /// round the entity.
+    /// share of the height of the view the web editor gives it, by the distance of the entity
+    /// from the eye rather than its depth (as the web's, a little longer off the middle), never
+    /// past the reach it allows round the entity.
     fn handle_length(&self, (at, half): (Vec3, Vec3)) -> f32 {
         let (height, _) = self.height_at(at);
-        let length = HANDLE_SHARE * height;
+        let seen = self.in_view(at);
+        let off_middle = seen.length().max(NEAR) / (-seen.z).max(NEAR);
+        let length = HANDLE_SHARE * height * off_middle;
         let radius = half.length();
         if radius > 0.0 {
             length.min(HANDLE_REACH * radius)
@@ -1009,7 +1012,8 @@ impl Space {
         };
         let extent = GRID_LINES as f32 * GRID_STEP;
         let size = to_pixels(GRID_POINTS, scale);
-        for line in -GRID_LINES..=GRID_LINES {
+        // The line through the origin is the axes' own.
+        for line in (-GRID_LINES..=GRID_LINES).filter(|line| *line != 0) {
             let along = line as f32 * GRID_STEP;
             let ink = if line % GRID_MAJOR == 0 {
                 GRID_MAJOR_INK
@@ -1561,9 +1565,17 @@ mod tests {
     fn the_handles_stand_a_share_of_the_view_and_no_farther_than_a_small_entity() {
         let camera = Camera::START;
         let scene = Scene::new(&camera, VIEW, None);
-        let (height, _) = scene.height_at(TARGET);
+        // The web's: a gizmo of its preferred size, 0.75, scaled by a quarter of three's factor
+        // (the distance times 1.9 times the tangent of half the field), its arrow to 0.6.
+        let web = |at: Vec3| {
+            let factor = scene.in_view(at).length() * 1.9 * tan_f32(FIELD_OF_VIEW * HALF);
+            factor * 0.75 / 4.0 * 0.6
+        };
         let large = scene.handle_length((TARGET, Vec3::splat(100.0)));
-        assert!((large - HANDLE_SHARE * height).abs() < 1e-4, "{large}");
+        assert!((large - web(TARGET)).abs() < 1e-4, "{large}");
+        let aside = TARGET + Vec3::new(3.0, 0.0, -2.0);
+        let off = scene.handle_length((aside, Vec3::splat(100.0)));
+        assert!((off - web(aside)).abs() < 1e-4, "off the middle: {off}");
         let half = Vec3::splat(0.01);
         let small = scene.handle_length((TARGET, half));
         assert!(
@@ -1605,6 +1617,23 @@ mod tests {
             }
         }
         assert_eq!(count(&image, theme::AXIS_Y), 0, "no axis standing up");
+        // As thick as the web's: its lines one point, its axes one point and a half (three pixels
+        // at two pixels a point).
+        assert_eq!(
+            (to_pixels(GRID_POINTS, 2.0), to_pixels(AXIS_POINTS, 2.0)),
+            (2, 3)
+        );
+        // As far as the web's floor reaches: fifty metres each way.
+        let far = [-40.0, 40.0]
+            .into_iter()
+            .flat_map(|along| FLOOR_AXES.map(|(axis, ink)| (lift + axis * along, ink)))
+            .filter_map(|(at, ink)| Some((scene.screen_of(at)?, ink)))
+            .filter(|(point, _)| VIEW.contains(*point))
+            .collect::<Vec<_>>();
+        assert!(!far.is_empty(), "a far end of an axis is in the view");
+        for (point, ink) in far {
+            assert!(ink_near(&image, ink, point, 1), "{point:?}");
+        }
     }
 
     #[test]

@@ -19,9 +19,21 @@ pub(crate) const ELEVATED: Pixel = rgb(0x3c, 0x3f, 0x44);
 pub(crate) const BORDER: Pixel = rgb(0x34, 0x36, 0x3a);
 /// The background of the view, and its grid.
 pub(crate) const VIEWPORT: Pixel = rgb(0x33, 0x36, 0x3b);
-pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x49, 0x4d, 0x54);
-/// Every fifth line of the grid, a step lighter.
-pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5a, 0x5e, 0x66);
+pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x45, 0x48, 0x4e);
+/// Every tenth line of the grid, a step lighter.
+pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5c, 0x60, 0x68);
+
+/// The floor of the view, as the web editor draws it: a line every metre from minus this many
+/// metres to this many, every so many lines a brighter one, the lines and the axes x and z this
+/// thick, in points.
+pub(crate) const FLOOR_LINES: i32 = 50;
+pub(crate) const FLOOR_MAJOR: i32 = 10;
+pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;
+pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
+
+/// The size the handles that move the entity chosen prefer, the web editor's default: they stand
+/// that share of what a size of 1 stands, unless the entity is small enough to cap them.
+pub(crate) const HANDLE_SIZE: f64 = 0.75;
 
 /// Text, and text that names or helps (a label, the status bar, what is at rest).
 pub(crate) const TEXT: Pixel = rgb(0xdf, 0xe1, 0xe5);

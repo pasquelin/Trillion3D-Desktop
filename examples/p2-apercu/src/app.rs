@@ -3335,8 +3335,7 @@ impl Running {
     /// With the tool that moves, the handle of the entity chosen under the pointer at `at`: the
     /// entity, the axis and where the entity stands; else none (the tool that chooses arms none).
     fn axis_at(&mut self, at: (f64, f64)) -> Option<(EntityHandle, usize, Vec3)> {
-        let editor = &self.session.editor;
-        let entity = editor.chosen.filter(|_| editor.moving)?;
+        let entity = armed(&self.session.editor)?;
         let values = self.session.swarm.read(entity)?;
         if !EntityKind::of(values.kind).has_shape() {
             return None;
@@ -4852,7 +4851,7 @@ impl App {
         let camera = running.session.editor.camera;
         // The handles show with the tool that moves; the one dragged is lit, else the one under
         // the pointer.
-        let handles = running.session.editor.moving && chosen.is_some();
+        let handles = armed(&running.session.editor).is_some() && chosen.is_some();
         let lit = match running.drag {
             Some(Drag::Axis { axis, .. }) => Some(axis),
             _ => running.axis_lit,
@@ -7955,6 +7954,12 @@ fn apply(window: &Window, order: WindowOrder) {
     }
 }
 
+/// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
+/// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
+fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
+    editor.chosen.filter(|_| editor.moving)
+}
+
 /// What the controls of a window are told when the pointer leaves it, `open` whether a menu or a
 /// list a click opened is shown: then only that the pointer is gone, which leaves it open; else
 /// the loss of the focus, which lets go of every hover and press.
@@ -8412,6 +8417,40 @@ mod tests {
              qu’elle a des modifications non enregistrées."
         );
         assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
+    }
+
+    #[test]
+    fn the_tool_that_chooses_arms_no_handle_and_the_tool_that_moves_arms_the_entity_chosen() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let (_host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(message) => panic!("{message}"),
+        };
+        let mut cube = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.kind == EntityKind::Cube {
+                cube = Some(entity);
+            }
+        });
+        assert!(walked.is_ok());
+        let Some(cube) = cube else {
+            panic!("the box of the scene");
+        };
+        let editor = &mut session.editor;
+        editor.chosen = Some(cube);
+        editor.moving = false;
+        assert_eq!(armed(editor), None, "the tool that chooses: nothing armed");
+        editor.moving = true;
+        assert_eq!(
+            armed(editor),
+            Some(cube),
+            "the tool that moves: its handles"
+        );
+        editor.chosen = None;
+        assert_eq!(armed(editor), None, "nothing chosen, nothing armed");
     }
 
     #[test]
