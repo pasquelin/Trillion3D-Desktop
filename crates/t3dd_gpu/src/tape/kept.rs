@@ -242,7 +242,8 @@ impl KeptParts {
             FormState::Unasked => true,
             FormState::WantsRoom { seen } => self.room.load(Ordering::Acquire) != seen,
             FormState::WantsResidence { seen, refusals } => {
-                // 2^(n − 1) advances after the n-th refusal in a row.
+                // At least 2^(k − 1) advances of the word since the refusal, k ≥ 1 the refusals
+                // in a row: tried again at the service points 1, 3, 7… after a first refusal.
                 let wait = 1_u32
                     .checked_shl(refusals.saturating_sub(1))
                     .unwrap_or(u32::MAX);
@@ -443,7 +444,9 @@ impl KeptTape {
         match FormState::unpack(state) {
             FormState::Made => {}
             FormState::StaleHeld => {
-                // Its last deposit ended before the mark was set: led here.
+                // Its last deposit ended before the mark was set: led here. The drainer that
+                // ends a deposit leads it too; the compare-exchange from this state in
+                // `retreat_form` lets one of the two alone lead it.
                 if part.holders.load(Ordering::Acquire) & DEPOSITS == 0 {
                     *asked |= parts.retreat_form(index, state);
                 }
@@ -647,6 +650,9 @@ impl GpuDevice {
             parts.room.fetch_add(1, Ordering::AcqRel);
         }
         self.make_asked_forms();
+        // Moved after the forms made, never before: a form refused for residence at this point
+        // reads the word before it moves, and is tried again at the next point, one try per
+        // service point at most.
         if parts.residence_waiting.load(Ordering::Acquire) > 0 {
             parts.residence.fetch_add(1, Ordering::AcqRel);
         }
@@ -752,6 +758,12 @@ impl GpuDevice {
         );
     }
 
+    /// The kept forms the realization refused for its kept reservoir empty since the opening:
+    /// what `gpu.status` says, one atomic load, never in an image.
+    pub(crate) fn kept_pools_empty(&self) -> u64 {
+        self.tapes.pool.kept.pools_empty.load(Ordering::Relaxed)
+    }
+
     /// For the tests: the kept forms in retreat now.
     #[cfg(test)]
     pub(crate) fn kept_forms_in_retreat(&self) -> usize {
@@ -770,7 +782,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchList, SubmitBackend};
-    use crate::commands::status::encode_status_of;
+    use crate::commands::status::{encode_status_of, kept_status_of};
     use crate::encode::ImageTape;
     use crate::encode::tests::Images;
     use crate::memory::kinds::DeviceObject;
@@ -1085,22 +1097,109 @@ pub(crate) mod tests {
         // points. The reference never refuses for residence: its refusal is noted here as the
         // service point notes it.
         let waiting = kept_fills(&device, range, 1);
-        let pool = &device.tapes.pool;
         let mut tried = Vec::new();
         for point in 0..8 {
             if waiting.ask_form(&device) {
                 tried.push(point);
-                let index = pool.kept.asked.pop().unwrap_or_else(|| panic!("asked"));
-                let part = pool.kept.part(index).unwrap_or_else(|| panic!("a part"));
-                let asked = FormState::unpack(part.state.load(Ordering::Acquire));
-                let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
-                let shape = shape.unwrap_or_else(|| panic!("a shape"));
-                device.refuse_form(part, asked, &GpuError::NotResidentYet, shape);
-                pool.let_go(index, HELD_BY_ASK);
+                refuse_asked(&device, &GpuError::NotResidentYet);
             }
             device.serve_kept_forms();
         }
         assert_eq!(tried, [0, 1, 3, 7]);
+    }
+
+    /// Takes the form asked first, then refuses it by `error` as the service point does.
+    fn refuse_asked(device: &GpuDevice, error: &GpuError) {
+        let pool = &device.tapes.pool;
+        let index = pool.kept.asked.pop().unwrap_or_else(|| panic!("asked"));
+        let part = pool.kept.part(index).unwrap_or_else(|| panic!("a part"));
+        let asked = FormState::unpack(part.state.load(Ordering::Acquire));
+        let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
+        let shape = shape.unwrap_or_else(|| panic!("a shape"));
+        device.refuse_form(part, asked, error, shape);
+        pool.let_go(index, HELD_BY_ASK);
+    }
+
+    #[test]
+    fn a_stale_held_form_without_deposit_goes_back_at_the_next_plan() {
+        use crate::encode::tests::{refused_images, words};
+
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let target = crate::encode::tests::buffer(&device, 1);
+        let kept = kept_fills(&device, whole(target, 4), 2);
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some(), "its form made");
+        // What a deposit that ended just before the mark leaves: the form marked stale while
+        // held, and no deposit counted.
+        let part = kept
+            .part
+            .and_then(|index| device.tapes.pool.kept.part(index))
+            .unwrap_or_else(|| panic!("a part"));
+        part.state
+            .store(FormState::StaleHeld.pack(), Ordering::Release);
+        assert_eq!(part.holders.load(Ordering::Acquire) & DEPOSITS, 0);
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        Images::new(&device, 1).run();
+        assert_eq!(refused_images(&device), 0);
+        let kept = device
+            .take_back_image_tapes()
+            .and_then(|mut tapes| {
+                tapes.drain().find_map(|tape| match tape {
+                    ImageTape::Kept(kept) => Some(kept),
+                    ImageTape::Recorded(_) => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("the kept tape given back"));
+        assert_eq!(words(&device, target), [1], "its tape encoded at its place");
+        assert_eq!(device.image.kept_reencoded(), 1);
+        assert_eq!(
+            device.kept_forms_in_retreat(),
+            1,
+            "the plan put the form in retreat"
+        );
+        assert!(
+            matches!(state_of(&kept), FormState::Asked { .. }),
+            "the plan asked it again"
+        );
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some(), "a new form made");
+    }
+
+    #[test]
+    fn the_status_says_the_kept_pools_found_empty() {
+        let device = device(&DeviceOptions::default());
+        let range = whole(buffer(&device, 16), 16);
+        assert_eq!(kept_status_of(&device).pools_empty, 0);
+        // The reference never refuses for its kept reservoir empty: the refusal is noted here
+        // by the routine of the service point itself.
+        let emptied = kept_fills(&device, range, 1);
+        assert!(emptied.ask_form(&device));
+        refuse_asked(
+            &device,
+            &GpuError::PoolExhausted {
+                reservoir: "kept",
+                size: 1,
+            },
+        );
+        assert_eq!(kept_status_of(&device).pools_empty, 1);
+        let full = kept_fills(&device, range, 1);
+        assert!(full.ask_form(&device));
+        refuse_asked(
+            &device,
+            &GpuError::TableFull {
+                table: "kept forms",
+                capacity: 1,
+                setting: "gpu.kept.max_tapes",
+            },
+        );
+        assert_eq!(
+            kept_status_of(&device).pools_empty,
+            1,
+            "a table full is not a reservoir empty"
+        );
     }
 
     #[test]

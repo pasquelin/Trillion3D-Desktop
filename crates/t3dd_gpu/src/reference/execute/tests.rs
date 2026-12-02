@@ -10,6 +10,7 @@ use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
+use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
@@ -782,14 +783,27 @@ fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
     resubmit(device, MAIN, &form)
 }
 
-/// Fixed (test): the buffers made at most until a rank given back is made again.
+/// Fixed (test): the buffers made at most until a native rank given back is made again, more
+/// than the native ranks of a device of the smallest tables.
 const RANKS_TRIED: usize = 4_096;
 
 #[test]
 fn kept_tape_after_destroy_is_not_resubmitted() {
-    let device = device(&DeviceOptions::default());
+    // The smallest tables, so that the native ranks, taken in turn, come round soon.
+    let mut options = DeviceOptions::default();
+    options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
+    options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+    let handles = &mut options.objects.objects;
+    handles.max_buffers = Some(OBJECTS_LOWEST);
+    handles.max_textures = Some(OBJECTS_LOWEST);
+    handles.max_heaps = Some(OBJECTS_LOWEST);
+    let device = device(&options);
     let source = buffer(&device, 16);
     let target = buffer(&device, 16);
+    let native_rank = |buffer: BufferId| {
+        slot_of(&device, HandleWord::of(HandleKind::Buffer, buffer.raw())).rank()
+    };
+    let rank = native_rank(source);
     run(
         &device,
         &[&tape(&device, |pass| {
@@ -824,8 +838,8 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
         &content(&device, target),
         2_u32.to_le_bytes()
     ));
-    // The rank of the source given back, then made again: a form that names its new occupant
-    // is received, never stale.
+    // The native rank of the source given back, then made again: a form that names its new
+    // occupant is received, never stale.
     drop(kept);
     for _ in 0..2 {
         let _ = device.serve_objects();
@@ -836,18 +850,23 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
         None,
         "given back"
     );
-    // Buffers made until one takes the rank of the source again.
-    let mut made = Vec::new();
+    // Buffers made, each given back, until one takes the native rank of the source again,
+    // whose mark of retirement names the source.
+    let mut tried = 0;
     let again = loop {
         let again = buffer(&device, 16);
-        if again.raw().index() == source.raw().index() {
+        if native_rank(again) == rank {
             break again;
         }
+        assert!(device.destroy(DeviceObject::Buffer(again)).is_ok());
+        for _ in 0..2 {
+            let _ = device.serve_objects();
+        }
+        tried += 1;
         assert!(
-            made.len() < RANKS_TRIED,
-            "the rank of the source made again"
+            tried < RANKS_TRIED,
+            "the native rank of the source made again"
         );
-        made.push(again);
     };
     let kept = kept_copy(&device, again, target);
     assert!(resubmitted(&device, &kept).is_ok());

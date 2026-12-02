@@ -115,6 +115,19 @@ pub(crate) struct GpuStatus {
     pub(crate) retire: RetireStatus,
     /// The encoding of the images of the device, read on it at the call.
     pub(crate) encode: EncodeStatus,
+    /// The kept forms of the device, read on it at the call.
+    pub(crate) kept: KeptStatus,
+}
+
+/// The kept forms of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.kept_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct KeptStatus {
+    /// The kept forms the realization refused for its kept reservoir empty
+    /// (`gpu.pool_exhausted`), since the opening; a refusal for a table full does not count
+    /// here; 0 without a device.
+    pub(crate) pools_empty: u64,
 }
 
 /// The encoding of the images of the device, as `gpu.status` says it.
@@ -164,6 +177,13 @@ pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
             path_blocked,
         },
         kept_reencoded: device.image.kept_reencoded(),
+    }
+}
+
+/// What `kept` of `gpu.status` says of `device` now: one atomic load.
+pub(crate) fn kept_status_of(device: &GpuDevice) -> KeptStatus {
+    KeptStatus {
+        pools_empty: device.kept_pools_empty(),
     }
 }
 
@@ -407,6 +427,7 @@ impl GpuState {
                 os_version: os_version_text(opened.os_version),
                 retire: RetireStatus::default(),
                 encode: EncodeStatus::default(),
+                kept: KeptStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -444,6 +465,7 @@ impl GpuState {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
                 status.encode = encode_status_of(&device);
+                status.kept = kept_status_of(&device);
                 status
             }
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
