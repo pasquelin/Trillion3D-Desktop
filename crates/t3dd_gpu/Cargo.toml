@@ -65,6 +65,9 @@ t3dd_topology = { path = "../t3dd_topology" }
 # The borrows checked at run time, without waiting, of the work of an image on a device: the
 # tapes lent and the lists of batches, which the nodes of an image change through `&self`.
 atomic_refcell = { workspace = true }
+# The PNG file `gpu.texture.export` writes, off the frame, in the job of the command; in no
+# public signature.
+png = { workspace = true }
 
 # For the tests only: the count of the allocations of one thread, for the test that proves the module switched off costs nothing; the allocator
 # that counts every allocation of the process, for the test that proves the objects allocate

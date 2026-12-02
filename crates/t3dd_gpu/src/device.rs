@@ -83,7 +83,11 @@ impl GpuDevice {
                 wakes,
                 options.watch.hang_ms()?,
                 options.watch.thread_class(),
-                (options.watch.max_waiters()?, options.watch.wait_max_ms()?),
+                (
+                    options.watch.max_waiters()?,
+                    options.watch.wait_max_ms()?,
+                    options.watch.read_max_bytes()?,
+                ),
             ),
             capabilities,
             backend: Arc::from(backend),

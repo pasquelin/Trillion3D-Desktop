@@ -552,7 +552,7 @@ fn add_to(out: &mut Vec<MemoryGroup>, mut group: MemoryGroup) {
 /// What a command of the device answers when the state of the module reaches no device, with
 /// the reason `gpu.status` says (`detail`): the host opens none (`gpu.headless = none`); or the
 /// device is closed, the module that owned it gone.
-fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
+pub(crate) fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
     let (code, reason) = match missing {
         NoDevice::NotInThisHost => (
             t3dd_command::codes::UNSUPPORTED_IN_MODE,
@@ -859,7 +859,7 @@ fn handle_text(sort: ResourceSort, raw: RawHandle) -> String {
 }
 
 /// The resource `text` names, in the form `handle_text` writes; none for any other text.
-fn handle_named(text: &str) -> Option<DeviceObject> {
+pub(crate) fn handle_named(text: &str) -> Option<DeviceObject> {
     let (sort, rest) = text.split_once(':')?;
     let sort = ResourceSort::ALL
         .into_iter()

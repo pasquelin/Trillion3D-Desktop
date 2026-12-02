@@ -1387,7 +1387,7 @@ fn say_skipped(report: &EncodeReport, what: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::objects::RegionOutcome;

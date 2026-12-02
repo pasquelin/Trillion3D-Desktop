@@ -193,19 +193,21 @@ pub(crate) struct DeviceWatch {
     /// A share of the realization, taken as the watcher starts: the drop cuts the wait of the
     /// watcher through it, and lets it go after the end of the watcher.
     backend: OnceLock<Arc<dyn DeviceBackend>>,
+    /// The most bytes a read of a command brings back, `gpu.read.max_bytes`.
+    read_max_bytes: AtomicU64,
 }
 
 impl DeviceWatch {
     /// The part of a device of `natives` native queues, whose box takes `wakes` handles armed
     /// at once, its watcher of class `class` waiting at most `hang_ms` each time; each box of
-    /// the waits of the tools takes `waiters` threads, each wait at most `wait_max_ms` long.
-    /// Everything is reserved here.
+    /// the waits of the tools takes `waiters` threads, each wait at most `wait_max_ms` long, and
+    /// a read of a tool brings back at most `read_max_bytes`. Everything is reserved here.
     pub(crate) fn new(
         natives: u32,
         wakes: NonZeroUsize,
         hang_ms: u32,
         class: ThreadClass,
-        (waiters, wait_max_ms): (NonZeroU32, u32),
+        (waiters, wait_max_ms, read_max_bytes): (NonZeroU32, u32, u64),
     ) -> Self {
         let atomics = || {
             (0..natives)
@@ -243,7 +245,27 @@ impl DeviceWatch {
             thread: OnceLock::new(),
             class,
             backend: OnceLock::new(),
+            read_max_bytes: AtomicU64::new(read_max_bytes),
         }
+    }
+
+    /// Takes a change of `gpu.read.max_bytes`: the next read of a command reads it.
+    pub(crate) fn set_read_max_bytes(&self, max_bytes: u64) {
+        // Relaxed: a value of a setting, read at the start of each read.
+        self.read_max_bytes.store(max_bytes, Ordering::Relaxed);
+    }
+
+    /// The most bytes a read of a command brings back, `gpu.read.max_bytes`.
+    pub(crate) fn read_max_bytes(&self) -> u64 {
+        // Relaxed: see `set_read_max_bytes`.
+        self.read_max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// The longest delay a wait of a tool may take now, `gpu.wait.max_ms`.
+    pub(crate) fn wait_max(&self) -> NanoDuration {
+        // Relaxed: a value of a setting, read once per wait.
+        let max_ms = u64::from(self.shared.tools.max_ms.load(Ordering::Relaxed));
+        NanoDuration(max_ms.saturating_mul(NANOS_PER_MS))
     }
 
     /// Takes a change of `gpu.watch.hang_ms`: the next wait of the watcher reads it.

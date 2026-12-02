@@ -46,8 +46,8 @@ use crate::settings::tape::{
     TapeOptions, carry_tape_setting,
 };
 use crate::settings::watch::{
-    GpuDeviceSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings, WatchOptions,
-    carry_watch_setting,
+    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
+    WatchOptions, carry_watch_setting,
 };
 use crate::system::{AdapterChoice, GpuSystem};
 
@@ -87,6 +87,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuWatchSettings::DECL,
     GpuDeviceSettings::DECL,
     GpuWaitSettings::DECL,
+    GpuReadSettings::DECL,
 ];
 
 /// Fixed (format): the setting that bounds how long the threads of the module take to end after
@@ -472,6 +473,7 @@ impl Values {
                 watch: copy_of(context, GpuWatchSettings::DECL),
                 device: copy_of(context, GpuDeviceSettings::DECL),
                 wait: copy_of(context, GpuWaitSettings::DECL),
+                read: copy_of(context, GpuReadSettings::DECL),
             },
         }
     }
@@ -563,6 +565,7 @@ impl ModuleDefinition for GpuModule {
         declared.fact(facts::GPU_FACTS);
         declared.commands(&commands::SET);
         declared.commands(&commands::memory::SET);
+        declared.commands(&commands::read::SET);
         declared.resources(&GPU_RESOURCES);
         declared.stop_wait(STOP_WAIT);
         Ok(declared)

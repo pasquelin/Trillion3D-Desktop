@@ -132,14 +132,38 @@ fn max_waiters_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(jobs.saturating_add(1))
 }
 
-/// Carries a change of `gpu.watch.hang_ms` or of `gpu.wait.max_ms` to the open `device`: at the
-/// service point of the module, once per change; the next wait reads it.
+/// Setting bound (gpu.read.max_bytes): `reasoning:` a page, the least a read of a tool asks.
+pub(crate) const READ_MAX_BYTES_LOWEST: u64 = 4 << 10;
+/// Setting bound (gpu.read.max_bytes): `reasoning:` four gibibytes, past which a read of a tool
+/// would empty the memory of a small machine.
+pub(crate) const READ_MAX_BYTES_HIGHEST: u64 = 4 << 30;
+
+/// The setting `gpu.read.max_bytes`: the reads of the commands.
+#[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
+#[reflect(name = "gpu.read_settings", version = 1, default)]
+#[settings(domain = "gpu.read", group = none)]
+pub struct GpuReadSettings {
+    /// The most bytes one read of `gpu.resource.read` or `gpu.texture.export` brings back to
+    /// the processor: past it, the read is refused before any ring of reading back is made.
+    #[reflect(range(READ_MAX_BYTES_LOWEST..=READ_MAX_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = 64 << 20, machine = none,
+              origin = "reasoning: a command of reading does not empty the memory",
+              sources = "project, platform, user, session", writer = author)]
+    pub max_bytes: u64,
+}
+
+/// Carries a change of `gpu.watch.hang_ms`, of `gpu.wait.max_ms` or of `gpu.read.max_bytes` to
+/// the open `device`: at the service point of the module, once per change; the next wait or read
+/// reads it.
 pub(crate) fn carry_watch_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(watch) = value_as::<GpuWatchSettings>(values) {
         device.watch.set_hang_ms(watch.hang_ms);
     }
     if let Some(wait) = value_as::<GpuWaitSettings>(values) {
         device.watch.set_wait_max_ms(wait.max_ms);
+    }
+    if let Some(read) = value_as::<GpuReadSettings>(values) {
+        device.watch.set_read_max_bytes(read.max_bytes);
     }
 }
 
@@ -177,6 +201,8 @@ pub struct WatchOptions {
     pub device: GpuDeviceSettings,
     /// `gpu.wait.*`.
     pub wait: GpuWaitSettings,
+    /// `gpu.read.*`.
+    pub read: GpuReadSettings,
 }
 
 impl WatchOptions {
@@ -221,6 +247,21 @@ impl WatchOptions {
             GpuWaitSettings::MAX_MS,
             GpuWaitSettings::MAX_MS_RANGE,
             self.wait.max_ms,
+        )
+    }
+
+    /// The most bytes a read of a command brings back, `gpu.read.max_bytes`, checked against its
+    /// range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
+    /// code that fills these options by hand, without the registry, can give one.
+    pub fn read_max_bytes(&self) -> Result<u64, GpuError> {
+        within(
+            GpuReadSettings::MAX_BYTES,
+            GpuReadSettings::MAX_BYTES_RANGE,
+            self.read.max_bytes,
         )
     }
 

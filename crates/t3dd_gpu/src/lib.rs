@@ -136,7 +136,8 @@ pub use settings::tape::{
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use settings::watch::{
-    GpuDeviceSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings, WatchOptions,
+    GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
+    WatchOptions,
 };
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
