@@ -260,8 +260,11 @@ pub(crate) struct Follow {
     /// The menu bar seen out of full screen, by screen; and the last height found.
     seen: Vec<(u32, f64)>,
     last_bar_pt: Option<f64>,
-    /// The band kept free at the top.
+    /// The band kept free at the top; and the one the head was last asked under in full screen,
+    /// kept when the system answered with no head (no buttons yet): the pointer crossing it asks
+    /// the head again.
     band: Band,
+    asked_band: Band,
     /// Whether the detached bar was found hidden by the last call; whether the pointer is over
     /// the top of the header; the calls the pointer made for the bar.
     bar_hidden: bool,
@@ -291,6 +294,7 @@ impl Follow {
             seen: Vec::new(),
             last_bar_pt: None,
             band: Band::NONE,
+            asked_band: Band::NONE,
             bar_hidden: false,
             above: false,
             recalls: 0,
@@ -367,7 +371,7 @@ impl Follow {
         // Out of full screen, or the head not held in it: the buttons on the line, by the system.
         if !band.full_screen || !self.settings.hold_head {
             self.give_back(bridge);
-            self.band = Band::NONE;
+            (self.band, self.asked_band) = (Band::NONE, Band::NONE);
             self.place(bridge, scale, events);
             return;
         }
@@ -390,6 +394,7 @@ impl Follow {
             self.settings.reserve_menu_band,
         );
         self.last_bar_pt = self.band.bar_pt.or(self.last_bar_pt);
+        self.asked_band = self.band;
         let line = row(scale, self.left_pt);
         let moved = ButtonRow {
             top_pt: line.top_pt + self.band.pt,
@@ -445,7 +450,9 @@ impl Follow {
             }
         }
         if self.recalls_on_pointer() {
-            let above = at.is_none_or(|(_, y)| y < self.band.pt);
+            // Against the band the head was asked under: with no head given yet, the band kept is
+            // none, and the pointer never above it.
+            let above = at.is_none_or(|(_, y)| y < self.asked_band.pt);
             if above != self.above {
                 self.above = above;
                 self.recalls += 1;
@@ -1081,6 +1088,29 @@ mod tests {
         assert_eq!(bridge.holds.len(), 1);
         refused.moment(&mut bridge, 1.0, &mut events);
         assert_eq!(bridge.holds.len(), 2, "a new row");
+    }
+
+    /// In full screen, the system answering « no buttons » (its animation going on): no band kept,
+    /// yet the pointer going up into the band the head was asked under asks it again, and holds it
+    /// once the system gives its buttons.
+    #[test]
+    fn the_pointer_asks_the_head_again_after_an_answer_with_no_buttons() {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            no_buttons: true,
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert!(!follow.held);
+        assert_eq!(follow.band(), Band::NONE);
+        bridge.no_buttons = false;
+        for y in [100.0, 5.0] {
+            follow.pointer(&mut bridge, Some((300.0, y)), (2.0, &mut events));
+        }
+        assert_eq!(bridge.holds.len(), 2, "asked again by the pointer");
+        assert!(follow.held && follow.band().pt > 0.0);
     }
 
     #[test]
