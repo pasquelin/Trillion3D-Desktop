@@ -1555,6 +1555,51 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
     assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
 }
 
+/// The prompt of the generation, required and empty, as the form of the panel declares it: shown,
+/// then focused without a key typed, it keeps the edge of a field (the focus, the color of text);
+/// typed in then emptied, it says nothing while it is typed into, and is refused once left.
+#[test]
+fn the_prompt_of_the_generation_is_refused_only_once_typed_in_and_left_empty() {
+    use crate::labels::Language;
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    // The panel's fields, played as they will be once the engine generates.
+    let fields =
+        crate::sample_data::GENERATION_FIELDS.map(|(name, kind, required, default)| FormField {
+            name: name.text(Language::French),
+            kind,
+            required,
+            default,
+            unbuilt: false,
+        });
+    let prompt = form_line(&look, 0).control;
+    assert!(fields[0].required && fields[0].default == FormValue::Text(""));
+    let mut form = Form::new(&fields, &[], &look);
+    let edge = |form: &mut Form| {
+        let mut drawn = canvas(400, 600);
+        form.draw(&mut drawn, (&text, &look), rect, &fields);
+        drawn.pixel(prompt.x + prompt.w / 2, prompt.y)
+    };
+    let play = |form: &mut Form, event| {
+        let _ = form.event_form(event, (&text, &look), rect, &fields);
+    };
+    assert_eq!(edge(&mut form), Some(look.field_edge), "shown");
+    for event in click(center(prompt)) {
+        play(&mut form, event);
+    }
+    assert_eq!(edge(&mut form), Some(look.text), "focused, nothing typed");
+    play(&mut form, Event::Text("un chat"));
+    play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut form, Event::Key(Key::Backspace, NONE));
+    assert_eq!(
+        edge(&mut form),
+        Some(look.text),
+        "emptied, still typed into"
+    );
+    play(&mut form, Event::FocusLost);
+    assert_eq!(edge(&mut form), Some(look.danger), "emptied, then left");
+}
+
 #[test]
 fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     let (look, text) = (Look::chart(1.0), text(1.0));
