@@ -16,7 +16,7 @@ use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
     ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton,
-    ToolHost, paint,
+    paint,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -192,19 +192,10 @@ impl AssetField {
     }
 
     /// The columns of the field in `rect` (the box of its glyph, the field, the room of its tools)
-    /// and its three buttons, each in the middle of the slot of its tool.
+    /// and its three buttons, each a box filling the slot of its tool.
     fn parts(look: &Look, rect: Rect) -> (ChooserColumns, [Rect; 3]) {
         let columns = ChooserColumns::of(look, rect);
-        let (side, _) = ToolButton::sizes(look, ToolHost::Row);
-        let button = |index: i64| {
-            let slot = columns.tool(look, index);
-            Rect::new(
-                slot.x + (slot.w - side) / 2,
-                slot.y + (slot.h - side) / 2,
-                side,
-                side,
-            )
-        };
+        let button = |index: i64| columns.tool(look, index);
         (columns, [button(0), button(1), button(2)])
     }
 
@@ -463,13 +454,11 @@ impl AssetField {
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
             state.disabled = disabled || !spec.playable[index];
-            ToolButton::draw_kept(
+            ToolButton::draw_boxed(
                 canvas,
                 (text, look),
-                (ToolHost::Row, BUTTONS[index]),
-                (buttons[index].x, buttons[index].y),
+                (BUTTONS[index], buttons[index]),
                 &state,
-                (false, false, None),
             );
         }
     }

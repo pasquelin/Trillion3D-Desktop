@@ -1053,6 +1053,46 @@ fn the_shortcut_of_a_line_of_a_menu_stands_20_after_its_words() {
     assert_eq!(keyed - bare, 20 + shortcut);
 }
 
+/// The tools of a file (← 🔍 ↗) are boxes of the side of a control in the frame of the list beside
+/// them, as the web editor's (`SELECT_BOX`, 31c50f5f): the edge of a field round each, its
+/// surface inside, the glyph in its middle; never a bare glyph.
+#[test]
+fn the_tools_of_a_file_are_boxes_in_the_frame_of_a_list() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 400, look.control);
+    let spec = AssetSpec {
+        kind: (crate::icons::Icon::File, [0, 160, 255, 255]),
+        name: Some("ciel.hdr"),
+        missing: false,
+        empty: "Aucun",
+        empty_glyph: None,
+        missing_word: "",
+        playable: [true; 3],
+    };
+    let mut drawn = canvas(400, look.control as u32);
+    AssetField::new().draw(&mut drawn, &text, &look, rect, &spec);
+    let columns = ChooserColumns::of(&look, rect);
+    for index in 0..3 {
+        let slot = columns.tool(&look, index);
+        assert_eq!((slot.w, slot.h), (look.control, look.control));
+        let middle = slot.x + slot.w / 2;
+        assert_eq!(
+            drawn.pixel(middle, slot.y),
+            Some(look.field_edge),
+            "tool {index}: top"
+        );
+        assert_eq!(
+            drawn.pixel(middle, slot.bottom() - 1),
+            Some(look.field_edge),
+            "tool {index}: bottom"
+        );
+        assert_eq!(
+            drawn.pixel(slot.x + 2, slot.y + slot.h / 2),
+            Some(look.surface)
+        );
+    }
+}
+
 #[test]
 fn a_list_framed_under_a_search_shows_the_hand_over_its_lines_and_the_bar_of_text_over_its_search()
 {
