@@ -326,6 +326,12 @@ pub struct SettingDecl {
     /// The value changes the result of the simulation: per world (`scope = track`),
     /// replayed from the record, imposed on a world that does not decide (DEC-136).
     pub simulation: bool,
+    /// The setting grants scopes, lifts a confirmation, decides which files or facts the
+    /// values of such settings come from, chooses a program the engine runs or a file it
+    /// writes out of the sight of the gate: a command writes it only with the scope `admin`
+    /// of its caller, or once a person confirms it at the moment (`docs/design/reglages.md`
+    /// §3.3, §3.8). Global, in no group.
+    pub admin: bool,
     /// When a new value takes effect.
     pub takes_effect: TakesEffect,
     /// Its group of render levels; `None` takes the group of the set.

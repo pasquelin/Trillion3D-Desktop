@@ -743,6 +743,7 @@ fn profile_values(
             Posed::InProfile,
         )?;
         let registry = service.registry();
+        crate::commands::admin_writes::admitted_in_a_profile(registry, key, &given.name)?;
         if matches!(selects, Selects::Group(_))
             && registry.info(key).and_then(|info| info.group_selector) != Some(selector)
         {

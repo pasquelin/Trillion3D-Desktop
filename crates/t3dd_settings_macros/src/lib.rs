@@ -65,6 +65,7 @@
 //! | `writer = player` or `writer = author` | who may change it in a shipped game, required |
 //! | `scope = global`, `track`, `output` or `user` | one value for what; `global` when not said |
 //! | `simulation` | the value changes the result of the simulation: `scope = track` (DEC-136) |
+//! | `admin` | the setting grants scopes, lifts a confirmation, decides where such values come from, chooses a program the engine runs or a file it writes out of the sight of the gate: a command writes it only with the scope `admin`, or once a person confirms it; `scope = global` and `group = none` |
 //! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
 //! | `group = "name"` or `group = none` | its own group of render levels; one segment, no dot |
 //! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile; one segment, no dot |
@@ -87,7 +88,8 @@
 //! description, default, origin, sources (but one fixed by the build) or writer; a setting
 //! fixed by the build that declares sources; a fixed default without `machine = none`
 //! (DEC-105); the source `scene` without `scope = track`, or with `scope = user`; `simulation`
-//! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); a
+//! without `scope = track` (DEC-136); a setting `debug.*` marked `simulation` (DEC-144); `admin`
+//! on a setting that is not of `scope = global`, or in a named group (its own or its set's); a
 //! setting `editor.*` with the sources `project`, `platform` or `scene`
 //! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
 //! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
