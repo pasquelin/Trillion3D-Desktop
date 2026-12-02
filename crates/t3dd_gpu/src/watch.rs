@@ -401,8 +401,9 @@ impl GpuDevice {
     /// Arms on the watcher, for each native queue, the last value submitted that the GPU has
     /// not reached: once one is reached, the watcher asks the service of the module. What a
     /// service point calls when requests wait only for the card, so that the next service point
-    /// comes when the card moves, and never in a loop before. Off the frame.
-    pub(crate) fn arm_service_on_submitted(&self) {
+    /// comes when the card moves, and never in a loop before. Returns whether a value was armed:
+    /// none when the card reached every value submitted. Off the frame.
+    pub(crate) fn arm_service_on_submitted(&self) -> bool {
         let shared = &self.watch.shared;
         let mut armed = false;
         for (queue, (submitted, service)) in
@@ -418,6 +419,7 @@ impl GpuDevice {
         if armed {
             shared.nudge();
         }
+        armed
     }
 }
 

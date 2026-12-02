@@ -2889,21 +2889,18 @@ mod objects_served {
         Ok(())
     }
 
-    #[test]
-    fn a_trim_gives_back_the_grown_ring() -> Outcome {
+    /// Grows the upload ring of `running`: an image takes half a region and is refused a whole
+    /// one, then a service point grows the ring. Its size before.
+    fn grow_ring(running: &mut ServingHost) -> Outcome<u64> {
         use crate::backend::objects::RegionOutcome;
         use crate::queue::QueueRole;
         use crate::queue::timeline::TimelinePoint;
 
-        let mut running = ServingHost::start(&P_OPENS)?;
-        let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let reference = crate::retire::tests::reference(&device);
         let main = device.queues().native(QueueRole::Main);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
-        // An image takes half a region and is refused a whole one: the next service point grows
-        // the ring.
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
         device.take_upload_chunk(0, set / 2, &mut |_| {})?;
         assert!(device.take_upload_chunk(0, set, &mut |_| {}).is_err());
@@ -2918,10 +2915,29 @@ mod objects_served {
         reference.simulate_progress(main, value);
         device.objects.ask_service();
         running.lot();
+        assert!(ring.region_bytes() > set, "the ring grew");
+        Ok(set)
+    }
+
+    #[test]
+    fn a_trim_gives_back_the_grown_ring() -> Outcome {
+        use crate::queue::QueueRole;
+
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let reference = crate::retire::tests::reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let ring = device.upload_ring();
+        let taken = device.memory_status().taken_bytes;
+        let set = grow_ring(&mut running)?;
         let grown = ring.region_bytes();
-        assert!(grown > set, "the ring grew");
         let grown_buffer = ring.native();
         let regions = u64::from(ring.regions() + ring.background_regions());
+        // A value in flight on the main queue, held at the change: the grown buffer waits for it.
+        reference.hold_queue(main, true);
+        let value = reference.simulate_submission(main);
+        device.arm_submitted(main, value);
         // The trim answers the bytes the ring gives back, and asks the lot that gives them.
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(
@@ -2935,14 +2951,45 @@ mod objects_served {
         running.lot();
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(ring.switched(), 2);
-        // Every queue passed the grown buffer: the next service point gives it back.
-        assert!(reference.read_content(grown_buffer, &mut |_| {}));
-        device.objects.ask_service();
+        // A lot asked meanwhile gives nothing back while the card holds the buffer, and nothing
+        // asks the service before the card moves.
+        if running.asked() {
+            running.lot();
+        }
+        assert!(
+            reference.read_content(grown_buffer, &mut |_| {}),
+            "the grown buffer waits for the card"
+        );
+        assert!(!running.asked(), "no service point in a loop");
+        // The queue let go, and no image: the watcher asks the service point that gives the
+        // buffer back, and the budget takes its bytes back.
+        reference.hold_queue(main, false);
+        reference.simulate_progress(main, value);
+        assert!(
+            asked_in_time(&running),
+            "the buffer that left armed the service"
+        );
         running.lot();
         assert!(!reference.read_content(grown_buffer, &mut |_| {}));
+        assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
         // Nothing left to give back: a second trim answers nothing of the ring.
         let again: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
         assert_eq!(again, TrimReport::default());
+        running.lot();
+        // A trim on a card at rest, nothing in flight, no image: the grown buffer leaves at the
+        // service point, which asks the next one again, which gives it back.
+        grow_ring(&mut running)?;
+        let grown_buffer = ring.native();
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        running.lot();
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert!(
+            asked_in_time(&running),
+            "the service asked again for the buffer that left"
+        );
+        running.lot();
+        assert!(!reference.read_content(grown_buffer, &mut |_| {}));
+        assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
         drop(device);
         running.stop();
         Ok(())

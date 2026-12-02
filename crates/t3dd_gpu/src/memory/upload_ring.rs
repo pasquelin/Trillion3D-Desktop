@@ -108,6 +108,17 @@ struct Leaving {
     bytes: AtomicU64,
 }
 
+/// What the service point of the upload ring did, for the service point of the module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RingServed {
+    /// A shrink stays asked: the ring is still larger than the size of its setting.
+    pub(crate) shrink_left: bool,
+    /// A buffer the ring left still waits for its return.
+    pub(crate) leaving_waits: bool,
+    /// That buffer left the ring at this service point.
+    pub(crate) just_left: bool,
+}
+
 /// The upload ring of a device.
 pub struct UploadRing {
     /// The current buffer: its rank and its generation (`slot_word`); the device is `device`.
@@ -509,9 +520,10 @@ impl GpuDevice {
     /// change of the buffer, while no image region is open and no buffer waits for its return:
     /// to the size of the setting when `shrink` (a trim asked it), else to the size a sealed
     /// region that refused slices wanted, when it is larger. Returns whether a shrink stays
-    /// asked: the ring still larger than the size of the setting. Off the frame; a change
-    /// makes a buffer and retires one, and allocates nothing in this layer.
-    pub(crate) fn serve_upload_ring(&self, shrink: bool) -> bool {
+    /// asked (the ring still larger than the size of the setting), whether a buffer the ring
+    /// left still waits for its return, and whether it left at this point. Off the frame; a
+    /// change makes a buffer and retires one, and allocates nothing in this layer.
+    pub(crate) fn serve_upload_ring(&self, shrink: bool) -> RingServed {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
         let none_leaving = self.give_back_left_buffer();
@@ -519,21 +531,25 @@ impl GpuDevice {
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
         let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
-        let Some(wanted) = none_leaving
+        let shrink_left = match none_leaving
             .then(|| ring.wanted_bytes(backend, align))
             .flatten()
-        else {
-            return shrinking;
+        {
+            None => shrinking,
+            Some(_) if shrinking => !self.switch_upload_buffer(ring.set_bytes),
+            Some(wanted) if wanted > current => {
+                self.switch_upload_buffer(wanted);
+                false
+            }
+            Some(_) => false,
         };
-        let target = if shrinking {
-            ring.set_bytes
-        } else if wanted > current {
-            wanted
-        } else {
-            return false;
-        };
-        let switched = self.switch_upload_buffer(target);
-        shrinking && !switched
+        // Relaxed: written and read by the service point alone.
+        let leaving_waits = ring.leaving.slot.load(Ordering::Relaxed) != NO_BUFFER;
+        RingServed {
+            shrink_left,
+            leaving_waits,
+            just_left: leaving_waits && none_leaving,
+        }
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,

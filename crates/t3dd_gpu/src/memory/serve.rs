@@ -5,8 +5,9 @@
 //! `gpu.memory.trimmed`, at most three per service point: the pressure classed anew, the trim of
 //! a critical pressure, the trims of the command. It runs only when the service of the module
 //! is asked — by a destruction, by a service point that moved a request forward while some
-//! wait, by a trim of the command, by any other path that queues a request or puts one back
-//! aside outside a service point —, never per image and never at rest.
+//! wait, by a trim of the command, by a buffer the upload ring left that waits for the card,
+//! by any other path that queues a request or puts one back aside outside a service point —,
+//! never per image and never at rest.
 
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -89,7 +90,16 @@ impl ObjectService {
         }
         // Read, not taken: the state is marked written only when a deposit is taken.
         let shrink = state.as_ref().is_some_and(|state| state.asked.ring_trim);
-        let shrink_left = device.serve_upload_ring(shrink);
+        let ring = device.serve_upload_ring(shrink);
+        if ring.leaving_waits {
+            // The buffer the ring left waits for the card: the next service point comes when the
+            // card moves, without an image. Left at this point on a card that reached every
+            // value submitted, nothing is armed: the service is asked again, once for it.
+            let armed = device.arm_service_on_submitted();
+            if ring.just_left && !armed {
+                device.objects.ask_service();
+            }
+        }
         device.reread_every_queue();
         device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {
@@ -115,7 +125,7 @@ impl ObjectService {
         let Some(state) = state else {
             return;
         };
-        if shrink && !shrink_left {
+        if shrink && !ring.shrink_left {
             state.asked.ring_trim = false;
         }
         // Read before it is taken: a service point the command deposited nothing for leaves
