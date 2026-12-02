@@ -241,11 +241,12 @@ pub(crate) struct Figures {
     rate: Option<u32>,
     /// The time of the work of an image in tenths of a millisecond, and its share of the budget of
     /// an image shown in hundredths, means over the window; none at rest (an image of the
-    /// interface alone tells nothing of the view). Where that work stands against the budget, and
-    /// the budget in tenths of a millisecond.
+    /// interface alone tells nothing of the view). Where that work stands against the budget, the
+    /// budget in tenths of a millisecond, and the images a second it allows, worked out from the
+    /// budget unrounded.
     work: Option<(u32, u32)>,
     standing: Budget,
-    budget: u32,
+    budget: (u32, u32),
     /// The time of each part of that work, in tenths of a millisecond.
     parts: [u32; 4],
     /// The period of the screen in tenths of a millisecond, and its rate a second.
@@ -390,10 +391,10 @@ impl Words {
         labels::fill(bubble, said.text(language), &[window.as_str()]);
         // The budget of an image shown, the screen's period before any image measured it, and the
         // images a second it allows.
-        let budget = if figures.budget > 0 {
+        let (budget, rate) = if figures.budget.0 > 0 {
             figures.budget
         } else {
-            figures.screen.0
+            figures.screen
         };
         let (mut allowed, mut allowed_rate) = (widgets::Small::new(), widgets::Small::new());
         let _ = widgets::write_number(
@@ -403,11 +404,7 @@ impl Words {
             labels::decimal_sign(),
         );
         let _ = allowed.write_str(MILLIS_UNIT);
-        let _ = write!(
-            allowed_rate,
-            "{}",
-            (MILLI * TENTHS / f64::from(budget.max(1))).round()
-        );
+        let _ = write!(allowed_rate, "{rate}");
         bubble.push(' ');
         labels::fill(
             bubble,
@@ -651,7 +648,10 @@ impl Readout {
                 let mean = self.parts.iter().sum::<Duration>() / self.measured;
                 figures.work = Some(work_shown(mean, budget));
                 figures.standing = Budget::of(mean, budget);
-                figures.budget = (budget * TENTHS).round() as u32;
+                figures.budget = (
+                    (budget * TENTHS).round() as u32,
+                    (MILLI / budget).round() as u32,
+                );
                 figures.parts = self
                     .parts
                     .map(|part| work_shown(part / self.measured, budget).0);
@@ -926,6 +926,27 @@ mod tests {
             assert!(words.bubble.contains(said), "{said}\n{}", words.bubble);
         }
         assert!(!words.bubble.contains("8,3"), "{}", words.bubble);
+    }
+
+    /// On fast screens the bubble says the images a second the budget allows from the budget
+    /// unrounded: 144 on a screen of 144, 240 on one of 240, never 145 nor 238.
+    #[test]
+    fn the_bubble_says_the_rate_of_the_budget_unrounded_on_fast_screens() {
+        for hz in [144_u32, 240] {
+            let period_ms = 1000.0 / hz as f32;
+            let mut readout = Readout::new(Duration::from_millis(200));
+            let mut words = Words::with_room(512);
+            let gap = Duration::from_secs_f64(1.0 / f64::from(hz));
+            let mut at = Instant::now();
+            for _ in 0..2 * hz {
+                let counted = (period_ms, ReadoutMode::Image);
+                readout.follow(&mut words, at, counted, Language::French);
+                readout.measure(at, [ms(10), ms(0), ms(0), ms(0)], (true, true), period_ms);
+                at += gap;
+            }
+            let said = format!("(à {hz} images par seconde)");
+            assert!(words.bubble.contains(&said), "{said}\n{}", words.bubble);
+        }
     }
 
     /// An image after a rest counts its time from its own ask, even past a pause; an image asked
