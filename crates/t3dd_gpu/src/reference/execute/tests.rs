@@ -1,9 +1,10 @@
 use super::*;
 use crate::backend::DeviceOptions;
 use crate::device::GpuDevice;
-use crate::memory::kinds::{DeviceObject, MemoryKind, TextureDesc};
+use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
+use crate::readback::ReadSource;
 use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
@@ -26,10 +27,15 @@ const HEADER: PassHeader = PassHeader {
     region: PassRegion::image(0),
 };
 
-/// A buffer of `bytes` bytes on `device`.
+/// A buffer of `bytes` bytes on `device`, a source and a target of copies.
 fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
+    let desc = buffer_desc(bytes);
+    let desc = BufferDesc {
+        usage: desc.usage.with(BufferUsage::COPY_SOURCE),
+        ..desc
+    };
     device
-        .create_buffer(&buffer_desc(bytes), None)
+        .create_buffer(&desc, None)
         .unwrap_or_else(|error| panic!("a buffer: {error}"))
 }
 
@@ -511,6 +517,134 @@ fn an_object_released_after_encoding_is_skipped_at_submit() {
         &content(&device, target),
         3_u32.to_le_bytes()
     ));
+}
+
+/// A texture of 4 × 4 texels of `usage` on `device`.
+fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
+    let desc = TextureDesc {
+        usage,
+        ..texture_desc(4)
+    };
+    device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// The content of `texture` on `device`.
+fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
+    let slot = slot_of(device, HandleWord::of(HandleKind::Texture, texture.raw()));
+    let mut read = Vec::new();
+    assert!(reference(device).read_content(slot, &mut |bytes| read = bytes.to_vec()));
+    read
+}
+
+#[test]
+fn a_copy_without_its_usages_is_skipped_and_counted() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    // Without `COPY_SOURCE`, filled with 5; with it, filled with 5; a target, filled with 3.
+    let plain = device
+        .create_buffer(&buffer_desc(16), None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let (source, target) = (buffer(&device, 16), buffer(&device, 16));
+    // Without `COPY_DESTINATION`.
+    let unwritable = device
+        .create_buffer(
+            &BufferDesc {
+                usage: BufferUsage::COPY_SOURCE,
+                ..buffer_desc(16)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a buffer: {error}"));
+    let sealed = texture(&device, TextureUsage::SHADER_READ);
+    let unreadable = texture(&device, TextureUsage::COPY_DESTINATION);
+    let seed = tape(&device, |pass| {
+        pass.fill_buffer(whole(plain, 16), 5);
+        pass.fill_buffer(whole(source, 16), 5);
+        pass.fill_buffer(whole(target, 16), 3);
+    });
+    assert_eq!(run(&device, &[&seed]).commands, 3);
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let at_origin = |texture| TextureRegion {
+        texture,
+        mip: 0,
+        layer: 0,
+        x: 0,
+        y: 0,
+    };
+    let mut ticket = None;
+    let copies = [
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(plain, 16),
+                to: target,
+                to_offset: 0,
+            });
+        }),
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(source, 16),
+                to: unwritable,
+                to_offset: 0,
+            });
+        }),
+        tape(&device, |pass| {
+            let from = pass
+                .upload(16, &mut |bytes| assert!(bytes.write(0, &[7; 16]).is_ok()))
+                .unwrap_or_else(|error| panic!("an upload: {error}"));
+            pass.copy_texture(&TextureCopy::BufferToTexture {
+                from: BufferTexels {
+                    range: from,
+                    row_bytes: 16,
+                },
+                to: at_origin(sealed),
+                extent: [4, 1],
+            });
+        }),
+        tape(&device, |pass| {
+            pass.copy_texture(&TextureCopy::TextureToBuffer {
+                from: at_origin(unreadable),
+                to: BufferTexels {
+                    range: whole(target, 16),
+                    row_bytes: 16,
+                },
+                extent: [4, 1],
+            });
+        }),
+        tape(&device, |pass| {
+            ticket = pass
+                .read_back(&ring, ReadSource::Buffer(whole(plain, 16)))
+                .ok();
+        }),
+    ];
+    for (at, copy) in copies.iter().enumerate() {
+        let report = run(&device, &[copy]);
+        assert_eq!(report.commands, 0, "copy {at} skipped: {report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "copy {at}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "copy {at}: {report:?}"
+        );
+    }
+    assert!(every_word_is(
+        &content(&device, target),
+        3_u32.to_le_bytes()
+    ));
+    assert!(content(&device, unwritable).iter().all(|byte| *byte == 0));
+    assert!(
+        texture_content(&device, sealed)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        reference(&device).read_slot(ring.id(), ticket.slot(), &mut |_| ()),
+        Err(GpuError::ReadbackNotRequested),
+        "its case never written"
+    );
 }
 
 #[test]

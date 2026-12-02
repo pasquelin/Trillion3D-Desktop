@@ -171,7 +171,8 @@ pub enum SkipReason {
     /// It names a resource not resident yet (`gpu.not_resident_yet`).
     NotResidentYet,
     /// It is at fault: a fill misaligned or into a buffer without `COPY_DESTINATION`, a copy
-    /// outside the shape of its resource, a transient attachment loaded or stored; its code is
+    /// outside the shape of its resource, a copy whose source has not `COPY_SOURCE` or whose
+    /// target has not `COPY_DESTINATION`, a transient attachment loaded or stored; its code is
     /// in `EncodeReport::first_skip`.
     Faulty,
     /// Its operation is one the realization does not encode (`gpu.path_blocked`).

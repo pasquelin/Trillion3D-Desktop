@@ -151,6 +151,24 @@ impl Shape {
             + (u64::from(y) * u64::from(width) + u64::from(x)) * self.texel()
     }
 
+    /// Whether a copy may read it: `COPY_SOURCE` in the usage of its sort.
+    fn copies_from(&self) -> bool {
+        match self.sort {
+            Sort::Buffer => self.usage & BufferUsage::COPY_SOURCE.bits() != 0,
+            Sort::Texture => self.usage & TextureUsage::COPY_SOURCE.bits() != 0,
+            Sort::None => false,
+        }
+    }
+
+    /// Whether a copy may write it: `COPY_DESTINATION` in the usage of its sort.
+    fn copies_into(&self) -> bool {
+        match self.sort {
+            Sort::Buffer => self.usage & BufferUsage::COPY_DESTINATION.bits() != 0,
+            Sort::Texture => self.usage & TextureUsage::COPY_DESTINATION.bits() != 0,
+            Sort::None => false,
+        }
+    }
+
     /// Whether `extent` texels from `place` lie in the texture, one sample each.
     fn holds(&self, place: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
         let [mip, layer, x, y] = place;
@@ -919,6 +937,22 @@ const OUTSIDE: GpuError = GpuError::OutOfBounds {
     what: "a range or a place outside its resource",
 };
 
+/// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
+/// names one, has not `COPY_DESTINATION`: skipped, at fault.
+fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
+    if source.is_some_and(|shape| !shape.copies_from()) {
+        return Err(faulty(GpuError::UsageMismatch {
+            what: "a copy from a resource without copy_source",
+        }));
+    }
+    if target.is_some_and(|shape| !shape.copies_into()) {
+        return Err(faulty(GpuError::UsageMismatch {
+            what: "a copy into a resource without copy_destination",
+        }));
+    }
+    Ok(())
+}
+
 impl ReferenceDevice {
     /// Whether a value of `armed` is reached on its queue.
     fn any_reached(&self, armed: &[NativeWait]) -> bool {
@@ -1035,21 +1069,22 @@ impl ReferenceDevice {
         Ok((native, shape))
     }
 
-    /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes.
+    /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
+    /// shape of the buffer.
     fn native_rows(
         &self,
         handles: &HandleTable<'_>,
         rows: Rows,
         extent: [u32; EXTENT_AXES],
         texel: u64,
-    ) -> Result<HandleWord, Skip> {
-        let (native, _) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
+    ) -> Result<(HandleWord, Shape), Skip> {
+        let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
         if u64::from(rows.row_bytes) < row || rows.bytes < needed {
             return Err(faulty(OUTSIDE));
         }
-        Ok(native)
+        Ok((native, shape))
     }
 
     /// The native place `place` checked to hold `extent` texels.
@@ -1086,8 +1121,9 @@ impl ReferenceDevice {
                 let from = words.range().ok_or(faulty(OUTSIDE))?;
                 let to = words.handle().ok_or(faulty(OUTSIDE))?;
                 let to_offset = words.wide();
-                let (source, _) = self.native_range(handles, from)?;
-                let (target, _) = self.native_range(handles, (to, to_offset, from.2))?;
+                let (source, from_shape) = self.native_range(handles, from)?;
+                let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
+                copy_usages(Some(&from_shape), Some(&to_shape))?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1130,7 +1166,9 @@ impl ReferenceDevice {
                 match copy {
                     TexelCopy::BufferToTexture(from, to) => {
                         let (target, shape) = self.native_place(handles, to, extent)?;
-                        let source = self.native_rows(handles, from, extent, shape.texel())?;
+                        let (source, rows_shape) =
+                            self.native_rows(handles, from, extent, shape.texel())?;
+                        copy_usages(Some(&rows_shape), Some(&shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::BufferToTexture as u32);
                         rows(&mut sink, source, from);
@@ -1138,7 +1176,9 @@ impl ReferenceDevice {
                     }
                     TexelCopy::TextureToBuffer(from, to) => {
                         let (source, shape) = self.native_place(handles, from, extent)?;
-                        let target = self.native_rows(handles, to, extent, shape.texel())?;
+                        let (target, rows_shape) =
+                            self.native_rows(handles, to, extent, shape.texel())?;
+                        copy_usages(Some(&shape), Some(&rows_shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToBuffer as u32);
                         sink.place(source, from.place);
@@ -1152,6 +1192,7 @@ impl ReferenceDevice {
                                 reason: "a copy between textures of one format",
                             }));
                         }
+                        copy_usages(Some(&from_shape), Some(&to_shape))?;
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToTexture as u32);
                         sink.place(source, from.place);
@@ -1307,7 +1348,9 @@ impl ReferenceDevice {
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
                 let range = words.range().ok_or(faulty(OUTSIDE))?;
-                let (native, _) = self.native_range(handles, range)?;
+                let (native, shape) = self.native_range(handles, range)?;
+                // Its target, a case made for this use alone, is not checked.
+                copy_usages(Some(&shape), None)?;
                 (
                     (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0),
                     range.2,
@@ -1318,6 +1361,7 @@ impl ReferenceDevice {
                 let extent = [words.word(), words.word()];
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
+                copy_usages(Some(&shape), None)?;
                 let row = u64::from(extent[0]) * shape.texel();
                 if row_bytes < row {
                     return Err(faulty(OUTSIDE));

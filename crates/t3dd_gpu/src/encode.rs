@@ -659,6 +659,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::handle_table::Resolved;
+    use crate::memory::kinds::{BufferDesc, BufferUsage};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{buffer_desc, device, reference};
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
@@ -765,10 +766,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// A buffer of `words` words of four bytes on `device`.
+    /// A buffer of `words` words of four bytes on `device`, a source and a target of copies.
     pub(crate) fn buffer(device: &GpuDevice, words: u64) -> BufferId {
+        let desc = buffer_desc(words * 4);
+        let desc = BufferDesc {
+            usage: desc.usage.with(BufferUsage::COPY_SOURCE),
+            ..desc
+        };
         device
-            .create_buffer(&buffer_desc(words * 4), None)
+            .create_buffer(&desc, None)
             .unwrap_or_else(|error| panic!("a buffer: {error}"))
     }
 

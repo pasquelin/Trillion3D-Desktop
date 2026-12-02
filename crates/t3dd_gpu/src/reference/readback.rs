@@ -541,10 +541,15 @@ mod tests {
         region: PassRegion::without(),
     };
 
-    /// A buffer of `BYTES` bytes filled with `PATTERN`, the fill executed.
+    /// A buffer of `BYTES` bytes filled with `PATTERN`, the fill executed, a source of copies.
     fn source(device: &GpuDevice) -> BufferId {
+        let desc = buffer_desc(BYTES);
+        let desc = BufferDesc {
+            usage: desc.usage.with(BufferUsage::COPY_SOURCE),
+            ..desc
+        };
         let buffer = device
-            .create_buffer(&buffer_desc(BYTES), None)
+            .create_buffer(&desc, None)
             .unwrap_or_else(|error| panic!("a buffer: {error}"));
         let fill = tape(device, |pass| pass.fill_buffer(whole(buffer), PATTERN));
         let (batch, _) = encoded(device, &[&fill]);
