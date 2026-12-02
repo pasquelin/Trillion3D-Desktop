@@ -2591,9 +2591,31 @@ impl DetailTexts {
     }
 }
 
-/// A section of the properties with no entity chosen: its title, its switch if it has one, the
-/// place of the form of example of its lines if it has one, the sentence that says what it does.
+/// A section of the properties with no entity chosen: its title, its switch if it has one (on or
+/// off at the opening), the place of the form of example of its lines if it has one, the sentence
+/// that says what it does.
 type SceneSection = (Label, Option<bool>, Option<u8>, Option<Label>);
+
+/// The parts of the scene on at the opening: a bit per section of [`SCENE_SECTIONS`] whose switch
+/// is on.
+pub(crate) const PARTS_ON: u32 = {
+    let mut on = 0;
+    let mut section = 0;
+    while section < SCENE_SECTIONS.len() {
+        if let Some(true) = SCENE_SECTIONS[section].1 {
+            on |= 1 << section;
+        }
+        section += 1;
+    }
+    on
+};
+
+/// The title of the part of the scene at `part`, the section of [`SCENE_SECTIONS`] at that place,
+/// if it is one with a switch.
+pub(crate) fn part_title(part: u32) -> Option<Label> {
+    let section = SCENE_SECTIONS.get(usize::try_from(part).ok()?)?;
+    section.1.map(|_| section.0)
+}
 
 /// The sections of the properties with no entity chosen, in the order of the web editor's, each
 /// with its switch if it has one, and the form of example of its lines if it has one: the scene,
@@ -2702,9 +2724,15 @@ pub(crate) fn details(
         }
         for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
+            // A part of the scene is on or off as its command left it; its switch plays it.
+            let switch = switch.map(|_| {
+                let on = session.editor.parts & (1 << section) != 0;
+                (on, Hit::Act(Action::Part(u32::from(section), !on)))
+            });
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
+            let switch = switch.map(|(on, _)| on);
             if !open {
                 continue;
             }
@@ -2980,14 +3008,14 @@ impl Lines<'_> {
         Rect::new(self.area.x + self.inset, y, self.row_width(), height)
     }
 
-    /// The head of a section, `aside` its short value at its end, a rule above it but for the
-    /// first; whether there was room.
+    /// The head of a section, `aside` its short value at its end, its switch on or off and what
+    /// it plays if it has one, a rule above it but for the first; whether there was room.
     fn head(
         &mut self,
         paint: &mut Paint<'_>,
         (section, title, aside): (u8, Label, &str),
         open: bool,
-        switch: Option<bool>,
+        switch: Option<(bool, Hit)>,
     ) -> bool {
         if !self.fits(self.control) {
             return false;
@@ -5492,6 +5520,48 @@ mod tests {
 
     /// Every field not developed yet is listed by its panel and its section, and a form of them
     /// shown in its panel takes nothing.
+    /// A click on the switch of a part of the scene (its sun, its light of the sky, its fog…)
+    /// plays the command that switches it, never the fold of its section; the rest of its head
+    /// folds or unfolds it.
+    #[test]
+    fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
+        let mut bench = FoldBench::new();
+        let middle = |rect: crate::widgets::Rect| {
+            ((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64)
+        };
+        let mut parts = 0;
+        for sun_on in [false, true] {
+            if sun_on {
+                bench.session.editor.parts |= 1 << 3;
+            }
+            bench.paint(PanelId::Properties);
+            // The scene, its background, then the five parts of the sky.
+            for (section, (title, switch, ..)) in (0..).zip(SCENE_SECTIONS).take(7) {
+                let fold = Hit::Fold(Fold {
+                    panel: PanelId::Properties,
+                    section,
+                });
+                let Some(head) = bench.ui.rect_of(fold) else {
+                    panic!("the head of {title:?} drawn");
+                };
+                let left = (
+                    (head.x + head.width / 4) as f64,
+                    (head.y + head.height / 2) as f64,
+                );
+                assert_eq!(bench.ui.at(left), Some(fold), "{title:?}");
+                if switch.is_none() {
+                    continue;
+                }
+                parts += 1;
+                let on = bench.session.editor.parts & (1 << section) != 0;
+                let at = crate::widgets::SectionHead::switch(&bench.inputs.look, head.control());
+                let plays = Hit::Act(Action::Part(u32::from(section), !on));
+                assert_eq!(bench.ui.at(middle(at)), Some(plays), "{title:?}");
+            }
+        }
+        assert_eq!(parts, 2 * 5, "the five parts of the sky, twice");
+    }
+
     #[test]
     fn every_field_not_developed_yet_is_listed_and_takes_nothing() {
         let listed: Vec<_> = unbuilt_fields(Language::French).collect();

@@ -365,6 +365,9 @@ pub(crate) struct Editor {
     pub(crate) windows_front: [bool; WINDOW_KINDS],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
+    /// The parts of the scene on (its atmosphere, its sun…): a bit per section of the properties
+    /// of the scene that has a switch.
+    pub(crate) parts: u32,
     /// The levels and the subjects the log shows, a bit each (`command::LogLevel::ALL`,
     /// `command::LogTopic::ALL`); none set shows them all.
     pub(crate) log_levels: u32,
@@ -418,6 +421,7 @@ impl Editor {
                 .iter()
                 .map(|module| module.on)
                 .collect(),
+            parts: crate::panels::PARTS_ON,
             log_levels: 0,
             log_topics: 0,
             log_cleared: false,

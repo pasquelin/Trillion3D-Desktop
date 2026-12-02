@@ -411,6 +411,8 @@ struct PanelsShown {
     making: bool,
     history: (usize, usize),
     fullscreen: bool,
+    /// The parts of the scene on, which the properties show.
+    parts: u32,
 }
 
 /// A world being made on a thread of its own: its boxes, the handles of the entities it
@@ -3780,6 +3782,7 @@ impl Running {
             making: self.session.editor.making.is_some(),
             history: editor.history.depths(),
             fullscreen: editor.fullscreen,
+            parts: editor.parts,
         }
     }
 

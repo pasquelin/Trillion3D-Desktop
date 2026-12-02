@@ -898,21 +898,28 @@ impl Paint<'_> {
         }
     }
 
-    /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one:
-    /// the component of a head, `aside` its short value at its end. Plays `hit`.
+    /// The head of a section (§4.4) at `rect`, open or folded, with its switch when it has one,
+    /// on or off: the component of a head, `aside` its short value at its end. The head plays
+    /// `hit` (it folds or unfolds); its switch plays its own, never the head's.
     pub(crate) fn section(
         &mut self,
         rect: Rect,
         hit: Hit,
         (title, aside): (Label, &str),
         open: bool,
-        switch: Option<bool>,
+        switch: Option<(bool, Hit)>,
     ) {
         self.note(rect, hit);
+        let look = self.inputs.look;
+        if let Some((_, plays)) = switch {
+            // Noted after the head: the last noted is found first under the pointer.
+            let at = widgets::SectionHead::switch(&look, rect.control());
+            self.note(Rect::new(at.x, at.y, at.w, at.h), plays);
+        }
         let spec = widgets::SectionSpec {
             title: self.word(title),
             aside,
-            enable: switch,
+            enable: switch.map(|(on, _)| on),
         };
         widgets::SectionHead::new(open).draw(
             self.canvas,

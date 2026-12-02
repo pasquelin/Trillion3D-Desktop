@@ -105,6 +105,16 @@ pub struct ModuleArgs {
     pub on: bool,
 }
 
+/// A part of the scene, by the place of its section among those of the properties of the scene,
+/// switched on or off.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.part_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartArgs {
+    pub part: u32,
+    pub on: bool,
+}
+
 /// A branch of the column of folders of the content browser, by its number (0 the collections, 1
 /// the project), opened or folded.
 #[t3dd_command::command_args]
@@ -311,8 +321,9 @@ pub mod preview {
 
     use super::{
         BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
-        MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
-        SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
+        MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs,
+        SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs,
+        codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -1295,6 +1306,33 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Switch a part of the scene on or off.
+    ///
+    /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
+    /// place of its section among those of the properties of the scene.
+    #[command(name = "preview.scene_part.set", effect = control,
+              example(args = r#"{"part": 3, "on": true}"#))]
+    fn scene_part_set(args: &PartArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        if crate::panels::part_title(args.part).is_none() {
+            return Err(refuse(
+                &codes::GONE,
+                t3dd_base::message!("no part of the scene of this number"),
+            ));
+        }
+        let editor = &mut session(ctx)?.editor;
+        let bit = 1 << args.part;
+        if args.on {
+            editor.parts |= bit;
+        } else {
+            editor.parts &= !bit;
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn scene_part_set_plan(args: &PartArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Give a setting a value.
     ///
     /// A setting of the engine is written in its registry, in the source of the session; a line
@@ -1496,6 +1534,9 @@ pub(crate) enum Action {
     Window(WindowKind, bool),
     /// A module of the engine, by its place, switched on or off.
     Module(u32, bool),
+    /// A part of the scene (its sky, its sun, its fog…), by the place of its section among those
+    /// of the properties of the scene, switched on or off.
+    Part(u32, bool),
     /// The log keeps the lines of these levels and of these subjects (a bit each; none: all).
     LogFilter(u32, u32),
     /// Every line of the log cleared.
@@ -1637,6 +1678,7 @@ impl Action {
                 }),
             ),
             Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
+            Self::Part(part, on) => ("preview.scene_part.set", Box::new(PartArgs { part, on })),
             Self::LogFilter(levels, topics) => (
                 "preview.log_filter.set",
                 Box::new(LogFilterArgs { levels, topics }),
@@ -1688,6 +1730,7 @@ impl Action {
             Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
+            Self::Part(part, _) => crate::panels::part_title(part).unwrap_or(Label::PanelDetails),
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
@@ -2410,6 +2453,7 @@ mod tests {
             Action::Settings(false),
             Action::Window(WindowKind::Modules, true),
             Action::Module(0, false),
+            Action::Part(3, true),
             Action::LogFilter(0b100, 0b1),
             Action::ClearLog,
             Action::ClearHistory,
@@ -2489,6 +2533,37 @@ mod tests {
         assert_eq!(depths, (0, 0), "nothing to undo nor to redo");
         let (status, _) = play(Action::ClearHistory);
         assert_ne!(status, Some(Status::Done), "nothing to clear: refused");
+    }
+
+    #[test]
+    fn a_part_of_the_scene_is_switched_by_its_command_which_refuses_a_section_with_no_switch() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        // The sun is off at the opening, the light of the sky on.
+        let (sun, sky_light) = (1 << 3, 1 << 4);
+        assert_eq!(session.editor.parts & (sun | sky_light), sky_light);
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                return refused.status;
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            assert!(status.is_some(), "{name} answers");
+            status.unwrap_or(Status::Done)
+        };
+        assert_eq!(play(Action::Part(3, true)), Status::Done);
+        assert_eq!(play(Action::Part(4, false)), Status::Done);
+        // The scene has no switch, nor has a place past the sections.
+        assert_ne!(play(Action::Part(0, true)), Status::Done);
+        assert_ne!(play(Action::Part(99, true)), Status::Done);
+        assert_eq!(session.editor.parts & (sun | sky_light), sun);
     }
 
     #[test]

@@ -68,8 +68,9 @@ impl SectionHead {
         }
     }
 
-    /// The rectangle of the switch of the head at `row`.
-    fn switch(look: &Look, row: Rect) -> Rect {
+    /// The rectangle of the switch of the head at `row`: the only part of the head that does not
+    /// fold it.
+    pub(crate) fn switch(look: &Look, row: Rect) -> Rect {
         Toggle::at_end(look, row, look.field_padding)
     }
 
