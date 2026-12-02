@@ -64,12 +64,12 @@ mod tests {
         }
         let made = make(&folder, &program);
         let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
-        let bundle = folder.join("Trillion3D Editor.app");
+        let bundle = folder.join("Trillion3D.app");
         let facts = read(bundle.join("Contents/Info.plist"));
         let copied = read(bundle.join("Contents/MacOS").join(EXECUTABLE));
         let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(made, Ok(bundle));
-        assert!(facts.contains("<key>CFBundleName</key>\n\t<string>Trillion3D Editor</string>"));
+        assert!(facts.contains("<key>CFBundleName</key>\n\t<string>Trillion3D</string>"));
         assert!(facts.contains(&format!("<string>{EXECUTABLE}</string>")));
         assert_eq!(copied, "the program");
     }
