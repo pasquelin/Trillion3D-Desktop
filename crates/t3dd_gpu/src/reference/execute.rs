@@ -986,6 +986,20 @@ impl ReferenceDevice {
         self.execution.skipped_at_submit.load(Ordering::Relaxed)
     }
 
+    /// The cases of the batches of images of `queue` taken now, by a batch neither submitted
+    /// nor discarded: a reading for the tests.
+    pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
+        let execution = &self.execution;
+        let cases = widen(
+            execution
+                .per_queue
+                .saturating_sub(execution.background_cases),
+        );
+        execution
+            .free_of(queue, BatchKind::Image)
+            .map_or(0, |free| cases.saturating_sub(free.len()))
+    }
+
     /// The draws the indirect batches executed since the opening, each batch its count read in
     /// its buffer at the execution, never past its most: a reading for the tests.
     pub fn indirect_draws(&self) -> u64 {

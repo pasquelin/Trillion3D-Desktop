@@ -1220,6 +1220,14 @@ pub(crate) mod tests {
                 .any(|case| case.value().is_some_and(|block| !block.batch.is_empty()))
         };
         assert!(!left(&device), "no batch left after its image");
+        // On the reference, which holds no epoch per batch, each case of a batch of images free.
+        for queue in 0..device.queues().native_count() {
+            assert_eq!(
+                reference(&device).image_cases_taken(NativeQueue(queue)),
+                0,
+                "every case of the queue {queue} free"
+            );
+        }
         // Its batches discarded in the same image: their epoch closes, and the buffer they
         // named, destroyed, is given back by the service points that follow.
         assert_eq!(device.destroy(DeviceObject::Buffer(each)), Ok(()));
