@@ -363,6 +363,9 @@ impl From<Answer<Weak<NSView>>> for ButtonsPlacement {
 trait BarFrames {
     /// What keeps the container between calls.
     type Bar;
+    /// The view the three buttons are direct children of: the origins of the buttons are written
+    /// in it.
+    type Parent;
     /// The width of the window: where the margin is counted from in a language written from right
     /// to left.
     fn window_width(&self) -> f64;
@@ -370,13 +373,17 @@ trait BarFrames {
     fn window_height(&self) -> f64;
     /// The frame of the container.
     fn bar(&self) -> Rect;
-    /// The frames of close, minimize and zoom.
+    /// The frames of close, minimize and zoom, each read by the button itself.
     fn buttons(&self) -> [Rect; BUTTONS];
+    /// The parent of the three buttons, taken and checked only just before the first write (a
+    /// call that only reads never needs it): `None` for a bar of another form, where nothing is
+    /// written.
+    fn parent_of_buttons(&self) -> Option<Self::Parent>;
     /// Writes the frame of the container.
     fn set_bar(&mut self, frame: Rect);
-    /// Writes the origin of a button so that it lies at `frame`, whose size is the one read: the
-    /// size is never written.
-    fn set_button_origin(&mut self, button: usize, frame: Rect);
+    /// Writes the origin of a button, in `parent`, so that it lies at `frame`, whose size is the
+    /// one read: the size is never written.
+    fn set_button_origin(&mut self, parent: &Self::Parent, button: usize, frame: Rect);
     /// Whether the container is the one `bar` keeps.
     fn holds(&self, bar: &Self::Bar) -> bool;
     /// A keeper of the container, made only when a call wrote.
@@ -500,8 +507,9 @@ fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
 /// edges at `edges`, to `tolerance`. The one write of the placement, of rule R and of the putting
 /// back.
 #[cfg(target_os = "macos")]
-fn write_and_read_back(
-    frames: &mut impl BarFrames,
+fn write_and_read_back<F: BarFrames>(
+    frames: &mut F,
+    parent: &F::Parent,
     edges: &Rect,
     buttons: &[Rect; BUTTONS],
     place: &BarPlace,
@@ -517,6 +525,7 @@ fn write_and_read_back(
             Side::Right => edges.right() - offset.across - button.width,
         };
         frames.set_button_origin(
+            parent,
             index,
             Rect {
                 left,
@@ -532,7 +541,8 @@ fn write_and_read_back(
 
 /// Steps 7 to 10 of presentation.md 15.3, the same for the placement and the putting back, on the
 /// container and the buttons as read at the start of the call: nothing written if they are already
-/// at `target`; else `target` written and read back; off it, the place read before put back by
+/// at `target`; else the parent of the buttons taken and checked (a bar of another form: nothing
+/// written, `Unplaced`), `target` written and read back; off it, the place read before put back by
 /// rule R, into the container as it is then.
 #[cfg(target_os = "macos")]
 fn move_to<F: BarFrames>(
@@ -549,8 +559,13 @@ fn move_to<F: BarFrames>(
             before: None,
         };
     }
+    // Step 8: the parent of the buttons, after every read and before the first write
+    // (presentation.md 15.13 (g)); a call that only reads never takes it.
+    let Some(parent) = frames.parent_of_buttons() else {
+        return Answer::Unplaced { as_before: true };
+    };
     let before = read_place(bar, buttons, target.side);
-    let (read_back, holds) = write_and_read_back(frames, bar, buttons, target, tolerance);
+    let (read_back, holds) = write_and_read_back(frames, &parent, bar, buttons, target, tolerance);
     if holds {
         return Answer::Placed {
             group: group_of(&read_back),
@@ -564,7 +579,7 @@ fn move_to<F: BarFrames>(
     // Rule R: AppKit may have laid the bar out since the write; its edges are read again.
     let edges = frames.bar();
     let now = frames.buttons();
-    let (_, holds) = write_and_read_back(frames, &edges, &now, &before, tolerance);
+    let (_, holds) = write_and_read_back(frames, &parent, &edges, &now, &before, tolerance);
     Answer::Unplaced {
         as_before: holds && same_edges(&edges, bar, tolerance),
     }
@@ -607,15 +622,14 @@ fn restore_on<F: BarFrames>(
 }
 
 /// The title bar of a window, found: the frame of the window (whose coordinates are the window's)
-/// and its size, read once (nothing a call writes changes it), the container, the three buttons
-/// and the view each is a direct child of.
+/// and its size, read once (nothing a call writes changes it), the container and the three
+/// buttons. The parent of the buttons is not part of it: only a call that writes takes it.
 #[cfg(target_os = "macos")]
 struct TitleBar {
     frame_view: Retained<NSView>,
     window_size: NSSize,
     container: Retained<NSView>,
     buttons: [Retained<NSButton>; BUTTONS],
-    parents: [Retained<NSView>; BUTTONS],
 }
 
 /// A title bar found, or the answer of a window that has none to place.
@@ -631,7 +645,8 @@ impl TitleBar {
     /// (and, for a placement, the refusal of a row of `row_height_pt` lower than one of them:
     /// step 4, before the container is looked for), the container of its title bar, found without
     /// `superview`: the child, holding close, of the view close shares with `view` (the frame of
-    /// the window). Only reads; the marker proves the main thread (P154).
+    /// the window); the one copy of a list of children a call that only reads makes. Only reads;
+    /// the marker proves the main thread (P154).
     fn find(
         view: &NSView,
         _main: MainThreadMarker,
@@ -680,28 +695,11 @@ impl TitleBar {
         if !same_rect(&frame, &in_window, tolerance) {
             return unbuilt;
         }
-        let Some((close_parent, siblings)) = parent_in(&container, &close) else {
-            return unbuilt;
-        };
-        // The three buttons share their parent in the bars AppKit builds: its children, read on
-        // the way down to close, say so; a button elsewhere is looked for from the container.
-        let parent_of = |button: &NSView| {
-            if siblings.iter().any(|child| core::ptr::eq(&*child, button)) {
-                Some(close_parent.clone())
-            } else {
-                parent_in(&container, button).map(|(parent, _)| parent)
-            }
-        };
-        let (Some(minimize_parent), Some(zoom_parent)) = (parent_of(&minimize), parent_of(&zoom))
-        else {
-            return unbuilt;
-        };
         Ok(Found::Bar(TitleBar {
             window_size: frame_view.frame().size,
             frame_view,
             container,
             buttons: [close, minimize, zoom],
-            parents: [close_parent, minimize_parent, zoom_parent],
         }))
     }
 
@@ -727,6 +725,7 @@ impl TitleBar {
 #[cfg(target_os = "macos")]
 impl BarFrames for TitleBar {
     type Bar = Weak<NSView>;
+    type Parent = Retained<NSView>;
 
     fn window_width(&self) -> f64 {
         self.window_size.width
@@ -741,23 +740,43 @@ impl BarFrames for TitleBar {
     }
 
     fn buttons(&self) -> [Rect; BUTTONS] {
-        core::array::from_fn(|index| {
-            let in_window =
-                self.parents[index].convertRect_toView(self.buttons[index].frame(), None);
-            self.top_left(in_window)
-        })
+        self.buttons
+            .each_ref()
+            .map(|button| self.top_left(button.convertRect_toView(button.bounds(), None)))
+    }
+
+    /// The view close shares with minimize, a view of the container (or the container itself),
+    /// whose children hold the three buttons, compared by address: the second copy of a list of
+    /// children, made only by a call that writes. No search further down: a bar where the three
+    /// are not its direct children is of another form.
+    fn parent_of_buttons(&self) -> Option<Retained<NSView>> {
+        let [close, minimize, _] = &self.buttons;
+        let parent = close.ancestorSharedWithView(minimize)?;
+        if !parent.isDescendantOf(&self.container) {
+            return None;
+        }
+        let children = parent.subviews();
+        let buttons_among = children
+            .iter()
+            .filter(|child| {
+                let child: &NSView = child;
+                self.buttons.iter().any(|button| {
+                    let button: &NSView = button;
+                    core::ptr::eq(child, button)
+                })
+            })
+            .count();
+        (buttons_among == BUTTONS).then_some(parent)
     }
 
     fn set_bar(&mut self, frame: Rect) {
         self.container.setFrame(self.window_rect(frame));
     }
 
-    fn set_button_origin(&mut self, button: usize, frame: Rect) {
+    fn set_button_origin(&mut self, parent: &Retained<NSView>, button: usize, frame: Rect) {
         let target = self.window_rect(frame);
         // Converted after the container is written: the parent may have moved with it.
-        let in_parent = self
-            .frame_view
-            .convertRect_toView(target, Some(&self.parents[button]));
+        let in_parent = self.frame_view.convertRect_toView(target, Some(parent));
         self.buttons[button].setFrameOrigin(in_parent.origin);
     }
 
@@ -784,26 +803,6 @@ fn same_rect(a: &NSRect, b: &NSRect, tolerance: f64) -> bool {
 #[cfg(target_os = "macos")]
 fn child_holding(children: &NSArray<NSView>, inner: &NSView) -> Option<Retained<NSView>> {
     children.iter().find(|child| inner.isDescendantOf(child))
-}
-
-/// The view, `top` or one under it, that `inner` is a direct child of, and the list of its
-/// children read on the way, found by going down from `top` through the children that hold
-/// `inner`: one copy of a list of children for each level, none read twice; each step goes one
-/// level down a finite tree.
-#[cfg(target_os = "macos")]
-fn parent_in(
-    top: &Retained<NSView>,
-    inner: &NSView,
-) -> Option<(Retained<NSView>, Retained<NSArray<NSView>>)> {
-    let mut level = top.clone();
-    loop {
-        let children = level.subviews();
-        let child = child_holding(&children, inner)?;
-        if core::ptr::eq(&*child, inner) {
-            return Some((level, children));
-        }
-        level = child;
-    }
 }
 
 #[cfg(test)]
@@ -932,7 +931,8 @@ mod tests {
         }
 
         /// A title bar that may refuse to move: its buttons stay where they are, or, after a given
-        /// count of writes, it lays the bar and the buttons out itself, as AppKit may.
+        /// count of writes, it lays the bar and the buttons out itself, as AppKit may; or it is of
+        /// another form, the three buttons not the direct children of one view of the container.
         struct Double {
             width: f64,
             height: f64,
@@ -941,6 +941,10 @@ mod tests {
             bar_id: u32,
             buttons_stay: bool,
             relaid: Option<(usize, Rect, [Rect; BUTTONS])>,
+            another_form: bool,
+            /// How many times the parent of the buttons was taken: what stands, in the double, for
+            /// the second copy of a list of children.
+            parents_taken: core::cell::Cell<usize>,
             writes: Vec<Write>,
         }
 
@@ -954,6 +958,8 @@ mod tests {
                     bar_id: 1,
                     buttons_stay: false,
                     relaid: None,
+                    another_form: false,
+                    parents_taken: core::cell::Cell::new(0),
                     writes: Vec::new(),
                 }
             }
@@ -971,6 +977,7 @@ mod tests {
 
         impl BarFrames for Double {
             type Bar = u32;
+            type Parent = ();
 
             fn window_width(&self) -> f64 {
                 self.width
@@ -988,12 +995,17 @@ mod tests {
                 self.buttons
             }
 
+            fn parent_of_buttons(&self) -> Option<()> {
+                self.parents_taken.set(self.parents_taken.get() + 1);
+                (!self.another_form).then_some(())
+            }
+
             fn set_bar(&mut self, frame: Rect) {
                 self.bar = frame;
                 self.wrote(Write::Bar(frame));
             }
 
-            fn set_button_origin(&mut self, button: usize, frame: Rect) {
+            fn set_button_origin(&mut self, _parent: &(), button: usize, frame: Rect) {
                 if !self.buttons_stay {
                     self.buttons[button].left = frame.left;
                     self.buttons[button].top = frame.top;
@@ -1125,16 +1137,69 @@ mod tests {
             }
         }
 
-        /// A second call finds the buttons in place and writes nothing; it gives no place.
+        /// A second call finds the buttons in place and writes nothing; it gives no place, and
+        /// never takes the parent of the buttons (the second copy of a list of children is made
+        /// only by a call that writes). Red if the second call writes, gives a place, or takes the
+        /// parent.
         #[test]
         fn second_call_writes_nothing() {
             let mut double = Double::new(Side::Left);
             let _ = placed(place_on(&mut double, &ROW));
+            assert_eq!(
+                double.parents_taken.get(),
+                1,
+                "the call that wrote took the parent once"
+            );
             double.writes.clear();
+            double.parents_taken.set(0);
             let (_, moved, before) = placed(place_on(&mut double, &ROW));
             assert!(!moved, "the second call moved");
             assert!(before.is_none(), "a call that only reads gave a place");
             assert!(double.writes.is_empty(), "the second call wrote");
+            assert_eq!(
+                double.parents_taken.get(),
+                0,
+                "a call that only reads took the parent of the buttons"
+            );
+        }
+
+        /// A bar of another form (the three buttons not the direct children of one view of the
+        /// container): a placement or a putting back that would write answers
+        /// `Unplaced { as_before: true }`, nothing written; a call where all is in place answers
+        /// `Placed { moved: false }`. Red if anything is written on such a bar, if a call that
+        /// would write answers otherwise, or if a call in place is refused for the form of a bar it
+        /// does not write.
+        #[test]
+        fn bar_of_another_form_is_never_written() {
+            let mut double = Double::new(Side::Left);
+            double.another_form = true;
+            let (bar, buttons) = (double.bar, double.buttons);
+            assert!(
+                unplaced(place_on(&mut double, &ROW)),
+                "the answer says the buttons are not as before"
+            );
+            assert!(double.writes.is_empty(), "a placement wrote on it");
+            assert_eq!((double.bar, double.buttons), (bar, buttons));
+
+            let mut double = Double::new(Side::Left);
+            let (_, _, before) = placed(place_on(&mut double, &ROW));
+            let Some(before) = before else {
+                panic!("the placement gave no place");
+            };
+            double.another_form = true;
+            double.writes.clear();
+            let (_, moved, _) = placed(place_on(&mut double, &ROW));
+            assert!(!moved && double.writes.is_empty(), "a call in place wrote");
+            assert!(
+                unplaced(restore_on(
+                    &mut double,
+                    &before.bar,
+                    &before.place,
+                    TOLERANCE
+                )),
+                "the answer says the buttons are not as before"
+            );
+            assert!(double.writes.is_empty(), "a putting back wrote on it");
         }
 
         /// A row lower than one of the buttons read is refused (step 4, checked by the search of the

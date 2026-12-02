@@ -85,6 +85,10 @@ mod apple {
     const LARGER: LogicalSize<f64> = LogicalSize::new(1000.0, 600.0);
     const NARROWER: LogicalSize<f64> = LogicalSize::new(640.0, 420.0);
 
+    /// The steps of a resizing from [`SIZE`] to [`LARGER`], as a drag of the corner gives them: a
+    /// call after each, as on `Resized`, and a turn of the loop between two.
+    const RESIZE_STEPS: u32 = 8;
+
     /// The points of the row right of the group of buttons where the header has its controls, from
     /// the window's right edge (the reading of the web editor: the settings, the project, the
     /// readout of the engine), and one just right of the group, from its right edge.
@@ -828,26 +832,47 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// After a resizing by winit and the call again, the buttons are at the row; a note says
-    /// whether AppKit had laid them out again at the resizing.
+    /// A resizing by winit in [`RESIZE_STEPS`] steps, the call again after each, as on `Resized`
+    /// during a drag of the corner: after each call, and once the window is laid out, the buttons
+    /// are at the row. A note says how many of the calls wrote (a call that writes makes two
+    /// copies of a list of children, one that only reads makes one: presentation.md 15.13 (g)),
+    /// and how many times AppKit had laid the buttons out again before the call; then whether a
+    /// call once the window is laid out, without a resizing, wrote.
     fn system_buttons_follow_after_resize(session: &mut Session) -> Ran {
         let (made, system, _) = placed_window(session)?;
-        // The call comes right after the resizing, before the layout of the next image, as the
-        // call on `Resized` does; then the loop lays the window out and draws it.
-        let _ = made.window.request_inner_size(LARGER);
-        let kept = at_row(&seen(&made.appkit)?, &system).is_ok();
-        let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
+        let mut wrote = 0;
+        let mut laid_out_again = 0;
+        for step in 1..=RESIZE_STEPS {
+            let part = f64::from(step) / f64::from(RESIZE_STEPS);
+            let size = LogicalSize::new(
+                SIZE.width + (LARGER.width - SIZE.width) * part,
+                SIZE.height + (LARGER.height - SIZE.height) * part,
+            );
+            // The call comes right after the resizing, before the layout of the next image, as
+            // the call on `Resized` does.
+            let _ = made.window.request_inner_size(size);
+            if at_row(&seen(&made.appkit)?, &system).is_err() {
+                laid_out_again += 1;
+            }
+            let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
+            if moved {
+                wrote += 1;
+            }
+            at_row(&seen(&made.appkit)?, &system)
+                .map_err(|off| format!("step {step}, after the call: {off}"))?;
+            session.turn()?;
+        }
         session.still(&made.appkit)?;
         println!(
-            "    note: at the resizing, before the call, the buttons {}; the call moved: {moved}",
-            if kept {
-                "were still at the row"
-            } else {
-                "were laid out again"
-            }
+            "    note: of {RESIZE_STEPS} calls after a resizing, {wrote} wrote (two copies of a \
+             list each) and {} only read (one); before the call, AppKit had laid the buttons out \
+             again {laid_out_again} times",
+            RESIZE_STEPS - wrote
         );
         at_row(&seen(&made.appkit)?, &system)
-            .map_err(|off| format!("after the call and the layout: {off}"))?;
+            .map_err(|off| format!("after the calls and the layout: {off}"))?;
+        let (_, moved, _) = placed(session.place(&made, &ROW)?)?;
+        println!("    note: a call once laid out, without a resizing, wrote: {moved}");
         Ok(Outcome::Passed)
     }
 
