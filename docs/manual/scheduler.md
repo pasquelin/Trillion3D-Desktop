@@ -162,7 +162,10 @@ longer. A wait that reads `Done` means the task ended; that includes a task drop
 running, at the stop or when the thread it was bound to left.
 
 A timer that panics stops no time: it is armed again (or its place is given back, for a timer
-of one due), and the other timers keep firing. On an attached thread, a panic of a task it
+of one due), and the other timers keep firing. A sink of the performance hint that panics as
+it opens or as it closes is never left said active: `task.status` gives the true state of the
+hint, and no report goes to a sink closed or never opened; a sink you set in place of one that
+panicked as it closed is not lost, and opens at a later rest. On an attached thread, a panic of a task it
 runs comes out of the call that ran it (`pump`, `wait_task`, `wait`), for you to catch or not;
 the thread stays attached and usable.
 
