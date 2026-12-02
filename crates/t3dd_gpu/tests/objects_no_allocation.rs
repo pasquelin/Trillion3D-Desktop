@@ -88,9 +88,10 @@ impl SubmitBackend for WrappedDevice {
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
+        part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport {
-        self.0.encode(block, handles, out)
+        self.0.encode(block, handles, part, out)
     }
 
     fn encode_kept(

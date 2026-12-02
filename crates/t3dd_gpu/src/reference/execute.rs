@@ -98,6 +98,7 @@ impl SubmitBackend for ReferenceDevice {
         &self,
         _block: &[&CommandTape],
         _handles: &HandleTable<'_>,
+        _part: u32,
         _out: &mut NativeBatch,
     ) -> EncodeReport {
         EncodeReport {

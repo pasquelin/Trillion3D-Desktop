@@ -308,11 +308,14 @@ pub trait SubmitBackend: Send + Sync {
     /// comparing its device, the generation of its case, its queue and its kind
     /// (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.usage_mismatch`). A command that cannot be
     /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
-    /// writing, or is skipped (`gpu.readback_in_use`). No wait, no allocation.
+    /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
+    /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
+    /// reserve of the image by it. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
+        part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport;
 

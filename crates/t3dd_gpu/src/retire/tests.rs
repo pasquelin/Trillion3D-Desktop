@@ -356,9 +356,10 @@ impl SubmitBackend for ProbeDevice {
         &self,
         block: &[&CommandTape],
         handles: &HandleTable<'_>,
+        part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport {
-        self.inner.encode(block, handles, out)
+        self.inner.encode(block, handles, part, out)
     }
 
     fn encode_kept(
