@@ -1460,6 +1460,98 @@ mod tests {
             })
         );
         assert!(!lent);
+        drop(without);
+        background_submissions_refuse_by_name(&device);
+    }
+
+    /// The refusals of a submission outside an image, each with its code, nothing encoded and
+    /// the lease kept leased; then a ticket read after the cases of its queue were taken again.
+    fn background_submissions_refuse_by_name(device: &GpuDevice) {
+        use t3dd_base::HasErrorCode;
+
+        use crate::model::error::codes;
+        use crate::queue::timeline::TimelinePoint;
+        use crate::submit::{BackgroundState, BackgroundSubmit};
+
+        let header = |queue, region| PassHeader {
+            queue,
+            region,
+            ..HEADER
+        };
+        let tape_of = |device: &GpuDevice, header: &PassHeader<'_>| {
+            device
+                .begin_copy(header)
+                .and_then(PassRecorder::finish)
+                .unwrap_or_else(|error| panic!("a tape: {error}"))
+        };
+        let submit = |tapes: &[&CommandTape],
+                      waits: &[TimelinePoint],
+                      lease: Option<&mut crate::BackgroundRegion<'_>>| {
+            device
+                .submit_background(QueueRole::Main, tapes, waits, lease)
+                .map(|_| ())
+                .map_err(|error| error.code())
+        };
+        let _ = device.serve_upload_ring(false);
+        let mut lease = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a lease: {error}"));
+        let main = device.queues().native(QueueRole::Main);
+        let before = device.last_submitted(main);
+        let other = device_of(CHUNKS_LOWEST);
+        let foreign = tape_of(&other, &header(QueueRole::Main, PassRegion::without()));
+        let copy_queue = tape_of(device, &header(QueueRole::Copy, PassRegion::without()));
+        let leased = tape_of(device, &header(QueueRole::Main, lease.pass_region()));
+        let not_submitted = TimelinePoint {
+            role: QueueRole::Main,
+            value: before + 1,
+        };
+        assert_eq!(submit(&[&foreign], &[], None), Err(codes::WRONG_DEVICE));
+        assert_eq!(
+            submit(&[&copy_queue], &[], None),
+            Err(codes::USAGE_MISMATCH)
+        );
+        // A tape of the region of a lease, given without it.
+        assert_eq!(submit(&[&leased], &[], None), Err(codes::USAGE_MISMATCH));
+        assert_eq!(
+            submit(&[&leased], &[not_submitted], Some(&mut lease)),
+            Err(codes::WAIT_NOT_SUBMITTED)
+        );
+        assert_eq!(device.last_submitted(main), before, "nothing encoded");
+        // Refused, the lease stays leased: given again, it is spent by its submission, and an
+        // upload into it is refused from then on.
+        assert_eq!(submit(&[&leased], &[], Some(&mut lease)), Ok(()));
+        let mut spent = device
+            .begin_copy(&header(QueueRole::Main, lease.pass_region()))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            spent.upload(4, &mut |_| {}),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        drop(spent);
+        // A ticket read once its case was taken again: `gpu.pools.max_per_queue` deposits later.
+        let realization = crate::retire::tests::reference(device);
+        realization.hold_token(main, true);
+        let Ok(BackgroundSubmit::Queued(ticket)) =
+            device.submit_background(QueueRole::Main, &[], &[], None)
+        else {
+            panic!("queued behind the held token");
+        };
+        realization.hold_token(main, false);
+        device.drain_every_queue();
+        assert!(matches!(
+            device.background_state(ticket),
+            Ok(BackgroundState::Submitted(_))
+        ));
+        for _ in 0..DeviceOptions::default().tapes.pools.max_per_queue {
+            assert_eq!(submit(&[], &[], None), Ok(()));
+        }
+        assert_eq!(
+            device
+                .background_state(ticket)
+                .map_err(|error| error.code()),
+            Err(codes::STALE_HANDLE)
+        );
     }
 
     /// Holds every free chunk of `device` in recorders that wrote nothing.

@@ -1115,6 +1115,58 @@ mod tests {
         Ok(())
     }
 
+    /// What the work outside an image answers on the calling thread: a background submission
+    /// without a tape, a lease, the reread after a call that held a token, a wait for a service
+    /// point.
+    fn background_work(device: &GpuDevice) -> [Option<ErrorCode>; 4] {
+        [
+            device
+                .submit_background(QueueRole::Main, &[], &[], None)
+                .err(),
+            device.begin_background_region().err(),
+            device.after_queue_call(QueueRole::Main).err(),
+            device.wait_service_point(nanos(PAUSE)).err(),
+        ]
+        .map(|refused| refused.map(|error| error.code()))
+    }
+
+    #[test]
+    fn a_background_submission_is_refused_on_a_frame_thread() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        // The background region opened: a lease passes outside the threads of the image.
+        let _ = device.serve_upload_ring(false);
+        let before = device.last_submitted(device.queues().native(QueueRole::Main));
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(&device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let _ = sender.send(background_work(&on_worker));
+            }),
+        )?;
+        let in_frame = receiver.recv_timeout(BOUND)?;
+        let refused = Some(codes::BACKGROUND_IN_FRAME);
+        assert_eq!(
+            in_frame,
+            [refused, refused, refused, Some(codes::WAIT_IN_FRAME)],
+            "on a frame worker"
+        );
+        let main = device.queues().native(QueueRole::Main);
+        assert_eq!(device.last_submitted(main), before, "nothing encoded");
+        // On a thread of the standard library, each passes; the wait for a service point ends
+        // at its deadline, which is not a failure.
+        let on_plain = Arc::clone(&device);
+        let plain = thread::spawn(move || background_work(&on_plain))
+            .join()
+            .map_err(|_| "the thread of the standard library panicked")?;
+        assert_eq!(plain, [None; 4]);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
     #[test]
     fn a_wait_until_times_out_only_at_its_deadline() -> Outcome {
         let scheduler = scheduler()?;

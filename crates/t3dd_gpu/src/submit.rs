@@ -237,6 +237,10 @@ pub(crate) struct BackgroundWork {
     /// For the tests: called by a drainer between its refusal and the giving back of its flag.
     #[cfg(test)]
     pub(crate) after_refusal: AtomicRefCell<Option<StopHook>>,
+    /// For the tests: called by a drainer that emptied its queue, before it gives its flag
+    /// back.
+    #[cfg(test)]
+    pub(crate) after_drain: AtomicRefCell<Option<StopHook>>,
 }
 
 /// For the tests: what a drainer calls at a point of stop, with its device and its queue.
@@ -304,6 +308,8 @@ impl BackgroundWork {
             skipped_images: AtomicU64::new(0),
             #[cfg(test)]
             after_refusal: AtomicRefCell::new(None),
+            #[cfg(test)]
+            after_drain: AtomicRefCell::new(None),
         }
     }
 
@@ -819,9 +825,7 @@ impl GpuDevice {
             }
             let drained = self.empty_deposits(queue, deposits);
             #[cfg(test)]
-            if !drained {
-                self.stop_after_refusal(queue);
-            }
+            self.stop_before_release(queue, drained);
             deposits.draining.store(false, Ordering::SeqCst);
             fence(Ordering::SeqCst);
             if drained {
@@ -1286,16 +1290,17 @@ impl GpuDevice {
             .map_or(0, |deposits| deposits.pending.load(Ordering::Relaxed))
     }
 
-    /// For the tests: the hook of a drainer between its refusal and the giving back of its
-    /// flag.
+    /// For the tests: the hook of a drainer before the giving back of its flag, after its
+    /// refusal (`drained` false) or after it emptied the queue.
     #[cfg(test)]
-    fn stop_after_refusal(&self, queue: NativeQueue) {
-        let hook = self
-            .background
-            .after_refusal
-            .try_borrow()
-            .ok()
-            .and_then(|hook| *hook);
+    fn stop_before_release(&self, queue: NativeQueue, drained: bool) {
+        let hooks = &self.background;
+        let hook = if drained {
+            &hooks.after_drain
+        } else {
+            &hooks.after_refusal
+        };
+        let hook = hook.try_borrow().ok().and_then(|hook| *hook);
         if let Some(hook) = hook {
             hook(self, queue);
         }
@@ -2431,5 +2436,172 @@ mod tests {
         let again = lease(&device);
         let tape = upload_tape(&device, again.pass_region(), 9, to);
         assert_eq!(tape.commands(), 1, "the region opened again, from zero");
+    }
+
+    /// The device and the target of the second depositor of
+    /// `a_background_deposit_is_never_left_behind`, and what its submissions gave.
+    static SECOND: std::sync::Mutex<Option<(Arc<GpuDevice>, BufferId)>> =
+        std::sync::Mutex::new(None);
+    static SECOND_GAVE: std::sync::Mutex<Vec<BackgroundSubmit>> = std::sync::Mutex::new(Vec::new());
+    /// Whether the next drain that empties its queue lets the second depositor deposit.
+    static SECOND_ARMED: AtomicBool = AtomicBool::new(false);
+
+    /// The hook of a drainer that emptied its queue, its flag still held: once armed, another
+    /// thread deposits, finds the flag held and leaves.
+    fn deposit_from_another_thread(_device: &GpuDevice, _queue: NativeQueue) {
+        if !SECOND_ARMED.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let second = SECOND.lock().ok().and_then(|held| held.clone());
+        let Some((device, to)) = second else {
+            return;
+        };
+        let gave = std::thread::spawn(move || {
+            let tape = fill_tape(&device, to, 1);
+            background(&device, &[&tape])
+        })
+        .join();
+        if let (Ok(gave), Ok(mut all)) = (gave, SECOND_GAVE.lock()) {
+            all.push(gave);
+        }
+    }
+
+    #[test]
+    fn a_background_deposit_is_never_left_behind() {
+        let (device, _images) = opened();
+        let (first, second) = (buffer(&device, 2), buffer(&device, 2));
+        if let Ok(mut held) = SECOND.lock() {
+            *held = Some((Arc::clone(&device), second));
+        }
+        if let Ok(mut hook) = device.background.after_drain.try_borrow_mut() {
+            *hook = Some(deposit_from_another_thread);
+        }
+        let tape = fill_tape(&device, first, 2);
+        for round in 0..64 {
+            SECOND_ARMED.store(true, Ordering::SeqCst);
+            assert!(matches!(
+                background(&device, &[&tape]),
+                BackgroundSubmit::Submitted(_)
+            ));
+            let gave = SECOND_GAVE
+                .lock()
+                .ok()
+                .and_then(|mut all| all.pop())
+                .unwrap_or_else(|| panic!("round {round}: the second depositor deposited"));
+            // Deposited while the flag was held: it left at the reread of the drainer, with
+            // no service point.
+            let BackgroundSubmit::Queued(ticket) = gave else {
+                panic!("round {round}: the second found the flag held");
+            };
+            assert!(
+                matches!(
+                    device.background_state(ticket),
+                    Ok(BackgroundState::Submitted(_))
+                ),
+                "round {round}: the second left behind"
+            );
+        }
+        assert_eq!(words(&device, second), [1, 1]);
+        if let Ok(mut hook) = device.background.after_drain.try_borrow_mut() {
+            *hook = None;
+        }
+        if let Ok(mut held) = SECOND.lock() {
+            *held = None;
+        }
+    }
+
+    #[test]
+    fn a_background_deposit_allocates_nothing() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let to = buffer(&device, 2);
+        let tape = fill_tape(&device, to, 3);
+        let places = DeviceOptions::default().tapes.pools.max_per_queue;
+        // A hundred deposits under the held token, drained by rounds of the cases of ticket.
+        let hundred = || {
+            let mut deposited = 0;
+            while deposited < 100 {
+                reference(&device).hold_token(main, true);
+                for _ in 0..places.min(100 - deposited) {
+                    let queued = background(&device, &[&tape]);
+                    assert!(matches!(queued, BackgroundSubmit::Queued(_)));
+                    deposited += 1;
+                }
+                reference(&device).hold_token(main, false);
+                device.drain_every_queue();
+            }
+        };
+        // Primed: each case of the reference taken once, its lock made.
+        hundred();
+        let counted = allocation_counter::measure(hundred);
+        assert_eq!(
+            counted.count_total, 0,
+            "a hundred deposits allocate nothing"
+        );
+        assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    #[test]
+    fn a_ring_switch_waits_for_its_leases() {
+        use crate::commands::memory::memory_status_of;
+
+        let (device, _images) = opened();
+        let to = buffer(&device, 1);
+        service_point(&device);
+        let mut leased = lease(&device);
+        // An image region that refused a slice for want of room, sealed: the ring would grow.
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let past = device.upload_ring().region_bytes() + 1;
+        assert!(matches!(
+            device.take_upload_chunk(0, past, &mut |_| {}),
+            Err(GpuError::UploadFull { .. })
+        ));
+        let sealed = TimelinePoint {
+            role: QueueRole::Main,
+            value: device.last_submitted(main_of(&device)),
+        };
+        assert_eq!(device.upload_ring().seal(0, sealed), Ok(()));
+        // The lease alive: the ring does not change, counted, and the lease still uploads.
+        let _ = device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        assert_eq!((ring.switched(), ring.switch_waiting()), (0, 1));
+        assert_eq!(memory_status_of(&device, None).upload.switch_waiting, 1);
+        let tape = upload_tape(&device, leased.pass_region(), 5, to);
+        let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+        assert!(matches!(submitted, Ok(BackgroundSubmit::Submitted(_))));
+        assert_eq!(words(&device, to), [5]);
+        // Its value reached: the next service point opens it again, then changes the ring, and
+        // the background region is ready in the new one.
+        drop(leased);
+        service_point(&device);
+        let ring = device.upload_ring();
+        assert_eq!((ring.switched(), ring.switch_waiting()), (1, 1));
+        assert_eq!(ring.background_ready(), 1);
+    }
+
+    #[test]
+    fn the_lists_say_the_background_work() {
+        use crate::commands::memory::{memory_status_of, queue_list_of};
+
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let tape = fill_tape(&device, buffer(&device, 2), 1);
+        reference(&device).hold_token(main, true);
+        let _ = background(&device, &[&tape]);
+        let lines = queue_list_of(&device).queues;
+        let pending: Vec<u32> = lines.iter().map(|line| line.background_pending).collect();
+        let main_line = lines
+            .iter()
+            .position(|line| line.role == QueueRole::Main.as_str())
+            .unwrap_or_else(|| panic!("a line of the main queue"));
+        assert_eq!(pending.get(main_line), Some(&1), "{pending:?}");
+        reference(&device).hold_token(main, false);
+        // Before the first service point, a lease is refused, counted; after, one is ready.
+        assert!(device.begin_background_region().is_err());
+        service_point(&device);
+        let upload = memory_status_of(&device, None).upload;
+        assert_eq!((upload.background_ready, upload.background_refused), (1, 1));
+        let lines = queue_list_of(&device).queues;
+        assert!(lines.iter().all(|line| line.background_pending == 0));
     }
 }
