@@ -515,8 +515,8 @@ pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
 /// its ring, its case, the kind of its source.
 pub(crate) const READ_BACK_HEAD_WORDS: u32 = 4;
 /// Fixed (format): the words of the source of a read back from a texture: its place, its
-/// extent, the bytes of a row in the case.
-pub(crate) const READ_TEXTURE_WORDS: u32 = REGION_WORDS + EXTENT_AXES as u32 + WIDE_WORDS;
+/// extent, the format its caller declares, the bytes of a row in the case.
+pub(crate) const READ_TEXTURE_WORDS: u32 = REGION_WORDS + EXTENT_AXES as u32 + 1 + WIDE_WORDS;
 
 /// Fixed (format): the words of a typical command of the worst image the reservoir holds: an
 /// indirect draw, the end of the chain of fallbacks of the driving by the GPU (§3.10), its

@@ -471,9 +471,9 @@ impl<'d> PassRecorder<'d> {
     /// # Errors
     ///
     /// Nothing recorded, no case taken: `gpu.wrong_device` for a ring of another device;
-    /// `gpu.out_of_bounds` for more bytes than a case holds; `gpu.stale_handle` for a texture
-    /// gone; `gpu.readback_full`, counted, when every case is taken; `gpu.tape_full` when the
-    /// tape is refused.
+    /// `gpu.out_of_bounds` for more bytes than a case holds; `gpu.readback_full`, counted,
+    /// when every case is taken; `gpu.tape_full` when the tape is refused. A texture gone, or
+    /// of another format than the one declared, is the encoding's to skip.
     pub fn read_back(
         &mut self,
         ring: &ReadbackRing,
@@ -489,8 +489,9 @@ impl<'d> PassRecorder<'d> {
         };
         let (bytes, row_bytes, words) = match from {
             ReadSource::Buffer(range) => (range.bytes, range.bytes, RANGE_WORDS),
-            ReadSource::Texture { from, extent } => {
-                let texel = self.device.texel_bytes_of(from.texture)?;
+            ReadSource::Texture { extent, format, .. } => {
+                // The bytes of a texel from the format its caller declares: no lock, no table.
+                let texel = format.texel_bytes();
                 let align = u64::from(
                     self.device
                         .capabilities()
@@ -521,12 +522,17 @@ impl<'d> PassRecorder<'d> {
                     sink.word(ReadKind::Buffer as u32);
                     sink.range(&range);
                 }
-                ReadSource::Texture { from, extent } => {
+                ReadSource::Texture {
+                    from,
+                    extent,
+                    format,
+                } => {
                     sink.word(ReadKind::Texture as u32);
                     sink.region(&from);
                     for axis in extent {
                         sink.word(axis);
                     }
+                    sink.word(format as u32);
                     sink.wide(row_bytes);
                 }
             }

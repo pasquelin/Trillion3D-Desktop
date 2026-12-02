@@ -4,7 +4,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::ReadSource;
+use crate::readback::{ReadOutcome, ReadRefused, ReadSource};
 use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
@@ -645,6 +645,91 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
         Err(GpuError::ReadbackNotRequested),
         "its case never written"
     );
+}
+
+#[test]
+fn a_texture_read_takes_its_format_from_its_caller() {
+    let device = device(&DeviceOptions::default());
+    assert!(device.begin_upload_region(0).is_ok());
+    let desc = TextureDesc {
+        width: 3,
+        height: 2,
+        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        ..texture_desc(4)
+    };
+    let texture: TextureId = device
+        .create_texture(&desc, None)
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let from = TextureRegion {
+        texture,
+        mip: 0,
+        layer: 0,
+        x: 0,
+        y: 0,
+    };
+    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes).max(1);
+    let row = 12_u64.next_multiple_of(align);
+    // A case holds the rows of the wider format too: the read declared wrong is recorded.
+    let ring = device
+        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(align))
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    let read = |format| ReadSource::Texture {
+        from,
+        extent: [3, 2],
+        format,
+    };
+    let (mut right, mut wrong) = (None, None);
+    let copy = tape(&device, |pass| {
+        let upload = pass
+            .upload(texels.len(), &mut |bytes| {
+                assert!(bytes.write(0, &texels).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: upload,
+                row_bytes: 12,
+            },
+            to: from,
+            extent: [3, 2],
+        });
+        right = pass.read_back(&ring, read(TextureFormat::Rgba8Unorm)).ok();
+        wrong = pass.read_back(&ring, read(TextureFormat::Rgba16Float)).ok();
+    });
+    let right = right.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        right.row_bytes(),
+        row,
+        "the width times 4, rounded to the step"
+    );
+    let report = run(&device, &[&copy]);
+    assert_eq!(report.commands, 2, "{report:?}");
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+    assert!(matches!(
+        report.first_skip,
+        Some(GpuError::InvalidDescription { .. })
+    ));
+    let mut bytes = Vec::new();
+    assert_eq!(
+        ring.try_take(&device, right, &mut |case| bytes = case.to_vec()),
+        Ok(ReadOutcome::Ready)
+    );
+    let at = usize::try_from(row).unwrap_or(usize::MAX);
+    assert_eq!(bytes[..12], texels[..12], "the first row");
+    assert_eq!(
+        bytes[at..at + 12],
+        texels[12..],
+        "the second row, a row further"
+    );
+    let wrong = wrong.unwrap_or_else(|| panic!("a ticket"));
+    assert!(matches!(
+        ring.try_take(&device, wrong, &mut |_| ()),
+        Err(ReadRefused {
+            error: GpuError::ReadbackNotRequested,
+            ..
+        })
+    ));
 }
 
 #[test]

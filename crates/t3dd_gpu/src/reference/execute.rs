@@ -1352,22 +1352,29 @@ impl ReferenceDevice {
                 // Its target, a case made for this use alone, is not checked.
                 copy_usages(Some(&shape), None)?;
                 (
-                    (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0),
+                    (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0, 0),
                     range.2,
                 )
             }
             ReadKind::Texture => {
                 let place = read_place(&mut words).ok_or(faulty(OUTSIDE))?;
                 let extent = [words.word(), words.word()];
+                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
+                if declared != Some(shape.format) {
+                    return Err(faulty(GpuError::InvalidDescription {
+                        reason: "a read of another format than its texture's",
+                    }));
+                }
                 let row = u64::from(extent[0]) * shape.texel();
                 if row_bytes < row {
                     return Err(faulty(OUTSIDE));
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
-                ((native, place.place, 0, extent, row_bytes), bytes)
+                let format = shape.format as u32;
+                ((native, place.place, 0, extent, format, row_bytes), bytes)
             }
         };
         let target = self
@@ -1378,7 +1385,7 @@ impl ReferenceDevice {
                 _ => faulty(error),
             })?;
         *head = ReferenceReadback::chain(&target, ring.rank(), slot, *head);
-        let (native, place, offset, extent, row_bytes) = source;
+        let (native, place, offset, extent, format, row_bytes) = source;
         let mut sink = Recorded(out);
         sink.word(header(Opcode::ReadBack, length));
         sink.word(ring.rank());
@@ -1392,6 +1399,8 @@ impl ReferenceDevice {
                 for axis in extent {
                     sink.word(axis);
                 }
+                // The words of the tape, the format included: the execution steps by them.
+                sink.word(format);
                 sink.wide(row_bytes);
             }
         }
@@ -1413,6 +1422,8 @@ impl ReferenceDevice {
             ReadKind::Texture => {
                 let place = read_place(&mut words)?;
                 let [width, height] = [words.word(), words.word()];
+                // The format, compared at the encoding: the texel follows the shape.
+                let _format = words.word();
                 let row_bytes = words.wide();
                 let [mip, layer, x, y] = place.place;
                 self.copy_out(place.texture, &ring, slot, |shape| {

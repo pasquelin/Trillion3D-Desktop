@@ -16,8 +16,8 @@ use t3dd_collections::BoundedQueue;
 
 use crate::backend::submit::{ReadRingId, SlotRead};
 use crate::device::GpuDevice;
+use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
-use crate::model::handles::TextureId;
 use crate::retire::widen;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::format::{BufferRange, EXTENT_AXES, TextureRegion};
@@ -34,6 +34,10 @@ pub enum ReadSource {
         from: TextureRegion,
         /// The texels copied, a width and a height.
         extent: [u32; EXTENT_AXES],
+        /// The format of the texture, which its caller knows: the bytes of a texel are taken
+        /// from it at the recording, without a lock; the encoding compares it with the
+        /// texture's and skips a read of another format (`gpu.invalid_description`).
+        format: TextureFormat,
     },
 }
 
@@ -320,20 +324,5 @@ impl GpuDevice {
             });
         }
         self.backend_ref().release_readback_ring(ring.id)
-    }
-
-    /// The bytes of a texel of `texture`, read from its table. Off the hot path of an image:
-    /// the table's information is read under its lock.
-    pub(crate) fn texel_bytes_of(&self, texture: TextureId) -> Result<u64, GpuError> {
-        let raw = texture.raw();
-        match self.objects.textures.held_at(raw.index()) {
-            Some(held) if held.handle == raw && !held.retiring => {
-                Ok(held.info.shape().format.texel_bytes())
-            }
-            Some(held) if held.handle == raw => {
-                Err(GpuError::UseAfterDestroy { object: "texture" })
-            }
-            _ => Err(GpuError::StaleHandle { object: "texture" }),
-        }
     }
 }
