@@ -1960,7 +1960,8 @@ mod tests {
             for zoom in [0.8, 1.0, 1.25, 1.5] {
                 let (size, least) = sizes(kind, zoom);
                 assert!(size.0 >= least.0 && size.1 >= least.1, "{kind:?} at {zoom}");
-                assert_eq!(least, (plain.0 * zoom, plain.1 * zoom), "{kind:?} at {zoom}");
+                let grown = (plain.0 * zoom, plain.1 * zoom);
+                assert_eq!(least, grown, "{kind:?} at {zoom}");
             }
         }
     }
