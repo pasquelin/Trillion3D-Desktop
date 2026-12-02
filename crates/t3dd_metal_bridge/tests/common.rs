@@ -1,15 +1,17 @@
 //! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14): included
 //! by `#[path]` by the tests of `src/` (as `crate::common`) and by the test binary of the surface.
 //! Every name it uses is one its parent module has in scope, so that both includers compile it the
-//! same way.
+//! same way. The bound of the waits, which the test binary of the buttons of a window shares too, is
+//! in `tests/fault_delay.rs`, included here and its name given on.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSizes, adapters};
 
-/// The bound of every wait of a test: never a condition of success, only the bound of a fault.
-pub(crate) const FAULT_DELAY: Duration = Duration::from_secs(10);
+#[path = "fault_delay.rs"]
+mod fault_delay;
+pub(crate) use fault_delay::FAULT_DELAY;
 
 /// The native queues of a device of the tests: two, so that a test may wait across queues.
 const QUEUES: NonZeroUsize = match NonZeroUsize::new(2) {
