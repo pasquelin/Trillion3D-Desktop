@@ -208,9 +208,12 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
         Ok(())
     }
 
+    /// Grows the box by the one place the item takes: one reallocation, never a second to
+    /// shrink it back. Off the frame: a reading, never step 1c.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
         let typed = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
         let mut items = core::mem::take(&mut self.items).into_vec();
+        items.reserve_exact(1);
         items.push(typed.to_value());
         self.items = items.into_boxed_slice();
         Ok(())
@@ -326,9 +329,12 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
         Ok(())
     }
 
+    /// Grows the box by the one place the value takes: one reallocation, never a second to
+    /// shrink it back.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
         let made = T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?;
         let mut values = core::mem::take(&mut self.values).into_vec();
+        values.reserve_exact(1);
         values.push(made);
         self.values = values.into_boxed_slice();
         Ok(())
@@ -416,6 +422,28 @@ mod tests {
             space.swap_value(&mut SettingValue::Text("stage".into())),
             Err(KindMismatch)
         );
+    }
+
+    /// The allocations `push` makes, counted: a reallocation counts as one.
+    fn allocations_of(push: impl FnOnce() -> Result<(), ReflectError>) -> u64 {
+        let mut pushed = Ok(());
+        let counted = allocation_counter::measure(|| pushed = push());
+        assert_eq!(pushed, Ok(()));
+        counted.count_total
+    }
+
+    #[test]
+    fn a_list_read_grows_by_one_allocation_per_item() {
+        // The box grows by the one place of the item; it is never shrunk back.
+        let mut list = SettingList::<u32>::of(&[1, 2, 3]);
+        assert_eq!(allocations_of(|| list.push_item(&7_u32)), 1);
+        assert_eq!(list.iter().collect::<Vec<_>>(), [1, 2, 3, 7]);
+        let mut empty = SettingList::<u32>::new();
+        assert_eq!(allocations_of(|| empty.push_item(&7_u32)), 1);
+        let mut keyed = KeyedSetting::new(0_u32);
+        assert_eq!(keyed.write(2, &SettingValue::Unsigned(9)), Ok(()));
+        assert_eq!(allocations_of(|| keyed.push_item(&5_u32)), 1);
+        assert_eq!(keyed.as_slice(), [0, 0, 9, 5]);
     }
 
     #[test]
