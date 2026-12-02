@@ -4,7 +4,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::{ReadOutcome, ReadRefused, ReadSource};
+use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, device, reference, texture_desc};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
@@ -642,7 +642,7 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
     let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
     assert_eq!(
         reference(&device).read_slot(ring.id(), ticket.slot(), &mut |_| ()),
-        Err(GpuError::ReadbackNotRequested),
+        Ok(SlotRead::Unwritten),
         "its case never written"
     );
 }
@@ -723,13 +723,10 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         "the second row, a row further"
     );
     let wrong = wrong.unwrap_or_else(|| panic!("a ticket"));
-    assert!(matches!(
+    assert_eq!(
         ring.try_take(&device, wrong, &mut |_| ()),
-        Err(ReadRefused {
-            error: GpuError::ReadbackNotRequested,
-            ..
-        })
-    ));
+        Ok(ReadOutcome::Unwritten)
+    );
 }
 
 #[test]

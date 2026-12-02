@@ -13,6 +13,10 @@
 //! or one reader, the lock is there only so that the language proves it. The encoding takes a
 //! case from free to writing and puts it at the head of the chain of its batch; the submission
 //! and the discard follow the chain, each link read before the state of its case changes.
+//! A free case may carry, in its word of state, the mark of a case never written: put when the
+//! encoding skips a read back whose case is free (or abandoned by a writer that is done, freed
+//! first), and when a discard takes a case from writing to free; taken off once, by a
+//! compare-exchange, by the reading or the abandon that says it, or by a new writer (the filet).
 //! A reading borrows a written case once its queue reached its value, lends its bytes, then
 //! frees it by a guard that runs even when the reader panics; a callback that submits on the
 //! same device never takes the lock of a borrowed case, which no writer can aim at.
@@ -46,6 +50,11 @@ const BORROWED: u32 = 3;
 const WRITING_DROPPED: u32 = 4;
 /// Fixed (structure): a case abandoned once its batch is submitted.
 const DROPPED: u32 = 5;
+/// Fixed (structure): the bit of the mark of a free case never written, in its word of state,
+/// so that the mark is ordered with the state.
+const UNWRITTEN: u32 = 1 << 8;
+/// Fixed (structure): a free case marked never written.
+const FREE_UNWRITTEN: u32 = FREE | UNWRITTEN;
 
 /// The link to the case `slot` of the ring `rank`.
 fn link(rank: u32, slot: u32) -> u64 {
@@ -59,6 +68,14 @@ fn unlink(link: u64) -> (u32, u32) {
         u32::try_from(high).unwrap_or(u32::MAX),
         u32::try_from(low).unwrap_or(u32::MAX),
     )
+}
+
+/// Takes off the mark of `case`, free and never written, by one compare-exchange: whether this
+/// call took it, so that a mark is said once.
+fn take_mark(case: &Case) -> bool {
+    case.state
+        .compare_exchange(FREE_UNWRITTEN, FREE, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
 }
 
 /// One case of a ring.
@@ -290,7 +307,7 @@ impl ReferenceReadback {
         if ring
             .cases
             .iter()
-            .any(|case| case.state.load(Ordering::SeqCst) != FREE)
+            .any(|case| case.state.load(Ordering::SeqCst) & !UNWRITTEN != FREE)
         {
             ring.closing.store(false, Ordering::SeqCst);
             return Err(GpuError::ReadbackInUse);
@@ -331,12 +348,14 @@ impl ReferenceReadback {
             });
         }
         self.free_dropped(objects, &ring, case);
-        // SeqCst: see `release`.
-        if case
-            .state
-            .compare_exchange(FREE, WRITING, Ordering::SeqCst, Ordering::Relaxed)
-            .is_err()
-        {
+        // SeqCst: see `release`. A mark found takes itself off (the filet): the case is not
+        // given back to the layer for it.
+        let taken = [FREE, FREE_UNWRITTEN].into_iter().any(|free| {
+            case.state
+                .compare_exchange(free, WRITING, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        });
+        if !taken {
             return Err(GpuError::ReadbackInUse);
         }
         if ring.closing.load(Ordering::SeqCst) {
@@ -346,6 +365,23 @@ impl ReferenceReadback {
             });
         }
         Ok(ring)
+    }
+
+    /// Marks the case `slot` of the ring `id` never written, its command skipped at the
+    /// encoding: when it is free, or abandoned by a writer that is done, freed first. A case
+    /// held otherwise (the filet of a case still at an old writer) is left unmarked.
+    pub(super) fn mark_unwritten(&self, objects: &ReferenceObjects, id: ReadRingId, slot: u32) {
+        let Ok(ring) = self.ring_of(id) else {
+            return;
+        };
+        let Ok(case) = ring.case(slot) else {
+            return;
+        };
+        self.free_dropped(objects, &ring, case);
+        // The case belongs to this ticket: the layer gave it to no other.
+        let _ =
+            case.state
+                .compare_exchange(FREE, FREE_UNWRITTEN, Ordering::AcqRel, Ordering::Relaxed);
     }
 
     /// Puts the case `slot` of the ring `rank`, writing, at the head of the chain `head`: the
@@ -384,7 +420,10 @@ impl ReferenceReadback {
                 let after = match (state, submitted) {
                     (WRITING, Some(_)) => WRITTEN,
                     (WRITING_DROPPED, Some(_)) => DROPPED,
-                    (WRITING | WRITING_DROPPED, None) => FREE,
+                    // Its ticket is told once that it was never written.
+                    (WRITING, None) => FREE_UNWRITTEN,
+                    // Its requester gave the case back to the layer already.
+                    (WRITING_DROPPED, None) => FREE,
                     _ => break,
                 };
                 // Release: the queue, the value and the bytes the execution copied are seen by
@@ -421,6 +460,8 @@ impl ReferenceReadback {
         // Acquire: the queue, the value and the bytes of the writer are seen with its state.
         match case.state.load(Ordering::Acquire) {
             FREE => return Err(GpuError::ReadbackNotRequested),
+            FREE_UNWRITTEN if take_mark(case) => return Ok(SlotRead::Unwritten),
+            FREE_UNWRITTEN => return Err(GpuError::ReadbackNotRequested),
             WRITING => return Ok(SlotRead::NotYet),
             BORROWED => return Err(GpuError::ReadbackInUse),
             WRITTEN => {}
@@ -460,7 +501,8 @@ impl ReferenceReadback {
             let after = match state {
                 WRITING => WRITING_DROPPED,
                 WRITTEN => DROPPED,
-                FREE => return Err(GpuError::ReadbackNotRequested),
+                FREE_UNWRITTEN if take_mark(case) => return Ok(()),
+                FREE | FREE_UNWRITTEN => return Err(GpuError::ReadbackNotRequested),
                 BORROWED => return Err(GpuError::ReadbackInUse),
                 _ => return Err(GpuError::ReadbackAbandoned),
             };
@@ -521,6 +563,7 @@ mod tests {
         BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason, SubmitBackend,
     };
     use crate::device::GpuDevice;
+    use crate::memory::kinds::DeviceObject;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
@@ -753,22 +796,69 @@ mod tests {
         assert!(list.push(batch).is_ok());
         assert!(reference(&device).discard(&mut list).is_ok());
         for (ring, ticket) in [(&first, one_ticket), (&second, two_ticket)] {
-            let slot = ticket.slot();
-            assert!(
-                matches!(
-                    ring.try_take(&device, ticket, &mut |_| ()),
-                    Err(ReadRefused {
-                        error: GpuError::ReadbackNotRequested,
-                        ..
-                    })
-                ),
-                "each case of the chain is free"
+            assert_eq!(
+                ring.try_take(&device, ticket, &mut |_| ()),
+                Ok(ReadOutcome::Unwritten),
+                "each case of the chain is free, marked never written"
             );
-            ring.put_back(slot);
+            assert_eq!(ring.free_slots(), 1, "the layer has its case back");
         }
         let (again, _) = read_tape(&device, &first, buffer);
         let (_, report) = encoded(&device, &[&again]);
         assert_eq!(report.commands, 1, "a writer takes the case again");
+    }
+
+    /// A tape that tries to read `buffer` back into `ring`, and what its recording said.
+    fn try_read(
+        device: &GpuDevice,
+        ring: &ReadbackRing,
+        buffer: BufferId,
+    ) -> (CommandTape, Result<ReadTicket, GpuError>) {
+        let mut ticket = Err(GpuError::ReadbackNotRequested);
+        let tape = tape(device, |pass| {
+            ticket = pass.read_back(ring, ReadSource::Buffer(whole(buffer)));
+        });
+        (tape, ticket)
+    }
+
+    #[test]
+    fn a_case_never_written_comes_back_once() {
+        let device = device(&DeviceOptions::default());
+        let (gone, buffer) = (source(&device), source(&device));
+        let ring = ring(&device, 1);
+        // A read of a buffer released between its recording and its encoding: skipped.
+        let (copy, ticket) = read_tape(&device, &ring, gone);
+        assert!(device.destroy(DeviceObject::Buffer(gone)).is_ok());
+        device.serve_objects();
+        let (batch, report) = encoded(&device, &[&copy]);
+        assert_eq!(report.commands, 0, "{report:?}");
+        assert!(submitted(&device, batch).is_ok());
+        let mut calls = 0;
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| calls += 1),
+            Ok(ReadOutcome::Unwritten)
+        );
+        assert_eq!(calls, 0, "the reader is not called");
+        // A new read takes the case; the next finds none: it is not twice in the queue.
+        let (again, taken) = try_read(&device, &ring, buffer);
+        assert!(taken.is_ok(), "{taken:?}");
+        assert_eq!(
+            try_read(&device, &ring, buffer).1,
+            Err(GpuError::ReadbackFull { slots: 1 })
+        );
+        // The case of a batch discarded, given back by its abandon.
+        let (batch, report) = encoded(&device, &[&again]);
+        assert_eq!(report.commands, 1);
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert!(reference(&device).discard(&mut list).is_ok());
+        let taken = taken.unwrap_or_else(|error| panic!("{error}"));
+        assert!(ring.abandon(&device, taken).is_ok());
+        assert!(try_read(&device, &ring, buffer).1.is_ok());
+        assert_eq!(
+            try_read(&device, &ring, buffer).1,
+            Err(GpuError::ReadbackFull { slots: 1 })
+        );
     }
 
     #[test]

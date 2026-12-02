@@ -313,6 +313,9 @@ pub enum SlotRead {
     NotYet,
     /// The device is lost.
     Lost,
+    /// The case is free and marked never written: its command was skipped at the encoding, or
+    /// its batch discarded. The mark is taken off, once; nothing was read.
+    Unwritten,
 }
 
 /// The part of the contract of a backend that encodes, submits, waits and reads back.
@@ -419,12 +422,13 @@ pub trait SubmitBackend: Send + Sync {
     /// Reads the case `slot` of `ring`, without ever waiting: once the queue noted has reached
     /// the value noted, the case is borrowed, `read` is called once with its bytes, then the
     /// case is free again, even when `read` panics; `NotYet` otherwise, `read` not called;
-    /// `Lost` after the loss of the device.
+    /// `Lost` after the loss of the device; `Unwritten` for a free case marked never written,
+    /// its mark taken off by a compare-exchange, so given once.
     ///
     /// # Errors
     ///
-    /// `gpu.stale_handle`, `gpu.out_of_bounds`, `gpu.readback_not_requested` for a free case,
-    /// `gpu.readback_abandoned` for a case abandoned.
+    /// `gpu.stale_handle`, `gpu.out_of_bounds`, `gpu.readback_not_requested` for a free case
+    /// without the mark, `gpu.readback_abandoned` for a case abandoned.
     fn read_slot(
         &self,
         ring: ReadRingId,
@@ -433,11 +437,13 @@ pub trait SubmitBackend: Send + Sync {
     ) -> Result<SlotRead, GpuError>;
 
     /// Abandons the case `slot` of `ring`: a case writing is dropped once its writer is done, a
-    /// case written is dropped at once; the service point frees it.
+    /// case written is dropped at once; the service point frees it. A free case marked never
+    /// written has its mark taken off, once, and is accepted.
     ///
     /// # Errors
     ///
-    /// `gpu.readback_not_requested` for a free case, `gpu.readback_in_use` for a borrowed one.
+    /// `gpu.readback_not_requested` for a free case without the mark, `gpu.readback_in_use`
+    /// for a borrowed one.
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError>;
 }
 

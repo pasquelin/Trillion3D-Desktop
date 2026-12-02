@@ -2,8 +2,10 @@
 //! processor reads once the copy is done, without ever waiting.
 //!
 //! The layer keeps, per ring, the queue of its free cases, reserved at the creation: a
-//! `read_back` takes one, a reading or an abandon accepted gives it back. The state of each
-//! case (free, writing, written, borrowed, abandoned) is the realization's: it changes it at
+//! `read_back` takes one, a reading or an abandon accepted gives it back, and so does a reading
+//! that finds the case never written (its command skipped, or its batch discarded), said once
+//! by the realization. The state of each case (free, writing, written, borrowed, abandoned,
+//! and the mark of a case never written) is the realization's: it changes it at
 //! the encoding, the submission, the discard, the reading and the service point, and the layer
 //! never copies it. The bytes of a case are lent to a callback for the time of one call, so
 //! that nothing of the realization outlives it: no allocation, no copy, no lock of the layer.
@@ -113,6 +115,9 @@ pub enum ReadOutcome {
     Ready,
     /// The copy is not done yet: the reader was not called; the ticket, to present again.
     NotYet(ReadTicket),
+    /// The copy will never take place (its command skipped at the encoding, or its batch
+    /// discarded): the reader was not called, the case is free again; ask again if needed.
+    Unwritten,
     /// The device is lost.
     Lost,
 }
@@ -251,9 +256,11 @@ impl ReadbackRing {
             .read_slot(self.id, ticket.slot, &mut |case| {
                 read(case.get(..bytes).unwrap_or(case));
             });
-        give_back.armed = outcome == Ok(SlotRead::Read);
+        // The case comes back to the free ones only on these two answers, each given once.
+        give_back.armed = matches!(outcome, Ok(SlotRead::Read | SlotRead::Unwritten));
         match outcome {
             Ok(SlotRead::Read) => Ok(ReadOutcome::Ready),
+            Ok(SlotRead::Unwritten) => Ok(ReadOutcome::Unwritten),
             Ok(SlotRead::NotYet) => Ok(ReadOutcome::NotYet(ticket)),
             Ok(SlotRead::Lost) => Ok(ReadOutcome::Lost),
             Err(error) => Err(ReadRefused { error, ticket }),

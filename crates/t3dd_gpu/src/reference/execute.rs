@@ -1275,6 +1275,14 @@ impl ReferenceDevice {
             match encoded {
                 Ok(()) => report.commands += 1,
                 Err((reason, error)) => {
+                    // A read back skipped: its case marked never written, but for the filet
+                    // of a case still at an old writer.
+                    if opcode == Opcode::ReadBack && error != GpuError::ReadbackInUse {
+                        let mut named = words;
+                        let ring = ReadRingId::new(named.word(), named.word());
+                        self.readback
+                            .mark_unwritten(&self.objects, ring, named.word());
+                    }
                     skipping |= opcode == Opcode::BeginRender;
                     if let Some(count) = report.skipped.get_mut(reason as usize) {
                         *count += 1;
