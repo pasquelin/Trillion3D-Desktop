@@ -1026,7 +1026,12 @@ fn a_sink_that_panics_as_it_closes_loses_not_the_next_one() {
             until(|| next.load(Ordering::Acquire)),
             "the sink set after one that panicked as it closed never opened"
         );
-        assert_eq!(scheduler.status().perf_hint, PerfHintState::Active);
+        // Its `open` returned before the session is said active: the state is waited for.
+        assert!(
+            until(|| scheduler.status().perf_hint == PerfHintState::Active),
+            "the sink set after one that panicked as it closed is said {:?}",
+            scheduler.status().perf_hint
+        );
         assert!(bodies.none_ended(), "the worker of service ended");
         Ok::<(), TaskError>(())
     })
