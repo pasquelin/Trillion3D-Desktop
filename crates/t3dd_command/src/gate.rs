@@ -311,6 +311,12 @@ impl Confirmations {
         self.nearest_expiry.load(Ordering::Acquire)
     }
 
+    /// The count of the approved calls of replays, for the tests that follow it.
+    #[cfg(test)]
+    pub(crate) fn replay_approved_count(&self) -> u32 {
+        self.replay_approved.load(Ordering::SeqCst)
+    }
+
     /// The word that counts the approved calls of `source`: those of a replay apart, since no
     /// endpoint serves them.
     fn approved_word(&self, source: SourceId) -> &core::sync::atomic::AtomicU32 {

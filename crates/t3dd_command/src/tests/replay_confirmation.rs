@@ -124,20 +124,32 @@ fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     assert_eq!(line, 2, "the first call, after the header");
     assert_eq!(listed(&registry, &mut person)?, [format!("{token:x}")]);
     approve(&registry, &mut person, token)?;
+    // Counted apart from the calls the endpoints serve.
+    assert_eq!(registry.confirmations.replay_approved_count(), 1);
+    assert_eq!(registry.approved_calls_to_take(), 0);
     // Taken again: the answer of the line enters the results, the job of the write started.
     run.take_approved(&registry);
     assert_eq!(run.waits_for_person(), None);
+    assert_eq!(registry.confirmations.replay_approved_count(), 0);
     let results = run.results();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0].status, Status::Pending, "{results:?}");
     assert!(run.is_done());
     run.end(&registry);
-    assert_eq!(registry.approved_calls_to_take(), 0);
     assert!(listed(&registry, &mut person)?.is_empty());
 
-    // A second replay ends while its line waits: its request leaves the list.
+    // A second replay ends with its call approved, not taken again: the count falls back.
     let mut run = paused_replay(2, &[WRITE_LINE])?;
     let _ = run.submit_due(&registry, TickIndex(1));
+    let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+    approve(&registry, &mut person, token)?;
+    assert_eq!(registry.confirmations.replay_approved_count(), 1);
+    run.end(&registry);
+    assert_eq!(registry.confirmations.replay_approved_count(), 0);
+
+    // A third replay ends while its line waits: its request leaves the list.
+    let mut run = paused_replay(3, &[WRITE_LINE])?;
+    let _ = run.submit_due(&registry, TickIndex(2));
     let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
     assert_eq!(listed(&registry, &mut person)?, [format!("{token:x}")]);
     run.end(&registry);

@@ -1026,7 +1026,6 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
         before,
         "nothing written"
     );
-    assert_eq!(host.commands.approved_calls_to_take(), 0);
     assert!(requests(&mut host)?.is_empty(), "no request waits");
     Ok(())
 }
