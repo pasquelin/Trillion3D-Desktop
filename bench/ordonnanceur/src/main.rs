@@ -324,15 +324,7 @@ impl Bench for Ordonnanceur {
         let s = self.read_settings()?;
         let mut params = s.fire.clone();
         params["clock_step_changes"] = json!(context.settings.clock_step_changes());
-        let paths: Vec<String> = params["paths"]
-            .as_array()
-            .map(|p| {
-                p.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let paths = &s.paths;
         let mut launches = Vec::new();
         let mut order = Build::BOTH.to_vec();
         let mut before = context.machine.conditions();
@@ -369,12 +361,13 @@ impl Bench for Ordonnanceur {
             .iter()
             .map(|path| rules::read_path(&launches, path, step))
             .collect();
-        let decision = rules::decide(&read, &launches);
+        let same_crate = s.head.tasks_tree == s.reference.tasks_tree;
+        let decision = rules::decide(&read, &launches, same_crate);
         let cpu = self
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        let written: Vec<Value> = launches.iter().map(|l| l.written(&paths)).collect();
+        let written: Vec<Value> = launches.iter().map(|l| l.written(paths)).collect();
         Ok(json!({
             "decision": decision,
             "paths": read,

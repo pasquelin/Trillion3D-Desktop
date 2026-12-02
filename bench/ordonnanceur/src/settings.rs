@@ -72,11 +72,12 @@ pub const LEAST_EXECUTIONS: u64 = 2;
 /// far longer than a round; a call never stops on it here, its search finding nothing after
 /// the round.
 pub const DEFAULT_PUMP_BUDGET_NS: u64 = 1_000_000_000;
-/// Setting default (bench.ordonnanceur.cycle_mhz): the frequency of the fast cores of the
-/// measuring machine of the moment, 3 490 MHz (M2 Max, README.md for its source), which the
-/// system of that machine does not give: one cycle is the gap of one instruction the step of
-/// the clock divided by N must stay under. Another machine is given its own.
-pub const DEFAULT_CYCLE_MHZ: u64 = 3490;
+/// Setting default (bench.ordonnanceur.cycle_mhz): the highest frequency of the fast cores of the
+/// measuring machine of the moment, an M2 Max, 3 696 MHz (README.md for its two sources): one
+/// cycle is the gap of one instruction the step of the clock divided by N must stay under; the
+/// highest frequency gives the shortest cycle, the strictest check. Another machine is given
+/// its own.
+pub const DEFAULT_CYCLE_MHZ: u64 = 3696;
 
 /// Fixed (math): the nanoseconds of a microsecond, to read a cycle from a frequency in MHz.
 const NS_PER_US: f64 = 1000.0;
@@ -100,6 +101,8 @@ pub struct Settings {
     pub work: Resolved,
     /// The launches of each build.
     pub executions: u64,
+    /// The paths played, in the order of `PATHS`.
+    pub paths: Vec<String>,
     /// What each launch of the measured program is given (`--params`), but the changes of the
     /// clock, which the machine side reads.
     pub fire: Value,
@@ -337,6 +340,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         reference,
         work,
         executions,
+        paths,
         fire,
         variant,
         written,
@@ -384,12 +388,12 @@ mod tests {
     fn the_step_of_the_clock_is_read_against_one_cycle_per_fire() {
         assert_eq!(fires_per_lot(ONE_SHOT, 1024, 16), 1024);
         assert_eq!(fires_per_lot("periodic-given", 1024, 16), 16_384);
-        // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.287 ns at 3 490 MHz.
+        // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.271 ns at 3 696 MHz.
         let step = 125.0 / 3.0;
-        let one_shot = resolution(ONE_SHOT, 1024, 16, step, 3490);
+        let one_shot = resolution(ONE_SHOT, 1024, 16, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(one_shot["under_one_cycle"], json!(true));
         // Over 8 fires, 7.8 ns: far over one cycle.
-        let few = resolution(ONE_SHOT, 8, 16, step, 3490);
+        let few = resolution(ONE_SHOT, 8, 16, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
     }
 

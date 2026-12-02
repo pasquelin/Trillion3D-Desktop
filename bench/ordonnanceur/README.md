@@ -156,7 +156,7 @@ Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite :
 
 | Issue | Quand | Ce qui suit (le design) |
 |-------|-------|--------------------------|
-| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, le pas de l'horloge non lu ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue, N relevé si c'est l'horloge (K si une ronde est plus courte qu'un pas) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au mainteneur, et le lot ne fusionne pas d'ici là |
+| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, le pas de l'horloge non lu ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge », ou la même crate des deux côtés (`same_crate_both_sides` : un contrôle du bruit, qui ne compare rien) | la mesure se rejoue, N relevé si c'est l'horloge (K si une ronde est plus courte qu'un pas) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au mainteneur, et le lot ne fusionne pas d'ici là |
 | **2 — plus lent au-delà du bruit** | sur un chemin au moins, au p50 ou au p99, la tête plus lente que la référence au-delà du bruit | une perte (DEC-080) ; le lot ne fusionne pas ; l'auteur restructure `fire`, `fire_case` et leurs gardes, relit le code machine, et le banc se rejoue ; une perte qui reste va au mainteneur |
 | **1 — pas plus lent** | aucun des trois chemins plus lent au-delà du bruit, ni au p50 ni au p99 (dans le bruit, ou plus rapide) | le code reste ; « les mêmes instructions au retour » du point 19 se lit « pas plus lent, mesuré » ; le lot peut fusionner sur ce point (x86-64 : point 31 (iii)) |
 
@@ -191,7 +191,7 @@ verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la command
 | `T3DD_ORDONNANCEUR_WARMUP_LOTS` | `bench.ordonnanceur.warmup_lots` | 50 | au moins 1 en mesure, 0 en essai | un dixième des lots gardés ; la table, l'arène et les caches sont chauds bien avant |
 | `T3DD_ORDONNANCEUR_EXECUTIONS` | `bench.ordonnanceur.executions` | 10 | au moins 2 en mesure, 1 en essai | le même nombre pour les deux bâtis, en alternance ; la médiane de plusieurs exécutions (règle de mesure 5) |
 | `T3DD_ORDONNANCEUR_PUMP_BUDGET_NS` | `bench.ordonnanceur.pump_budget_ns` | 1 000 000 000 (1 s) | au moins 1 | bien plus long qu'une ronde : un appel ne s'arrête jamais sur lui ici, sa recherche ne trouvant rien après la ronde |
-| `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 490 | au moins 1 | voir ci-dessous |
+| `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 696 | au moins 1 | voir ci-dessous |
 
 Et ceux de la partie « machine » (`bench/shared/README.md`), dont
 `T3DD_BENCH_CLOCK_STEP_CHANGES` (les changements de l'horloge lus pour son pas, dans chaque
@@ -199,20 +199,24 @@ lancement) et `T3DD_BENCH_NOISE_IQR_PERMILLE` (le facteur de la règle du bruit)
 
 **N face au pas de l'horloge** (point 30 (b)). N doit être assez grand pour que 1,5 fois
 (`ONE_STEP_FACTOR`, `bench/shared/src/clock.rs`) le pas de l'horloge, divisé par N, reste sous
-l'écart d'une instruction, comptée pour un cycle. La fréquence prise est celle des cœurs rapides
-de la machine de mesure du moment, un M2 Max : **3,49 GHz**, la valeur publique couramment
-donnée pour ses cœurs de performance (page « Apple M2 » de Wikipédia,
-https://en.wikipedia.org/wiki/Apple_M2, lue de mémoire pour cette fiche et à revérifier) ;
-macOS ne la donne pas sur une puce d'Apple, et elle n'est jamais supposée ailleurs : sur une autre
-machine, `T3DD_ORDONNANCEUR_CYCLE_MHZ` se donne. Un cycle y vaut 0,287 ns. Le banc lit le pas de
+l'écart d'une instruction, comptée pour un cycle. La fréquence prise est la plus haute des cœurs
+rapides de la machine de mesure du moment, un M2 Max : **3 696 MHz**, la plus courte durée d'un
+cycle, donc le contrôle le plus strict. Deux sources : la table des états de fréquence de ces
+cœurs que la machine publie dans son registre d'appareils, lisible sans droit d'administrateur
+(`ioreg -l -w0 | grep voltage-states5-sram` : des paires de mots de 32 bits, fréquence en Hz
+puis tension, la dernière à 3 696 000 000), lue sur la machine de mesure le 2026-12-02 ; et la
+fiche du M2 Max de Notebookcheck (« Clock Rate 2424 - 3696 MHz »,
+https://www.notebookcheck.net/Apple-M2-Max-Processor-Benchmarks-and-Specs.682771.0.html). Les
+3,49 GHz souvent cités sont ceux du M2 simple, pas du M2 Max. Elle n'est jamais supposée ailleurs :
+sur une autre machine, `T3DD_ORDONNANCEUR_CYCLE_MHZ` se donne. Un cycle y vaut 0,271 ns. Le banc lit le pas de
 l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin ne tient pas la
 condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
 41,67 ns de l'horloge de 24 MHz de la machine du moment :
 
-| Chemin | N | 1,5 pas ÷ N | Un cycle à 3,49 GHz |
-|--------|---|-------------|---------------------|
-| `periodic-given`, `periodic-derived` | 16 × 1 024 = 16 384 | 0,0038 ns | 0,287 ns |
-| `one-shot` | 1 024 | 0,061 ns (environ un cinquième de cycle : le rapport atteint sur ce chemin, où N = K est au plus 1 024) | 0,287 ns |
+| Chemin | N | 1,5 pas ÷ N | Un cycle à 3 696 MHz |
+|--------|---|-------------|----------------------|
+| `periodic-given`, `periodic-derived` | 16 × 1 024 = 16 384 | 0,0038 ns | 0,271 ns |
+| `one-shot` | 1 024 | 0,061 ns (environ 0,23 cycle : le rapport atteint sur ce chemin, où N = K est au plus 1 024) | 0,271 ns |
 
 **Le nom d'une variante.** Un lancement qui ne joue pas les trois chemins, ou qui change K, R,
 la période ou la tolérance, prend un autre nom que le nom publié

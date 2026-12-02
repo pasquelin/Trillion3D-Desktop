@@ -133,10 +133,10 @@ impl Launch {
     }
 }
 
-/// What the rule reads between the two builds at one percentile.
-fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> Value {
+/// What the rule reads between the two builds at one percentile: the gap, and as written.
+fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> (Gap, Value) {
     let gap = noise_gap(head, reference, Some(tick));
-    json!({
+    let written = json!({
         "head_ns": head.0,
         "reference_ns": reference.0,
         "threshold_ns": noise_threshold(head.1, reference.1),
@@ -144,7 +144,8 @@ fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> Value {
         "verdict": gap.words("the head is faster", "the head is slower"),
         "head_slower": gap == Gap::SecondLower,
         "below_the_clock": gap == Gap::BelowTheClock,
-    })
+    });
+    (gap, written)
 }
 
 /// The reading of one path over every launch: its two sides and the rule at p50 and p99, or why
@@ -211,11 +212,11 @@ pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
     match (step, n) {
         (Some(step), Some(n)) if blocked.is_empty() => {
             let tick = step / n as f64;
-            let p50 = gap_at((head.p50, head.iqr), (reference.p50, reference.iqr), tick);
-            let p99 = gap_at((head.p99, head.iqr), (reference.p99, reference.iqr), tick);
-            let slower = p50["head_slower"] == json!(true) || p99["head_slower"] == json!(true);
-            let clock =
-                p50["below_the_clock"] == json!(true) || p99["below_the_clock"] == json!(true);
+            let (at_p50, p50) = gap_at((head.p50, head.iqr), (reference.p50, reference.iqr), tick);
+            let (at_p99, p99) = gap_at((head.p99, head.iqr), (reference.p99, reference.iqr), tick);
+            let gaps = [at_p50, at_p99];
+            let slower = gaps.contains(&Gap::SecondLower);
+            let clock = gaps.contains(&Gap::BelowTheClock);
             written["p50"] = p50;
             written["p99"] = p99;
             written["head_slower"] = json!(slower);
@@ -238,8 +239,9 @@ pub const UNDECIDED: u64 = 3;
 /// The rule of point 30 (e) over the paths read and the launches: issue 3 when a launch was not
 /// at rest or a path could not be read (a lot refused among them), whatever else; then issue 2
 /// when the head is slower beyond the noise on a path at least, at p50 or p99; then issue 3 when
-/// a gap is below the clock's resolution; issue 1 otherwise.
-pub fn decide(paths: &[Value], launches: &[Launch]) -> Value {
+/// a gap is below the clock's resolution, or when both builds hold the same crate
+/// (`same_crate`: a control of the noise, which compares nothing); issue 1 otherwise.
+pub fn decide(paths: &[Value], launches: &[Launch], same_crate: bool) -> Value {
     let mut undecided: Vec<String> = launches
         .iter()
         .filter(|l| !l.not_at_rest.is_empty())
@@ -301,6 +303,15 @@ pub fn decide(paths: &[Value], launches: &[Launch]) -> Value {
                 clock.join(", ")
             ),
         )
+    } else if same_crate {
+        (
+            UNDECIDED,
+            format!(
+                "issue {UNDECIDED}: the head and the reference hold the same crate t3dd_tasks: \
+                 a control of the noise, which compares nothing; name the reference the head \
+                 took (point 30 (c))"
+            ),
+        )
     } else {
         (
             NOT_SLOWER,
@@ -356,7 +367,20 @@ mod tests {
 
     fn decided(launches: &[Launch]) -> u64 {
         let paths = vec![read_path(launches, "one-shot", Some(41.67))];
-        decide(&paths, launches)["issue"].as_u64().unwrap_or(0)
+        decide(&paths, launches, false)["issue"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    /// The same crate on both sides is a control of the noise: issue 3, never issue 1.
+    #[test]
+    fn the_same_crate_on_both_sides_is_issue_3() {
+        let launches = [
+            launch(0, Build::Reference, &spread(30.0), false),
+            launch(1, Build::Head, &spread(30.0), false),
+        ];
+        let paths = vec![read_path(&launches, "one-shot", Some(41.67))];
+        assert_eq!(decide(&paths, &launches, true)["issue"], json!(UNDECIDED));
     }
 
     #[test]

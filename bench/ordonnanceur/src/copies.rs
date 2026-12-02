@@ -97,17 +97,14 @@ fn extract(repository: &Path, commit: &str, paths: &[&str], into: &Path) -> Resu
     let archived = archive
         .wait_with_output()
         .map_err(|e| Stop::Failed(format!("git archive {commit}: {e}")))?;
-    if !archived.status.success() {
-        return Err(Stop::Failed(format!(
-            "git archive {commit}: {}: {}",
-            archived.status,
-            String::from_utf8_lossy(&archived.stderr).trim()
-        )));
-    }
     let unpacked = unpacked.map_err(|e| Stop::Failed(format!("tar: {e}")))?;
-    if !unpacked.status.success() {
+    // Both said when either failed: a `tar` that stops (a full disk) ends `git archive` on a
+    // broken pipe, and a `git archive` that fails leaves `tar` an archive cut short.
+    if !archived.status.success() || !unpacked.status.success() {
         return Err(Stop::Failed(format!(
-            "tar, into {}: {}: {}",
+            "git archive {commit}: {}: {}; tar, into {}: {}: {}",
+            archived.status,
+            String::from_utf8_lossy(&archived.stderr).trim(),
             into.display(),
             unpacked.status,
             String::from_utf8_lossy(&unpacked.stderr).trim()

@@ -182,9 +182,15 @@ pub fn machine() -> Result<CpuTopology, String> {
     .map_err(|e| format!("the topology of the machine: {e}"))
 }
 
-/// Arms the `timers` timers of `path`, due now: their handles.
-fn arm(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Vec<TimerHandle>, String> {
-    let mut handles = Vec::with_capacity(usize::try_from(fire.timers).unwrap_or(0));
+/// Arms the `timers` timers of `path`, due now, their handles put in `handles` in place of those
+/// it held: its room made once, no allocation from one lot to the next.
+fn arm(
+    scheduler: &Scheduler,
+    path: Path,
+    fire: &Fire,
+    handles: &mut Vec<TimerHandle>,
+) -> Result<(), String> {
+    handles.clear();
     for _ in 0..fire.timers {
         let handle = scheduler
             .arm_timer(TimerSpec {
@@ -199,7 +205,7 @@ fn arm(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Vec<TimerHandle
             .map_err(|e| format!("arming a timer of {}: {e}", path.name()))?;
         handles.push(handle);
     }
-    Ok(handles)
+    Ok(())
 }
 
 /// Plays `path` on a scheduler of its own, started on `topology` and stopped after.
@@ -221,17 +227,22 @@ fn play_on(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Played, Str
         .map_err(|e| format!("attaching the keeper of time: {e}"))?;
     let rounds = path.rounds(fire.rounds);
     let fires_per_lot = rounds.saturating_mul(u64::from(fire.timers));
+    if fires_per_lot == 0 {
+        return Err(format!(
+            "{}: a lot of no fire measures nothing",
+            path.name()
+        ));
+    }
     let budget = NanoDuration(fire.pump_budget_ns);
-    let periodic = if path.periodic() {
-        arm(scheduler, path, fire)?
-    } else {
-        Vec::new()
-    };
+    let mut handles = Vec::with_capacity(usize::try_from(fire.timers).unwrap_or(0));
+    if path.periodic() {
+        arm(scheduler, path, fire, &mut handles)?;
+    }
     let mut values = Vec::with_capacity(usize::try_from(fire.lots).unwrap_or(0));
     let mut refused = None;
     for lot in 0..fire.warmup_lots.saturating_add(fire.lots) {
         if !path.periodic() {
-            arm(scheduler, path, fire)?;
+            arm(scheduler, path, fire, &mut handles)?;
         }
         let before = FIRES.load(Ordering::Relaxed);
         let start = Instant::now();
@@ -252,7 +263,8 @@ fn play_on(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Played, Str
             values.push(elapsed.as_nanos() as f64 / fires_per_lot as f64);
         }
     }
-    for handle in periodic {
+    // A timer of one due that fired is free already: its disarm refuses its old generation.
+    for handle in handles {
         scheduler.disarm_timer(handle);
     }
     drop(keeper);
@@ -287,6 +299,8 @@ pub fn run(params: &Reader) -> Result<Value, String> {
         warmup_lots: params.whole("warmup_lots")?,
         pump_budget_ns: params.whole("pump_budget_ns")?,
     };
+    // Read with the others: a malformed field stops the launch before any lot.
+    let clock_step_changes = params.whole("clock_step_changes")?;
     let topology = machine()?;
     let mut played = Vec::new();
     for &path in Path::ALL.iter().filter(|p| paths.contains(p)) {
@@ -305,7 +319,7 @@ pub fn run(params: &Reader) -> Result<Value, String> {
             "table": one.table,
         }));
     }
-    let step = bench_runner::clock_step_ns(params.whole("clock_step_changes")?)
+    let step = bench_runner::clock_step_ns(clock_step_changes)
         .ok_or("the step of the clock was not read: no change asked")?;
     Ok(json!({ "paths": played, "clock_step_ns": step }))
 }
