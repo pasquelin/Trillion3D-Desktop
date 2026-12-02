@@ -141,6 +141,8 @@ pub(crate) const INSET: f64 = 8.0;
 pub(crate) const WINDOW_TITLE_ROOM: f64 = 84.0;
 /// The space between two controls.
 pub(crate) const GAP: f64 = 8.0;
+/// The space above the first line of the properties of a panel, under its head.
+pub(crate) const LINES_TOP: f64 = 4.0;
 /// The band along the edges of a window with no frame of the system that resizes it, in points
 /// (`docs/specs/editeur.md` §17.1 gives no figure, « une marge réglable »: the space between two
 /// controls until one is chosen).

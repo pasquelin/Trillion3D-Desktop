@@ -2941,7 +2941,7 @@ impl<'f> Lines<'f> {
         Self {
             panel,
             area,
-            y: area.y + paint.p(4.0) - offset,
+            y: area.y + paint.p(theme::LINES_TOP) - offset,
             control: paint.p(theme::CONTROL),
             inset: paint.p(theme::INSET),
             gap: paint.p(theme::GAP),
