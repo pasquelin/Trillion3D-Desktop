@@ -5660,6 +5660,8 @@ impl App {
             running
                 .readout
                 .measure(presented, parts, (draws_view, was_shown), period_ms);
+        } else {
+            running.readout.skip();
         }
         if let Some(test) = self.self_test.as_mut() {
             match shown {
