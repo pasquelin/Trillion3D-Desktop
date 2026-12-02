@@ -1081,8 +1081,9 @@ impl Registry {
         Ok(InvocationId::NONE)
     }
 
-    /// The calls a person approved that their source has not taken again yet, every source
-    /// counted: one atomic read, no lock. An endpoint whose sources hold no wait serves them only
+    /// The calls of a live source a person approved that their source has not taken again yet:
+    /// those of a replay are counted apart, their replay takes them itself. One atomic read, no
+    /// lock. An endpoint whose sources hold no wait serves them only
     /// when it is not 0 (a call approved waits for the next service of its source). Read after
     /// the endpoint lowered its wake flag: an approval it does not see here is counted after
     /// this read, and its wake (`confirmation.approve` wakes the endpoint) comes after that.
