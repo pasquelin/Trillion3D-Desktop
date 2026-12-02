@@ -28,6 +28,9 @@ mod carry;
 mod command;
 #[cfg(target_os = "macos")]
 mod config;
+// The texts of the windows of their own of the panels on a screen of another density.
+#[cfg(target_os = "macos")]
+mod densities;
 #[cfg(target_os = "macos")]
 mod editor;
 // The documents of the centre: their tabs, the editor of each, the welcome.

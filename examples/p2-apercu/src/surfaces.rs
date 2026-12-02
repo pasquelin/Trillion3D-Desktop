@@ -55,8 +55,8 @@ pub(crate) enum Owner {
 
 impl Owner {
     /// Whether a control of a panel opens it: a panel in a window of its own opens it from that
-    /// window. The view's bars, the header, the tabs, the status bar, the menu of a panel and the
-    /// window of settings are never in such a window.
+    /// window; so does the menu of a panel, asked from its head there. The view's bars, the
+    /// header, the tabs, the status bar and the window of settings are never in such a window.
     pub(crate) fn in_panel(self) -> bool {
         matches!(
             self,
@@ -67,6 +67,7 @@ impl Owner {
                 | Self::Bar(_)
                 | Self::LogBar
                 | Self::SceneMenu
+                | Self::PanelMenu
         )
     }
 
@@ -432,13 +433,13 @@ mod tests {
             Owner::Bar(1),
             Owner::LogBar,
             Owner::SceneMenu,
+            Owner::PanelMenu,
         ];
         assert!(of_panels.into_iter().all(Owner::in_panel));
         let elsewhere = [
             Owner::Settings,
             Owner::Tools(crate::view_tools::Bar::ALL[0]),
             Owner::Project,
-            Owner::PanelMenu,
             Owner::Tabs,
             Owner::Status(0),
             Owner::Tip,
