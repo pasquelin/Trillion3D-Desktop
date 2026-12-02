@@ -1220,7 +1220,7 @@ autres poignées de l'ordonnanceur et attend, comme `stop`, la fin des pas en co
 workers de frame, là où son fil peut attendre (sous le web, il n'attend pas) ; `Arc::try_unwrap` ne
 décide plus si l'hôte arrête. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
 exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement 34 point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
-`crates/t3dd_engine/tests/l7a_host.rs` (cet essai).
+`crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` ; `ordonnanceur.md` amendement 34 point 14, accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
 
 **Une panique qui arrête le moteur** (point 278 (n) ; `ordonnanceur.md` §3.24 et amendement 34
 point 21 (d) ; point 278 (n)). Une panique d'un nœud du gabarit ou d'un nœud exclusif du lot de
