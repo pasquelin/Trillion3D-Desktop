@@ -1,12 +1,9 @@
 //! The tests of the surface, without the harness (`docs/design/gpu.md` §12).
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
-//! test on a thread of its own: this binary's `main` runs on the main thread of the process. It
-//! says the name and the result of each test, then the counts passed and skipped; it ends in
-//! failure at the first failure. It takes the arguments the steps of `tools/check.sh` give it
-//! (`--ignored`: the tests of allocation only, else only the others) and those of a run by hand
-//! (a filter of names, `--exact`, `--include-ignored`, `--list`; `--nocapture`, `--test-threads`
-//! and `--quiet` taken without effect); any other argument is refused by its name. Without an
+//! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
+//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
+//! and reports the tests; the context of a test here is the marker of the main thread. Without an
 //! adapter at the floor, a test of a device says "skipped", with the reason, and passes.
 //!
 //! Nothing is left on the screen: the views are never in a window, so nothing is shown; every
@@ -21,13 +18,16 @@ use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSiz
 #[cfg(target_os = "macos")]
 mod common;
 
+/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+#[cfg(target_os = "macos")]
+mod main_thread_runner;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
     use core::num::NonZeroUsize;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
-    use std::panic::AssertUnwindSafe;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -48,6 +48,7 @@ mod apple {
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
+    use super::main_thread_runner::{self, Outcome, Ran, Test};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -128,24 +129,11 @@ mod apple {
         },
     };
 
-    /// What a test gives: passed, or skipped with its reason.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The result of a test: its outcome, or the message of its failure.
-    type Ran = Result<Outcome, String>;
-
-    /// A test: its name, whether it is a test of allocation (run under `--ignored`), its body.
-    struct Test {
-        name: &'static str,
-        allocation: bool,
-        body: fn(MainThreadMarker) -> Ran,
-    }
+    /// The body of a test of this binary: it receives the marker of the main thread.
+    type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test; 29] = [
+    const TESTS: [Test<Body>; 29] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -293,104 +281,21 @@ mod apple {
         },
     ];
 
-    /// Which tests a run takes.
-    struct Choice {
-        ignored: bool,
-        include_ignored: bool,
-        exact: bool,
-        list: bool,
-        filter: Option<String>,
-    }
-
-    impl Choice {
-        fn takes(&self, test: &Test) -> bool {
-            let kind = self.include_ignored || test.allocation == self.ignored;
-            let named = match &self.filter {
-                None => true,
-                Some(filter) if self.exact => test.name == filter,
-                Some(filter) => test.name.contains(filter.as_str()),
-            };
-            kind && named
-        }
-    }
-
-    /// The arguments, or the name of the one refused.
-    fn choice(arguments: impl Iterator<Item = String>) -> Result<Choice, String> {
-        let mut choice = Choice {
-            ignored: false,
-            include_ignored: false,
-            exact: false,
-            list: false,
-            filter: None,
-        };
-        let mut arguments = arguments.peekable();
-        while let Some(argument) = arguments.next() {
-            match argument.as_str() {
-                "--ignored" => choice.ignored = true,
-                "--include-ignored" => choice.include_ignored = true,
-                "--exact" => choice.exact = true,
-                "--list" => choice.list = true,
-                "--nocapture" | "--quiet" | "-q" => {}
-                "--test-threads" => {
-                    arguments.next();
-                }
-                other if other.starts_with("--test-threads=") => {}
-                other if other.starts_with('-') => return Err(other.to_owned()),
-                other if choice.filter.is_none() => choice.filter = Some(other.to_owned()),
-                other => return Err(other.to_owned()),
-            }
-        }
-        Ok(choice)
-    }
-
-    /// Runs the tests the arguments choose; the code of the process.
+    /// Runs the tests the arguments choose, each with the marker of the main thread; the code of
+    /// the process.
     pub(crate) fn run() -> i32 {
-        let Some(main) = MainThreadMarker::new() else {
-            eprintln!("error: the tests of the surface run on the main thread");
-            return 1;
-        };
-        let choice = match choice(std::env::args().skip(1)) {
-            Ok(choice) => choice,
-            Err(refused) => {
-                eprintln!("error: unknown argument `{refused}`");
-                return 1;
-            }
-        };
-        if choice.list {
-            for test in TESTS.iter().filter(|test| choice.takes(test)) {
-                println!("{}: test", test.name);
-            }
-            return 0;
-        }
-        let (mut passed, mut skipped) = (0, 0);
-        for test in TESTS.iter().filter(|test| choice.takes(test)) {
-            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| (test.body)(main)));
-            match ran {
-                Ok(Ok(Outcome::Passed)) => {
-                    passed += 1;
-                    println!("test {} ... ok", test.name);
-                }
-                Ok(Ok(Outcome::Skipped(reason))) => {
-                    skipped += 1;
-                    println!("test {} ... skipped: {reason}", test.name);
-                }
-                Ok(Err(message)) => {
-                    println!("test {} ... FAILED: {message}", test.name);
-                    return 1;
-                }
-                Err(_) => {
-                    println!("test {} ... FAILED (panicked)", test.name);
-                    return 1;
-                }
-            }
-        }
-        println!("test result: ok. {passed} passed; {skipped} skipped");
-        0
+        main_thread_runner::run(
+            "the tests of the surface",
+            &TESTS,
+            [],
+            |main, []| Ok(main),
+            |main, body| body(*main),
+        )
     }
 
-    /// A failure of a test, with what came instead, unless `holds`.
+    /// A failure of a test, with the fixed text `what`, unless `holds`.
     fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
+        main_thread_runner::check(holds, || what.to_owned())
     }
 
     /// The value, or the failure of the test with what came instead.

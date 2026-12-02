@@ -9,12 +9,11 @@
 //! the handle, never reading the pointer: the binary holds no `unsafe` (15.6). The frames are read
 //! by the test itself, never from the answer of the function alone.
 //!
-//! It says the name and the result of each test, its notes (what AppKit did), then the counts
-//! passed and skipped; it ends in failure at the first failure. It takes the arguments of a run of
-//! the tests: a filter of names, `--exact`, `--list`, `--ignored` (it has no ignored test: it runs
-//! nothing), `--include-ignored`, `--shown`; `--nocapture`, `--quiet` and `--test-threads` taken
-//! without effect; any other argument is refused by its name. Without a screen, every test says
-//! "skipped".
+//! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
+//! and reports the tests; each test prints its notes (what AppKit did). It has no test of
+//! allocation: under `--ignored` it runs nothing. Its own flag is `--shown`. The context of a test
+//! is the session (the loop of events of winit and the marker of the main thread); without a
+//! screen, there is none, and every test says "skipped".
 //!
 //! **The windows are hidden by default**: never shown, made by an application of the background
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
@@ -24,11 +23,14 @@
 //! runs them, a pass to make when the person at the machine expects it. Each window lives only for
 //! its test; every wait has its bound, and the bound is a failure.
 
+/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+#[cfg(target_os = "macos")]
+mod main_thread_runner;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
     use core::time::Duration;
-    use std::panic::AssertUnwindSafe;
     use std::time::Instant;
 
     use objc2::rc::Retained;
@@ -50,6 +52,8 @@ mod apple {
     use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
     use winit::window::{Window, WindowAttributes, WindowId};
+
+    use super::main_thread_runner::{self, Outcome, Ran, Test, check};
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -111,133 +115,85 @@ mod apple {
     /// and full screen need a window on the screen.
     const NEEDS_SHOWN: &str = "needs a shown window: run with `--shown`";
 
-    /// What a test gives: passed, or skipped with its reason.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
+    /// The reason every test is skipped on a machine where the system sees no screen.
+    const NO_SCREEN: &str = "the system sees no screen";
 
-    /// The result of a test: its outcome, or the message of its failure.
-    type Ran = Result<Outcome, String>;
+    /// The body of a test of this binary: it receives the session.
+    type Body = fn(&mut Session) -> Ran;
 
-    /// A test: its name and its body.
-    struct Test {
-        name: &'static str,
-        body: fn(&mut Session) -> Ran,
-    }
-
-    /// Every test of the binary.
-    const TESTS: [Test; 14] = [
+    /// Every test of the binary; none is a test of allocation.
+    const TESTS: [Test<Body>; 14] = [
         Test {
             name: "system_buttons_follow_the_row",
+            allocation: false,
             body: system_buttons_follow_the_row,
         },
         Test {
             name: "system_buttons_second_call_moves_nothing",
+            allocation: false,
             body: system_buttons_second_call_moves_nothing,
         },
         Test {
             name: "button_row_invalid_is_refused",
+            allocation: false,
             body: button_row_invalid_is_refused,
         },
         Test {
             name: "button_row_invalid_is_refused_on_a_bar_built_otherwise",
+            allocation: false,
             body: button_row_invalid_is_refused_on_a_bar_built_otherwise,
         },
         Test {
             name: "system_buttons_absent_without_title_bar",
+            allocation: false,
             body: system_buttons_absent_without_title_bar,
         },
         Test {
             name: "system_buttons_clicks_reach_them_and_the_header_beside",
+            allocation: false,
             body: system_buttons_clicks_reach_them_and_the_header_beside,
         },
         Test {
             name: "system_buttons_lower_row_after_restore_frees_the_header",
+            allocation: false,
             body: system_buttons_lower_row_after_restore_frees_the_header,
         },
         Test {
             name: "system_buttons_follow_after_resize",
+            allocation: false,
             body: system_buttons_follow_after_resize,
         },
         Test {
             name: "system_buttons_restore_returns_the_system_place",
+            allocation: false,
             body: system_buttons_restore_returns_the_system_place,
         },
         Test {
             name: "system_buttons_kept_across_focus_change",
+            allocation: false,
             body: system_buttons_kept_across_focus_change,
         },
         Test {
             name: "system_buttons_back_after_sheet",
+            allocation: false,
             body: system_buttons_back_after_sheet,
         },
         Test {
             name: "system_buttons_left_alone_in_full_screen",
+            allocation: false,
             body: system_buttons_left_alone_in_full_screen,
         },
         Test {
             name: "system_buttons_back_after_full_screen",
+            allocation: false,
             body: system_buttons_back_after_full_screen,
         },
         Test {
             name: "system_buttons_restore_after_resize",
+            allocation: false,
             body: system_buttons_restore_after_resize,
         },
     ];
-
-    /// Which tests a run takes: none under `--ignored` (the binary has no ignored test), else
-    /// those the filter names.
-    struct Choice {
-        none: bool,
-        shown: bool,
-        exact: bool,
-        list: bool,
-        filter: Option<String>,
-    }
-
-    impl Choice {
-        fn takes(&self, test: &Test) -> bool {
-            !self.none
-                && match &self.filter {
-                    None => true,
-                    Some(filter) if self.exact => test.name == filter,
-                    Some(filter) => test.name.contains(filter.as_str()),
-                }
-        }
-    }
-
-    /// The arguments, or the one refused.
-    fn choice(arguments: impl Iterator<Item = String>) -> Result<Choice, String> {
-        let mut choice = Choice {
-            none: false,
-            shown: false,
-            exact: false,
-            list: false,
-            filter: None,
-        };
-        let mut include_ignored = false;
-        let mut arguments = arguments.peekable();
-        while let Some(argument) = arguments.next() {
-            match argument.as_str() {
-                "--ignored" => choice.none = true,
-                "--shown" => choice.shown = true,
-                "--include-ignored" => include_ignored = true,
-                "--exact" => choice.exact = true,
-                "--list" => choice.list = true,
-                "--nocapture" | "--quiet" | "-q" => {}
-                "--test-threads" => {
-                    arguments.next();
-                }
-                other if other.starts_with("--test-threads=") => {}
-                other if other.starts_with('-') => return Err(other.to_owned()),
-                other if choice.filter.is_none() => choice.filter = Some(other.to_owned()),
-                other => return Err(other.to_owned()),
-            }
-        }
-        choice.none &= !include_ignored;
-        Ok(choice)
-    }
 
     /// The windows the loop of events makes, and the changes of focus it saw.
     #[derive(Default)]
@@ -576,11 +532,6 @@ mod apple {
                 .each_ref()
                 .map(|button| top_left(button.convertRect_toView(button.bounds(), None))),
         })
-    }
-
-    /// A failure of a test, with what came instead, unless `holds`.
-    fn check(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what()) }
     }
 
     /// Whether the buttons are at the row: each centred in it, the first at the margin, the gaps
@@ -1068,84 +1019,44 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// Runs the tests the arguments choose; the code of the process.
-    pub(crate) fn run() -> i32 {
-        let Some(main) = MainThreadMarker::new() else {
-            eprintln!("error: the tests of the buttons of a window run on the main thread");
-            return 1;
-        };
-        let choice = match choice(std::env::args().skip(1)) {
-            Ok(choice) => choice,
-            Err(refused) => {
-                eprintln!("error: unknown argument `{refused}`");
-                return 1;
-            }
-        };
-        let chosen: Vec<&Test> = TESTS.iter().filter(|test| choice.takes(test)).collect();
-        if choice.list {
-            for test in &chosen {
-                println!("{}: test", test.name);
-            }
-            return 0;
-        }
-        if chosen.is_empty() {
-            println!("test result: ok. 0 passed; 0 skipped");
-            return 0;
-        }
+    /// The session of a run, made once a test is to run: none if the system sees no screen (every
+    /// test is then skipped). Hidden windows (the default): an application of the background,
+    /// never brought to the front, with no icon in the dock and no menu bar of its own.
+    fn session(main: MainThreadMarker, shown: bool) -> Result<Option<Session>, String> {
         if NSScreen::screens(main).is_empty() {
-            for test in &chosen {
-                println!("test {} ... skipped: the system sees no screen", test.name);
-            }
-            println!("test result: ok. 0 passed; {} skipped", chosen.len());
-            return 0;
+            return Ok(None);
         }
-        // Hidden windows (the default): an application of the background, never brought to the
-        // front, with no icon in the dock and no menu bar of its own.
         let mut builder = EventLoop::builder();
         builder
-            .with_activation_policy(if choice.shown {
+            .with_activation_policy(if shown {
                 ActivationPolicy::Regular
             } else {
                 ActivationPolicy::Accessory
             })
-            .with_activate_ignoring_other_apps(choice.shown);
-        let events = match builder.build() {
-            Ok(events) => events,
-            Err(error) => {
-                eprintln!("error: the loop of events is not made: {error}");
-                return 1;
-            }
-        };
-        let mut session = Session {
+            .with_activate_ignoring_other_apps(shown);
+        let events = builder
+            .build()
+            .map_err(|error| format!("the loop of events is not made: {error}"))?;
+        Ok(Some(Session {
             main,
-            shown: choice.shown,
+            shown,
             events,
             windows: Windows::default(),
-        };
-        let (mut passed, mut skipped) = (0, 0);
-        for test in chosen {
-            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| (test.body)(&mut session)));
-            match ran {
-                Ok(Ok(Outcome::Passed)) => {
-                    passed += 1;
-                    println!("test {} ... ok", test.name);
-                }
-                Ok(Ok(Outcome::Skipped(reason))) => {
-                    skipped += 1;
-                    println!("test {} ... skipped: {reason}", test.name);
-                }
-                Ok(Err(message)) => {
-                    println!("test {} ... FAILED: {message}", test.name);
-                    return 1;
-                }
-                Err(_) => {
-                    println!("test {} ... FAILED (panicked)", test.name);
-                    return 1;
-                }
-            }
-        }
-        println!("test result: ok. {passed} passed; {skipped} skipped");
-        0
+        }))
+    }
+
+    /// Runs the tests the arguments choose, each with the session; the code of the process.
+    pub(crate) fn run() -> i32 {
+        main_thread_runner::run(
+            "the tests of the buttons of a window",
+            &TESTS,
+            ["--shown"],
+            |main, [shown]| session(main, shown),
+            |session, body| match session {
+                Some(session) => body(session),
+                None => Ok(Outcome::Skipped(NO_SCREEN)),
+            },
+        )
     }
 }
 
