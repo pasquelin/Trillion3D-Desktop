@@ -11,6 +11,8 @@
 //! the bridge is called only when it crosses the edge of the group, or the top of the header while
 //! the detached bar is not hidden yet (at most twice, 16.6).
 
+use std::time::{Duration, Instant};
+
 use raw_window_handle::{HasWindowHandle, WindowHandle};
 use t3dd_metal_bridge::{
     BarState, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer, MainThreadMarker, MenuBand,
@@ -189,11 +191,13 @@ pub(crate) fn reserved_band(
 /// going up, one coming down.
 const POINTER_RECALLS: u8 = 2;
 
-/// Fixed (rule of the full screen's settling): the waits of the loop a change of the full screen is
-/// looked at again after it, while the system's style of the window does not say it yet or the
-/// head is not held: the system's animation brings few events (a resize as it starts, one as it
-/// ends), each followed by a wait; past these, the moments of the system ask it again.
-const SETTLE_LOOKS: u8 = 6;
+/// Fixed (rule of the full screen's settling): after a change of the window's flag of the full
+/// screen, the system is looked at again every [`SETTLE_EVERY`], [`SETTLE_LOOKS`] times at most,
+/// while its style of the window does not say the same yet or the head is not held: the looks
+/// span its animation (half a second to a second), which ends with no event of the window, and
+/// never one image more than what they find changed asks.
+const SETTLE_LOOKS: u8 = 15;
+const SETTLE_EVERY: Duration = Duration::from_millis(100);
 
 /// What the editor asks of the bridge for the head of its window: what [`Follow`] calls, the
 /// window's own in the editor, a double in the tests. Every code is that of a refusal.
@@ -265,9 +269,10 @@ pub(crate) struct Follow {
     recalls: u8,
     /// Whether the window is in full screen as its own flag said at the last wait of the loop (it
     /// turns on as the entry starts and off once the exit has ended); the waits left to look at
-    /// the change again.
+    /// the change again, and when the next is due (none: nothing to look at).
     window_full: Option<bool>,
     settle_looks: u8,
+    settle_due: Option<Instant>,
 }
 
 impl Follow {
@@ -291,43 +296,49 @@ impl Follow {
             recalls: 0,
             window_full: None,
             settle_looks: 0,
+            settle_due: None,
         }
     }
 
-    /// Whether a wait of the loop with the window's flag of the full screen `window_full` asks the
-    /// system anything: the flag changed, or looks are left.
-    fn settles(&self, window_full: bool) -> bool {
-        self.window_full != Some(window_full) || self.settle_looks > 0
+    /// Whether a wait of the loop at `now` with the window's flag of the full screen `window_full`
+    /// asks the system anything: the flag changed, or a look is due.
+    fn settles(&self, window_full: bool, now: Instant) -> bool {
+        self.window_full != Some(window_full) || self.settle_due.is_some_and(|due| now >= due)
     }
 
-    /// At a wait of the loop, the window's own flag of the full screen `window_full`: a change
-    /// since the last wait (the entry started, the exit ended, which no event of the window tells)
-    /// asks the moment of the system; while the system's style does not say the same yet, or the
-    /// head is not held in full screen, the next waits ask it again, [`SETTLE_LOOKS`] at most
-    /// (a refusal then is no refusal of the row: the animation may be going on). Whether it asked:
-    /// the band and the editor's full screen may have changed. Nothing else: a comparison.
+    /// When the loop must wake to look at the system again, if it must.
+    pub(crate) fn settle_due(&self) -> Option<Instant> {
+        self.settle_due
+    }
+
+    /// At a wait of the loop at `now`, the window's own flag of the full screen `window_full`: a
+    /// change since the last wait (the entry started, the exit ended, which no event of the window
+    /// tells) asks the moment of the system at once; while the system's style does not say the
+    /// same yet, or the head is not held in full screen, it is asked again every
+    /// [`SETTLE_EVERY`], [`SETTLE_LOOKS`] times at most (a refusal then is no refusal of the row:
+    /// the animation may be going on). Whether the flag, the full screen the system says or the
+    /// band changed: only then the editor follows and paints again. Nothing else: a comparison.
     pub(crate) fn settle(
         &mut self,
         bridge: &mut impl Bridge,
-        window_full: bool,
+        (window_full, now): (bool, Instant),
         (scale, events): (f64, &mut EventsLog),
     ) -> bool {
-        if !self.settles(window_full) {
+        if !self.settles(window_full, now) {
             return false;
         }
+        let before = (self.window_full, self.full_screen, self.band);
         if self.window_full != Some(window_full) {
             self.window_full = Some(window_full);
             self.settle_looks = SETTLE_LOOKS;
         }
-        self.settle_looks -= 1;
+        self.settle_looks = self.settle_looks.saturating_sub(1);
         self.held_out = None;
         self.moment(bridge, scale, events);
         let settled = self.full_screen == window_full
             && (!window_full || self.held || !self.settings.hold_head);
-        if settled {
-            self.settle_looks = 0;
-        }
-        true
+        self.settle_due = (!settled && self.settle_looks > 0).then(|| now + SETTLE_EVERY);
+        (self.window_full, self.full_screen, self.band) != before
     }
 
     /// The band kept free at the top of the window, in points: none out of full screen.
@@ -607,19 +618,25 @@ impl SystemButtons {
         });
     }
 
-    /// At a wait of the loop, the full screen of `window` as its own flag says it: see
-    /// [`Follow::settle`]. Whether the system was asked: the band may have changed.
-    pub(crate) fn settle(&mut self, window: &Window, events: &mut EventsLog) -> bool {
+    /// At a wait of the loop at `now`, the full screen of `window` as its own flag says it: see
+    /// [`Follow::settle`]. Whether the flag, the full screen or the band changed.
+    pub(crate) fn settle(&mut self, window: &Window, now: Instant, events: &mut EventsLog) -> bool {
         let window_full = window.fullscreen().is_some();
-        if !self.follow.settles(window_full) {
+        if !self.follow.settles(window_full, now) {
             return false;
         }
         let scale = window.scale_factor();
-        let mut asked = false;
+        let mut changed = false;
         self.with_bridge(window, events, |follow, bridge, events| {
-            asked = follow.settle(bridge, window_full, (scale, events));
+            changed = follow.settle(bridge, (window_full, now), (scale, events));
         });
-        asked
+        changed
+    }
+
+    /// When the loop must wake to look at the full screen again, if it must: see
+    /// [`Follow::settle`].
+    pub(crate) fn settle_due(&self) -> Option<Instant> {
+        self.follow.settle_due()
     }
 
     /// The pointer of `window` at `at` (pixels from its top-left corner), or out of it: see
@@ -800,6 +817,7 @@ mod tests {
         band: MenuBand,
         bar: Option<BarState>,
         refuse: bool,
+        no_buttons: bool,
         places: usize,
         holds: Vec<ButtonRow>,
         releases: usize,
@@ -837,6 +855,9 @@ mod tests {
             if self.refuse {
                 return Err("gpu.surface.button_row_invalid");
             }
+            if self.no_buttons {
+                return Ok(HeadAnswer::NoButtons);
+            }
             self.holding = true;
             Ok(HeadAnswer::Held {
                 group_pt: GROUP,
@@ -861,8 +882,10 @@ mod tests {
 
     /// The full screen entered then left by the system, as winit tells it: the window's flag on as
     /// the entry starts, off once the exit has ended, and no event of the window at either end.
+    /// The loop waits often (an image every 8 ms) while the animation of the entry lasts 0,8 s,
+    /// the system answering « no buttons » through it.
     #[test]
-    fn the_waits_of_the_loop_hold_the_head_once_in_full_screen_and_give_it_back_once_out_of_it() {
+    fn the_waits_of_the_loop_hold_the_head_at_the_end_of_the_entry_and_give_it_back_once_out() {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut events = events();
         let mut bridge = Double {
@@ -872,44 +895,66 @@ mod tests {
             },
             ..Double::default()
         };
-        let mut wait = |follow: &mut Follow, bridge: &mut Double, full: bool| {
+        let mut wait = |follow: &mut Follow, bridge: &mut Double, full: (bool, Instant)| {
             follow.settle(bridge, full, (2.0, &mut events))
         };
-        // The opening, out of full screen: the first wait looks once, then nothing.
-        assert!(wait(&mut follow, &mut bridge, false));
-        assert!(!wait(&mut follow, &mut bridge, false));
-        // (1) The entry starts: the flag on, the system's style not yet; the head is not held.
-        assert!(wait(&mut follow, &mut bridge, true));
-        assert!(!follow.held);
-        // Then in full screen the head is refused once (the animation going on): no band kept,
-        // and the next wait asks again.
+        let step = Duration::from_millis(8);
+        let mut at = Instant::now();
+        // The opening, out of full screen: the first wait looks once, then nothing is due.
+        assert!(wait(&mut follow, &mut bridge, (false, at)));
+        assert!(!wait(&mut follow, &mut bridge, (false, at + step)));
+        assert_eq!(follow.settle_due(), None);
+        // (1) The entry: the flag on, the system's style full screen, no buttons for 0,8 s.
         bridge.band = full_screen_band();
-        bridge.refuse = true;
-        assert!(wait(&mut follow, &mut bridge, true));
-        assert!(!follow.held);
-        assert_eq!(follow.band(), Band::NONE, "no band kept for a head refused");
-        // The animation ended, with no event: the next wait holds the head, the band kept.
-        bridge.refuse = false;
-        assert!(wait(&mut follow, &mut bridge, true));
-        assert!(follow.held && bridge.holding);
+        let (entry, holds) = (at + Duration::from_secs(1), bridge.holds.len());
+        let mut changes = 0;
+        at = entry;
+        while at < entry + Duration::from_secs(2) {
+            bridge.no_buttons = at < entry + Duration::from_millis(800);
+            changes += usize::from(wait(&mut follow, &mut bridge, (true, at)));
+            at += step;
+        }
+        assert!(
+            follow.held && bridge.holding,
+            "the head held at the end of the entry"
+        );
         assert!(follow.band().pt > 0.0);
+        // Asked at the looks alone, spaced over the animation, never at each wait; the editor
+        // follows and paints again for what changed alone: the flag, then the band once held.
+        let asked = bridge.holds.len() - holds;
+        assert!(asked <= usize::from(SETTLE_LOOKS), "{asked} looks");
+        assert_eq!(changes, 2);
+        assert_eq!(follow.settle_due(), None, "nothing to wake for once held");
         // (2) The menu bar shown and hidden: the waits ask nothing more.
         let holds = bridge.holds.len();
         bridge.band.menu_shown_pt = 24.0;
         for _ in 0..2 * SETTLE_LOOKS {
-            assert!(!wait(&mut follow, &mut bridge, true));
+            assert!(!wait(&mut follow, &mut bridge, (true, at)));
+            at += SETTLE_EVERY;
         }
         assert_eq!(bridge.holds.len(), holds);
         // (3) The exit: a resize during its animation, the style still full screen, holds the head
-        // again; then the exit ends with no event: the next wait gives it back, the band gone.
+        // again; then the exit ends with no event: the next wait gives it back at once, the band
+        // gone, nothing left to wake for.
         follow.moment(&mut bridge, 2.0, &mut self::events());
         assert!(follow.held);
         bridge.band = MenuBand::default();
-        assert!(wait(&mut follow, &mut bridge, false));
+        assert!(wait(&mut follow, &mut bridge, (false, at)));
         assert!(!follow.held && !bridge.holding, "one set of buttons");
         assert!(!follow.full_screen);
         assert_eq!(follow.band(), Band::NONE);
-        assert!(!wait(&mut follow, &mut bridge, false));
+        assert_eq!(follow.settle_due(), None);
+        assert!(!wait(&mut follow, &mut bridge, (false, at + step)));
+        // (4) An entry the system never lets hold: the looks end, nothing wakes the loop then.
+        bridge.band = full_screen_band();
+        bridge.no_buttons = true;
+        let holds = bridge.holds.len();
+        for _ in 0..1000 {
+            at += step;
+            wait(&mut follow, &mut bridge, (true, at));
+        }
+        assert_eq!(bridge.holds.len() - holds, usize::from(SETTLE_LOOKS));
+        assert_eq!(follow.settle_due(), None, "no wake without end");
     }
 
     #[test]

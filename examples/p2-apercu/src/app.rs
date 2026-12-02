@@ -8629,13 +8629,13 @@ impl ApplicationHandler<Wake> for App {
             running.menu_turn(now);
             running.menu_due
         });
-        let wake = [wake, bars, submenu].into_iter().flatten().min();
         // The full screen entered or left by the system ends with no event of the window: its
-        // flag, compared at each wait, holds or gives back the head, and the editor says it.
+        // flag, compared at each wait, and the looks over the system's animation hold or give
+        // back the head; the editor says it and paints again only when it changed.
         if let Some(running) = self.running.as_mut()
             && running
                 .system_buttons
-                .settle(&running.window, &mut running.events)
+                .settle(&running.window, now, &mut running.events)
         {
             let filled = running.window.fullscreen().is_some();
             running.session.editor.fullscreen = filled;
@@ -8643,6 +8643,11 @@ impl ApplicationHandler<Wake> for App {
             running.layer_stale = true;
             running.woken = true;
         }
+        let settle = self
+            .running
+            .as_ref()
+            .and_then(|running| running.system_buttons.settle_due());
+        let wake = [wake, bars, submenu, settle].into_iter().flatten().min();
         self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
