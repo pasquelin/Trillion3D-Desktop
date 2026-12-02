@@ -46,6 +46,7 @@ mod apple {
     use core::time::Duration;
     use std::time::Instant;
 
+    use objc2::MainThreadOnly;
     use objc2::rc::Retained;
     use objc2::runtime::NSObjectProtocol;
     use objc2_app_kit::{
@@ -1807,11 +1808,7 @@ mod apple {
             let mut head = None;
             let _ = held(session.hold(&made, &mut head)?)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
-            let bar_content = made
-                .appkit
-                .standardWindowButton(NSWindowButton::CloseButton)
-                .and_then(|close| close.window())
-                .and_then(|window| window.contentView());
+            let bar_content = detached_bar(&made.appkit).map(|(_, content)| content);
             Ok((head, buttons, bar_content))
         })?;
         let head = head.ok_or("no head held")?;
@@ -1954,11 +1951,15 @@ mod apple {
     }
 
     /// A head dropped without the giving back (an owner that lets it go, a `?` that returns early)
-    /// gives back what it holds all the same. In full screen, the detached bar read, the head held,
-    /// then dropped: red if a button made is still in a window, or if the content view of the bar
-    /// and its mouse are not as they were before the call (the fault it catches: a head that gives
-    /// nothing back when dropped, the buttons made left beside those of the system after the full
-    /// screen). A bar the call did not hide is noted, and only the buttons are judged.
+    /// gives back what it holds all the same. In full screen, two passes: the detached bar read,
+    /// the head held, then dropped; then the same with the bar replaced in part between two calls
+    /// ([`ContentReplaced`]: the window of the bar kept, its content view new). Red if a button
+    /// made is still in a window, or if, the head dropped, the content view of the bar and its
+    /// mouse are not as they were before the first call. The faults it catches: a head that gives
+    /// nothing back when dropped (the buttons made left beside those of the system after the full
+    /// screen); a bar replaced in part whose window is left ignoring the mouse, the value the head
+    /// wrote kept as the one from before. A bar the call did not hide is noted, and only the
+    /// buttons are judged.
     fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -1966,34 +1967,109 @@ mod apple {
         let made = session.editor_window(SIZE)?;
         let side = seen(&made.appkit)?.side();
         session.through_full_screen(&made, |session| {
-            let before = detached_bar(&made.appkit)
-                .map(|(window, content)| (content.isHidden(), window.ignoresMouseEvents()));
-            let mut head = None;
-            let answer = session.hold(&made, &mut head)?;
-            let buttons = made_buttons(&made.appkit, side)?;
-            drop(head);
-            let (_, bar, _) = held(answer)?;
-            for (index, button) in buttons.iter().enumerate() {
-                check(button.window().is_none(), || {
-                    format!("button {index} made is still in a window, the head dropped")
-                })?;
+            for replaced in [false, true] {
+                head_dropped(session, &made, side, replaced)?;
             }
-            if bar != BarState::Hidden {
-                println!("    note: the bar is {bar:?}: only the buttons are judged");
-                return Ok(Outcome::Passed);
-            }
-            let before = before.ok_or("no detached bar before the call that hid one")?;
-            let (window, content) =
-                detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
-            let after = (content.isHidden(), window.ignoresMouseEvents());
-            check(after == before, || {
-                format!(
-                    "the bar, the head dropped: (hidden, ignoring the mouse) {after:?}, before the \
-                     call {before:?}"
-                )
-            })?;
             Ok(Outcome::Passed)
         })
+    }
+
+    /// A pass of [`full_screen_head_dropped_gives_back_all_the_same`]: the detached bar read, the
+    /// head held; if `replaced`, the content view of the bar replaced and the head held again;
+    /// then the head dropped and the bar judged against its values before the first call (a new
+    /// content view: shown, as it was made).
+    fn head_dropped(
+        session: &Session,
+        made: &Made,
+        side: Side,
+        replaced: bool,
+    ) -> Result<(), String> {
+        let before = detached_bar(&made.appkit);
+        let values_before = before
+            .as_ref()
+            .map(|(window, content)| (content.isHidden(), window.ignoresMouseEvents()));
+        let mut head = None;
+        let answer = session.hold(made, &mut head)?;
+        let buttons = made_buttons(&made.appkit, side)?;
+        let (_, bar, _) = held(answer)?;
+        let hidden = bar == BarState::Hidden;
+        let swapped = match (&before, replaced && hidden) {
+            (Some((window, content)), true) => Some(ContentReplaced::new(window, content, session)),
+            _ => None,
+        };
+        if let Some(swapped) = &swapped {
+            let (_, again, wrote) = held(session.hold(made, &mut head)?)?;
+            check(again == BarState::Hidden && wrote, || {
+                format!(
+                    "the bar replaced in part, the call that follows: the bar {again:?}, wrote \
+                     {wrote}"
+                )
+            })?;
+            println!(
+                "    note: the content view of the bar replaced; the one it had, given back: \
+                 hidden {}",
+                swapped.content.isHidden()
+            );
+        }
+        drop(head);
+        for (index, button) in buttons.iter().enumerate() {
+            check(button.window().is_none(), || {
+                format!("button {index} made is still in a window, the head dropped")
+            })?;
+        }
+        if !hidden {
+            println!("    note: the bar is {bar:?}: only the buttons are judged");
+            return Ok(());
+        }
+        let before = values_before.ok_or("no detached bar before the call that hid one")?;
+        let (window, content) =
+            detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
+        let after = (content.isHidden(), window.ignoresMouseEvents());
+        let wanted = if swapped.is_some() {
+            (false, before.1)
+        } else {
+            before
+        };
+        check(after == wanted, || {
+            format!(
+                "the bar (replaced in part: {}), the head dropped: (hidden, ignoring the mouse) \
+                 {after:?} where {wanted:?} was due",
+                swapped.is_some()
+            )
+        })?;
+        if let Some(swapped) = &swapped {
+            check(swapped.content.isHidden() == before.0, || {
+                "the content view the bar had before it was replaced is not given back".to_owned()
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The content view of a detached bar put inside a new view, made the content view of the bar
+    /// (its window kept): as AppKit gives the bar another content view during the full screen.
+    /// The content view it had is put back when this is dropped, whatever failed before.
+    struct ContentReplaced {
+        window: Retained<NSWindow>,
+        content: Retained<NSView>,
+    }
+
+    impl ContentReplaced {
+        fn new(window: &Retained<NSWindow>, content: &Retained<NSView>, session: &Session) -> Self {
+            let replacement = NSView::initWithFrame(NSView::alloc(session.main), content.frame());
+            window.setContentView(Some(&replacement));
+            replacement.addSubview(content);
+            ContentReplaced {
+                window: window.clone(),
+                content: content.clone(),
+            }
+        }
+    }
+
+    impl Drop for ContentReplaced {
+        fn drop(&mut self) {
+            self.content.removeFromSuperview();
+            self.window.setContentView(Some(&self.content));
+        }
     }
 
     /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
