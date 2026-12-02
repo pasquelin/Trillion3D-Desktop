@@ -1,7 +1,9 @@
 //! The objects of a device of the reference backend: the part of the contract that makes,
 //! retires and releases them (its proof is in `retire.rs`), its upload ring, and what a test
 //! drives in place of a GPU: the values submitted and reached on each native queue, and the
-//! budget the system gives.
+//! budget the system gives. Its service point is one call to the part that reads back, which
+//! frees the abandoned cases whose writer is done and the native objects of the rings given
+//! back.
 //!
 //! **The upload ring.** Each region holds one atomic word: its state, its generation and the
 //! count of its live slices, so that the opening and the taking of a slice see one another

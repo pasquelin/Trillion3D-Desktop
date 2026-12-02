@@ -212,7 +212,8 @@ pub trait ObjectBackend: Send + Sync {
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet>;
 
     /// Once per service point, before the releases: moves the proof of the releases forward
-    /// without ever waiting for the GPU; it reads only what the GPU has already reached.
+    /// without ever waiting for the GPU; it reads only what the GPU has already reached. It
+    /// also frees the abandoned cases of reading back whose writer is done, never waiting.
     fn service(&self);
 
     /// Whether `slot` is resident, so that a batch may name it: one load of its word of state.

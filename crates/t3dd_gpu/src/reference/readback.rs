@@ -129,11 +129,10 @@ impl Drop for FreeOnDrop<'_> {
 #[derive(Debug)]
 pub(super) struct ReferenceReadback {
     places: Box<[Mutex<Place>]>,
-    /// The cases of the device abandoned once submitted: nothing to visit at a service point
-    /// while it is zero.
-    dropped: AtomicU32,
-    /// The places whose native object waits for its release.
-    retiring: AtomicU32,
+    /// What the service point has to do, in one word: the cases of the device abandoned once
+    /// submitted, and the places whose native object waits for its release. Nothing is
+    /// visited while it is zero.
+    pending: AtomicU32,
 }
 
 impl ReferenceReadback {
@@ -143,8 +142,7 @@ impl ReferenceReadback {
             places: (0..max_rings.get())
                 .map(|_| Mutex::new(Place::default()))
                 .collect(),
-            dropped: AtomicU32::new(0),
-            retiring: AtomicU32::new(0),
+            pending: AtomicU32::new(0),
         }
     }
 
@@ -261,7 +259,7 @@ impl ReferenceReadback {
             .is_ok();
         if freed {
             ring.dropped.fetch_sub(1, Ordering::Relaxed);
-            self.dropped.fetch_sub(1, Ordering::Relaxed);
+            self.pending.fetch_sub(1, Ordering::Relaxed);
         }
         freed
     }
@@ -305,7 +303,7 @@ impl ReferenceReadback {
         objects.retire(ring.native)?;
         if objects.release(ring.native) == Err(NotYet) {
             place.retiring = Some(ring.native);
-            self.retiring.fetch_add(1, Ordering::Relaxed);
+            self.pending.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -400,7 +398,7 @@ impl ReferenceReadback {
                     Ok(_) => {
                         if after == DROPPED {
                             ring.dropped.fetch_add(1, Ordering::Relaxed);
-                            self.dropped.fetch_add(1, Ordering::Relaxed);
+                            self.pending.fetch_add(1, Ordering::Relaxed);
                         }
                         break;
                     }
@@ -475,7 +473,7 @@ impl ReferenceReadback {
                 Ok(_) => {
                     if after == DROPPED {
                         ring.dropped.fetch_add(1, Ordering::Relaxed);
-                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                        self.pending.fetch_add(1, Ordering::Relaxed);
                     }
                     return Ok(());
                 }
@@ -486,10 +484,10 @@ impl ReferenceReadback {
 
     /// The service point: frees the abandoned cases whose writer is done, and releases the
     /// native objects of the rings given back that the card has reached. Nothing is visited
-    /// while nothing is abandoned nor waits for its release: two words read.
+    /// while nothing is abandoned nor waits for its release: one word read. Otherwise each
+    /// place is visited under its lock, never disputed, on the thread of the service point.
     pub(super) fn service(&self, objects: &ReferenceObjects) {
-        let dropped = self.dropped.load(Ordering::Relaxed) != 0;
-        if !dropped && self.retiring.load(Ordering::Relaxed) == 0 {
+        if self.pending.load(Ordering::Relaxed) == 0 {
             return;
         }
         for place in &self.places {
@@ -498,9 +496,9 @@ impl ReferenceReadback {
                 && objects.release(native) != Err(NotYet)
             {
                 held.retiring = None;
-                self.retiring.fetch_sub(1, Ordering::Relaxed);
+                self.pending.fetch_sub(1, Ordering::Relaxed);
             }
-            let ring = held.ring.clone().filter(|_| dropped);
+            let ring = held.ring.clone();
             drop(held);
             let Some(ring) = ring.filter(|ring| ring.dropped.load(Ordering::Relaxed) != 0) else {
                 continue;
@@ -518,6 +516,7 @@ mod tests {
 
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::objects::ObjectBackend;
     use crate::backend::submit::{
         BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason, SubmitBackend,
     };
@@ -751,5 +750,42 @@ mod tests {
             "free once its writer is done"
         );
         assert!(device.release_readback_ring(&ring).is_ok());
+    }
+
+    #[test]
+    fn a_released_ring_gives_its_object_back_at_the_service_point() {
+        let mut options = DeviceOptions::default();
+        options.watch.readback.max_rings = 1;
+        let device = device(&options);
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        let reference = reference(&device);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        assert!(submitted(&device, batch).is_ok());
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| ()),
+            ReadOutcome::Ready
+        );
+        // A submission of the queue the card has not reached when the ring is given back.
+        reference.hold_queue(MAIN, true);
+        let later = reference.simulate_submission(MAIN);
+        let used = || reference.memory().used_bytes.unwrap_or(0);
+        let with_ring = used();
+        assert!(device.release_readback_ring(&ring).is_ok());
+        assert_eq!(used(), with_ring, "its native object is still held");
+        device.serve_objects();
+        assert_eq!(used(), with_ring, "held until its queue reaches its value");
+        assert!(matches!(
+            device.create_readback_ring(1, BYTES),
+            Err(GpuError::TableFull { .. })
+        ));
+        reference.simulate_progress(MAIN, later);
+        device.serve_objects();
+        assert_eq!(used(), with_ring - BYTES, "its native object released");
+        assert!(
+            device.create_readback_ring(1, BYTES).is_ok(),
+            "a new ring takes its place"
+        );
     }
 }
