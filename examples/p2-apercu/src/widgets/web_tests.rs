@@ -71,6 +71,50 @@ fn a_button_at_the_end_of_a_line_is_as_large_as_a_control() {
     );
 }
 
+/// A line of a chooser falls on the web editor's flex row, computed here from its own gauges
+/// (`FIELD_ROW` gap-2, `FIELD_LABEL` 30 % up to 200, `FIELD_COLUMNS`: the glyph's box of
+/// `--sc-control`, the control that takes the rest, the tools' room of `--sc-field-tools`, a gap of
+/// `--sc-field-gap` between; `ROW_ACTIONS` of two controls leaning by `--sc-row-action-bleed`):
+/// the list fills what the glyph and the tools leave, the tools end just before the end column, and
+/// a field of another kind fills from the glyph's box to the end of the tools' room.
+#[test]
+fn a_line_of_a_chooser_falls_on_the_web_editor_s_columns() {
+    let look = Look::chart(1.0);
+    // The rows of the panel of details of the maintainer's window (410), a wide one, a narrow one.
+    for width in [410, 560, 330] {
+        let row = Rect::new(8, 0, width, look.control);
+        // The web's flex row, from its gauges.
+        let label = (width * 3 / 10).min(200);
+        let bleed = (28 - 14) / 2;
+        let actions_x = row.right() + bleed - 2 * 28;
+        let glyph_x = row.x + label + 8;
+        let tools_w = 3 * 28 + 2 * 4;
+        let tools_x = actions_x - 8 - tools_w;
+        let list = (glyph_x + 28 + 4, tools_x - 4);
+        let line = PropertyLine::at(&look, row);
+        let columns = ChooserColumns::of(&look, line.control);
+        assert_eq!(line.actions.x, actions_x, "{width}: the end column");
+        assert_eq!(columns.glyph.x, glyph_x, "{width}: the glyph's box");
+        assert_eq!(
+            (columns.control.x, columns.control.right()),
+            list,
+            "{width}: the list takes the rest"
+        );
+        assert_eq!(
+            (columns.tools.x, columns.tools.right()),
+            (tools_x, tools_x + tools_w),
+            "{width}: the tools' room at its place"
+        );
+        assert_eq!(
+            (line.control.x, line.control.right()),
+            (glyph_x, tools_x + tools_w),
+            "{width}: a number fills the glyph, the list and the tools"
+        );
+        // The last tool ends where the room ends, a gap before the end column.
+        assert_eq!(columns.tool(&look, 2).right(), columns.tools.right());
+    }
+}
+
 #[test]
 fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
     let (look, text) = (Look::chart(1.0), text(1.0));
