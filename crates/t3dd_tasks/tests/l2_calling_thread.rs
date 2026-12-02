@@ -49,17 +49,17 @@ fn read_in_task(scheduler: &Scheduler, band: Band) -> Result<CallingThread, Task
             let _ = sender.send(calling_thread());
         }),
     )?;
-    received(&receiver)
+    Ok(received(&receiver))
 }
 
-/// What `receiver` gives, within the bound of the test.
-fn received(receiver: &mpsc::Receiver<CallingThread>) -> Result<CallingThread, TaskError> {
+/// What `receiver` gives, within the bound of the test; nothing received fails the test.
+fn received(receiver: &mpsc::Receiver<CallingThread>) -> CallingThread {
     let mut reading = None;
     until(|| {
         reading = receiver.try_recv().ok();
         reading.is_some()
     });
-    reading.ok_or(TaskError::Stopping)
+    reading.unwrap_or_else(|| panic!("nothing received within {LIMIT:?}"))
 }
 
 #[test]
@@ -179,16 +179,12 @@ fn other_threads_read_as_other() {
                 let _ = sender.send(calling_thread());
             }),
         )?;
-        let on_dedicated = receiver.recv_timeout(LIMIT).ok();
+        readings.push(("a dedicated thread", received(&receiver)));
         assert!(until(|| dedicated.is_finished()));
-        readings.push((
-            "a dedicated thread",
-            on_dedicated.ok_or(TaskError::Stopping)?,
-        ));
         // A thread of the standard library.
         let on_plain = std::thread::spawn(calling_thread)
             .join()
-            .map_err(|_| TaskError::Stopping)?;
+            .unwrap_or_else(|_| panic!("the plain thread panicked"));
         readings.push(("a plain thread", on_plain));
         // The main thread attached, outside a task.
         let main = scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
