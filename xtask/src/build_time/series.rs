@@ -599,21 +599,45 @@ mod tests {
         })
     }
 
-    /// Runs `series` of the workspace `workspace` on the seat of the test.
+    /// The name of the lock of the machine of a test, in a folder of its own.
+    const MACHINE_LOCK: &str = "machine.flock";
+
+    /// Runs `series` of the workspace `workspace` on a seat of its own: a lock of the machine
+    /// that no other run shares. A run that ends releases its lock by closing it, and a process
+    /// another test starts at that moment may still share it for an instant: the next run of
+    /// the test never depends on it.
     fn run_in(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
-        tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<PathBuf> {
-        let lock = tools.path().join("machine.flock");
+        let seat = TemporaryDirectory::create("series-seat")?;
+        run_held(series, workspace, cargo, &seat.path().join(MACHINE_LOCK))
+    }
+
+    /// Runs `series` of the workspace `workspace`, the lock of the machine at `lock`.
+    fn run_held(
+        series: &SeriesOptions,
+        workspace: &TemporaryDirectory,
+        cargo: &Path,
+        lock: &Path,
+    ) -> Result<PathBuf> {
         // An empty environment: a `T3DD_BENCH_*` variable exported on the machine of the test
         // does not make the series refuse.
         let seat = Seat {
-            lock: &lock,
+            lock,
             cargo: cargo.as_os_str(),
             is_set: &|_| false,
         };
+        run_on(series, workspace, &seat)
+    }
+
+    /// Runs `series` of the workspace `workspace` on the seat `seat`.
+    fn run_on(
+        series: &SeriesOptions,
+        workspace: &TemporaryDirectory,
+        seat: &Seat,
+    ) -> Result<PathBuf> {
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
         let mut progress = Progress {
@@ -621,7 +645,27 @@ mod tests {
             events: &mut events,
         };
         let root = process::repository_root(workspace.path())?;
-        run(series, workspace.path(), &root, &seat, &mut progress)
+        run(series, workspace.path(), &root, seat, &mut progress)
+    }
+
+    /// Holds the lock of the machine at `lock`, as another run would.
+    fn hold(lock: &Path) -> Result<File> {
+        let held = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock)
+            .map_err(Error::io("open", lock))?;
+        held.try_lock().map_err(|_| Error::Failed {
+            message: "the lock of the test cannot be taken".to_owned(),
+        })?;
+        Ok(held)
+    }
+
+    /// Releases the lock `held` of the machine at `lock`: explicitly, since closing it alone
+    /// would leave it held while a process another test starts shares it.
+    fn release(held: File, lock: &Path) -> Result<()> {
+        held.unlock().map_err(Error::io("unlock", lock))
     }
 
     fn json_of(file: &Path) -> Result<serde_json::Value> {
@@ -648,7 +692,7 @@ mod tests {
         let asked = series("moteur-no-change", Measure::NoChange, results.path())?;
 
         // 0: measured, its two files written.
-        let written = run_in(&asked, &workspace, &tools, &cargo);
+        let written = run_in(&asked, &workspace, &cargo);
         assert_eq!(status(&written), 0, "{written:?}");
         let result = json_of(&results.path().join("moteur-no-change.json"))?;
         // The file written, as the system resolves the folder of the results.
@@ -692,7 +736,7 @@ mod tests {
         assert!(!results.path().join("moteur-no-change.failed.json").exists());
 
         // 3: the series exists already; nothing is written over it.
-        let again = run_in(&asked, &workspace, &tools, &cargo);
+        let again = run_in(&asked, &workspace, &cargo);
         assert_eq!(status(&again), EXIT_REFUSED);
         assert!(refused_for(&again, "result_exists"), "{again:?}");
         Ok(())
@@ -707,7 +751,7 @@ mod tests {
         // 3: a folder of results git sees, inside the workspace: refused, nothing made.
         let seen = workspace.path().join("results");
         let asked = series("s", Measure::NoChange, &seen)?;
-        let refused = run_in(&asked, &workspace, &tools, &cargo);
+        let refused = run_in(&asked, &workspace, &cargo);
         assert!(
             refused_for(&refused, "results_dir_seen_by_git"),
             "{refused:?}"
@@ -716,28 +760,20 @@ mod tests {
 
         // 3: the lock of the machine held by another run.
         let results = TemporaryDirectory::create("series-refused-results")?;
-        let lock = tools.path().join("machine.flock");
-        let held = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)
-            .map_err(Error::io("open", &lock))?;
-        held.try_lock().map_err(|_| Error::Failed {
-            message: "the lock of the test cannot be taken".to_owned(),
-        })?;
+        let seat = TemporaryDirectory::create("series-refused-seat")?;
+        let lock = seat.path().join(MACHINE_LOCK);
+        let held = hold(&lock)?;
         let asked = series("s", Measure::NoChange, results.path())?;
-        let locked = run_in(&asked, &workspace, &tools, &cargo);
+        let locked = run_held(&asked, &workspace, &cargo, &lock);
         assert!(refused_for(&locked, "machine_locked"), "{locked:?}");
-        File::unlock(&held).map_err(Error::io("unlock", &lock))?;
-        drop(held);
+        release(held, &lock)?;
 
         // 3: a working tree with changes, out of a trial.
         workspace.write(
             "crates/leaf/src/lib.rs",
             &format!("{LEAF_SOURCE}// Changed.\n"),
         )?;
-        let changed = run_in(&asked, &workspace, &tools, &cargo);
+        let changed = run_in(&asked, &workspace, &cargo);
         assert!(refused_for(&changed, "tree_changed"), "{changed:?}");
 
         // 2: a setting not understood, before any lock.
@@ -745,25 +781,16 @@ mod tests {
         wrong
             .machine
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
-        let usage = run_in(&wrong, &workspace, &tools, &cargo);
+        let usage = run_in(&wrong, &workspace, &cargo);
         assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
 
         // 2: a variable of the machine side in the environment the seat gives.
-        let lock = tools.path().join("machine.flock");
         let exported = Seat {
             lock: &lock,
             cargo: cargo.as_os_str(),
             is_set: &|name| name == bench_runner::POLL.variable,
         };
-        let asked = series("s", Measure::NoChange, results.path())?;
-        let mut lines = io::sink();
-        let mut events = |_: ProgressEvent| {};
-        let mut progress = Progress {
-            lines: &mut lines,
-            events: &mut events,
-        };
-        let root = process::repository_root(workspace.path())?;
-        let from_environment = run(&asked, workspace.path(), &root, &exported, &mut progress);
+        let from_environment = run_on(&asked, &workspace, &exported);
         assert!(
             matches!(&from_environment, Err(Error::Usage(message)) if message.contains("argument poll_seconds")),
             "{from_environment:?}"
@@ -771,18 +798,11 @@ mod tests {
 
         // 2: what the measure refuses from its options, refused before the lock, which
         // another run holds here: no wait, and no build directory made.
-        let held = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)
-            .map_err(Error::io("open", &lock))?;
-        held.try_lock().map_err(|_| Error::Failed {
-            message: "the lock of the test cannot be taken".to_owned(),
-        })?;
+        // The lock of the test: no run took it, and the test released it explicitly.
+        let held = hold(&lock)?;
         let mut no_crate = series("s", Measure::Incremental, results.path())?;
         no_crate.measure.modified_crate = "nope".to_owned();
-        let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
+        let unknown = run_held(&no_crate, &workspace, &cargo, &lock);
         assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
         let wrapper_given = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
             .iter()
@@ -790,11 +810,10 @@ mod tests {
         if !wrapper_given {
             let mut no_wrapper = series("s", Measure::FreshTree, results.path())?;
             no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
-            let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
+            let refused = run_held(&no_wrapper, &workspace, &cargo, &lock);
             assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
         }
-        File::unlock(&held).map_err(Error::io("unlock", &lock))?;
-        drop(held);
+        release(held, &lock)?;
         assert!(!workspace.path().join("target/xtask").exists());
 
         // Nothing of a refused series is left.
@@ -815,7 +834,7 @@ mod tests {
         for measure in Measure::ALL {
             let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
-            let written = run_in(&asked, &workspace, &tools, &cargo);
+            let written = run_in(&asked, &workspace, &cargo);
             assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
             let result = json_of(&results.path().join(format!("{}.json", measure.name())))?;
             assert_eq!(result["trial"], true, "{}", measure.name());
@@ -841,7 +860,7 @@ mod tests {
         // A trial accepts the tree with changes; the measure fails on it.
         let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;
-        let failed = run_in(&asked, &workspace, &tools, &cargo);
+        let failed = run_in(&asked, &workspace, &cargo);
         assert_eq!(status(&failed), EXIT_FAILURE, "{failed:?}");
         let set_aside = json_of(&results.path().join("broken.failed.json"))?;
         assert_eq!(set_aside["trial"], true);
