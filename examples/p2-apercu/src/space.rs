@@ -31,8 +31,8 @@ use crate::canvas::{Canvas, Pixel};
 use crate::swarm::Swarm;
 use crate::theme;
 
-/// The vertical field of view of the camera, in radians (50 degrees).
-pub(crate) const FIELD_OF_VIEW: f32 = 0.872_664_6;
+/// The vertical field of view of the camera, in radians: the one the bar of the view starts on.
+pub(crate) const FIELD_OF_VIEW: f32 = theme::FIELD_OF_VIEW_DEGREES.to_radians() as f32;
 
 /// The distance of the near plane, in metres: what is nearer is cut.
 const NEAR: f32 = 0.1;
@@ -98,14 +98,10 @@ const GRID_FAINTEST: f32 = theme::FLOOR_FAINTEST as f32;
 /// The height of the lines of the floor above the ground, in metres.
 const AXIS_LIFT: f32 = 0.01;
 
-/// The axes of the floor, x and z, and their colours, as the web editor draws them: two lines
-/// across the whole floor through the origin, none standing up; each the line of the family of
-/// the lines of the floor across the other axis (the direction across them first, then the one
-/// along them), whose two families these are.
-const FLOOR_AXES: [(Vec3, Vec3, Pixel); 2] = [
-    (Vec3::Z, Vec3::X, theme::AXIS_X),
-    (Vec3::X, Vec3::Z, theme::AXIS_Z),
-];
+/// The axes of the floor and their colours, as the web editor draws them: two lines across the
+/// whole floor through the origin, none standing up. Each is the line at zero of a way of the
+/// lines of the floor (across x, then across z): the direction it runs along, and its colour.
+const FLOOR_AXES: [(Vec3, Pixel); 2] = [(Vec3::Z, theme::AXIS_Z), (Vec3::X, theme::AXIS_X)];
 
 /// Fixed (format): a row of the floor is laid in pieces of so many columns: what the floor shows at
 /// the two edges of a piece (what a pixel spans there, how much each size of cells shows, how far
@@ -202,13 +198,12 @@ impl FloorRow {
 }
 
 /// What a line of the floor lays over a group of the pixels of its run: its ink (blue, green, red,
-/// the opacity of the pixel whole) as two pairs of channels, a byte in each half of a word, its
-/// opacity before the share of a pixel it covers, and the pixels a metre across it spans.
+/// the opacity of the pixel whole) as two pairs of channels, a byte in each half of a word, and its
+/// opacity before the share of a pixel it covers.
 #[derive(Debug, Clone, Copy)]
 struct Paint {
     ink: (u32, u32),
     opacity: f32,
-    per_metre: f32,
 }
 
 /// What the floor shows at a column of a row: its place on each way (x, z, in metres) and its
@@ -263,12 +258,20 @@ impl FloorGrid {
     /// its point moves on the floor, each way, from one pixel to the next (the length of the
     /// change across and down).
     fn spans(&self, at: OnFloor) -> (f32, f32) {
-        let change = |of: Vec3, value: f32| {
-            let across = (of.x - value * self.weight_of.x) * at.inverse;
-            let down = (of.y - value * self.weight_of.y) * at.inverse;
-            (across * across + down * down).sqrt()
-        };
-        (change(self.x_of, at.x), change(self.z_of, at.z))
+        (
+            self.spread(0, at.x, at.inverse),
+            self.spread(1, at.z, at.inverse),
+        )
+    }
+
+    /// How far the place on the way `way` (0 across x, 1 across z) of a pixel moves from one pixel
+    /// to the next, in metres, where it is `value` and one over the weight is `inverse`: the length
+    /// of its change across and down.
+    fn spread(&self, way: usize, value: f32, inverse: f32) -> f32 {
+        let of = if way == 0 { self.x_of } else { self.z_of };
+        let across = (of.x - value * self.weight_of.x) * inverse;
+        let down = (of.y - value * self.weight_of.y) * inverse;
+        (across * across + down * down).sqrt()
     }
 
     /// How far the floor has faded towards the horizon at `at`, from 1 (whole) to 0 (gone).
@@ -363,17 +366,12 @@ impl FloorGrid {
     /// way `way` (0 across x, 1 across z), in metres: how far its place on that way moves from one
     /// pixel to the next, on the line itself (where its place is `at`).
     fn spread_on(&self, row: &FloorRow, way: usize, (at, column): (f32, f32)) -> f32 {
-        let of = if way == 0 { self.x_of } else { self.z_of };
-        let inverse = 1.0 / (row.weight.0 * column + row.weight.1);
-        let across = (of.x - at * self.weight_of.x) * inverse;
-        let down = (of.y - at * self.weight_of.y) * inverse;
-        (across * across + down * down).sqrt()
+        self.spread(way, at, 1.0 / (row.weight.0 * column + row.weight.1))
     }
 
-    /// What a line that looks `looks` at the two edges of its piece, a pixel a metre across it
-    /// spans `per_metre`, lays a share `share` of the way between them: its ink, its opacity and
-    /// the pixels a metre across it spans; none where it lays nothing that shows.
-    fn paint(&self, (looks, per_metre): (&[Look; 2], f32), share: f32) -> Option<Paint> {
+    /// What a line that looks `looks` at the two edges of its piece lays a share `share` of the
+    /// way between them: its ink and its opacity; none where it lays nothing that shows.
+    fn paint(looks: &[Look; 2], share: f32) -> Option<Paint> {
         let between = |start: f32, end: f32| start + (end - start) * share;
         let opacity = between(looks[0].opacity, looks[1].opacity);
         if opacity < GRID_FAINTEST {
@@ -385,7 +383,6 @@ impl FloorGrid {
         Some(Paint {
             ink: (word & PAIRS, (word >> PAIR_SHIFT) & PAIRS),
             opacity,
-            per_metre,
         })
     }
 
@@ -627,9 +624,14 @@ pub(crate) struct Viewport {
 }
 
 impl Viewport {
-    /// Whether it holds no pixel.
-    fn is_empty(&self) -> bool {
-        self.width <= 0 || self.height <= 0
+    /// Whether it holds a pixel and lies wholly in `canvas`.
+    fn fits(&self, canvas: &Canvas) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.left >= 0
+            && self.top >= 0
+            && self.right() <= i64::from(canvas.width())
+            && self.bottom() <= i64::from(canvas.height())
     }
 
     /// Its right edge and its bottom edge, outside it.
@@ -842,11 +844,7 @@ impl Sky {
     /// Its colour at the height `y` of the image, in pixels, channel by channel.
     fn at(&self, y: f32) -> [f32; 3] {
         let down = y - self.first;
-        [
-            self.top[0] + self.step[0] * down,
-            self.top[1] + self.step[1] * down,
-            self.top[2] + self.step[2] * down,
-        ]
+        std::array::from_fn(|k| self.top[k] + self.step[k] * down)
     }
 }
 
@@ -976,12 +974,11 @@ impl Layout {
 }
 
 /// Writes the pixels of `run` into `pixels` in `color`, and their depth into `depths`, each kept
-/// as its layout says: where nothing nearer is drawn already when `tested`, else whatever is there.
+/// as its layout says, where nothing nearer is drawn already.
 fn write_run(
     (pixels, depths): (&mut [Pixel], &mut [f32]),
     (pixel_at, depth_at): (Layout, Layout),
     run: Run,
-    tested: bool,
     color: Pixel,
 ) {
     // From one pixel of the run to the next: a pixel across, or a row down.
@@ -994,7 +991,7 @@ fn write_run(
     let mut depth_index = depth_at.at(run.x, run.y);
     for _ in 0..run.count {
         if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_index))
-            && (!tested || run.depth >= *depth)
+            && run.depth >= *depth
         {
             *depth = run.depth;
             *pixel = color;
@@ -1041,12 +1038,8 @@ impl<'a> Target<'a> {
         depth: &'a mut [f32],
         viewport: Viewport,
     ) -> Option<Self> {
-        let inside = viewport.left >= 0
-            && viewport.top >= 0
-            && viewport.right() <= i64::from(canvas.width())
-            && viewport.bottom() <= i64::from(canvas.height());
         let pixels = usize::try_from(viewport.width * viewport.height).ok()?;
-        if viewport.is_empty() || !inside || depth.len() < pixels {
+        if !viewport.fits(canvas) || depth.len() < pixels {
             return None;
         }
         let area = (viewport.left, viewport.top, viewport.width, viewport.height);
@@ -1150,7 +1143,7 @@ impl<'a> Target<'a> {
         let layouts = (self.pixel_at, self.depth_at);
         let (pixels, depths) = (&mut *self.pixels, &mut *self.depth);
         line_runs(self.within, self.rows, (from, to), size, |run| {
-            write_run((pixels, depths), layouts, run, true, color);
+            write_run((pixels, depths), layouts, run, color);
         });
     }
 
@@ -1242,23 +1235,19 @@ impl<'a> Target<'a> {
                     let looks = looks[grid.size_of(finest, number)];
                     let laid = FloorLine { at, width, looks };
                     let reach = reach_at(at, way, width);
-                    self.floor_line(grid, (row, piece), (&laid, ways[way], reach));
+                    self.floor_line((row, piece), (&laid, ways[way], reach));
                 }
             }
         }
         // The axes over the grid: the line across x through the origin, then the one across z.
-        for (way, (_, _, ink)) in [(0, FLOOR_AXES[1]), (1, FLOOR_AXES[0])] {
+        for (way, (_, ink)) in FLOOR_AXES.into_iter().enumerate() {
             let width = grid.widths.1;
             let laid = FloorLine {
                 at: 0.0,
                 width,
                 looks: looks_of(LineKind::Axis(ink)),
             };
-            self.floor_line(
-                grid,
-                (row, piece),
-                (&laid, ways[way], reach_at(0.0, way, width)),
-            );
+            self.floor_line((row, piece), (&laid, ways[way], reach_at(0.0, way, width)));
         }
     }
 
@@ -1270,7 +1259,6 @@ impl<'a> Target<'a> {
     /// nothing nearer than the floor is drawn.
     fn floor_line(
         &mut self,
-        grid: &FloorGrid,
         (row, (from, to, ends)): (i64, (i64, i64, &[FloorSample; 2])),
         (laid, (start, change, per_column), (reach, per_metre)): (
             &FloorLine,
@@ -1312,12 +1300,12 @@ impl<'a> Target<'a> {
             let stop = (column + FLOOR_GROUP).min(end);
             let middle = (column + stop) as f32 * HALF;
             let share = (middle - from as f32) / length;
-            if let Some(paint) = grid.paint((&laid.looks, per_metre), share) {
+            if let Some(paint) = FloorGrid::paint(&laid.looks, share) {
                 let along = (column - from) as f32 + HALF;
                 // How far the middle of each pixel is from the line, in pixels across it, and the
                 // depth of the floor there: each goes evenly along the row.
-                let mut off = (start + change * along - laid.at) * paint.per_metre;
-                let step = change * paint.per_metre;
+                let mut off = (start + change * along - laid.at) * per_metre;
+                let step = change * per_metre;
                 let mut floor = ends[0].depth + deepen * along;
                 let (first, last) = ((column - from) as usize, (stop - from) as usize);
                 let (width, opacity) = (laid.width, paint.opacity * LAY_ONE);
@@ -1549,8 +1537,7 @@ impl Scene {
             view,
             eye: camera.eye(),
             viewport,
-            basis: [Vec3::X, Vec3::Y, Vec3::Z]
-                .map(|axis| view.transform_vector(axis.to_aligned()).store()),
+            basis: axes_in_view(&view),
             shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
         }
     }
@@ -1756,12 +1743,17 @@ impl Scene {
 
     /// Where the point `at` of the world is in the view, in pixels, if in front of the eye.
     pub(crate) fn screen_of(&self, at: Vec3) -> Option<(f64, f64)> {
+        self.point_on_screen(at)
+            .map(|point| (f64::from(point.x), f64::from(point.y)))
+    }
+
+    /// The point `at` of the world on the screen, with its depth, if in front of the near plane.
+    fn point_on_screen(&self, at: Vec3) -> Option<ScreenPoint> {
         let in_view = self.in_view(at);
         if near_plane().signed_distance(in_view) < 0.0 {
             return None;
         }
         project(&self.projection, self.viewport, in_view)
-            .map(|point| (f64::from(point.x), f64::from(point.y)))
     }
 
     /// The cube of an entity at `at`, of colour `tint`: its faces turned to the eye, lit, cut at
@@ -1822,11 +1814,7 @@ impl Scene {
 
     /// The dot of an entity at `at`, of colour `tint`, `size` pixels.
     fn dot(&self, target: &mut impl Draw, at: Vec3, tint: Pixel, size: i64) {
-        let centre = self.in_view(at);
-        if near_plane().signed_distance(centre) < 0.0 {
-            return;
-        }
-        if let Some(point) = project(&self.projection, self.viewport, centre) {
+        if let Some(point) = self.point_on_screen(at) {
             target.plot(
                 point.x.floor() as i64,
                 point.y.floor() as i64,
@@ -1947,11 +1935,12 @@ pub(crate) struct Shot<'a> {
 /// The axes x, y and z of the world as `camera` sees them: right, up, towards the eye; for the
 /// mark of the axes over the view.
 pub(crate) fn axes_seen(camera: &Camera) -> [[f32; 3]; 3] {
-    let view = camera.view();
-    [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
-        let seen = view.transform_vector(axis.to_aligned()).store();
-        [seen.x, seen.y, seen.z]
-    })
+    axes_in_view(&camera.view()).map(|seen| [seen.x, seen.y, seen.z])
+}
+
+/// The axes x, y and z of the world through `view`.
+fn axes_in_view(view: &Affine) -> [Vec3; 3] {
+    AXIS_DIRECTIONS.map(|axis| view.transform_vector(axis.to_aligned()).store())
 }
 
 /// Draws what the view of `scene` shows into `target`, `scale` pixels to the point, after its
@@ -2019,11 +2008,7 @@ impl Space {
         swarm: &mut Swarm,
         shot: &Shot<'_>,
     ) -> Result<(), String> {
-        let inside = viewport.left >= 0
-            && viewport.top >= 0
-            && viewport.right() <= i64::from(canvas.width())
-            && viewport.bottom() <= i64::from(canvas.height());
-        if viewport.is_empty() || !inside {
+        if !viewport.fits(canvas) {
             return Ok(());
         }
         let scene = Scene::new(shot.camera, viewport, shot.towards_light);
@@ -2567,7 +2552,7 @@ mod tests {
         }
         let scene = Scene::new(&camera, VIEW, None);
         let lift = Vec3::new(0.0, AXIS_LIFT, 0.0);
-        for (_, axis, ink) in FLOOR_AXES {
+        for (axis, ink) in FLOOR_AXES {
             // Past where the old axes ended, on both sides of the origin.
             for along in [-4.0, 4.0] {
                 if let Some(point) = scene
@@ -2588,7 +2573,7 @@ mod tests {
         // At least as far as the web's floor reaches: fifty metres each way.
         let far = [-40.0, 40.0]
             .into_iter()
-            .flat_map(|along| FLOOR_AXES.map(|(_, axis, ink)| (lift + axis * along, ink)))
+            .flat_map(|along| FLOOR_AXES.map(|(axis, ink)| (lift + axis * along, ink)))
             .filter_map(|(at, ink)| Some((scene.screen_of(at)?, ink)))
             .filter(|(point, _)| VIEW.contains(*point))
             .collect::<Vec<_>>();
@@ -2695,14 +2680,8 @@ mod tests {
             // difference of its pixels from the ground's, summed over the three channels.
             let ink = (view.top..view.bottom())
                 .map(|y| {
-                    let sum: u32 = (view.left..view.right())
-                        .map(|x| {
-                            let (drawn, under) = (floor.pixel(x, y), ground.pixel(x, y));
-                            let (Some(drawn), Some(under)) = (drawn, under) else {
-                                return 0;
-                            };
-                            (0..3).map(|k| u32::from(drawn[k].abs_diff(under[k]))).sum()
-                        })
+                    let sum: f32 = (view.left..view.right())
+                        .map(|x| ink_of(floor.pixel(x, y), ground.pixel(x, y)))
                         .sum();
                     f64::from(sum) / view.width as f64
                 })
@@ -2811,13 +2790,7 @@ mod tests {
 
     /// Whether the pixel `drawn` of the floor shows a line over the ground `under`.
     fn inked(drawn: Option<Pixel>, under: Option<Pixel>) -> bool {
-        let (Some(drawn), Some(under)) = (drawn, under) else {
-            return false;
-        };
-        (0..3)
-            .map(|k| u32::from(drawn[k].abs_diff(under[k])))
-            .sum::<u32>()
-            >= 6
+        ink_of(drawn, under) >= 6.0
     }
 
     #[test]
@@ -2879,7 +2852,10 @@ mod tests {
         let mut ways = Vec::new();
         for row in y..y + side {
             for column in x..x + side {
-                inked += usize::from(inked_at(floor, ground, column, row));
+                inked += usize::from(self::inked(
+                    floor.pixel(column, row),
+                    ground.pixel(column, row),
+                ));
                 // Each edge of ink counted once whatever its contrast: a faint line weighs as
                 // much as a bright one.
                 let gx = ink(column + 1, row) - ink(column - 1, row);
@@ -2906,10 +2882,6 @@ mod tests {
 
     /// An edge of ink turned more than this from the main way of a square runs another way.
     const OTHER_WAY: f32 = std::f32::consts::PI / 6.0;
-
-    fn inked_at(floor: &Canvas, ground: &Canvas, x: i64, y: i64) -> bool {
-        inked(floor.pixel(x, y), ground.pixel(x, y))
-    }
 
     #[test]
     fn a_size_of_cells_shows_only_when_its_cells_read_as_cells_both_ways_never_as_a_hatching() {

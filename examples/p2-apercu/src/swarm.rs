@@ -381,19 +381,8 @@ static SWARM: ComponentSet = component_set!(
     Visibility
 );
 
-/// The reading of an entity for the view and the tree.
+/// The reading of an entity whole: for the view and the tree, and to keep or make it again.
 type Reading = (
-    &'static Position,
-    &'static Velocity,
-    &'static Tint,
-    &'static Kind,
-    &'static Extent,
-    &'static Naming,
-    &'static Visibility,
-);
-
-/// The reading of one entity whole.
-type Whole = (
     &'static Position,
     &'static Velocity,
     &'static Tint,
@@ -418,9 +407,8 @@ pub(crate) struct Swarm {
     all_draw_time: Duration,
     all_timed: u32,
     movement: QueryState<(&'static mut Position, &'static mut Velocity)>,
+    /// The query that reads the entities whole, all of them or one by its handle.
     reading: QueryState<Reading>,
-    /// The query that reads one entity whole, by its handle.
-    inspecting: QueryState<Whole>,
     /// The queries that write the position, the colour, the visibility or the name of one
     /// entity.
     placing: QueryState<&'static mut Position>,
@@ -530,7 +518,6 @@ impl Swarm {
             Self {
                 movement: QueryState::new(world.types()).map_err(failed)?,
                 reading: QueryState::new(world.types()).map_err(failed)?,
-                inspecting: QueryState::new(world.types()).map_err(failed)?,
                 placing: QueryState::new(world.types()).map_err(failed)?,
                 painting: QueryState::new(world.types()).map_err(failed)?,
                 showing: QueryState::new(world.types()).map_err(failed)?,
@@ -681,16 +668,36 @@ impl Swarm {
         &mut self,
         mut visit: impl FnMut(EntityHandle, Seen),
     ) -> Result<(), String> {
+        self.visit_from(0, |entity, seen| {
+            visit(entity, seen);
+            true
+        })
+    }
+
+    /// Calls `visit` with the handle and what is seen of the entities from the `skip`-th on, in
+    /// the order of the world, while it asks for more (it says `true`). The chunks wholly before
+    /// `skip`, and those after it asked for no more, are passed over by their length alone.
+    fn visit_from(
+        &mut self,
+        skip: usize,
+        mut visit: impl FnMut(EntityHandle, Seen) -> bool,
+    ) -> Result<(), String> {
         let failed = |error: EcsError| format!("a reading of the world: {error:?}");
+        let (mut passed, mut more) = (0_usize, true);
         self.world
             .query(&mut self.reading, WorldVersion(0))
             .and_then(|mut query| {
                 query.for_each_chunk(|chunk| {
                     let entities = chunk.entities();
+                    let first = skip.saturating_sub(passed);
+                    passed += entities.len();
+                    if !more || first >= entities.len() {
+                        return;
+                    }
                     let (positions, velocities, tints, kinds, extents, namings, visibilities) =
                         chunk.split();
-                    for (index, entity) in entities.iter().enumerate() {
-                        visit(
+                    for (index, entity) in entities.iter().enumerate().skip(first) {
+                        more = visit(
                             *entity,
                             Seen {
                                 at: positions[index].at,
@@ -702,6 +709,9 @@ impl Swarm {
                                 moves: velocities[index].per_step != Vec3::ZERO,
                             },
                         );
+                        if !more {
+                            return;
+                        }
                     }
                 })
             })
@@ -709,31 +719,28 @@ impl Swarm {
     }
 
     /// The handles and what is seen of the entities from the `skip`-th on, in the order of the
-    /// world, into `out`: how many it holds. The chunks wholly before are passed over by their
-    /// length alone.
+    /// world, into `out`: how many it holds. The chunks wholly before, and those past what `out`
+    /// holds, are passed over by their length alone.
     pub(crate) fn rows(
         &mut self,
         skip: usize,
         out: &mut [(EntityHandle, Seen)],
     ) -> Result<usize, String> {
-        let (mut seen, mut filled) = (0_usize, 0_usize);
-        let wanted = out.len();
-        self.visit(|entity, look| {
-            if seen >= skip && filled < wanted {
-                out[filled] = (entity, look);
-                filled += 1;
-            }
-            seen += 1;
+        let mut filled = 0_usize;
+        self.visit_from(skip, |entity, look| {
+            let Some(slot) = out.get_mut(filled) else {
+                return false;
+            };
+            *slot = (entity, look);
+            filled += 1;
+            filled < out.len()
         })?;
         Ok(filled)
     }
 
     /// The components of `entity`, if it lives.
     pub(crate) fn read(&mut self, entity: EntityHandle) -> Option<EntityValues> {
-        let query = self
-            .world
-            .query(&mut self.inspecting, WorldVersion(0))
-            .ok()?;
+        let query = self.world.query(&mut self.reading, WorldVersion(0)).ok()?;
         let (position, velocity, tint, kind, extent, naming, visibility) =
             query.get(entity).ok()?;
         Some(EntityValues {
@@ -817,13 +824,15 @@ impl Swarm {
     }
 
     /// The direction the light of the sun comes from (towards it, from the origin), if the
-    /// scene has a sun.
+    /// scene has a sun: the walk stops at the first sun shown.
     pub(crate) fn towards_sun(&mut self) -> Option<Vec3> {
         let mut found = None;
-        let _ = self.visit(|_, seen| {
-            if found.is_none() && seen.kind == EntityKind::Sun && seen.shown {
+        let _ = self.visit_from(0, |_, seen| {
+            let sun = seen.kind == EntityKind::Sun && seen.shown;
+            if sun {
                 found = Some(seen.at);
             }
+            !sun
         });
         found.filter(|at| at.length() > 0.0).map(Vec3::normalize)
     }

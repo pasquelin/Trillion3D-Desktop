@@ -67,8 +67,8 @@ pub(crate) enum Style {
     /// 10 points, monospace, digits at one width: a readout of the view or of a corner, a
     /// hexadecimal color.
     Readout,
-    /// 11 points, digits at one width: a count that changes in the status bar or a header (images
-    /// a second, memory).
+    /// 11 points, digits at one width: a count that changes, in the status bar, a progress, a
+    /// table, the value of a property.
     Figures,
     /// 11 points, in capitals spaced wide: the label of a group of panels.
     Group,
@@ -155,6 +155,14 @@ struct Look {
     /// Whether it draws a readout that changes at every image: glyph by glyph, with no layout,
     /// when all its characters allow it (see the module `direct`).
     direct: bool,
+}
+
+impl Look {
+    /// Whether `pieces` in this look are drawn on the direct line: a look of a readout, every
+    /// character of them direct.
+    fn draws_direct(&self, pieces: &[&str]) -> bool {
+        self.direct && pieces.iter().all(|piece| piece.chars().all(is_direct))
+    }
 }
 
 /// A look of `points` and `weight` in the sans-serif, digits proportional, as written.
@@ -738,7 +746,7 @@ impl Text {
         let look = STYLES[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
-        if look.direct && text.chars().all(is_direct) {
+        if look.draws_direct(&[text]) {
             return smooth.nearest_direct(&look, sizes, text, x);
         }
         let place = smooth.place(&look, sizes, text);
@@ -924,7 +932,7 @@ impl Text {
         let look = STYLES[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
-        if look.direct && text.chars().all(is_direct) {
+        if look.draws_direct(&[text]) {
             return smooth.keep_direct(&look, sizes, text, room, cut);
         }
         let place = smooth.place(&look, sizes, text);
@@ -940,7 +948,7 @@ impl Text {
             return false;
         };
         let look = STYLES[place(style)];
-        if look.direct && text.chars().all(is_direct) {
+        if look.draws_direct(&[text]) {
             return false;
         }
         let sizes = self.sizes(&look);
@@ -974,7 +982,7 @@ impl Text {
         let look = STYLES[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
-        if look.direct && pieces.iter().all(|piece| piece.chars().all(is_direct)) {
+        if look.draws_direct(&pieces) {
             return smooth.lay_direct(&look, sizes, pieces, x, target);
         }
         let mut pen = x;

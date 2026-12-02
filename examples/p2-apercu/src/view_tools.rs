@@ -179,7 +179,7 @@ const NUMBERS: [usize; NUMBER_LISTS] = [2, 3, 7, 8, 9];
 const SURFACE: usize = 5;
 const ENDING: usize = 3;
 /// The list of the speed of the camera in the bar.
-pub(crate) const SPEED: usize = 2;
+pub(crate) const SPEED: usize = NUMBERS[0];
 
 /// The lists of numbers of the bar: the speed of the camera, the field of view, the steps of the
 /// grid, of an angle, of a scale.
@@ -302,6 +302,7 @@ impl Words {
             let drawn = index == VIEW_DRAWN;
             *slot = line(Label::EngineView(index).text(language), Some(drawn), !drawn);
         }
+        let sign = crate::labels::decimal_sign();
         for (list, words) in self.numbers.iter_mut().enumerate() {
             let (values, unit, _) = numbers(list);
             words.clear();
@@ -310,7 +311,6 @@ impl Words {
                 if matches!(unit, Unit::Times) {
                     word.push('×');
                 }
-                let sign = crate::labels::decimal_sign();
                 let _ = write_number(&mut word, *value, decimals(*value, unit), sign);
                 match unit {
                     Unit::Speed => word.push_str(" m/s"),
@@ -798,30 +798,29 @@ impl ViewTools {
             toolbar.size((text, look), items)
         });
         let fits = column_h <= view.h - 2 * inset && column_w <= view.w - 2 * inset;
-        self.frames[0] = fits.then(|| Rect::new(column_at.0, column_at.1, column_w, column_h));
+        self.frames[Bar::Column.index()] =
+            fits.then(|| Rect::new(column_at.0, column_at.1, column_w, column_h));
         let row_at = (column_at.0 + column_w + inset, column_at.1);
         let room = view.right() - inset - row_at.0;
-        // The items kept: as many as the room holds.
+        // The items kept: as many as the room holds; the size of the bar they make.
         let before = self.keep;
         self.keep = ROW_ITEMS - ENDING;
-        loop {
-            let (width, _) = self.with(Bar::Row, state, |toolbar, items, _| {
+        let (row_w, row_h) = loop {
+            let size = self.with(Bar::Row, state, |toolbar, items, _| {
                 toolbar.size((text, look), items)
             });
-            if width <= room || self.keep == 0 {
-                break;
+            if size.0 <= room || self.keep == 0 {
+                break size;
             }
             self.keep -= 1;
-        }
+        };
         // A list that gave way while open closes.
         if self.keep != before {
             let _ = self.event(Bar::Row, Event::FocusLost, (text, look), state);
         }
-        let (row_w, row_h) = self.with(Bar::Row, state, |toolbar, items, _| {
-            toolbar.size((text, look), items)
-        });
         let row_fits = fits && row_w <= room && row_h <= view.h - 2 * inset;
-        self.frames[1] = row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
+        self.frames[Bar::Row.index()] =
+            row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
         for bar in Bar::ALL {
             if self.frames[bar.index()].is_some() {
                 self.with(bar, state, |toolbar, items, at| {

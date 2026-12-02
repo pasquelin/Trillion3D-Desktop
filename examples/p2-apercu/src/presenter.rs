@@ -22,6 +22,8 @@ use t3dd_metal_bridge::{
     TextureFormat, TextureUsage, UploadRing, adapters, create_surface, open,
 };
 
+use crate::canvas::pixel_count;
+
 /// The path of Metal the device is opened on: Metal 3. Under Metal 4, the bridge has a known
 /// fault, a batch opened right after the end of the one before that sometimes stops the process;
 /// it is being corrected elsewhere. Metal 3 does not have it.
@@ -237,9 +239,14 @@ fn refused(what: &str, error: BridgeError) -> String {
     format!("{what}: refused by the bridge ({error})")
 }
 
+/// The pixels of an image of `extent`.
+fn image_pixels(extent: LayerExtent) -> usize {
+    pixel_count(extent.width, extent.height)
+}
+
 /// The bytes of an image of `extent`.
 pub(crate) fn image_bytes(extent: LayerExtent) -> usize {
-    extent.width as usize * extent.height as usize * PIXEL_BYTES
+    image_pixels(extent) * PIXEL_BYTES
 }
 
 impl Presenter {
@@ -261,10 +268,7 @@ impl Presenter {
         let device = &gpu.opened.device;
         let surface = create_surface(device, window, layer, extent, times, main)
             .map_err(|error| refused("the surface of the window", error))?;
-        let ring = new_ring(
-            device,
-            largest_pixels.max(image_bytes(extent) / PIXEL_BYTES),
-        )?;
+        let ring = new_ring(device, largest_pixels.max(image_pixels(extent)))?;
         let output = new_output(device, extent)?;
         let flights = (0..IMAGES_IN_FLIGHT)
             .map(|_| {
@@ -319,7 +323,7 @@ impl Presenter {
         let before = core::mem::replace(&mut self.output, output);
         retire(device, before, &mut gpu.retiring)?;
         if self.ring.region_bytes() < image_bytes(extent) {
-            let ring = new_ring(device, image_bytes(extent) / PIXEL_BYTES)?;
+            let ring = new_ring(device, image_pixels(extent))?;
             let before = core::mem::replace(&mut self.ring, ring);
             retire(device, before.slot(), &mut gpu.retiring)?;
         }

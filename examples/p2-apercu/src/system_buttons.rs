@@ -302,14 +302,10 @@ impl Follow {
                 (self.held_out, self.recalls, self.bar_hidden, self.above) =
                     (None, 0, false, false);
             }
-            self.full_screen = false;
-            self.give_back(bridge);
-            self.band = Band::NONE;
-            self.place(bridge, scale, events);
-            return;
         }
-        self.full_screen = true;
-        if !self.settings.hold_head {
+        self.full_screen = band.full_screen;
+        // Out of full screen, or the head not held in it: the buttons on the line, by the system.
+        if !band.full_screen || !self.settings.hold_head {
             self.give_back(bridge);
             self.band = Band::NONE;
             self.place(bridge, scale, events);
@@ -388,12 +384,7 @@ impl Follow {
                 self.inside = over;
             }
         }
-        if self.full_screen
-            && self.settings.hold_head
-            && self.held_out.is_none()
-            && !self.bar_hidden
-            && self.recalls < POINTER_RECALLS
-        {
+        if self.recalls_on_pointer() {
             let above = at.is_none_or(|(_, y)| y < self.band.pt);
             if above != self.above {
                 self.above = above;
@@ -401,6 +392,22 @@ impl Follow {
                 self.moment(bridge, scale, events);
             }
         }
+    }
+
+    /// Whether a move of the pointer may ask the head again: in full screen, the head held by the
+    /// setting and not refused at this row, the detached bar not hidden yet, a call left (16.6).
+    fn recalls_on_pointer(&self) -> bool {
+        self.full_screen
+            && self.settings.hold_head
+            && self.held_out.is_none()
+            && !self.bar_hidden
+            && self.recalls < POINTER_RECALLS
+    }
+
+    /// Whether a move of the pointer may call the bridge at all: a head held (its signs), or a
+    /// call left for the bar. Else it asks nothing.
+    fn follows_pointer(&self) -> bool {
+        self.held || self.recalls_on_pointer()
     }
 
     /// The signs put out if shown: the pointer gone, or the focus lost.
@@ -434,9 +441,10 @@ impl Follow {
     /// The buttons placed on the line of the header by the system's own calls (F35), the corner
     /// even (asked again at once if the first answer shows it is not).
     fn place(&mut self, bridge: &mut impl Bridge, scale: f64, events: &mut EventsLog) {
-        let mut placed = bridge.place(&row(scale, self.left_pt));
+        let line = row(scale, self.left_pt);
+        let mut placed = bridge.place(&line);
         if let Ok(ButtonsPlacement::Placed { group_pt, .. }) = &placed
-            && let Some(left) = even_left(*group_pt, &row(scale, self.left_pt))
+            && let Some(left) = even_left(*group_pt, &line)
         {
             self.left_pt = Some(left);
             placed = bridge.place(&row(scale, self.left_pt));
@@ -558,9 +566,7 @@ impl SystemButtons {
         at: Option<(f64, f64)>,
         events: &mut EventsLog,
     ) {
-        let follow = &self.follow;
-        if !follow.held && !(follow.full_screen && follow.held_out.is_none() && !follow.bar_hidden)
-        {
+        if !self.follow.follows_pointer() {
             return;
         }
         let scale = window.scale_factor();

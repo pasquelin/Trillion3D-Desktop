@@ -380,16 +380,7 @@ mod tests {
         canvas.resize(4, 4);
         canvas.fill(-2, -2, 4, 4, RED);
         canvas.fill(3, 3, 10, 10, RED);
-        let red: Vec<usize> = canvas
-            .bytes()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, pixel)| **pixel == RED)
-            .map(|(index, _)| index)
-            .collect();
-        assert_eq!(red, vec![0, 1, 4, 5, 15]);
+        assert_eq!(red_places(&canvas), vec![0, 1, 4, 5, 15]);
     }
 
     #[test]
@@ -408,9 +399,7 @@ mod tests {
     /// The places of the red pixels of `canvas`.
     fn red_places(canvas: &Canvas) -> Vec<usize> {
         canvas
-            .bytes()
-            .as_chunks::<4>()
-            .0
+            .pixels
             .iter()
             .enumerate()
             .filter(|(_, pixel)| **pixel == RED)

@@ -124,12 +124,13 @@ fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language
     (start, end)
 }
 
-/// Writes a time of `tenths` of a millisecond, one decimal, then `unit`. Where its number lies.
-fn write_millis(out: &mut String, tenths: u32, unit: &str) -> Number {
+/// Writes a time of `tenths` of a millisecond, one decimal, then [`MILLIS_UNIT`]. Where its number
+/// lies.
+fn write_millis(out: &mut String, tenths: u32) -> Number {
     let start = out.len();
     let _ = widgets::write_number(out, f64::from(tenths) / TENTHS, 1, labels::decimal_sign());
     let end = out.len();
-    out.push_str(unit);
+    out.push_str(MILLIS_UNIT);
     (start, end)
 }
 
@@ -144,12 +145,6 @@ pub(crate) type Number = (usize, usize);
 /// before the decimal sign, so many after it (none: no sign). Its digits having one width, a
 /// number that fits in it, set at its end, never moves the words around it; a wider one widens it.
 pub(crate) type Cell = (u32, usize);
-
-/// The digits the images a second have room for at least, whatever the rate of the screen, and
-/// the longest time of an image the header writes, in tenths of a millisecond (a longer one is
-/// written so, in the colour of a refusal).
-const RATE_DIGITS_LEAST: u32 = theme::READOUT_RATE_DIGITS;
-const MOST_TENTHS: u32 = theme::READOUT_MOST_TENTHS;
 
 /// The digits of `value`, one at least.
 fn digits(value: u64) -> u32 {
@@ -265,7 +260,7 @@ impl Words {
         // usual sizes of the time and of the memory (a wider number widens its room).
         *cells = [
             (
-                digits(u64::from(figures.screen.1)).max(RATE_DIGITS_LEAST),
+                digits(u64::from(figures.screen.1)).max(theme::READOUT_RATE_DIGITS),
                 0,
             ),
             (theme::READOUT_WORK_DIGITS, 1),
@@ -273,14 +268,15 @@ impl Words {
         ];
         let per_second = Label::PerSecond.text(language);
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
-        // image goes with the rate, right after it, a figure of its own.
+        // image goes with the rate, right after it, a figure of its own, never written longer than
+        // its most (a longer one shows in the colour of a refusal).
         if let Some(images) = figures.rate {
             let _ = write!(rate, "{images}");
             numbers[0] = (0, rate.len());
             let _ = write!(rate, " {per_second}");
             if let Some((tenths, _)) = figures.work {
                 work.push_str(SEPARATOR);
-                numbers[1] = write_millis(work, tenths.min(MOST_TENTHS), MILLIS_UNIT);
+                numbers[1] = write_millis(work, tenths.min(theme::READOUT_MOST_TENTHS));
             }
         }
         if let Some(size) = figures.memory {
@@ -307,7 +303,7 @@ impl Words {
             1,
             labels::decimal_sign(),
         );
-        let _ = write!(screen, "\u{a0}ms");
+        let _ = screen.write_str(MILLIS_UNIT);
         let _ = write!(screen_rate, "{}", figures.screen.1);
         bubble.push(' ');
         labels::fill(
@@ -327,7 +323,7 @@ impl Words {
             for (index, (label, part)) in PARTS.iter().zip(figures.parts).enumerate() {
                 bubble.push_str(if index == 0 { " " } else { SEPARATOR });
                 let _ = write!(bubble, "{} ", label.text(language));
-                write_millis(bubble, part, MILLIS_UNIT);
+                write_millis(bubble, part);
             }
         }
         bubble.push(' ');
