@@ -116,8 +116,9 @@ fn size_shown(bytes: u64) -> (usize, u64) {
 }
 
 /// Writes a size as written (see [`size_shown`]) into `out` as the web editor writes one in
-/// `language`: in the largest unit up to the gibibyte under which it is one at least, one decimal
-/// below ten, none above, the unit after a space that does not break. Where its number lies.
+/// `language`: in the next unit, up to the gibibyte, once it reads a thousand (rounded) in the one
+/// before, one decimal below ten, none above, the unit after a space that does not break. Where
+/// its number lies.
 fn write_size(out: &mut String, (unit, tenths): (usize, u64), language: Language) -> Number {
     let digits = usize::from(tenths < 100 && unit > 0);
     let start = out.len();
@@ -1334,6 +1335,13 @@ mod tests {
         out.clear();
         write_size(&mut out, size_shown(512), Language::French);
         assert_eq!(out, "512\u{a0}o");
+        // The next unit once it reads a thousand, rounded: never four digits.
+        for (mebibytes, said) in [(999.4, "999\u{a0}Mio"), (999.6, "1,0\u{a0}Gio")] {
+            out.clear();
+            let bytes = (mebibytes * 1024.0 * 1024.0) as u64;
+            write_size(&mut out, size_shown(bytes), Language::French);
+            assert_eq!(out, said);
+        }
         // Two sizes that write the same words are the same size as written.
         assert_eq!(size_shown(222 << 20), size_shown((222 << 20) + 4096));
     }
