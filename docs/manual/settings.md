@@ -215,8 +215,13 @@ no one, and lets the script play.
 When a person confirms a script given whole, its replay holds the classes its lines ask,
 those of a script given whole that one of them plays included: nothing waits a second time.
 A script that plays another read from a path is the exception: the person saw only the path,
-so its replay holds only the class of each line that waits; the reading of the file waits for
-a person when it comes, and a line of the file that waits for a person refuses that file.
+so its replay holds only the class of each line that waits, never what the reading of the file
+or the lines in it would ask. The classes a replay holds count for every line it plays, those
+of the file included: a line of the file whose class a line the person saw had granted plays
+without a person, and a line of the file that would wait for a person refuses that file. When
+the reading of the file would itself wait for a person, that line answers
+`command.needs_confirmation`, and the replay stops there unless `stop_on_error` is off. To
+have every line seen by the person who confirms, give the script whole, not its path.
 
 The files read when the program starts and the `--set` of its launch are applied as written:
 they are those of the person who launches it.
