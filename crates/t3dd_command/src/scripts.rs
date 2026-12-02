@@ -16,9 +16,9 @@ use crate::endpoint::Grants;
 use crate::envelope::Envelope;
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
-use crate::ids::JobId;
+use crate::ids::{JobId, SourceId};
 use crate::persist::{self, StoragePath};
-use crate::record::{Script, ScriptLine, ScriptRun};
+use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
@@ -42,6 +42,9 @@ struct ScriptInbox {
         reason = "the box of a call moves from the outbound queue to its script, never copied"
     )]
     answers: Vec<Box<Envelope>>,
+    /// The line that waits for a person, as the replay last wrote it: the token of its request
+    /// and the line, from 1. Read by `confirmation.list` and `job.status`.
+    waits_for_person: Option<(u64, usize)>,
 }
 
 impl ScriptInboxes {
@@ -51,22 +54,31 @@ impl ScriptInboxes {
                 run,
                 job,
                 answers: Vec::new(),
+                waits_for_person: None,
             });
             self.active.fetch_add(1, Ordering::AcqRel);
         }
     }
 
-    /// Closes the inbox of the job `job`, at its end, whatever the end.
-    pub(crate) fn close_job(&self, job: JobId) {
+    /// Closes the inbox of the job `job`, at its end, whatever the end: the number of its
+    /// replay, when it had one open.
+    fn close_job(&self, job: JobId) -> Option<u32> {
         if self.active.load(Ordering::Acquire) == 0 {
-            return;
+            return None;
         }
-        if let Ok(mut inboxes) = self.inboxes.lock() {
-            let before = inboxes.len();
-            inboxes.retain(|inbox| inbox.job != job);
-            let closed = before - inboxes.len();
-            self.active
-                .fetch_sub(u32::try_from(closed).unwrap_or(u32::MAX), Ordering::AcqRel);
+        let mut inboxes = self.inboxes.lock().ok()?;
+        let at = inboxes.iter().position(|inbox| inbox.job == job)?;
+        let run = inboxes.swap_remove(at).run;
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        Some(run)
+    }
+
+    /// Writes the line the replay `run` waits a person for, when it changed.
+    fn publish_wait(&self, run: u32, wait: Option<(u64, usize)>) {
+        if let Ok(mut inboxes) = self.inboxes.lock()
+            && let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run)
+        {
+            inbox.waits_for_person = wait;
         }
     }
 
@@ -134,6 +146,83 @@ impl Registry {
             self.wake_job(job);
         }
     }
+
+    /// Wakes the replay of `script.run` whose source is `source`: a person approved one of
+    /// its calls, which it takes again at its next step. Nothing for a live source, or when no
+    /// replay runs.
+    pub(crate) fn wake_replay(&self, source: SourceId) {
+        if source.run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let job = self.scripts.inboxes.lock().ok().and_then(|inboxes| {
+            inboxes
+                .iter()
+                .find(|inbox| inbox.run == source.run)
+                .map(|inbox| inbox.job)
+        });
+        if let Some(job) = job {
+            self.wake_job(job);
+        }
+    }
+
+    /// The end of the job `job`, whatever the end: its inbox closed, then, out of the lock of
+    /// the inboxes, what the table of confirmations keeps of its replay taken out. Nothing but
+    /// one atomic read for a job that is no replay of `script.run`.
+    pub(crate) fn close_script_job(&self, job: JobId) {
+        if let Some(run) = self.scripts.close_job(job) {
+            self.withdraw_replay(SourceId::replay(run, REPLAYED_SOURCE));
+        }
+    }
+
+    /// Takes the calls of the replay `source` out of the table of confirmations: a request
+    /// that still waited for a person is said withdrawn (`confirmation.resolved`, outcome 3;
+    /// expired, 2, once past its time), and the endpoint woken to carry it.
+    pub(crate) fn withdraw_replay(&self, source: SourceId) {
+        let mut withdrawn = Vec::new();
+        self.confirmations.withdraw(source, &mut withdrawn);
+        if withdrawn.is_empty() {
+            return;
+        }
+        let now = self.clock.now().0;
+        for call in withdrawn {
+            self.emit_core(
+                crate::events::CoreTopic::ConfirmationResolved,
+                call.track,
+                TickIndex(0),
+                call.invocation,
+                [call.token, call.outcome(now), 0],
+            );
+        }
+        self.wake();
+    }
+
+    /// The job of the replay of `script.run` whose source made the request `token`, and the
+    /// line of the script that waits for it (0 when the replay has not said it yet): what
+    /// `confirmation.list` gives of a request. `None` for another source.
+    pub(crate) fn replay_request(&self, source: SourceId, token: u64) -> Option<(JobId, usize)> {
+        if source.run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let inboxes = self.scripts.inboxes.lock().ok()?;
+        let inbox = inboxes.iter().find(|inbox| inbox.run == source.run)?;
+        let line = inbox
+            .waits_for_person
+            .filter(|(waited, _)| *waited == token)
+            .map_or(0, |(_, line)| line);
+        Some((inbox.job, line))
+    }
+
+    /// The token of the request the replay of `script.run` of the job `job` waits a person
+    /// for: what `job.status` gives. `None` for any other job, or a replay that waits for no
+    /// one.
+    pub(crate) fn replay_waits_for(&self, job: JobId) -> Option<u64> {
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let inboxes = self.scripts.inboxes.lock().ok()?;
+        let inbox = inboxes.iter().find(|inbox| inbox.job == job)?;
+        inbox.waits_for_person.map(|(token, _)| token)
+    }
 }
 
 /// When the calls of a replayed script are given.
@@ -194,6 +283,8 @@ struct ScriptJob {
     run: ScriptRun,
     number: u32,
     unchecked: u32,
+    /// The line that waits for a person, as last written in the inbox.
+    published: Option<(u64, usize)>,
 }
 
 /// The scopes of a replay: those of its caller, never more. Each call of the script, read as
@@ -526,11 +617,14 @@ pub(crate) fn script_run(
             run,
             number,
             unchecked: 0,
+            published: None,
         })
     })?;
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
+    // A line that waits for a person: the call approved is taken again, with this source.
+    state.run.take_approved(registry);
     let tick = registry
         .track(MAIN_TRACK)
         .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
@@ -540,9 +634,16 @@ pub(crate) fn script_run(
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
+    // The pause said where `confirmation.list` and `job.status` read it, when it changed.
+    let wait = state.run.waits_for_person();
+    if wait != state.published {
+        registry.scripts.publish_wait(state.number, wait);
+        state.published = wait;
+    }
     if !state.run.is_done() {
         if state.run.answers_awaited() {
-            // Its answers wake it.
+            // Its answers wake it, and so does the approval of the line that waits for a
+            // person.
             ctx.sleep();
         } else if let Some(due) = state.run.next_due() {
             // Nothing to wait for but the step of the next line: the boundary of the main
@@ -553,7 +654,7 @@ pub(crate) fn script_run(
         }
         return Ok(JobStep::Continue);
     }
-    registry.scripts.close_job(job);
+    registry.close_script_job(job);
     let report = ScriptReport {
         status: if state.run.stopped().is_some() {
             "stopped"

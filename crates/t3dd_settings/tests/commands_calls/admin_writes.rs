@@ -872,9 +872,106 @@ fn a_confirmed_script_grants_the_classes_its_nested_script_asks() -> Outcome {
     Ok(())
 }
 
-/// The number of the first replay a host draws: the source of its calls, which no endpoint
-/// serves, is the one a test stands in for to take a call of the replay a person approved.
-const FIRST_REPLAY_RUN: u32 = 1 << 31;
+/// `script.run` of `run` asked of a person by `caller`, approved and settled while its replay
+/// pauses on a line that waits for a person: its invocation and its job.
+fn paused_run(
+    host: &mut Host,
+    caller: &mut CallSource,
+    run: &str,
+) -> Result<(InvocationId, String), Failure> {
+    let asked = asked(host, caller, "script.run", run)?;
+    let approved = host.run(
+        "confirmation.approve",
+        &json!({"token": asked.token}).to_string(),
+    );
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.service_waits(caller);
+    host.settle();
+    let started = host
+        .answers
+        .iter()
+        .filter(|envelope| envelope.invocation == asked.invocation)
+        .collect::<Vec<_>>();
+    match started[..] {
+        [pending] if pending.status == Status::Pending => Ok((
+            asked.invocation,
+            pending.job.map(|job| job.to_string()).ok_or("a job")?,
+        )),
+        _ => Err(format!("the replay paused, no final answer: {started:?}").into()),
+    }
+}
+
+/// The request `confirmation.list` gives for a line of the replay of `job`: its token and its
+/// entry.
+fn request_of(host: &mut Host, job: &str) -> Result<(String, Value), Failure> {
+    let list = host.run("confirmation.list", "{}");
+    let list = json_of(host, &list)?;
+    let entry = list["result"]["confirmations"]
+        .as_array()
+        .and_then(|waiting| waiting.iter().find(|entry| entry["job"] == job))
+        .ok_or_else(|| format!("a request of the job {job}: {list}"))?;
+    let token = entry["token"].as_str().ok_or("a token")?.to_owned();
+    Ok((token, entry.clone()))
+}
+
+/// The tokens `confirmation.list` gives.
+fn requests(host: &mut Host) -> Result<Vec<String>, Failure> {
+    let list = host.run("confirmation.list", "{}");
+    let list = json_of(host, &list)?;
+    Ok(list["result"]["confirmations"]
+        .as_array()
+        .ok_or_else(|| format!("a list: {list}"))?
+        .iter()
+        .filter_map(|entry| entry["token"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// `name` of the job `job` (`job.status`, `job.cancel`), as JSON.
+fn on_job(host: &mut Host, name: &str, job: &str) -> Result<Value, Failure> {
+    let envelope = host.run(name, &json!({ "id": job }).to_string());
+    json_of(host, &envelope)
+}
+
+/// The person answers the request `token` by `name` (`confirmation.approve`,
+/// `confirmation.reject`): the envelope of that call.
+fn decided(host: &mut Host, name: &str, token: &str) -> Envelope {
+    host.run(name, &json!({ "token": token }).to_string())
+}
+
+/// A file of the project that sets the title, and the arguments of `script.run` that read it.
+fn title_file(host: &Host) -> Result<Value, Failure> {
+    let file = script_at_path(
+        host,
+        &[(
+            "setting.set",
+            json!({"name": "calls.title", "value": "second"}),
+        )],
+    )?;
+    Ok(serde_json::from_str(&file)?)
+}
+
+/// A script that sets the count, reads a file that waits for a person, then sets the free
+/// choice `calls.night`.
+fn reading_in_the_middle(file: Value) -> String {
+    script(&[
+        ("setting.set", json!({"name": COUNT, "value": "7"})),
+        ("script.run", file),
+        (
+            "setting.set",
+            json!({"name": "calls.night", "value": "true"}),
+        ),
+    ])
+}
+
+/// The line of `report` that answered `status`, as JSON.
+fn line_of(report: &ScriptReport, status: &str) -> Result<Value, Failure> {
+    report
+        .lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["status"] == status)
+        .ok_or_else(|| format!("a line {status}: {report:?}").into())
+}
 
 #[test]
 fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
@@ -889,60 +986,306 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
         ("script.run", serde_json::from_str(&file)?),
     ]);
     let mut caller = mcp();
-    // One person confirms the script; its replay plays the first line, then the reading of
-    // the file waits for a person.
-    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
-    assert_eq!(
-        held_in(&mut host, COUNT, "user")?,
-        before,
-        "the line of the file never played"
-    );
-    assert_eq!(
-        report(&replayed)?.stopped,
-        codes::NEEDS_CONFIRMATION.as_str(),
-        "{replayed:?}"
-    );
+    // One person confirms the script; its replay plays the first line, then pauses on the
+    // reading of the file, which waits for a person: no answer yet.
+    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
     assert_eq!(held_in(&mut host, COUNT, "session")?.as_deref(), Some("7"));
-    // The person confirms the reading too: the line of the file, which nobody saw, is refused.
-    let list = host.run("confirmation.list", "{}");
-    let list = json_of(&host, &list)?;
-    let token = list["result"]["confirmations"]
-        .as_array()
-        .and_then(|waiting| {
-            waiting
-                .iter()
-                .find(|entry| entry["command"] == "script.run")
-        })
-        .and_then(|entry| entry["token"].as_str())
-        .ok_or_else(|| format!("the reading waits: {list}"))?
-        .to_owned();
-    let approved = host.run(
-        "confirmation.approve",
-        &json!({ "token": token }).to_string(),
-    );
+    // The person confirms the reading too: the replay takes it again and goes on.
+    let (token, _) = request_of(&mut host, &job)?;
+    let approved = decided(&mut host, "confirmation.approve", &token);
     assert_eq!(approved.error_code(), None, "{approved:?}");
-    let mut replay = CallSource::replay(
-        FIRST_REPLAY_RUN,
-        t3dd_command::SourceId::live(0),
-        Grants::NONE,
-    );
-    host.service_waits(&mut replay);
     host.settle();
-    let refused = host
-        .answers
-        .iter()
-        .find(|envelope| envelope.error_code() == Some(codes::PERMISSION_DENIED))
-        .ok_or_else(|| format!("the line of the file refused: {:?}", host.answers))?;
-    let text = json_of(&host, refused)?.to_string();
+    let replayed = report(&host.answer(invocation))?;
+    assert_eq!(replayed.status, "done", "{replayed:?}");
+    // The reading answered `pending` with its job; that job refuses the line of the file,
+    // which nobody saw.
+    let reading = line_of(&replayed, "pending")?;
+    let nested = reading["job"].as_str().ok_or("the job of the reading")?;
+    let status = on_job(&mut host, "job.status", nested)?;
+    assert_eq!(status["result"]["state"], "failed", "{status}");
+    assert_eq!(
+        status["result"]["error"],
+        codes::PERMISSION_DENIED.as_str(),
+        "{status}"
+    );
+    let ended = status["result"]["result"].as_str().unwrap_or_default();
     assert!(
-        text.contains("did not see a script read from a path"),
-        "{text}"
+        ended.contains("did not see a script read from a path"),
+        "{status}"
     );
     assert_eq!(
         held_in(&mut host, COUNT, "user")?,
         before,
         "nothing written"
     );
+    assert_eq!(host.commands.approved_calls_to_take(), 0);
+    assert!(requests(&mut host)?.is_empty(), "no request waits");
+    Ok(())
+}
+
+#[test]
+fn a_paused_replay_says_what_it_waits_for() -> Outcome {
+    let mut host = host();
+    let file = script_at_path(
+        &host,
+        &[("setting.user.set", json!({"name": COUNT, "value": "5"}))],
+    )?;
+    let run = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "7"})),
+        ("script.run", serde_json::from_str(&file)?),
+    ]);
+    let mut caller = mcp();
+    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
+    // The request names the job of the replay and its line: the second call, line 3 of the
+    // text, after its header.
+    let (token, entry) = request_of(&mut host, &job)?;
+    assert_eq!(entry["command"], "script.run", "{entry}");
+    assert_eq!(entry["line"], 3, "{entry}");
+    // The job says the token it waits for.
+    let status = on_job(&mut host, "job.status", &job)?;
+    assert_eq!(status["result"]["state"], "running", "{status}");
+    assert_eq!(status["result"]["waits_for_person"], token, "{status}");
+    let approved = decided(&mut host, "confirmation.approve", &token);
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.settle();
+    let status = on_job(&mut host, "job.status", &job)?;
+    assert_eq!(status["result"]["waits_for_person"], "", "{status}");
+    Ok(())
+}
+
+#[test]
+fn a_replay_waits_for_a_person_then_goes_on() -> Outcome {
+    let mut host = host();
+    let before = (
+        value(&mut host, "calls.title")?,
+        value(&mut host, "calls.night")?,
+    );
+    let run = reading_in_the_middle(title_file(&host)?);
+    let mut caller = mcp();
+    // One confirmation at the gate, then the reading waits: the line after it does not play.
+    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
+    assert_eq!(value(&mut host, COUNT)?, "7");
+    assert_eq!(
+        (
+            value(&mut host, "calls.title")?,
+            value(&mut host, "calls.night")?
+        ),
+        before,
+        "nothing after the reading played"
+    );
+    let (token, _) = request_of(&mut host, &job)?;
+    let approved = decided(&mut host, "confirmation.approve", &token);
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.settle();
+    let replayed = report(&host.answer(invocation))?;
+    assert_eq!(replayed.status, "done", "{replayed:?}");
+    assert_eq!(value(&mut host, "calls.title")?, "\"second\"");
+    assert_eq!(value(&mut host, "calls.night")?, "true");
+    Ok(())
+}
+
+#[test]
+fn a_refused_line_ends_a_paused_replay() -> Outcome {
+    // Refused, the replay stopping at the first failure: it stops there.
+    let mut host = host();
+    let night = value(&mut host, "calls.night")?;
+    let run = reading_in_the_middle(title_file(&host)?);
+    let mut caller = mcp();
+    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
+    let (token, _) = request_of(&mut host, &job)?;
+    let refused = decided(&mut host, "confirmation.reject", &token);
+    assert_eq!(refused.error_code(), None, "{refused:?}");
+    host.settle();
+    let replayed = report(&host.answer(invocation))?;
+    assert_eq!(replayed.status, "stopped", "{replayed:?}");
+    assert_eq!(replayed.stopped, codes::CANCELLED.as_str(), "{replayed:?}");
+    assert_eq!(value(&mut host, "calls.night")?, night, "never played");
+
+    // Refused, the replay going on after a failure: the line after it plays.
+    let mut host = self::host();
+    let mut caller = mcp();
+    let mut whole: Value = serde_json::from_str(&reading_in_the_middle(title_file(&host)?))?;
+    whole["stop_on_error"] = json!(false);
+    let (invocation, job) = paused_run(&mut host, &mut caller, &whole.to_string())?;
+    let (token, _) = request_of(&mut host, &job)?;
+    let refused = decided(&mut host, "confirmation.reject", &token);
+    assert_eq!(refused.error_code(), None, "{refused:?}");
+    host.settle();
+    let replayed = report(&host.answer(invocation))?;
+    assert_eq!(replayed.status, "done", "{replayed:?}");
+    let failed = line_of(&replayed, "failed")?;
+    assert_eq!(
+        failed["error"]["code"],
+        codes::CANCELLED.as_str(),
+        "{failed}"
+    );
+    assert_eq!(value(&mut host, "calls.night")?, "true");
+
+    // The table lowered to its least while the replay waits, its request in the second place:
+    // no person confirmed it in time.
+    let mut host = self::host();
+    let mut caller = mcp();
+    let night = value(&mut host, "calls.night")?;
+    let mut agent = agent();
+    let first = asked(
+        &mut host,
+        &mut agent,
+        "setting.set",
+        &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
+    )?;
+    let run = reading_in_the_middle(title_file(&host)?);
+    let (invocation, job) = paused_run(&mut host, &mut caller, &run)?;
+    request_of(&mut host, &job)?;
+    host.apply_command_settings(|settings| {
+        settings.confirmation_max_pending =
+            t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
+    })?;
+    host.settle();
+    let replayed = report(&host.answer(invocation))?;
+    assert_eq!(replayed.status, "stopped", "{replayed:?}");
+    assert_eq!(
+        replayed.stopped,
+        codes::CONFIRMATION_EXPIRED.as_str(),
+        "{replayed:?}"
+    );
+    assert_eq!(value(&mut host, "calls.night")?, night, "never played");
+    assert_eq!(
+        requests(&mut host)?,
+        [first.token],
+        "the first request kept"
+    );
+    Ok(())
+}
+
+/// What reads the events `confirmation.resolved`, subscribed before the calls of a test.
+struct Resolutions {
+    topic: TopicId,
+    sorter: EventSorter,
+}
+
+impl Resolutions {
+    /// Subscribed now.
+    fn watch(host: &Host) -> Result<Self, Failure> {
+        let topic = host
+            .commands
+            .topic("confirmation.resolved")
+            .ok_or("confirmation.resolved")?;
+        let listener = CallSource::interface(71);
+        host.commands
+            .subscribe(listener.id(), &[topic])
+            .ok_or("a subscription")?;
+        let sorter = host.commands.event_sorter().ok_or("the sorter")?;
+        Ok(Self { topic, sorter })
+    }
+
+    /// The outcomes said of the request `token` since the subscription.
+    fn of(&mut self, host: &Host, token: &str) -> Result<Vec<u64>, Failure> {
+        let token = u64::from_str_radix(token, 16)?;
+        host.commands.sort_events(&mut self.sorter);
+        let read = host.commands.read_events(&[self.topic], 0, 1024);
+        Ok(read
+            .events
+            .iter()
+            .filter(|record| record.payload[0] == token)
+            .map(|record| record.payload[1])
+            .collect())
+    }
+}
+
+#[test]
+fn the_end_of_a_replay_frees_its_places() -> Outcome {
+    let mut host = host();
+    let mut resolutions = Resolutions::watch(&host)?;
+    let run = reading_in_the_middle(title_file(&host)?);
+    let mut caller = mcp();
+    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
+    let (token, _) = request_of(&mut host, &job)?;
+    // One place in the table, the replay's.
+    host.apply_command_settings(|settings| {
+        settings.confirmation_max_pending =
+            t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
+    })?;
+    host.settle();
+    // Its job cancelled while it waits: the request is withdrawn, and said so.
+    let cancelled = on_job(&mut host, "job.cancel", &job)?;
+    assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
+    host.settle();
+    assert!(requests(&mut host)?.is_empty(), "the request withdrawn");
+    assert_eq!(resolutions.of(&host, &token)?, [3], "said withdrawn");
+    let late = decided(&mut host, "confirmation.approve", &token);
+    assert_eq!(late.error_code(), Some(codes::NOT_FOUND), "{late:?}");
+    // Its place is free: a new request gets it.
+    let mut agent = agent();
+    let next = asked(
+        &mut host,
+        &mut agent,
+        "setting.set",
+        &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
+    )?;
+    let rejected = decided(&mut host, "confirmation.reject", &next.token);
+    assert_eq!(rejected.error_code(), None, "{rejected:?}");
+    host.settle();
+
+    // A replay approved: no endpoint counts its call; cancelled before its next step, the
+    // table keeps nothing of it.
+    let run = reading_in_the_middle(title_file(&host)?);
+    let (_, job) = paused_run(&mut host, &mut caller, &run)?;
+    let (token, _) = request_of(&mut host, &job)?;
+    let approved = decided(&mut host, "confirmation.approve", &token);
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    assert_eq!(host.commands.approved_calls_to_take(), 0);
+    let cancelled = on_job(&mut host, "job.cancel", &job)?;
+    assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
+    host.settle();
+    asked(
+        &mut host,
+        &mut agent,
+        "setting.set",
+        &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn an_approval_serves_its_own_replay_only() -> Outcome {
+    let mut host = host();
+    let night = value(&mut host, "calls.night")?;
+    let file = title_file(&host)?;
+    let mut caller = mcp();
+    // The first replay reads the file twice, each reading waiting for a person; the second
+    // reads it once, then sets `calls.night`.
+    let twice = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "7"})),
+        ("script.run", file.clone()),
+        ("script.run", file.clone()),
+    ]);
+    let (_, first) = paused_run(&mut host, &mut caller, &twice)?;
+    let (second_invocation, second) =
+        paused_run(&mut host, &mut caller, &reading_in_the_middle(file))?;
+    let (first_token, _) = request_of(&mut host, &first)?;
+    let (second_token, _) = request_of(&mut host, &second)?;
+    // The first approved: its reading plays, and it pauses on the next; the second still waits.
+    let approved = decided(&mut host, "confirmation.approve", &first_token);
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.settle();
+    assert_eq!(value(&mut host, "calls.title")?, "\"second\"");
+    let (next_token, entry) = request_of(&mut host, &first)?;
+    assert_eq!(entry["line"], 4, "{entry}");
+    assert_ne!(next_token, first_token);
+    assert_eq!(value(&mut host, "calls.night")?, night, "the second waits");
+    assert!(requests(&mut host)?.contains(&second_token));
+    // The first cancelled: the request of the second stays.
+    let cancelled = on_job(&mut host, "job.cancel", &first)?;
+    assert_eq!(cancelled["result"]["stopped"], true, "{cancelled}");
+    host.settle();
+    assert_eq!(requests(&mut host)?, core::slice::from_ref(&second_token));
+    // The second approved goes on to its end.
+    let approved = decided(&mut host, "confirmation.approve", &second_token);
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.settle();
+    let replayed = report(&host.answer(second_invocation))?;
+    assert_eq!(replayed.status, "done", "{replayed:?}");
+    assert_eq!(value(&mut host, "calls.night")?, "true");
     Ok(())
 }
 

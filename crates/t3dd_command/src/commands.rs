@@ -807,6 +807,10 @@ mod declared {
         /// For `job.cancel`: whether the job stopped (`false`: it had ended, or its end
         /// was already posted).
         pub stopped: bool,
+        /// For a replay of `script.run` paused on a line that waits for a person: the token of
+        /// that request, hexadecimal (`confirmation.list`); empty otherwise.
+        #[reflect(trusted)]
+        pub waits_for_person: String,
     }
 
     fn job_id(text: &str) -> Result<JobId, CommandError> {
@@ -1417,6 +1421,13 @@ mod declared {
         /// What it would do.
         #[reflect(untrusted)]
         pub plan: String,
+        /// The job of the replay of `script.run` whose line made the call; empty for a call of
+        /// another source.
+        #[reflect(trusted)]
+        pub job: String,
+        /// The line of that script that waits for the person, from 1; 0 for a call of another
+        /// source.
+        pub line: u32,
     }
 
     /// List the confirmations that wait for a person.
@@ -1436,13 +1447,18 @@ mod declared {
             .confirmations
             .waiting(registry.clock.now().0)
             .into_iter()
-            .map(|parked| ConfirmationEntry {
-                token: format!("{:x}", parked.token),
-                command: parked
-                    .command
-                    .and_then(|id| registry.decl(id))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
-                plan: parked.plan,
+            .map(|parked| {
+                let replay = registry.replay_request(parked.source, parked.token);
+                ConfirmationEntry {
+                    token: format!("{:x}", parked.token),
+                    command: parked
+                        .command
+                        .and_then(|id| registry.decl(id))
+                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    plan: parked.plan,
+                    job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
+                    line: replay.map_or(0, |(_, line)| u32::try_from(line).unwrap_or(u32::MAX)),
+                }
             })
             .collect();
         Ok(Applied::Done)

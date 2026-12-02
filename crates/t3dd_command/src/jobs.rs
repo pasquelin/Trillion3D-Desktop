@@ -1860,7 +1860,7 @@ impl Registry {
             self.leave_adopted(token.as_deref(), spawned.giving_back.as_deref());
             self.free_reserved(Some(spawned));
         }
-        self.scripts.close_job(task.control.id);
+        self.close_script_job(task.control.id);
         self.job_event(
             true,
             task.control.id,
@@ -3346,6 +3346,9 @@ impl Registry {
                 .map_or_else(String::new, |code| code.as_str().to_owned()),
             result: outcome.map_or_else(String::new, |envelope| envelope.to_json(self)),
             stopped: false,
+            waits_for_person: self
+                .replay_waits_for(id)
+                .map_or_else(String::new, |token| format!("{token:x}")),
         }
     }
 }
