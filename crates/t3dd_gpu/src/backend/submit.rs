@@ -206,6 +206,33 @@ impl BatchList {
 
     /// Takes its batches out, in their order, and empties its kept entries: the realization
     /// reads them first (`kept`). It takes them all: each submitted, or discarded by it.
+    ///
+    /// # A submitted batch cannot be reused
+    ///
+    /// `submitted_batch_cannot_be_reused`: each batch leaves the list by value, as `submit`
+    /// takes it, and a batch is neither `Copy` nor `Clone`: once handed on, it is gone. This
+    /// compiles, each batch handed on once:
+    ///
+    /// ```
+    /// fn hand_on(_batch: t3dd_gpu::NativeBatch) {}
+    /// pub fn submit(list: &mut t3dd_gpu::BatchList) {
+    ///     for batch in list.drain() {
+    ///         hand_on(batch);
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// and its twin, which differs only by a second handing of the same batch, does not:
+    ///
+    /// ```compile_fail,E0382
+    /// fn hand_on(_batch: t3dd_gpu::NativeBatch) {}
+    /// pub fn submit(list: &mut t3dd_gpu::BatchList) {
+    ///     for batch in list.drain() {
+    ///         hand_on(batch);
+    ///         hand_on(batch);
+    ///     }
+    /// }
+    /// ```
     pub fn drain(&mut self) -> std::vec::Drain<'_, NativeBatch> {
         self.kept.clear();
         self.batches.drain(..)
@@ -520,6 +547,21 @@ mod tests {
         let filled = batch.fill(case, NonZeroU32::MIN, 1);
         assert!(filled.is_ok());
         batch
+    }
+
+    /// The layer's part of the rule the twins of `BatchList::drain` hold: a batch enters a
+    /// list by value and leaves it by value, fixed here at the compilation by the types of
+    /// the two functions.
+    #[test]
+    fn submitted_batch_cannot_be_reused() {
+        let push: fn(&mut BatchList, NativeBatch) -> Result<(), NativeBatch> = BatchList::push;
+        let drain: for<'a> fn(&'a mut BatchList) -> std::vec::Drain<'a, NativeBatch> =
+            BatchList::drain;
+        let mut list = BatchList::with_capacity(1);
+        assert!(push(&mut list, filled(4)).is_ok());
+        let mut out = drain(&mut list);
+        assert!(out.next().is_some_and(|batch| !batch.is_empty()));
+        assert!(out.next().is_none());
     }
 
     #[test]
