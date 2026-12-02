@@ -944,9 +944,9 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::objects::RegionOutcome;
-    use crate::backend::submit::{BatchKind, NativeBatch};
+    use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::encode::ImageTapes;
-    use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
+    use crate::encode::tests::{Images, buffer, lend_ranked, ranked_tape, refused_images, words};
     use crate::model::handles::BufferId;
     use crate::retire::tests::{device, reference};
     use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
@@ -1123,6 +1123,54 @@ mod tests {
         });
         pass.finish()
             .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// A case of the reference that holds a live batch is given to no other: images deposited
+    /// with the token held keep their batches in their cases, while batches of the main queue
+    /// take and give back the other cases, round the whole list of the free ones; the token
+    /// given back, each image deposited runs its own words, in their order.
+    #[test]
+    fn busy_pool_is_never_reset() {
+        let options = DeviceOptions::default();
+        let cases = options.objects.flight.images_in_flight_capacity;
+        let rounds = cases.saturating_mul(options.tapes.pools.max_per_queue);
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (last, each) = (buffer(&device, 1), buffer(&device, u64::from(cases)));
+        let (source, passing) = (buffer(&device, 2), buffer(&device, 2));
+        reference(&device).hold_queue(main, true);
+        reference(&device).hold_token(main, true);
+        let transit = copy_tape(&device, source, passing);
+        for region in 0..cases {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            let mut tapes = device.new_image_tapes();
+            let tape = ranked_tape(&device, QueueRole::Main, region, last, each);
+            assert!(tapes.push(tape).is_ok());
+            assert!(device.lend_image_tapes(tapes).is_ok());
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            assert_eq!(device.image_case_word(main, region), Some(PENDING));
+            // Batches of the main queue take and give back every other case meanwhile.
+            for _ in 0..rounds {
+                let mut batch = NativeBatch::empty(BatchKind::Image, main);
+                let report =
+                    reference(&device).encode(&[&transit], &device.handles(), 0, &mut batch);
+                assert_eq!(report.refused, None);
+                let mut list = BatchList::with_capacity(1);
+                assert!(list.push(batch).is_ok());
+                assert_eq!(reference(&device).discard(&mut list), Ok(()));
+            }
+        }
+        reference(&device).hold_token(main, false);
+        device.drain_every_queue();
+        let ranks: Vec<u32> = (1..=cases).collect();
+        assert_eq!(words(&device, each), ranks, "each image ran its own words");
+        assert_eq!(words(&device, last), [cases], "in their order");
+        assert_eq!(
+            words(&device, passing),
+            [0, 0],
+            "no batch passing through ran"
+        );
     }
 
     #[test]
