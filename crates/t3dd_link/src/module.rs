@@ -81,6 +81,8 @@ impl ModuleDefinition for LinkModule {
         // stopped as it drops; one that never started dropped its endpoint, which gave the loop
         // back.
         let serving = Serving(endpoint.handle());
+        #[cfg(all(test, unix))]
+        lives::record(&context.shared_commands(), endpoint.handle());
         let spec = DedicatedSpec {
             name: THREAD_NAME,
             role: DedicatedRole::Service,
@@ -216,6 +218,41 @@ impl PreparedModule for Prepared {
 /// The module running: its endpoint, stopped with it.
 struct Running {
     serving: Serving,
+}
+
+/// The endpoint of the newest life of the module on each registry of the tests, for those that
+/// read its counters without passing through the gate.
+#[cfg(all(test, unix))]
+pub(crate) mod lives {
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+    use t3dd_command::Registry;
+
+    use crate::endpoint::EndpointHandle;
+
+    /// The newest life on each registry still alive. A registry is known by its allocation,
+    /// which its weak pointer keeps from being given to another while it is listed.
+    static NEWEST: Mutex<Vec<(Weak<Registry>, EndpointHandle)>> = Mutex::new(Vec::new());
+
+    /// Records `handle` as the newest life of the module on `registry`, the lives of the
+    /// registries gone let go.
+    pub(crate) fn record(registry: &Arc<Registry>, handle: EndpointHandle) {
+        let mine = Arc::downgrade(registry);
+        let mut newest = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
+        newest.retain(|(kept, _)| kept.strong_count() > 0 && !kept.ptr_eq(&mine));
+        newest.push((mine, handle));
+    }
+
+    /// The endpoint of the newest life of the module on `registry`, when one was prepared.
+    pub(crate) fn newest(registry: &Arc<Registry>) -> Option<EndpointHandle> {
+        let mine = Arc::downgrade(registry);
+        NEWEST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(kept, _)| kept.ptr_eq(&mine))
+            .map(|(_, handle)| handle.clone())
+    }
 }
 
 /// The module running over the endpoint of `handle`, for the tests that tell it of its

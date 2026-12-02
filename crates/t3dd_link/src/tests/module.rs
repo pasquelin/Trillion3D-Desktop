@@ -219,6 +219,24 @@ impl Hosted {
     /// the test ends: its answer goes out through the outbound queue of `registry` and its
     /// waker, the loop asleep until the waker rings it.
     fn answers_later(&self, registry: &Registry, jobs: &probe::HeldJobs) -> Outcome {
+        let (mut client, id) = self.call_waiting_for_its_job(jobs)?;
+        jobs.finish(registry);
+        let answer = client.receive()?;
+        assert_eq!(answer.id, Some(id));
+        let envelope = answer.outcome?;
+        assert!(
+            text(&envelope)?.contains(r#""status":"done""#),
+            "{envelope:?}"
+        );
+        Ok(())
+    }
+
+    /// A client of the endpoint the module serves, whose call waits for a job of `jobs`, given
+    /// once this returns and held by the test; the number of the call.
+    fn call_waiting_for_its_job(
+        &self,
+        jobs: &probe::HeldJobs,
+    ) -> Result<(LinkClient, u64), Box<dyn Error>> {
         let announcement = self.announcement()?;
         let token = announcement.read_token()?;
         let mut client = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
@@ -234,15 +252,7 @@ impl Hosted {
             }
             std::thread::yield_now();
         }
-        jobs.finish(registry);
-        let answer = client.receive()?;
-        assert_eq!(answer.id, Some(id));
-        let envelope = answer.outcome?;
-        assert!(
-            text(&envelope)?.contains(r#""status":"done""#),
-            "{envelope:?}"
-        );
-        Ok(())
+        Ok((client, id))
     }
 
     /// The threads of the module `link` the scheduler lists, and their kinds.
@@ -472,6 +482,43 @@ fn a_link_switched_off_then_on_answers_again() -> Outcome {
     hosted.switch_on()?;
     hosted.answers()?;
     hosted.answers_later(&registry, &jobs)?;
+    hosted.end()
+}
+
+/// Fixed (structure): the service points a test serves to see that a count read stays as it is.
+const SERVES_TO_SEE_IT_STAY: usize = 64;
+
+/// An answer put in the outbound queue while the module is off — the end of the job of a call of
+/// the life before — is read as the next life starts, with no client come, no other answer and
+/// no call through the gate: counted unclaimed by the new life, once. Its counters are read
+/// through the handle of its endpoint: a call of `link.status` would ring the new life, which
+/// would then read the queue even without the pass of its start.
+#[test]
+fn an_answer_come_while_off_is_read_as_the_next_life_starts() -> Outcome {
+    let (registry, jobs) = probe::registry()?;
+    let mut hosted = Hosted::new(&registry)?;
+    hosted.switch_on()?;
+    let (client, _) = hosted.call_waiting_for_its_job(&jobs)?;
+    hosted.switch_off()?;
+    // The job ends while the module is off: its answer waits in the queue, no thread of the
+    // link runs to read it, and the waker rings no loop.
+    jobs.finish(&registry);
+    assert!(hosted.link_threads().is_empty());
+    hosted.switch_on()?;
+    let life = crate::module::lives::newest(&registry).ok_or("no life of the module")?;
+    let give_up = Instant::now() + READ_GUARD;
+    while life.status().unclaimed == 0 {
+        if Instant::now() >= give_up {
+            return Err("the new life never read the answer come while off".into());
+        }
+        std::thread::yield_now();
+    }
+    for _ in 0..SERVES_TO_SEE_IT_STAY {
+        hosted.serve_once();
+        std::thread::yield_now();
+    }
+    assert_eq!(life.status().unclaimed, 1);
+    drop(client);
     hosted.end()
 }
 

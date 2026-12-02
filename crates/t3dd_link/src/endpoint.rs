@@ -28,7 +28,7 @@ use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant};
 
 use mio::net::{TcpListener, TcpStream};
@@ -812,15 +812,25 @@ impl Endpoint {
         self.expected_user = user;
     }
 
-    /// Serves on the calling thread until [`EndpointHandle::stop`]: then every connection is
-    /// closed, every source given back to the registry, every file of the host removed, and the
-    /// loop given back to its doorbell, once for this life. An error of the wait of the system
-    /// ends it the same way, and is given back.
+    /// Serves on the calling thread until [`EndpointHandle::stop`], the outbound queue read once
+    /// before the first wait, so that an answer put there while no life held the loop is not
+    /// left waiting for a wake. At the stop, every connection is closed, every source given back
+    /// to the registry, every file of the host removed, and the loop given back to its doorbell,
+    /// once for this life. An error of the wait of the system ends it the same way, and is given
+    /// back.
     ///
     /// # Errors
     ///
     /// The wait of the system failed (`command.io_failed`).
     pub fn serve(mut self) -> Result<(), LinkError> {
+        // The envelopes put in the outbound queue while no life held the loop are read once,
+        // before the first wait: their sources ended with the life before, so each one is kept
+        // for its job or counted unclaimed, never left for a wake that may not come. The fence
+        // stands between the mark `lent`, raised when this life borrowed the loop, and this
+        // reading of the queue; the waker puts one between its envelope and its reading of the
+        // mark: an envelope put after is seen here, or rings this life.
+        fence(Ordering::SeqCst);
+        self.route_outbound();
         // Taken once, for the most places the setting admits, whatever is set after: a burst is
         // read in one turn.
         let most = usize::try_from(crate::CONNECTIONS_MOST).unwrap_or(usize::MAX);

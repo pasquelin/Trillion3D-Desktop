@@ -15,11 +15,15 @@
 //! after never sees its mark cleared by the one before. An answer for a source of a life is put
 //! in the outbound queue after that source greeted, so after the life borrowed the loop and set
 //! the mark: the waker that follows reads it set. A wake that finds the loop home is for no
-//! life: its envelopes wait in the queue until the next turn of a life, as they do before the
-//! first switch-on, when no waker is installed.
+//! life: its envelopes wait in the queue, as they do before the first switch-on, when no waker
+//! is installed, until the next life starts and reads the queue once before its first wait.
+//! The depositor writes in the queue then reads the mark, the life writes the mark then reads
+//! the queue: with a full fence on each side — the waker's between the envelope and the mark,
+//! the life's between the mark and the queue —, one of the two sees the other, so an envelope
+//! put as a life starts is read by its first pass, or rings it.
 
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mio::{Poll, Token, Waker};
@@ -63,8 +67,8 @@ impl LinkDoorbell {
     }
 
     /// The waker the frame calls when envelopes wait for the endpoint, to install in the
-    /// registry: while a life holds the loop, one call to the system; while the loop is home,
-    /// none. No lock, no allocation.
+    /// registry: a full fence and the reading of a mark, then, while a life holds the loop, one
+    /// call to the system; while the loop is home, none. No lock, no allocation.
     pub fn waker(&self) -> Box<dyn OutboundWaker> {
         Box::new(DoorbellWaker {
             waker: Arc::clone(&self.waker),
@@ -162,6 +166,9 @@ struct DoorbellWaker {
 
 impl OutboundWaker for DoorbellWaker {
     fn wake(&self) {
+        // Between the envelope put before this call and the reading of the mark: paired with
+        // the fence of a life that starts, between its mark raised and its pass on the queue.
+        fence(Ordering::SeqCst);
         if self.home.lent.load(Ordering::Acquire) {
             ring(&self.waker);
         }
