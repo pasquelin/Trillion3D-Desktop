@@ -115,7 +115,7 @@ pub use model::path::{
 pub use module::GpuModule;
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
-pub use readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+pub use readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
 pub use retire::ServiceReport;
 pub use settings::base::{
     ADAPTER_CHOICE_AUTO, AutoOffChoice, BackendChoice, BackgroundQueueChoice, GpuAdapterSettings,

@@ -523,7 +523,7 @@ mod tests {
     use crate::device::GpuDevice;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
-    use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+    use crate::readback::{ReadOutcome, ReadRefused, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
     use crate::tape::format::{BufferRange, BufferRef};
     use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
@@ -641,14 +641,13 @@ mod tests {
             calls += 1;
             read = bytes.to_vec();
         };
-        assert_eq!(
-            ring.try_take(&device, ticket, &mut reader),
-            ReadOutcome::NotYet
-        );
+        let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&device, ticket, &mut reader) else {
+            panic!("not yet, the ticket given back");
+        };
         reference(&device).simulate_progress(MAIN, value);
         assert_eq!(
             ring.try_take(&device, ticket, &mut reader),
-            ReadOutcome::Ready
+            Ok(ReadOutcome::Ready)
         );
         assert_eq!(
             calls, 1,
@@ -656,6 +655,41 @@ mod tests {
         );
         assert!(is_pattern(&read), "the reader receives the copy: {read:?}");
         assert_eq!(ring.free_slots(), 4, "the case is free again");
+    }
+
+    #[test]
+    fn a_refused_ticket_is_an_error_not_an_outcome() {
+        let device = device(&DeviceOptions::default());
+        let elsewhere = crate::retire::tests::device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let (ring, other) = (ring(&device, 2), ring(&device, 2));
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        assert!(submitted(&device, batch).is_ok());
+        let calls = core::cell::Cell::new(0);
+        let mut reader = |_: &[u8]| calls.set(calls.get() + 1);
+        let free = (ring.free_slots(), other.free_slots());
+        let ticket = match other.try_take(&device, ticket, &mut reader) {
+            Err(ReadRefused {
+                error: GpuError::UsageMismatch { .. },
+                ticket,
+            }) => ticket,
+            outcome => panic!("a ticket of another ring is refused: {outcome:?}"),
+        };
+        let ticket = match ring.try_take(&elsewhere, ticket, &mut reader) {
+            Err(ReadRefused {
+                error: GpuError::WrongDevice { .. },
+                ticket,
+            }) => ticket,
+            outcome => panic!("a ticket on another device is refused: {outcome:?}"),
+        };
+        assert_eq!(calls.get(), 0, "the reader is not called");
+        assert_eq!((ring.free_slots(), other.free_slots()), free);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut reader),
+            Ok(ReadOutcome::Ready),
+            "the ticket given back is read"
+        );
     }
 
     #[test]
@@ -667,10 +701,11 @@ mod tests {
         let (batch, _) = encoded(&device, &[&copy]);
         assert!(submitted(&device, batch).is_ok());
         let mut during = None;
+        let slot = ticket.slot();
         let outcome = ring.try_take(&device, ticket, &mut |_| {
             // The case borrowed is given to a writer as the filet would: the realization
             // refuses it.
-            ring.put_back(ticket.slot());
+            ring.put_back(slot);
             let (writer, _) = read_tape(&device, &ring, buffer);
             let (batch, report) = encoded(&device, &[&writer]);
             let mut list = BatchList::with_capacity(1);
@@ -678,7 +713,7 @@ mod tests {
             assert!(reference(&device).discard(&mut list).is_ok());
             during = Some(report);
         });
-        assert_eq!(outcome, ReadOutcome::Ready);
+        assert_eq!(outcome, Ok(ReadOutcome::Ready));
         let report = during.unwrap_or_else(|| panic!("the reader ran"));
         assert_eq!(report.commands, 0);
         assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
@@ -718,12 +753,18 @@ mod tests {
         assert!(list.push(batch).is_ok());
         assert!(reference(&device).discard(&mut list).is_ok());
         for (ring, ticket) in [(&first, one_ticket), (&second, two_ticket)] {
-            assert_eq!(
-                ring.try_take(&device, ticket, &mut |_| ()),
-                ReadOutcome::Refused(GpuError::ReadbackNotRequested),
+            let slot = ticket.slot();
+            assert!(
+                matches!(
+                    ring.try_take(&device, ticket, &mut |_| ()),
+                    Err(ReadRefused {
+                        error: GpuError::ReadbackNotRequested,
+                        ..
+                    })
+                ),
                 "each case of the chain is free"
             );
-            ring.put_back(ticket.slot());
+            ring.put_back(slot);
         }
         let (again, _) = read_tape(&device, &first, buffer);
         let (_, report) = encoded(&device, &[&again]);
@@ -739,8 +780,9 @@ mod tests {
         let (copy, ticket) = read_tape(&device, &ring, buffer);
         let (batch, _) = encoded(&device, &[&copy]);
         let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let slot = ticket.slot();
         assert!(ring.abandon(&device, ticket).is_ok());
-        let state = || reference(&device).read_slot(ring.id(), ticket.slot(), &mut |_| ());
+        let state = || reference(&device).read_slot(ring.id(), slot, &mut |_| ());
         device.serve_objects();
         assert_eq!(
             state(),
@@ -770,7 +812,7 @@ mod tests {
         assert!(submitted(&device, batch).is_ok());
         assert_eq!(
             ring.try_take(&device, ticket, &mut |_| ()),
-            ReadOutcome::Ready
+            Ok(ReadOutcome::Ready)
         );
         // A submission of the queue the card has not reached when the ring is given back.
         reference.hold_queue(MAIN, true);

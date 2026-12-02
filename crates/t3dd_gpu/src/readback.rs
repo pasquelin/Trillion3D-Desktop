@@ -40,7 +40,27 @@ pub enum ReadSource {
 /// The ticket of a read back: its ring, its case, and the bytes the reader receives. For a
 /// texture, a row takes `row_bytes` in the case, its width times the bytes of a texel rounded
 /// up to `GpuLimits::upload_align_bytes`; for a buffer, `row_bytes` is `bytes`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+///
+/// # A ticket is presented once
+///
+/// `a_read_ticket_is_not_copied`: it is neither `Copy` nor `Clone`, so that a ticket read or
+/// abandoned can never be presented again, once its case is another ticket's. This does not
+/// compile:
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<t3dd_gpu::ReadTicket>();
+/// ```
+///
+/// nor this, a ticket presented again after its reading:
+///
+/// ```compile_fail,E0382
+/// fn twice(ring: &t3dd_gpu::ReadbackRing, device: &t3dd_gpu::GpuDevice, ticket: t3dd_gpu::ReadTicket) {
+///     let _ = ring.try_take(device, ticket, &mut |_| ());
+///     let _ = ring.try_take(device, ticket, &mut |_| ());
+/// }
+/// ```
+#[derive(PartialEq, Eq, Hash, Debug)]
 pub struct ReadTicket {
     ring: ReadRingId,
     slot: u32,
@@ -80,20 +100,27 @@ impl ReadTicket {
     }
 }
 
-/// What a reading of a ticket gave.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a reading of a ticket gave; the ticket is consumed but by `NotYet`, which gives it
+/// back.
+#[derive(PartialEq, Eq, Debug)]
 pub enum ReadOutcome {
     /// The copy is done: the reader received the bytes of the ticket, once, and the case is
     /// free again.
     Ready,
-    /// The copy is not done yet: the reader was not called.
-    NotYet,
+    /// The copy is not done yet: the reader was not called; the ticket, to present again.
+    NotYet(ReadTicket),
     /// The device is lost.
     Lost,
-    /// The ticket was refused, the reader not called: of another ring or device, of a ring
-    /// given back, of a case nothing was written to (its command skipped at the encoding, or
-    /// its batch discarded), or abandoned.
-    Refused(GpuError),
+}
+
+/// A ticket refused, the reader not called: the refusal, and the ticket given back.
+#[derive(PartialEq, Eq, Debug)]
+pub struct ReadRefused {
+    /// Why: of another ring or device, of a ring given back, of a case nothing was asked of
+    /// yet, borrowed or abandoned.
+    pub error: GpuError,
+    /// The ticket, given back.
+    pub ticket: ReadTicket,
 }
 
 /// A ring of cases of memory the card writes and the processor reads, made off the frame by
@@ -176,7 +203,7 @@ impl ReadbackRing {
 
     /// The refusal of `ticket` before any call to the realization: another device, another
     /// ring.
-    fn check(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), GpuError> {
+    fn check(&self, device: &GpuDevice, ticket: &ReadTicket) -> Result<(), GpuError> {
         if !self.is_of(device) {
             return Err(GpuError::WrongDevice {
                 object: "readback ring",
@@ -192,15 +219,22 @@ impl ReadbackRing {
 
     /// Reads `ticket` without ever waiting: once its copy is done on the card, `read` receives
     /// its bytes, once, for the time of the call, and its case comes back to the free ones,
-    /// even when `read` panics.
+    /// even when `read` panics. The ticket is consumed but by `ReadOutcome::NotYet`.
+    ///
+    /// # Errors
+    ///
+    /// The ticket given back, the reader not called: `gpu.wrong_device`, `gpu.usage_mismatch`
+    /// for a ticket of another ring; what the realization refused (`gpu.stale_handle`,
+    /// `gpu.out_of_bounds`, `gpu.readback_not_requested`, `gpu.readback_in_use`,
+    /// `gpu.readback_abandoned`).
     pub fn try_take(
         &self,
         device: &GpuDevice,
         ticket: ReadTicket,
         read: &mut dyn FnMut(&[u8]),
-    ) -> ReadOutcome {
-        if let Err(error) = self.check(device, ticket) {
-            return ReadOutcome::Refused(error);
+    ) -> Result<ReadOutcome, ReadRefused> {
+        if let Err(error) = self.check(device, &ticket) {
+            return Err(ReadRefused { error, ticket });
         }
         let bytes = usize::try_from(ticket.bytes).unwrap_or(usize::MAX);
         let mut give_back = GiveBack {
@@ -215,24 +249,29 @@ impl ReadbackRing {
             });
         give_back.armed = outcome == Ok(SlotRead::Read);
         match outcome {
-            Ok(SlotRead::Read) => ReadOutcome::Ready,
-            Ok(SlotRead::NotYet) => ReadOutcome::NotYet,
-            Ok(SlotRead::Lost) => ReadOutcome::Lost,
-            Err(error) => ReadOutcome::Refused(error),
+            Ok(SlotRead::Read) => Ok(ReadOutcome::Ready),
+            Ok(SlotRead::NotYet) => Ok(ReadOutcome::NotYet(ticket)),
+            Ok(SlotRead::Lost) => Ok(ReadOutcome::Lost),
+            Err(error) => Err(ReadRefused { error, ticket }),
         }
     }
 
     /// Abandons `ticket` without reading it: its case comes back to the free ones once the
-    /// abandon is accepted. While its copy still runs on the card, a new writer of the case is
-    /// refused until the service point that frees it.
+    /// abandon is accepted, which consumes the ticket. While its copy still runs on the card,
+    /// a new writer of the case is refused until the service point that frees it.
     ///
     /// # Errors
     ///
-    /// `gpu.wrong_device`, `gpu.usage_mismatch` for a ticket of another ring; what the
-    /// realization refused (`gpu.readback_not_requested`, `gpu.readback_in_use`).
-    pub fn abandon(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), GpuError> {
-        self.check(device, ticket)?;
-        device.backend_ref().abandon_slot(self.id, ticket.slot)?;
+    /// The ticket given back: `gpu.wrong_device`, `gpu.usage_mismatch` for a ticket of another
+    /// ring; what the realization refused (`gpu.readback_not_requested`,
+    /// `gpu.readback_in_use`).
+    pub fn abandon(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), ReadRefused> {
+        let refused = self
+            .check(device, &ticket)
+            .and_then(|()| device.backend_ref().abandon_slot(self.id, ticket.slot));
+        if let Err(error) = refused {
+            return Err(ReadRefused { error, ticket });
+        }
         self.put_back(ticket.slot);
         Ok(())
     }
