@@ -54,6 +54,22 @@ pub(crate) enum Owner {
 }
 
 impl Owner {
+    /// Whether a control of a panel opens it: a panel in a window of its own opens it from that
+    /// window. The view's bars, the header, the tabs, the status bar, the menu of a panel and the
+    /// window of settings are never in such a window.
+    pub(crate) fn in_panel(self) -> bool {
+        matches!(
+            self,
+            Self::List(_)
+                | Self::Model
+                | Self::Asset(_)
+                | Self::Shelves
+                | Self::Bar(_)
+                | Self::LogBar
+                | Self::SceneMenu
+        )
+    }
+
     /// Whether it is the menu of a button (of a bar of tools, of the bar of the log, of a bar of
     /// a collection, of the overflow of the tabs, of the chooser of the project): it hears where
     /// the pointer is over its window.
@@ -404,7 +420,31 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
 mod tests {
     use std::cell::Cell;
 
-    use super::{Focus, Frame, move_to, show_over};
+    use super::{Focus, Frame, Owner, move_to, show_over};
+
+    #[test]
+    fn the_lists_and_menus_of_the_controls_of_a_panel_hang_from_its_window_and_no_other() {
+        let of_panels = [
+            Owner::List(0),
+            Owner::Model,
+            Owner::Asset(2),
+            Owner::Shelves,
+            Owner::Bar(1),
+            Owner::LogBar,
+            Owner::SceneMenu,
+        ];
+        assert!(of_panels.into_iter().all(Owner::in_panel));
+        let elsewhere = [
+            Owner::Settings,
+            Owner::Tools(crate::view_tools::Bar::ALL[0]),
+            Owner::Project,
+            Owner::PanelMenu,
+            Owner::Tabs,
+            Owner::Status(0),
+            Owner::Tip,
+        ];
+        assert!(!elsewhere.into_iter().any(Owner::in_panel));
+    }
     use crate::widgets::Rect;
 
     /// A window of a system that keeps the bottom edge of a window it sizes, as the Mac does: its

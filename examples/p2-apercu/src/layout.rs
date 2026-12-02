@@ -36,6 +36,13 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// Where the outer corner of a window goes for its content to lie at this frame's corner,
+    /// the window's content lying now at `inner` and its outer corner at `outer`: the system
+    /// places a window by its outer corner, which its bar of title may stand above its content.
+    pub(crate) fn outer_corner(self, inner: (f64, f64), outer: (f64, f64)) -> (f64, f64) {
+        (self.x - (inner.0 - outer.0), self.y - (inner.1 - outer.1))
+    }
+
     /// The frame brought onto the screens `screens` (each a frame): one that shows less than
     /// `least` points of width or of height on every screen goes onto the first, as near its
     /// place as it fits there, no larger than it. None, it stays.
@@ -513,6 +520,31 @@ mod tests {
         assert!(read(&both).is_err(), "two open in one zone");
         assert!(read("not a layout").is_err());
         assert!(read("").is_err());
+    }
+
+    #[test]
+    fn a_window_moved_by_a_command_puts_its_content_at_the_place_kept_whatever_its_bar() {
+        let kept = Frame {
+            x: 300.0,
+            y: 200.0,
+            width: 360.0,
+            height: 400.0,
+        };
+        // A bar of title of 28 points above the content: the outer corner 28 points higher.
+        assert_eq!(
+            kept.outer_corner((50.0, 128.0), (50.0, 100.0)),
+            (300.0, 172.0)
+        );
+        // The content under the bar, as the main window's: the corners are one.
+        assert_eq!(
+            kept.outer_corner((50.0, 100.0), (50.0, 100.0)),
+            (300.0, 200.0)
+        );
+        // On a screen to the left of the first, a frame of the system around the content.
+        assert_eq!(
+            kept.outer_corner((-1499.0, 31.0), (-1500.0, 3.0)),
+            (299.0, 172.0)
+        );
     }
 
     #[test]
