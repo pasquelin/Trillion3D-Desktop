@@ -1347,6 +1347,23 @@ pub(crate) enum Label {
     GmStartSequence,
     GmStartSequenceNone,
     GmStartSequenceHelp,
+    // How a sequence plays, what it does to the game while it plays, what follows its end, as
+    // the web editor names the settings of a sequence played (`details.sequencePlayer.*`).
+    SeqPlayback,
+    SeqWhilePlaying,
+    SeqAtEnd,
+    SeqLoop,
+    SeqPlayRate,
+    SeqHoldLast,
+    SeqLockControls,
+    SeqHidePlayer,
+    SeqHideHud,
+    SeqCarryOver,
+    SeqSkipKey,
+    SeqThen,
+    SeqEndNothing,
+    SeqEndOpenScene,
+    SeqEndPlaySequence,
 }
 
 impl Label {
@@ -3676,6 +3693,21 @@ impl Label {
                 "游戏启动时播放一次的关卡序列，无论游戏从哪个场景开始，紧接在随该场景启动的序列播放器之后：它的摄像机剪切优先于它们的。切换场景时不会重播，场景重新开始时也不会。无：游戏将在没有序列的情况下开始。",
                 "Level Sequence الذي يُشغَّل مرة واحدة عند إطلاق اللعبة، أياً كان المشهد الذي تبدأ فيه، مباشرة بعد مشغّلات التسلسل التي تبدأ مع ذلك المشهد: تتغلب لقطات كاميرته على لقطاتها. لا يُعاد تشغيله عند تغيير المشهد ولا عند إعادة بدء مشهد. لا شيء: تبدأ اللعبة من دونه.",
             ],
+            L::SeqPlayback => ["Lecture", "Playback", "Wiedergabe", "Reproducción", "प्लेबैक", "Pemutaran", "Riproduzione", "再生", "재생", "Reprodução", "Воспроизведение", "Oynatma", "Phát", "播放", "التشغيل"],
+            L::SeqWhilePlaying => ["Pendant la lecture", "While it plays", "Während der Wiedergabe", "Durante la reproducción", "चलने के दौरान", "Selama pemutaran", "Durante la riproduzione", "再生中", "재생 중", "Durante a reprodução", "Во время воспроизведения", "Oynatma sırasında", "Trong khi phát", "播放期间", "أثناء التشغيل"],
+            L::SeqAtEnd => ["À la fin", "At its end", "Am Ende", "Al terminar", "अंत में", "Di akhir", "Alla fine", "終了時", "종료 시", "Ao terminar", "В конце", "Bitişte", "Khi kết thúc", "结束时", "عند النهاية"],
+            L::SeqLoop => ["Boucle", "Loop", "Schleife", "Bucle", "लूप", "Ulangi", "Ciclo", "ループ", "반복", "Repetir", "Цикл", "Döngü", "Lặp", "循环", "حلقة"],
+            L::SeqPlayRate => ["Vitesse de lecture", "Play rate", "Abspielgeschwindigkeit", "Velocidad de reproducción", "प्लेबैक की गति", "Kecepatan putar", "Velocità di riproduzione", "再生速度", "재생 속도", "Velocidade de reprodução", "Скорость воспроизведения", "Oynatma hızı", "Tốc độ phát", "播放速度", "سرعة التشغيل"],
+            L::SeqHoldLast => ["Garder la dernière image", "Hold the last frame", "Letztes Bild halten", "Mantener el último fotograma", "आख़िरी फ़्रेम रोके रखें", "Tahan bingkai terakhir", "Mantieni l’ultimo fotogramma", "最後のフレームを保持", "마지막 프레임 유지", "Manter o último quadro", "Оставить последний кадр", "Son kareyi tut", "Giữ khung hình cuối", "保持最后一帧", "إبقاء الإطار الأخير"],
+            L::SeqLockControls => ["Bloquer les commandes", "Lock the controls", "Steuerung sperren", "Bloquear los controles", "नियंत्रण लॉक करें", "Kunci kontrol", "Blocca i comandi", "操作をロック", "조작 잠금", "Bloquear os controles", "Заблокировать управление", "Kontrolleri kilitle", "Khóa điều khiển", "锁定控制", "قفل عناصر التحكم"],
+            L::SeqHidePlayer => ["Cacher l’avatar du joueur", "Hide the player’s avatar", "Avatar des Spielers verbergen", "Ocultar el avatar del jugador", "खिलाड़ी का अवतार छिपाएं", "Sembunyikan avatar pemain", "Nascondi l’avatar del giocatore", "プレイヤーのアバターを隠す", "플레이어 아바타 숨기기", "Ocultar o avatar do jogador", "Скрыть аватар игрока", "Oyuncunun avatarını gizle", "Ẩn avatar của người chơi", "隐藏玩家化身", "إخفاء أفاتار اللاعب"],
+            L::SeqHideHud => ["Cacher le HUD", "Hide the HUD", "HUD verbergen", "Ocultar el HUD", "HUD छिपाएं", "Sembunyikan HUD", "Nascondi l’HUD", "HUDを隠す", "HUD 숨기기", "Ocultar o HUD", "Скрыть HUD", "HUD’u gizle", "Ẩn HUD", "隐藏 HUD", "إخفاء HUD"],
+            L::SeqCarryOver => ["Continuer pendant un changement de scène", "Continue through a scene change", "Bei einem Szenenwechsel weiterlaufen", "Continuar durante un cambio de escena", "सीन बदलने के दौरान भी जारी रखें", "Lanjutkan saat pergantian adegan", "Continua durante un cambio di scena", "シーン切り替え中も続ける", "씬 전환 중에도 계속", "Continuar durante uma troca de cena", "Продолжать при смене сцены", "Sahne değişirken devam et", "Tiếp tục khi chuyển cảnh", "切换场景时继续", "المتابعة أثناء تغيير المشهد"],
+            L::SeqSkipKey => ["Touche pour passer", "Skip key", "Taste zum Überspringen", "Tecla para saltar", "छोड़ने की कुंजी", "Tombol untuk melewati", "Tasto per saltare", "スキップキー", "건너뛰기 키", "Tecla para pular", "Клавиша пропуска", "Atlama tuşu", "Phím bỏ qua", "跳过按键", "مفتاح التخطّي"],
+            L::SeqThen => ["Ensuite", "Then", "Danach", "Después", "उसके बाद", "Setelah itu", "Poi", "次の動作", "다음 동작", "Em seguida", "Затем", "Ardından", "Sau đó", "之后", "بعد ذلك"],
+            L::SeqEndNothing => ["Rien", "Nothing", "Nichts", "Nada", "कुछ नहीं", "Tidak ada", "Niente", "なし", "없음", "Nada", "Ничего", "Hiçbir şey", "Không làm gì", "无", "لا شيء"],
+            L::SeqEndOpenScene => ["Ouvrir une scène", "Open a scene", "Eine Szene öffnen", "Abrir una escena", "एक सीन खोलें", "Buka sebuah adegan", "Apri una scena", "シーンを開く", "씬 열기", "Abrir uma cena", "Открыть сцену", "Bir sahne aç", "Mở một cảnh", "打开场景", "فتح مشهد"],
+            L::SeqEndPlaySequence => ["Jouer une autre séquence", "Play another sequence", "Eine andere Sequenz abspielen", "Reproducir otra secuencia", "दूसरा सीक्वेंस चलाएं", "Putar sekuens lain", "Riproduci un’altra sequenza", "別のシーケンスを再生", "다른 시퀀스 재생", "Reproduzir outra sequência", "Воспроизвести другую последовательность", "Başka bir sekans oynat", "Phát một chuỗi khác", "播放另一个序列", "تشغيل تسلسل آخر"],
         }
     }
 }

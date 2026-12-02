@@ -1190,6 +1190,33 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
     ),
 ];
 
+/// How the sequence the game starts with plays, as the web editor lays the settings of a sequence
+/// played: whether it loops, its rate (the game's clock at 1), whether it holds its last frame.
+pub(crate) static PLAYBACK_FIELDS: [SampleField; 3] = [
+    switch_field(Label::SeqLoop, false),
+    number_field(Label::SeqPlayRate, from_least(0.1, 1, 0.1), 1.0),
+    switch_field(Label::SeqHoldLast, false),
+];
+
+/// The room of the key that skips a sequence, as its code names it.
+const SKIP_KEY_BYTES: usize = 32;
+
+/// What the sequence the game starts with does to the game while it plays, as the web editor lays
+/// it: the controls locked, the avatar and the interface hidden, whether it goes on through a change
+/// of scene, the key that skips it (none by default).
+pub(crate) static WHILE_PLAYING_FIELDS: [SampleField; 5] = [
+    switch_field(Label::SeqLockControls, false),
+    switch_field(Label::SeqHidePlayer, false),
+    switch_field(Label::SeqHideHud, false),
+    switch_field(Label::SeqCarryOver, false),
+    (
+        Label::SeqSkipKey,
+        crate::widgets::FormKind::Text(SKIP_KEY_BYTES, 1),
+        false,
+        crate::widgets::FormValue::Text(""),
+    ),
+];
+
 /// The generation of example under way, launched from the panel: how far it has got.
 pub(crate) const GENERATION_DONE: f32 = 0.4;
 

@@ -110,8 +110,12 @@ fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
-        // The project, this scene, the groups of the character, the sequence the game starts with.
-        PanelId::GameMode => sections(0, GAME_START_SEQUENCE as usize + 1),
+        // The project, this scene, the groups of the character, the sequence the game starts with
+        // and its groups.
+        PanelId::GameMode => sections(
+            0,
+            GAME_START_SEQUENCE as usize + 1 + START_SEQUENCE_GROUPS.len(),
+        ),
         PanelId::Properties if chosen => sections(ENTITY_FIRST, ENTITY_SECTIONS.len()),
         PanelId::Properties => sections(0, SCENE_SECTIONS.len()),
         _ => 0,
@@ -760,6 +764,8 @@ const LIST_QUALITY_SCOPE: u8 = 15;
 const LIST_QUALITY_MODE: u8 = 16;
 /// The place of the list of the curve of display of the grading of the scene.
 const LIST_TONE_MAPPING: u8 = 17;
+/// The place of the list of what follows the end of the sequence the game starts with.
+const LIST_SEQUENCE_THEN: u8 = 18;
 
 /// The names of the fields of a colour of the details, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
@@ -772,7 +778,7 @@ const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
-pub(crate) const LISTS: usize = LIST_TONE_MAPPING as usize + 1;
+pub(crate) const LISTS: usize = LIST_SEQUENCE_THEN as usize + 1;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -868,6 +874,13 @@ const RESOLUTION_SHARES: [Option<i64>; 6] =
 /// The curves of display of the grading of a scene, the engine's own first.
 const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
 
+/// What may follow the end of a sequence played: nothing, a scene opened, another sequence.
+const SEQUENCE_ENDS: [Label; 3] = [
+    Label::SeqEndNothing,
+    Label::SeqEndOpenScene,
+    Label::SeqEndPlaySequence,
+];
+
 /// The views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
     Label::GmFirstPerson,
@@ -956,6 +969,7 @@ pub(crate) fn kept_choices(
         LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
         LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
         LIST_TONE_MAPPING => (None, &TONE_MAPPINGS),
+        LIST_SEQUENCE_THEN => (None, &SEQUENCE_ENDS),
         _ => (None, &BACKGROUNDS),
     };
     let mut count = 0;
@@ -1151,8 +1165,13 @@ const FORM_FOG: u8 = FORM_ATMOSPHERE + 3;
 const FORM_CLOUDS: u8 = FORM_ATMOSPHERE + 4;
 const FORM_HLOD: u8 = FORM_ATMOSPHERE + 5;
 
-/// How many forms the panels hold: the last is the HLOD's.
-pub(crate) const FORM_COUNT: usize = FORM_HLOD as usize + 1;
+/// The places of the forms of the sequence the game starts with, after the HLOD: how it plays,
+/// what it does to the game while it plays.
+const FORM_PLAYBACK: u8 = FORM_HLOD + 1;
+const FORM_WHILE_PLAYING: u8 = FORM_PLAYBACK + 1;
+
+/// How many forms the panels hold: the last is what the start sequence does while it plays.
+pub(crate) const FORM_COUNT: usize = FORM_WHILE_PLAYING as usize + 1;
 /// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
 /// form of the part, the title of each of its groups and what the group holds. The preview has
 /// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
@@ -1238,6 +1257,8 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
         FORM_FOG => &data::FOG_FIELDS,
         FORM_CLOUDS => &data::CLOUD_FIELDS,
         FORM_HLOD => &data::HLOD_FIELDS,
+        FORM_PLAYBACK => &data::PLAYBACK_FIELDS,
+        FORM_WHILE_PLAYING => &data::WHILE_PLAYING_FIELDS,
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
@@ -1258,6 +1279,8 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
                 .find(|(.., form, _)| *form == Some(place))?;
             (PanelId::Properties, *title, true)
         }
+        FORM_PLAYBACK => (PanelId::GameMode, Label::SeqPlayback, true),
+        FORM_WHILE_PLAYING => (PanelId::GameMode, Label::SeqWhilePlaying, true),
         _ => {
             let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
             let (title, _, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
@@ -1274,7 +1297,7 @@ type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 /// applied only when changing it has an effect in the preview today. A line of a list, a file or
 /// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
 /// then what the setting does; the others are greyed by their own control.
-const UNBUILT_LINES: [UnbuiltLine; 23] = [
+const UNBUILT_LINES: [UnbuiltLine; 24] = [
     (
         PanelId::Properties,
         Label::SectionScene,
@@ -1372,6 +1395,12 @@ const UNBUILT_LINES: [UnbuiltLine; 23] = [
         Label::GmStartSequence,
         Label::DocumentSequence,
         Some(Label::GmStartSequenceHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmStartSequence,
+        Label::SeqThen,
+        None,
     ),
     (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
     (PanelId::GameMode, Label::GmThisScene, Label::GmAvatar, None),
@@ -1800,6 +1829,27 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     }
     if open {
         lines.asset(paint, Label::DocumentSequence, ASSET_START_SEQUENCE);
+        // Then how it plays, what it does while it plays, what follows its end, each a group
+        // standing in its body, as the web editor's settings of a sequence played.
+        for (group, title) in (0..).zip(START_SEQUENCE_GROUPS) {
+            let section = GAME_START_SEQUENCE + 1 + group;
+            let open = folds.open(panel, section);
+            if !lines.group_head(paint, (section, title), open, true) {
+                return;
+            }
+            if !open {
+                continue;
+            }
+            match title {
+                Label::SeqPlayback => lines.form(paint, FORM_PLAYBACK),
+                Label::SeqWhilePlaying => lines.form(paint, FORM_WHILE_PLAYING),
+                _ => {
+                    lines.choice(paint, Label::SeqThen, LIST_SEQUENCE_THEN);
+                    true
+                }
+            };
+        }
+        lines.close_groups(paint);
     }
     let open = folds.open(panel, 1);
     if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
@@ -1821,6 +1871,11 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
 /// The section of the panel of the game mode that names the sequence the game starts with: after
 /// the project, its groups and this scene.
 const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
+
+/// The groups of the sequence the game starts with, after its line, each folding as the section
+/// after the one before: how it plays, what it does while it plays, what follows its end.
+const START_SEQUENCE_GROUPS: [Label; 3] =
+    [Label::SeqPlayback, Label::SeqWhilePlaying, Label::SeqAtEnd];
 
 /// The groups of the settings of the character, in order, each its title and what it holds: this
 /// scene shows them folded, its own values not developed yet.
@@ -4394,22 +4449,30 @@ mod tests {
             top(head(GAME_START_SEQUENCE)),
         ]);
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
-        // The project folded, the sequence and this scene seen whole.
+        // The project and the groups of the sequence folded, the sequence and this scene seen
+        // whole: its line, then its groups, how it plays, while it plays, at its end.
         bench.folds.toggle(Fold { panel, section: 0 });
+        let groups = (GAME_START_SEQUENCE + 1..).take(START_SEQUENCE_GROUPS.len());
+        for section in groups.clone() {
+            bench.folds.toggle(Fold { panel, section });
+        }
         bench.paint(panel);
         let top = |hit: Hit| match bench.ui.rect_of(hit) {
             Some(rect) => rect.y,
             None => panic!("{hit:?} drawn"),
         };
-        let order = [
+        let mut order = vec![
             top(head(GAME_START_SEQUENCE)),
             top(Hit::Asset(ASSET_START_SEQUENCE)),
+        ];
+        order.extend(groups.map(|section| top(head(section))));
+        order.extend([
             top(head(1)),
             top(Hit::List(LIST_SCENE_VIEW)),
             top(Hit::Asset(ASSET_SCENE_AVATAR)),
             top(Hit::Asset(ASSET_SCENE_INTERFACE)),
             top(Hit::Asset(ASSET_SCENE_CONTROLS)),
-        ];
+        ]);
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
         // The groups of this scene between its avatar and its interface, greyed and shut, the
         // first saying what it holds.
@@ -5367,8 +5430,13 @@ mod tests {
         let words = Label::GmWalkingHelp.text(Language::French);
         let said = crate::widgets::about_height(&bench.text, width, words);
         assert!(first - head.bottom() >= said, "{head:?} {first}");
-        // The project folded, this scene's groups are seen: each says what it holds.
+        // The project and the start sequence folded, this scene's groups are seen: each says what
+        // it holds.
         bench.folds.toggle(Fold { panel, section: 0 });
+        bench.folds.toggle(Fold {
+            panel,
+            section: GAME_START_SEQUENCE,
+        });
         bench.paint(panel);
         let mut helps = Vec::new();
         for y in 0..i64::from(BENCH.1) {
@@ -5388,6 +5456,56 @@ mod tests {
         for language in (0..).map_while(Language::of_rank) {
             for help in &wanted {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+        }
+    }
+
+    /// The sequence the game starts with lays the web editor's settings of a sequence played under
+    /// its line, each group open: how it plays, what it does while it plays, what follows its end.
+    #[test]
+    fn the_start_sequence_lays_how_it_plays_under_its_line() {
+        let panel = PanelId::GameMode;
+        let mut bench = FoldBench::new();
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
+        let top = |hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect.y,
+            None => panic!("{hit:?} drawn"),
+        };
+        let head = |section| Hit::Fold(Fold { panel, section });
+        let order = [
+            top(Hit::Asset(ASSET_START_SEQUENCE)),
+            top(head(GAME_START_SEQUENCE + 1)),
+            top(head(GAME_START_SEQUENCE + 2)),
+            top(head(GAME_START_SEQUENCE + 3)),
+            top(head(1)),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // Each open group holds its lines under its head: the playback three, the play five, the
+        // end one.
+        let control = bench.inputs.look.control;
+        for (pair, lines) in order[1..].windows(2).zip([3, 5, 1]) {
+            assert!(pair[1] - pair[0] > lines * control, "{order:?}");
+        }
+        let (words, count, chosen) =
+            kept_choices(LIST_SEQUENCE_THEN, Language::French, &[0; LISTS]);
+        assert_eq!(
+            (&words[..count], chosen),
+            (
+                &["Rien", "Ouvrir une scène", "Jouer une autre séquence"][..],
+                0
+            )
+        );
+        for language in (0..).map_while(Language::of_rank) {
+            let names = form_rows(FORM_PLAYBACK)
+                .iter()
+                .chain(form_rows(FORM_WHILE_PLAYING))
+                .map(|field| field.0)
+                .chain(START_SEQUENCE_GROUPS)
+                .chain(SEQUENCE_ENDS)
+                .chain([Label::SeqThen]);
+            for name in names {
+                assert!(!name.text(language).is_empty(), "{name:?} in {language:?}");
             }
         }
     }
