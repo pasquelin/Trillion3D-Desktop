@@ -32,6 +32,7 @@ use crate::registry::types::{
     Candidate, ClearOutcome, ClearRequest, ClearWhat, Position, ProvenanceRow, ReplyOutcome,
     SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
 };
+use crate::source::EntryValue;
 use crate::value::SettingValue;
 
 /// The request of a write of `value` (as text) to `target` in `source`.
@@ -402,10 +403,16 @@ fn before_and_after(
                     return None;
                 }
                 let before = registry.effective(key, address)?;
-                let after = write_request(registry, given, value, source)
-                    .ok()
-                    .and_then(|request| registry.try_write(&request).ok())
-                    .map(|outcome| outcome.value);
+                let after = match source {
+                    // The registry poses no entry of a file of the author: resolved here.
+                    Source::Project | Source::Platform => {
+                        written_in_file(registry, (key, address), (given, value), source)
+                    }
+                    _ => write_request(registry, given, value, source)
+                        .ok()
+                        .and_then(|request| registry.try_write(&request).ok())
+                        .map(|outcome| outcome.value),
+                };
                 Some(line(given, before, after))
             })
             .collect();
@@ -455,12 +462,48 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
         )
     };
     let moved = row.candidates.iter().find(of_session)?;
-    let stronger = row
-        .candidates
-        .iter()
-        .filter(|candidate| !of_session(candidate))
-        .find(|candidate| candidate.position.source() > to);
+    let stronger = stronger_than(row, to, |candidate| of_session(&candidate));
     Some(stronger.unwrap_or(moved).value.clone())
+}
+
+/// The value a write of `value` to `given` in the file of the author `source` leaves, the
+/// sources resolved as the call leaves them: a stronger source than that file keeps its value,
+/// otherwise the value given, read as its kind reads it (`auto`: what the rule of its default
+/// gives on the facts of the registry). None for a value its kind refuses, which the call
+/// refuses too.
+fn written_in_file(
+    registry: &SettingsRegistry,
+    (key, address): (SettingKey, crate::Address),
+    (given, value): (&str, &str),
+    source: Source,
+) -> Option<SettingValue> {
+    let entry = read_value(
+        registry.decl_index(),
+        registry.registry_settings(),
+        given,
+        value,
+    )
+    .ok()?;
+    let row = registry.provenance(key, address)?.rows.into_iter().next()?;
+    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+        return Some(stronger.value.clone());
+    }
+    match entry {
+        EntryValue::Value(value) => Some(value),
+        EntryValue::Auto => rule_value(registry, key, registry.facts()),
+    }
+}
+
+/// The strongest candidate of `row` above the source `source`, those `aside` says aside.
+fn stronger_than(
+    row: &ProvenanceRow,
+    source: Source,
+    aside: impl Fn(&Candidate) -> bool,
+) -> Option<&Candidate> {
+    row.candidates
+        .iter()
+        .filter(|candidate| !aside(candidate))
+        .find(|candidate| candidate.position.source() > source)
 }
 
 /// The value the derived default of `key` gives on `facts` (`facts_after`), when its rule gives
@@ -478,10 +521,19 @@ fn ruled(
     ) {
         return None;
     }
+    rule_value(registry, key, facts?)
+}
+
+/// What the rule of the derived default of `key` gives on `facts`; none for another default.
+fn rule_value(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    facts: &FactSet,
+) -> Option<SettingValue> {
     let DefaultRule::Derived { rule, reads } = registry.info(key)?.decl.default else {
         return None;
     };
-    Some(rule(&FactView::of_facts(facts?, reads)))
+    Some(rule(&FactView::of_facts(facts, reads)))
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name

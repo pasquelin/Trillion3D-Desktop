@@ -501,25 +501,32 @@ fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
     }
     dry_runs_say_the_values(&mut host(), calls)?;
     // A fact the default reads, on a host where no source holds a value of that setting:
-    // simulated, then given back to the machine.
+    // simulated, then given back to the machine; then the project's file, which no stronger
+    // source masks there, gives it its value.
     let fact = || json!([{"name": FOLDER_FACT, "value": "/elsewhere"}]);
-    dry_runs_say_the_values(
-        &mut host(),
-        vec![
-            (
-                "setting.fact.simulate",
-                json!({"facts": fact()}).to_string(),
-                FOLDER,
-                true,
-            ),
-            (
-                "setting.fact.clear",
-                json!({"names": [FOLDER_FACT]}).to_string(),
-                FOLDER,
-                true,
-            ),
-        ],
-    )
+    let mut calls: Vec<DryRun> = vec![
+        (
+            "setting.fact.simulate",
+            json!({"facts": fact()}).to_string(),
+            FOLDER,
+            true,
+        ),
+        (
+            "setting.fact.clear",
+            json!({"names": [FOLDER_FACT]}).to_string(),
+            FOLDER,
+            true,
+        ),
+    ];
+    if cfg!(feature = "author-files") {
+        calls.push((
+            "setting.project.set",
+            set(FOLDER, "\"elsewhere\""),
+            FOLDER,
+            true,
+        ));
+    }
+    dry_runs_say_the_values(&mut host(), calls)
 }
 
 #[test]
