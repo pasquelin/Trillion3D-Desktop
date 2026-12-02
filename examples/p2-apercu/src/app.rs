@@ -3254,6 +3254,16 @@ impl Running {
         ui.begin_under();
         let bounds = pane.bounds();
         widgets::Ground::window(&mut pane.canvas, &self.inputs.look, bounds);
+        // Under the system's bar, the head of every window other than the main one: the title of
+        // the panel centred on the line of the buttons, the rule under the bar.
+        if bar > 0 {
+            widgets::WindowHead::WINDOW.draw(
+                &mut pane.canvas,
+                (&self.text, &self.inputs.look),
+                bounds.w,
+                crate::command::panel_title(panel).text(self.language),
+            );
+        }
         let rect = Rect::new(bounds.x, bounds.y + bar, bounds.w, (bounds.h - bar).max(0));
         let mut paint = Paint {
             canvas: &mut pane.canvas,
