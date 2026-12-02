@@ -185,7 +185,8 @@ pub(crate) const RAIL_BUTTON: f64 = 36.0;
 /// one pixel a point (`docs/design/presentation.md` 15.7).
 pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 pub(crate) const RAIL_ICON: f64 = 22.0;
-/// A rail: the room at its top and at its bottom, the space between two of its buttons, the room
+/// A rail: the room at its bottom (none at its top: its first button level with the top of the
+/// panels beside it), the space between two of its buttons, the room
 /// at each side of the rule after the first button of its top group besides that space, and the
 /// share of a button the rule spans.
 pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);

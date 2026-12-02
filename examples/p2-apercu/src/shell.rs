@@ -885,8 +885,8 @@ pub(crate) fn carried_icon(paint: &mut Paint<'_>, panel: PanelId, at: (f64, f64)
     );
 }
 
-/// Where the buttons of a rail lie, in pixels: their side, the room at the top and at the bottom
-/// of the rail, the space between two, the room at each side of a rule besides that space, the
+/// Where the buttons of a rail lie, in pixels: their side, the room at the bottom of the rail,
+/// the space between two, the room at each side of a rule besides that space, the
 /// width of a rule and its height.
 #[derive(Debug, Clone, Copy)]
 struct RailLay {
@@ -927,11 +927,13 @@ impl RailLay {
         group: RailGroup,
         foot: bool,
     ) -> impl Iterator<Item = (RailItem, Rect)> {
+        // From the top of the rail, level with the top of the panels beside it; to its foot less
+        // its room, level with the bottom of the low band.
         let start = if foot {
             let height: i64 = group.items().iter().map(|item| self.step(*item)).sum();
             rail.bottom() - self.end - height + self.gap
         } else {
-            rail.y + self.end
+            rail.y
         };
         let x = rail.x + (rail.width - self.button) / 2;
         let rule_x = rail.x + (rail.width - self.rule) / 2;
@@ -1233,12 +1235,36 @@ mod tests {
     }
 
     #[test]
+    fn the_first_item_of_each_rail_is_level_with_the_top_of_the_panels_and_the_last_with_their_foot()
+     {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        for scale in [1.0, 2.0] {
+            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+            let zones = crate::editor::arrange(size, scale, &editor, editor.layout.sizes);
+            let (Some(palette), Some(tree), Some(files)) =
+                (zones.left, zones.right_top, zones.low_start)
+            else {
+                panic!("the panels of the opening");
+            };
+            let lay = RailLay::new(scale);
+            for (rail, right) in [(zones.left_rail, false), (zones.right_rail, true)] {
+                let places: Vec<(RailItem, Rect)> =
+                    rail_places(lay, (rail, right), &editor.layout, None).collect();
+                let (first, last) = (places[0].1, places[places.len() - 1].1);
+                assert_eq!(first.y, palette.y.min(tree.y), "first, at {scale}");
+                assert_eq!(last.bottom(), files.bottom(), "last, at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn a_rail_lays_its_buttons_6_in_8_apart_and_a_rule_after_the_first_as_the_web_editor_s() {
-        // As the web editor measures it at 1440 by 900: the rail from 46, its first button at 52,
-        // the rule 28.8 wide at 100 and 9.6 in, the next button at 113, then one each 44; the last
-        // of its bottom group 6 over its end.
+        // As the web editor measures it at 1440 by 900, its first button level with the top of
+        // the panels (here the rail's own top): the rule 28.8 wide 12 under it and 9.6 in, the
+        // next button 61 under the first, then one each 44; the last of its bottom group 6 over
+        // its end.
         let lay = RailLay::new(1.0);
-        let rail = Rect::new(0, 46, 48, 832);
+        let rail = Rect::new(0, 40, 48, 832);
         let layout = Layout::OPENING;
         let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
         let tops: Vec<(i64, i64)> = places[..5]
@@ -1246,15 +1272,15 @@ mod tests {
             .filter(|(item, _)| *item != RailItem::Rule)
             .map(|(_, button)| (button.x, button.y))
             .collect();
-        assert_eq!(tops, [(6, 52), (6, 113), (6, 157), (6, 201)]);
+        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189)]);
         assert_eq!(
             places[0],
             (
                 RailItem::Panel(PanelId::SceneTree),
-                Rect::new(6, 52, 36, 36)
+                Rect::new(6, 40, 36, 36)
             )
         );
-        assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 100, 29, 1)));
+        assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 88, 29, 1)));
         let bottoms: Vec<i64> = places[5..].iter().map(|(_, button)| button.y).collect();
         assert_eq!(
             bottoms,
@@ -1284,7 +1310,7 @@ mod tests {
         let sharp = RailLay::new(2.0);
         assert_eq!(sharp.edge, 2);
         let second = rail_places(sharp, (Rect::new(0, 92, 96, 1664), true), &layout, None).nth(2);
-        assert_eq!(second.map(|(_, button)| button.y), Some(92 + 2 * 67));
+        assert_eq!(second.map(|(_, button)| button.y), Some(92 + 2 * 61));
     }
 
     /// The middle of the icon of `panel` on the rail at `rail`, or of the slot when carried.
