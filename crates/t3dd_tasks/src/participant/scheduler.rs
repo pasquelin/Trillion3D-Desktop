@@ -1533,10 +1533,11 @@ impl Scheduler {
     }
 
     /// Stops the scheduler from the calling thread, whatever other handles of it live: writes
-    /// the stop — again, if another thread wrote it — then, when this thread may wait, waits as
-    /// `stop` does, even when another thread that did not wait wrote the stop before; then drops
-    /// what the stop drops. One thread waits at a time: a second call during a wait returns its
-    /// report at once. The drop of the scheduler after it has nothing left to do.
+    /// the stop — again, if another thread wrote it — then, when this thread may wait, wakes the
+    /// workers and waits as `stop` does, even when another thread that did not wait wrote the
+    /// stop before; then drops what the stop drops. One thread waits at a time: a second call
+    /// during a wait returns its report at once. The drop of the scheduler after it has nothing
+    /// left to do.
     pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
         // The stop never waits for itself: inside a task or on a worker, it waits for nobody,
@@ -1566,7 +1567,10 @@ impl Scheduler {
             look_at_workers(shared, &mut left);
             left
         });
-        if first {
+        // A stop that waits wakes the workers itself, even behind a first one: that one may be
+        // kept off the cores before its wakes, and the wait would hang on it. Woken twice, a
+        // worker sees the same stop.
+        if first || waits {
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
@@ -2474,6 +2478,56 @@ mod tests {
             RAN_BEHIND_A_FIRST_STOP.load(Ordering::Acquire),
             0,
             "a worker of service a second stop left ran a task"
+        );
+    }
+
+    /// Two stops cross: the first, which waits for nobody, has taken its turn and is kept off
+    /// the cores before it wakes the workers; the second, the host's, waits. The second wakes
+    /// them itself: the worker of frame asleep leaves, and the second stop returns without
+    /// the first. The test takes the turn of the first stop by hand, and never wakes a worker.
+    #[test]
+    fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        assert!(
+            until(|| shared.sleep.sleepers[Family::Frame.index()].count() == 1),
+            "the worker of frame never slept"
+        );
+        scheduler.stopped.store(true, Ordering::Release);
+        let returned = AtomicBool::new(false);
+        let (report, woke) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| {
+                let report = scheduler.stop_here();
+                returned.store(true, Ordering::Release);
+                report
+            });
+            let woke = until(|| returned.load(Ordering::Acquire));
+            if !woke {
+                // Let the worker go, so that the test ends and says what it saw.
+                for place in 0..shared.worker_places {
+                    crate::participant::unpark_participant(shared, place);
+                }
+            }
+            match stop.join() {
+                Ok(report) => (report, woke),
+                Err(_) => panic!("the stop panicked"),
+            }
+        });
+        assert!(
+            woke,
+            "a stop behind a first one left the worker of frame asleep"
+        );
+        assert_eq!(
+            report.workers_left, 0,
+            "a worker of frame is still in place"
         );
     }
 
