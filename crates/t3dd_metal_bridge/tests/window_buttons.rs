@@ -157,7 +157,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 27] = [
+    const TESTS: [Test<Body>; 28] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -277,6 +277,11 @@ mod apple {
             name: "full_screen_head_given_back_after_close",
             allocation: false,
             body: Body::WithSession(full_screen_head_given_back_after_close),
+        },
+        Test {
+            name: "full_screen_head_dropped_gives_back_all_the_same",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_dropped_gives_back_all_the_same),
         },
         Test {
             name: "full_screen_head_buttons_act",
@@ -1933,6 +1938,62 @@ mod apple {
         closed?;
         let _ = entered?;
         Ok(Outcome::Passed)
+    }
+
+    /// The window that holds our close button, if it is not ours (the detached bar of the full
+    /// screen), and its content view.
+    fn detached_bar(window: &NSWindow) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
+        let bar = window
+            .standardWindowButton(NSWindowButton::CloseButton)?
+            .window()?;
+        if Retained::as_ptr(&bar) == core::ptr::from_ref(window) {
+            return None;
+        }
+        let content = bar.contentView()?;
+        Some((bar, content))
+    }
+
+    /// A head dropped without the giving back (an owner that lets it go, a `?` that returns early)
+    /// gives back what it holds all the same. In full screen, the detached bar read, the head held,
+    /// then dropped: red if a button made is still in a window, or if the content view of the bar
+    /// and its mouse are not as they were before the call (the fault it catches: a head that gives
+    /// nothing back when dropped, the buttons made left beside those of the system after the full
+    /// screen). A bar the call did not hide is noted, and only the buttons are judged.
+    fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let side = seen(&made.appkit)?.side();
+        session.through_full_screen(&made, |session| {
+            let before = detached_bar(&made.appkit)
+                .map(|(window, content)| (content.isHidden(), window.ignoresMouseEvents()));
+            let mut head = None;
+            let answer = session.hold(&made, &mut head)?;
+            let buttons = made_buttons(&made.appkit, side)?;
+            drop(head);
+            let (_, bar, _) = held(answer)?;
+            for (index, button) in buttons.iter().enumerate() {
+                check(button.window().is_none(), || {
+                    format!("button {index} made is still in a window, the head dropped")
+                })?;
+            }
+            if bar != BarState::Hidden {
+                println!("    note: the bar is {bar:?}: only the buttons are judged");
+                return Ok(Outcome::Passed);
+            }
+            let before = before.ok_or("no detached bar before the call that hid one")?;
+            let (window, content) =
+                detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
+            let after = (content.isHidden(), window.ignoresMouseEvents());
+            check(after == before, || {
+                format!(
+                    "the bar, the head dropped: (hidden, ignoring the mouse) {after:?}, before the \
+                     call {before:?}"
+                )
+            })?;
+            Ok(Outcome::Passed)
+        })
     }
 
     /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our

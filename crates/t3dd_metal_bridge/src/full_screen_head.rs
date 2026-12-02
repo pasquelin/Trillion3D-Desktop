@@ -11,7 +11,8 @@
 //! - [`hold_full_screen_head`] hides the window the system shows our title bar in (found by the
 //!   public relation of our own close button, never by a name), and puts three buttons made by the
 //!   factory of AppKit on the row of the header, above everything in the content view;
-//! - [`release_full_screen_head`] removes those buttons and gives the hidden bar its values back;
+//! - [`release_full_screen_head`] removes those buttons and gives the hidden bar its values back (a
+//!   head dropped without it does the same);
 //! - [`show_full_screen_signs`] puts close and zoom in relief, or out of it: their signs show while
 //!   the pointer is over the group.
 //!
@@ -132,7 +133,8 @@ pub struct HeadGivenBack {
 /// references) and their two values before the call that hid them.
 ///
 /// Opaque, not `Clone`; neither `Send` nor `Sync`: it holds views of AppKit, of the main thread
-/// only. Given back by [`release_full_screen_head`].
+/// only. Given back by [`release_full_screen_head`]; dropped without it (an owner that lets it go,
+/// an early return), it gives back the same all the same, with no answer.
 #[derive(Debug)]
 pub struct FullScreenHead {
     /// Close, minimize and zoom, made by the factory of AppKit, in the content view of the window.
@@ -313,16 +315,32 @@ fn band_of(tops: &Tops, reported: f64, safe_top_pt: f64, scale: f64) -> MenuBand
     }
 }
 
-/// Gives a head back: its buttons out of their view, its bar given its values (presentation.md
+/// Gives a head back: its buttons out of their view, then its bar given its values (presentation.md
 /// 16.4, `release_full_screen_head`).
 #[cfg(target_os = "macos")]
-fn give_head_back(head: FullScreenHead) -> HeadGivenBack {
-    for button in &head.buttons {
-        button.removeFromSuperview();
-    }
+fn give_head_back(mut head: FullScreenHead) -> HeadGivenBack {
+    let bar = head.bar.take();
+    // Its drop takes the buttons out of their view; the bar, taken first, is given back here, to
+    // answer whether it still existed.
+    drop(head);
     HeadGivenBack {
         buttons_removed: true,
-        bar_given_back: head.bar.is_some_and(give_bar_back),
+        bar_given_back: bar.is_some_and(give_bar_back),
+    }
+}
+
+/// A head dropped gives back what it still holds, as [`release_full_screen_head`] does: its
+/// buttons out of their view, then its bar given its values (presentation.md 16.3: everything is
+/// given back at the exit). On the main thread: the head is neither `Send` nor `Sync`.
+#[cfg(target_os = "macos")]
+impl Drop for FullScreenHead {
+    fn drop(&mut self) {
+        for button in &self.buttons {
+            button.removeFromSuperview();
+        }
+        if let Some(bar) = self.bar.take() {
+            give_bar_back(bar);
+        }
     }
 }
 
@@ -474,24 +492,25 @@ fn at(frame: &Rect, target: &Rect, tolerance: f64) -> bool {
         && near(frame.height, target.height, tolerance)
 }
 
-/// Steps 4 to 10 of presentation.md 16.4, on a window found in full screen with its buttons; the
-/// buttons the head held come in, and those it holds after the call go out with the answer.
+/// Steps 4 to 10 of presentation.md 16.4, on a window found in full screen with its buttons. The
+/// buttons the head holds are lent to the call, which cannot let them go; the factory is called
+/// only when none are lent, and the buttons it made go out with the answer if the call keeps them.
 #[cfg(target_os = "macos")]
 fn hold_on<S: HeadSide>(
     side: &mut S,
     row: &ButtonRow,
-    held: Option<[S::Button; BUTTONS]>,
+    held: Option<&[S::Button; BUTTONS]>,
 ) -> (Result<Core, BridgeError>, Option<[S::Button; BUTTONS]>) {
     // Step 4: the buttons of the window, the row high enough, the gap of the system.
     let originals = side.originals();
     if let Err(refused) = check_fits(row.height_pt, originals.map(|button| button.height)) {
-        return (Err(refused), held);
+        return (Err(refused), None);
     }
     let start = side_of(&originals);
     let offsets = offsets_of(&originals, start);
     let gap_read = offsets[MINIMIZE] > 0.0;
     if !gap_read {
-        return (Ok(Core::Unheld(UnheldWhy::NoSystemGap)), held);
+        return (Ok(Core::Unheld(UnheldWhy::NoSystemGap)), None);
     }
     // Steps 5 and 6: the bar, and the one the head holds.
     let found = side.bar_found();
@@ -503,10 +522,12 @@ fn hold_on<S: HeadSide>(
     let held_bar = side.bar_held();
     let width = side.window_width();
     // Step 7: the factory, only if the head has no buttons.
-    let (buttons, fresh) = match held {
-        Some(buttons) => (buttons, false),
+    let fresh = held.is_none();
+    let mut made = None;
+    let buttons: &[S::Button; BUTTONS] = match held {
+        Some(buttons) => buttons,
         None => match side.make_buttons() {
-            Some(buttons) => (buttons, true),
+            Some(buttons) => made.insert(buttons),
             None => return (Ok(Core::Unheld(UnheldWhy::FactoryRefused)), None),
         },
     };
@@ -523,7 +544,7 @@ fn hold_on<S: HeadSide>(
         wrote |= side.give_back_held_bar();
     }
     if fresh {
-        for button in &buttons {
+        for button in buttons {
             side.put_above(button);
         }
         wrote = true;
@@ -571,17 +592,17 @@ fn hold_on<S: HeadSide>(
                 side.unhide_bar();
             }
             if fresh {
-                for button in &buttons {
+                for button in buttons {
                     side.remove(button);
                 }
-                return (Ok(Core::Unheld(UnheldWhy::OffTarget)), None);
-            }
-            for ((button, frame), moved) in buttons.iter().zip(&frames).zip(moved) {
-                if moved {
-                    side.set_frame(button, frame);
+            } else {
+                for ((button, frame), moved) in buttons.iter().zip(&frames).zip(moved) {
+                    if moved {
+                        side.set_frame(button, frame);
+                    }
                 }
             }
-            return (Ok(Core::Unheld(UnheldWhy::OffTarget)), Some(buttons));
+            return (Ok(Core::Unheld(UnheldWhy::OffTarget)), None);
         }
         if new_bar {
             side.keep_bar();
@@ -590,11 +611,12 @@ fn hold_on<S: HeadSide>(
     } else {
         group_of(&frames)
     };
-    (Ok(Core::Held { group, bar, wrote }), Some(buttons))
+    (Ok(Core::Held { group, bar, wrote }), made)
 }
 
 /// The steps of presentation.md 16.4 on the view of an AppKit handle: the window found, then the
-/// core, the head taken out of `head` for the call and put back after it.
+/// core, which borrows the buttons of the head in `head` and hands its bar back after the call; a
+/// head is made only where `head` held none.
 #[cfg(target_os = "macos")]
 fn hold_on_window(
     view: &NSView,
@@ -606,15 +628,18 @@ fn hold_on_window(
         Ok(side) => side,
         Err(answer) => return Ok(answer),
     };
-    let held = head.take().map(|held| {
-        side.held_bar = held.bar;
-        held.buttons
+    // The head stays where it is: its buttons are lent to the call, its bar handed to it.
+    let held = head.as_mut().map(|held| {
+        side.held_bar = held.bar.take();
+        &held.buttons
     });
-    let (core, buttons) = hold_on(&mut side, row, held);
-    *head = buttons.map(|buttons| FullScreenHead {
-        buttons,
-        bar: side.held_bar.take(),
-    });
+    let (core, made) = hold_on(&mut side, row, held);
+    let bar = side.held_bar.take();
+    if let Some(held) = head.as_mut() {
+        held.bar = bar;
+    } else {
+        *head = made.map(|buttons| FullScreenHead { buttons, bar });
+    }
     core.map(HeadAnswer::from)
 }
 
@@ -1094,7 +1119,8 @@ mod tests {
 
     /// Held buttons moved by a call and read back off the target are put back where they were
     /// read; the head keeps them (its owner lets them go), the bar the call hid is given back.
-    /// Red if a button stays at the target written, or is removed by the call.
+    /// Red if a button stays at the target written, or is removed by the call, or if the call
+    /// gives out a set of its own.
     #[test]
     fn unheld_puts_held_buttons_back() {
         let mut double = Double::new(Side::Left);
@@ -1111,13 +1137,9 @@ mod tests {
         double.hit_refused = true;
         double.held = HeldBar::Other;
         double.steps.clear();
-        let (core, again) = hold_on(&mut double, &ROW, Some(buttons));
+        let (core, again) = hold_on(&mut double, &ROW, Some(&buttons));
         assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
-        assert_eq!(
-            again,
-            Some(buttons),
-            "the held buttons are let go by the call"
-        );
+        assert_eq!(again, None, "a set given out while the head holds one");
         assert_eq!(buttons.map(|button| double.frames[button]), before);
         assert!(
             !double
@@ -1159,11 +1181,11 @@ mod tests {
         let (_, buttons) = hold_on(&mut double, &ROW, None);
         double.held = HeldBar::Same { hidden: true };
         double.steps.clear();
-        let (core, again) = hold_on(&mut double, &ROW, buttons);
+        let (core, again) = hold_on(&mut double, &ROW, buttons.as_ref());
         let (_, bar, wrote) = held(core);
         assert!(!wrote, "the second call said it wrote");
         assert_eq!(bar, BarState::Hidden);
-        assert!(again.is_some());
+        assert!(again.is_none(), "the second call gave out a set");
         assert!(double.steps.is_empty(), "{:?}", double.steps);
     }
 
@@ -1175,7 +1197,7 @@ mod tests {
         let (_, buttons) = hold_on(&mut double, &ROW, None);
         double.held = HeldBar::Other;
         double.steps.clear();
-        let (core, _) = hold_on(&mut double, &ROW, buttons);
+        let (core, _) = hold_on(&mut double, &ROW, buttons.as_ref());
         let (_, _, wrote) = held(core);
         assert!(wrote);
         assert_eq!(
@@ -1218,51 +1240,43 @@ mod tests {
     }
 
     /// While the head holds its buttons, no call makes another set, whatever it answers: a row
-    /// refused, no gap of the system, buttons off the target, a bar rebuilt, a second call. Red if
-    /// a call lets go of the buttons it was given (the next call would make a second set, left in
-    /// the view beside the first: two sets of buttons on the window), or if the factory is called
-    /// more than once.
+    /// refused, no gap of the system, buttons off the target, a bar rebuilt, a second call. The
+    /// buttons are only lent to a call, which cannot let them go. Red if a call gives out a set of
+    /// its own (the caller would hold two: two sets of buttons on the window), or if the factory is
+    /// called more than once.
     #[test]
     fn one_set_made_while_the_head_holds_its_buttons() {
         let mut double = Double::new(Side::Left);
-        let (_, mut head) = hold_on(&mut double, &ROW, None);
-        assert!(head.is_some(), "no buttons held by the first call");
+        let (_, head) = hold_on(&mut double, &ROW, None);
+        let Some(head) = head else {
+            panic!("no buttons held by the first call");
+        };
         let low = ButtonRow {
             height_pt: BUTTON.1 - 1.0,
             ..ROW
         };
-        let (core, back) = hold_on(&mut double, &low, head);
+        let (core, made) = hold_on(&mut double, &low, Some(&head));
         assert_eq!(core, Err(BridgeError::ButtonRowInvalid));
-        assert!(back.is_some(), "a refused row let go of the buttons held");
-        head = back;
+        assert!(made.is_none(), "a refused row gave out a set");
         let laid_out = double.originals;
         double.originals[MINIMIZE] = double.originals[CLOSE];
-        let (core, back) = hold_on(&mut double, &ROW, head);
+        let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         assert_eq!(core, Ok(Core::Unheld(UnheldWhy::NoSystemGap)));
-        assert!(
-            back.is_some(),
-            "no gap of the system let go of the buttons held"
-        );
-        head = back;
+        assert!(made.is_none(), "no gap of the system gave out a set");
         double.originals = laid_out;
         double.hit_refused = true;
-        let (core, back) = hold_on(&mut double, &ROW, head);
+        let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
-        assert!(
-            back.is_some(),
-            "buttons off the target let go of the buttons held"
-        );
-        head = back;
+        assert!(made.is_none(), "buttons off the target gave out a set");
         double.hit_refused = false;
         double.held = HeldBar::Other;
-        let (core, back) = hold_on(&mut double, &ROW, head);
+        let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         let _ = held(core);
-        assert!(back.is_some(), "a rebuilt bar let go of the buttons held");
-        head = back;
+        assert!(made.is_none(), "a rebuilt bar gave out a set");
         double.held = HeldBar::Same { hidden: true };
-        let (core, back) = hold_on(&mut double, &ROW, head);
+        let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         let _ = held(core);
-        assert!(back.is_some(), "a second call let go of the buttons held");
+        assert!(made.is_none(), "a second call gave out a set");
         let made = double
             .steps
             .iter()
