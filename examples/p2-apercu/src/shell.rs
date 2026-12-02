@@ -399,6 +399,20 @@ impl Line {
         }
         out
     }
+
+    /// Its words in `language` as `editor` stands: the row of a panel in a window of its own
+    /// says so, the menu of the system having no other mark than its tick.
+    pub(crate) fn text_now(&self, language: Language, editor: &Editor) -> String {
+        match self.row {
+            Row::Panel(panel) if editor.layout.window(panel).is_some() => {
+                let mut out = String::new();
+                let title = self.words.text(language);
+                crate::labels::fill(&mut out, Label::PanelInWindow.text(language), &[title]);
+                out
+            }
+            _ => self.text(language),
+        }
+    }
 }
 
 /// What the frame shows of the state of the editor and of the engine.

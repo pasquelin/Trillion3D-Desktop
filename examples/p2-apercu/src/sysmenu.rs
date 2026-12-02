@@ -22,12 +22,23 @@ use crate::shell::{Line, MENUS, Row};
 /// the engine plays none of their rows, so that they reach the field that has the keyboard.
 const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA"];
 
+/// A row of the bar that ticks: the row of the table it is, its item, and whether its words say
+/// its panel is in a window of its own.
+type Tick = (&'static Line, CheckMenuItem, bool);
+
 /// The bar of menus of the system, and its rows that tick.
 pub(crate) struct SystemMenu {
     /// Kept alive while the bar shows it.
     _bar: Menu,
-    /// The rows that tick, and the row of the table each one is.
-    ticks: Vec<(&'static Line, CheckMenuItem)>,
+    /// The language of its words.
+    language: Language,
+    /// The rows that tick.
+    ticks: Vec<Tick>,
+}
+
+/// Whether the row `line` names a panel in a window of its own, as `editor` stands.
+fn apart(line: &Line, editor: &Editor) -> bool {
+    matches!(line.row, Row::Panel(panel) if editor.layout.window(panel).is_some())
 }
 
 /// The identity of the row at `place`: the menu, the row, and the row within it if it hangs.
@@ -88,9 +99,9 @@ fn item_of(
     line: &'static Line,
     (menu, row, within): (usize, usize, Option<usize>),
     (language, editor): (Language, &Editor),
-    ticks: &mut Vec<(&'static Line, CheckMenuItem)>,
+    ticks: &mut Vec<Tick>,
 ) -> Result<Box<dyn IsMenuItem>, muda::Error> {
-    let words = line.text(language);
+    let words = line.text_now(language, editor);
     let id = id_of(menu, row, within);
     Ok(match line.row {
         Row::Separator => Box::new(PredefinedMenuItem::separator()),
@@ -117,7 +128,7 @@ fn item_of(
         _ => match line.row.ticked(editor) {
             Some(on) => {
                 let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
-                ticks.push((line, check.clone()));
+                ticks.push((line, check.clone(), apart(line, editor)));
                 Box::new(check)
             }
             None => Box::new(MenuItem::with_id(id, words, true, accelerator(line))),
@@ -141,16 +152,26 @@ impl SystemMenu {
             bar.append(&submenu).map_err(failed)?;
         }
         attach(&bar);
-        Ok(Self { _bar: bar, ticks })
+        Ok(Self {
+            _bar: bar,
+            language,
+            ticks,
+        })
     }
 
-    /// Ticks the rows as `editor` stands.
-    pub(crate) fn follow(&self, editor: &Editor) {
-        for (line, check) in &self.ticks {
+    /// Ticks the rows as `editor` stands, and words anew the row of a panel that went into a
+    /// window of its own or came back.
+    pub(crate) fn follow(&mut self, editor: &Editor) {
+        for (line, check, shown_apart) in &mut self.ticks {
             if let Some(on) = line.row.ticked(editor)
                 && check.is_checked() != on
             {
                 check.set_checked(on);
+            }
+            let now = apart(line, editor);
+            if now != *shown_apart {
+                *shown_apart = now;
+                check.set_text(line.text_now(self.language, editor));
             }
         }
     }
@@ -427,6 +448,45 @@ mod tests {
             }
         }
         assert!(held > 0);
+    }
+
+    #[test]
+    fn the_row_of_a_panel_in_a_window_of_its_own_says_so_and_no_other_does() {
+        let mut editor = Editor::new(crate::history::DEPTH);
+        let window = &MENUS[4].1;
+        let row = |panel| {
+            window
+                .iter()
+                .find(|line| line.row == Row::Panel(panel))
+                .unwrap_or(&window[0])
+        };
+        let details = row(crate::session::PanelId::Properties);
+        assert_eq!(details.text_now(Language::French, &editor), "Détails");
+        assert!(!apart(details, &editor));
+        let frame = crate::layout::Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        editor
+            .layout
+            .detach(crate::session::PanelId::Properties, frame);
+        assert!(apart(details, &editor));
+        assert_eq!(
+            details.text_now(Language::French, &editor),
+            "Détails (fenêtre détachée)"
+        );
+        assert_eq!(
+            details.text_now(Language::English, &editor),
+            "Details (Detached Window)"
+        );
+        // Ticked still: its icon stays on its rail; the others say nothing more.
+        assert_eq!(details.row.ticked(&editor), Some(true));
+        let log = row(crate::session::PanelId::Log);
+        assert_eq!(log.text_now(Language::French, &editor), "Journal de sortie");
+        editor.layout.attach(crate::session::PanelId::Properties);
+        assert_eq!(details.text_now(Language::French, &editor), "Détails");
     }
 
     #[test]
