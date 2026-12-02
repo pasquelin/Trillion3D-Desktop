@@ -348,6 +348,24 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         fields.push(setting);
     }
     check_associated_names(ident, &fields, &mut refusals);
+    // A setting marked `admin` is in no group of render levels: its own group, or the set's.
+    for field in &fields {
+        if let Some(admin) = field.attrs.admin
+            && matches!(
+                field.attrs.group.as_ref().or(set.group.as_ref()),
+                Some(GroupAttr::Named(_))
+            )
+        {
+            refusals.at(
+                admin,
+                format!(
+                    "the setting `{}` is marked `admin` in a named group: a setting marked admin \
+                     has group = none: no profile of a group may set it",
+                    field.name
+                ),
+            );
+        }
+    }
     if set.group.is_none() {
         for field in fields.iter().filter(|field| field.attrs.group.is_none()) {
             refusals.at(
@@ -550,6 +568,17 @@ fn check_field(
                 ),
             );
         }
+    }
+    if let Some(admin) = attrs.admin
+        && scope != ScopeWord::Global
+    {
+        refusals.at(
+            admin,
+            format!(
+                "the setting `{name}` is marked `admin` without `scope = global`: a setting \
+                 marked admin is global: one value for the host"
+            ),
+        );
     }
     if let Some(takes_effect) = &attrs.takes_effect {
         let reason = match &takes_effect.value {
@@ -1379,6 +1408,7 @@ fn setting_decl(field: &SettingField) -> TokenStream {
         Some(ScopeWord::Global) | None => quote!(#s::Scope::Global),
     };
     let simulation = attrs.simulation.is_some();
+    let admin = attrs.admin.is_some();
     let takes_effect = match attrs.takes_effect.as_ref().map(|effect| &effect.value) {
         Some(TakesEffectAttr::Reload { target, reason }) => {
             let reason = reason_text(reason.as_ref());
@@ -1426,6 +1456,7 @@ fn setting_decl(field: &SettingField) -> TokenStream {
             writer: #writer,
             scope: #scope,
             simulation: #simulation,
+            admin: #admin,
             takes_effect: #takes_effect,
             group: #group,
             selects: #selects,

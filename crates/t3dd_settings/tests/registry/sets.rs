@@ -122,6 +122,7 @@ pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
         writer: Writer::Player,
         scope: Scope::Global,
         simulation: false,
+        admin: false,
         takes_effect: TakesEffect::NextBoundary,
         group: None,
         selects: None,

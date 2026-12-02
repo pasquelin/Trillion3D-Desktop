@@ -226,7 +226,7 @@ pub struct VcsSettings {
     #[setting(default = String::from("git"), machine = none,
               origin = "reasoning: the program of the system, found on the search path \
                         (DEC-145)",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     pub program: String,
 
     /// The heavy files, kept in Git LFS and lockable: the formats that do not merge line by
