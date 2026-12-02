@@ -1262,6 +1262,7 @@ fn every_word_is(bytes: &[u8], word: [u8; 4]) -> bool {
 #[test]
 fn full_upload_grows_at_the_service_point() {
     use crate::backend::objects::RegionOutcome;
+    use crate::memory::range_buffer::RangeBuffer;
     use crate::memory::upload_ring::wanted_region_bytes;
     use crate::queue::timeline::TimelinePoint;
     use crate::settings::memory::UPLOAD_BYTES_HIGHEST;
@@ -1333,6 +1334,71 @@ fn full_upload_grows_at_the_service_point() {
         content(&device, target) == written,
         "the copy read the new buffer"
     );
+    let at = reference.simulate_submission(MAIN);
+    assert_eq!(
+        ring.seal(
+            0,
+            TimelinePoint {
+                role: QueueRole::Main,
+                value: at,
+            }
+        ),
+        Ok(())
+    );
+    reference.simulate_progress(MAIN, at);
+    // A buffer of ranges of four ranges of half a region each, sent by `send_ranges`: what
+    // the region does not hold is counted once, all of it, so that the service point makes
+    // one ring of the size missing, and the buffer leaves whole at the next image.
+    let grown = ring.region_bytes();
+    let quarter = (grown / 2).next_multiple_of(align);
+    let mut ranges = device
+        .create_range_buffer(&buffer_desc(8 * quarter), 8)
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    let range_align = 1 << align.trailing_zeros();
+    let sent: Vec<u8> = (0..4 * quarter)
+        .map(|at| u8::try_from(at % 241).unwrap_or(0))
+        .collect();
+    let mut placed = Vec::new();
+    for bytes in sent.chunks(asked(quarter)) {
+        let range = ranges
+            .take_range(quarter, range_align)
+            .unwrap_or_else(|| panic!("a range"));
+        assert_eq!(ranges.write(range, 0, bytes), Ok(()));
+        placed.push((range.offset(), bytes));
+    }
+    let send = |ranges: &mut RangeBuffer| {
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let tape = tape(&device, |pass| {
+            assert_eq!(pass.send_ranges(ranges), Ok(()));
+        });
+        run(&device, &[&tape]);
+        let at = reference.simulate_submission(MAIN);
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: at,
+        };
+        assert_eq!(ring.seal(0, point), Ok(()));
+        reference.simulate_progress(MAIN, at);
+    };
+    send(&mut ranges);
+    let waiting = ranges.pending_bytes();
+    assert!(waiting > quarter, "more than the span refused waits");
+    let switched = ring.switched();
+    device.serve_objects();
+    device.serve_upload_ring(false);
+    device.serve_upload_ring(false);
+    assert_eq!(ring.switched(), switched + 1, "one new ring");
+    assert!(ring.region_bytes() >= 4 * quarter, "of the size missing");
+    send(&mut ranges);
+    assert_eq!(ranges.pending_bytes(), 0, "the buffer left whole");
+    let received = content(&device, ranges.buffer());
+    for (offset, bytes) in placed {
+        let start = asked(offset);
+        assert!(
+            received.get(start..start + bytes.len()) == Some(bytes),
+            "the range at {offset} at its place"
+        );
+    }
 }
 
 /// Fixed (test): the seed of the ranges drawn, so that a failure replays.

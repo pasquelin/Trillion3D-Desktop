@@ -8,7 +8,11 @@
 //! commands are not written, only counted (the methods of recording have no `Result`, so that
 //! the hot path pays no test per call on the caller's side), and `finish` gives
 //! `gpu.tape_full` with the commands lost instead of a tape: a pass is never submitted half.
-//! The reservoir never grows while an image records.
+//! The reservoir never grows while an image records. One exception: `send_ranges`, which
+//! takes the room of each copy before its span; without a free chunk it gives
+//! `gpu.tape_full` without refusing the tape, and its copies already written stay. After that
+//! refusal, the caller records nothing more in the pass and closes it (`finish`): otherwise a
+//! command that asks a chunk refuses the tape, and the spans already sent are lost.
 //!
 //! **A tape** holds the chunks it was written in, shared with its device's reservoir: thrown
 //! away, it gives them back; it knows its words, the cost of its encoding, without an
@@ -18,10 +22,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::device::GpuDevice;
+use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::memory::upload_ring::{NO_REGION, OPEN};
 use crate::model::error::GpuError;
-use crate::model::handles::PipelineId;
+use crate::model::handles::{BufferId, PipelineId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
@@ -104,6 +109,9 @@ const EXTENT_WORDS: u32 = EXTENT_AXES as u32;
 const BUILD_ACCEL_WORDS: u32 = HandleWord::WORDS + 2 * RANGE_WORDS + 1;
 /// Fixed (format): the bytes of a word of a tape, as a length of bytes.
 const WORD_LEN: usize = WORD_BYTES as usize;
+/// Fixed (format): the words of a copy between two buffers: its source range, its target and
+/// the offset in the target.
+const COPY_BUFFER_WORDS: u32 = RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS;
 
 /// The tape being written: its chunks, where it is, and what it counted.
 #[derive(Debug)]
@@ -114,6 +122,34 @@ struct Writing<'d> {
     words: &'d [AtomicU32],
     /// The next word of the current chunk.
     at: u32,
+}
+
+impl<'d> Writing<'d> {
+    /// Makes the current chunk hold a command of `words` words after its header: when it does
+    /// not, the next chunk is taken from `pool`, linked, and the rest of this one marked
+    /// ended. `false`, nothing changed, when no chunk is free.
+    #[inline]
+    fn make_room(&mut self, pool: &'d ChunkPool, words: u32) -> bool {
+        let room = pool.chunk_words() - LINK_WORDS;
+        if self.at + 1 + words <= room {
+            return true;
+        }
+        let Some(next) = pool.take() else {
+            return false;
+        };
+        if let Some(cell) = (self.at < room)
+            .then(|| self.words.get(widen(self.at)))
+            .flatten()
+        {
+            // Relaxed: see the module of the reservoir.
+            cell.store(header(Opcode::ChunkEnd, 0), Ordering::Relaxed);
+        }
+        pool.set_link(self.current, next);
+        self.current = next;
+        self.words = pool.chunk(next);
+        self.at = 0;
+        true
+    }
 }
 
 /// Records one pass into a tape of its device's chunks.
@@ -210,29 +246,16 @@ impl<'d> PassRecorder<'d> {
             self.dropped = self.dropped.saturating_add(1);
             return;
         };
+        if !writing.make_room(pool, words) {
+            let first = writing.first;
+            self.refuse(first);
+            return;
+        }
         let mut sink = ChunkSink {
             words: writing.words,
             at: writing.at,
             names_upload_ring: false,
         };
-        if writing.at + 1 + words > room {
-            let Some(next) = pool.take() else {
-                let first = writing.first;
-                self.refuse(first);
-                return;
-            };
-            if writing.at < room {
-                sink.word(header(Opcode::ChunkEnd, 0));
-            }
-            pool.set_link(writing.current, next);
-            writing.current = next;
-            writing.words = pool.chunk(next);
-            sink = ChunkSink {
-                words: writing.words,
-                at: 0,
-                names_upload_ring: false,
-            };
-        }
         sink.word(header(opcode, words));
         write(&mut sink);
         writing.at = sink.at;
@@ -339,14 +362,129 @@ impl<'d> PassRecorder<'d> {
     ) -> Result<BufferRange, GpuError> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         let region = self.header.region;
-        let chunk = self
-            .device
-            .take_upload_slice(region.index, region.expected, bytes, write)?;
+        let chunk =
+            self.device
+                .take_upload_slice(region.index, region.expected, bytes, bytes, write)?;
         Ok(BufferRange {
             buffer: BufferRef::Upload,
             offset: chunk.offset,
             bytes: chunk.bytes,
         })
+    }
+
+    /// Sends what `ranges` marked through the upload ring, in the region of the pass: for each
+    /// span, in the order of `RangeBuffer::send`, it takes first the room of a copy in the
+    /// tape, then the span from the ring, and records the copy of what it took into
+    /// `ranges.buffer()`, at the offset of the span. A span the region does not hold whole
+    /// leaves in part, rounded down to the copy step (`GpuLimits::upload_align_bytes`), at
+    /// least one step when one step is left; the rest waits for a later send, and the bytes
+    /// still marked are counted refused to the region once, after the send, so that the ring
+    /// grows at the service point to what was missing.
+    ///
+    /// An empty reservoir of chunks stops the send without refusing the tape: the span stays
+    /// whole, the copies already written stay, and the reservoir grows at the next service
+    /// point. Then record nothing more in the pass and close it (`finish`): a command that
+    /// asks a chunk would refuse the tape, and the spans already sent would be lost.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` in a render pass, where a copy is not allowed: refused before any
+    /// send, nothing taken from the ring nor from the tape, every span in its place;
+    /// `gpu.tape_full` when the reservoir has no free chunk, or the tape is refused already;
+    /// any other refusal of the ring (a region not in the state the header expects): the send
+    /// stops there, the span refused whole.
+    pub fn send_ranges(&mut self, ranges: &mut RangeBuffer) -> Result<(), GpuError> {
+        if self.kind == PassKind::Render {
+            return Err(GpuError::UsageMismatch {
+                what: "a range send in a render pass",
+            });
+        }
+        let step = u64::from(
+            self.device
+                .capabilities()
+                .profile()
+                .limits
+                .upload_align_bytes,
+        )
+        .max(1);
+        let target = ranges.buffer();
+        let region = self.header.region;
+        let mut ring_refused = false;
+        let outcome = ranges.send(&mut |offset, bytes| {
+            self.send_span(step, target, offset, bytes, &mut ring_refused)
+        });
+        if ring_refused {
+            self.device
+                .add_refused_upload_bytes(region.index, ranges.pending_bytes());
+        }
+        outcome
+    }
+
+    /// Sends one span of a buffer of ranges, `bytes` at `offset` of `target`: what
+    /// `send_ranges` hands each span to. The bytes taken, or `Ok(0)` when the region holds
+    /// less than a step; `ring_refused` set at a refusal of the ring for want of room.
+    fn send_span(
+        &mut self,
+        step: u64,
+        target: BufferId,
+        offset: u64,
+        bytes: &[u8],
+        ring_refused: &mut bool,
+    ) -> Result<u64, GpuError> {
+        let pool: &'d ChunkPool = self.pool;
+        let Some(writing) = self.writing.as_mut() else {
+            return Err(GpuError::TapeFull {
+                dropped: self.dropped,
+                chunks: pool.chunks(),
+            });
+        };
+        if !writing.make_room(pool, COPY_BUFFER_WORDS) {
+            // The tape is not refused: the span stays whole, and the reservoir grows at the
+            // next service point.
+            self.device.objects.ask_service();
+            return Err(GpuError::TapeFull {
+                dropped: self.dropped,
+                chunks: pool.chunks(),
+            });
+        }
+        let region = self.header.region;
+        let whole = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let take = |asked: u64| {
+            let asked_len = usize::try_from(asked).unwrap_or(usize::MAX);
+            let part = bytes.get(..asked_len).unwrap_or(bytes);
+            self.device
+                .take_upload_slice(region.index, region.expected, asked, 0, &mut |slice| {
+                    // The slice holds exactly the bytes asked: the write never fails.
+                    let _ = slice.write(0, part);
+                })
+        };
+        let chunk = match take(whole) {
+            Ok(chunk) => chunk,
+            Err(GpuError::UploadFull { left, .. }) => {
+                *ring_refused = true;
+                let held = left / step * step;
+                if held < step {
+                    return Ok(0);
+                }
+                match take(held) {
+                    Ok(chunk) => chunk,
+                    Err(GpuError::UploadFull { .. }) => return Ok(0),
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        // The room was made above: the copy is written in the current chunk.
+        self.copy_buffer(&BufferCopy {
+            from: BufferRange {
+                buffer: BufferRef::Upload,
+                offset: chunk.offset,
+                bytes: chunk.bytes,
+            },
+            to: target,
+            to_offset: offset,
+        });
+        Ok(chunk.bytes)
     }
 
     /// A draw.
@@ -420,15 +558,11 @@ impl<'d> PassRecorder<'d> {
 
     /// A copy between two buffers.
     pub fn copy_buffer(&mut self, copy: &BufferCopy) {
-        self.command(
-            Opcode::CopyBuffer,
-            RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS,
-            |sink| {
-                sink.range(&copy.from);
-                sink.handle(BufferRef::Buffer(copy.to).handle());
-                sink.wide(copy.to_offset);
-            },
-        );
+        self.command(Opcode::CopyBuffer, COPY_BUFFER_WORDS, |sink| {
+            sink.range(&copy.from);
+            sink.handle(BufferRef::Buffer(copy.to).handle());
+            sink.wide(copy.to_offset);
+        });
     }
 
     /// A copy of texels.
@@ -1031,7 +1165,12 @@ mod tests {
         }];
         assert!(device.begin_upload_region(0).is_ok());
         let mark = [9_u8; 16];
-        let record = || {
+        let mut ranges = ranges_of(&device, 64 * 16, 1);
+        let marked = ranges
+            .take_range(16, 16)
+            .unwrap_or_else(|| panic!("a range"));
+        let mut round = 0_u8;
+        let mut record = || {
             let mut recorder = device
                 .begin_copy(&HEADER)
                 .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -1040,6 +1179,11 @@ mod tests {
                 assert!(bytes.write(0, &mark).is_ok());
             });
             assert!(sent.is_ok());
+            // A range written anew, sent through the ring by its copy.
+            round = round.wrapping_add(1);
+            assert_eq!(ranges.write(marked, 0, &[round; 16]), Ok(()));
+            assert_eq!(recorder.send_ranges(&mut ranges), Ok(()));
+            assert_eq!(ranges.pending_bytes(), 0);
             // Some chunks of the reservoir, crossed.
             for value in 0..300 {
                 recorder.fill_buffer(range, value);
@@ -1374,5 +1518,141 @@ mod tests {
             device.begin_render(&pass, &HEADER),
             Err(GpuError::InvalidDescription { .. })
         ));
+    }
+
+    /// The copies between buffers of `tape`: of each, the offset in its target and its bytes.
+    fn copies_of(tape: &CommandTape) -> Vec<(u64, u64)> {
+        tape.read()
+            .filter(|(opcode, _)| *opcode == Opcode::CopyBuffer)
+            .filter_map(|(_, mut words)| {
+                let (_, _, bytes) = words.range()?;
+                words.handle()?;
+                Some((words.wide(), bytes))
+            })
+            .collect()
+    }
+
+    /// A buffer of ranges of `bytes` on `device`, cut in at most `ranges` ranges.
+    fn ranges_of(device: &GpuDevice, bytes: u64, ranges: u32) -> RangeBuffer {
+        device
+            .create_range_buffer(&buffer_desc(bytes), ranges)
+            .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"))
+    }
+
+    #[test]
+    fn the_range_sender_takes_what_the_region_holds() {
+        let device = device_of(CHUNKS_LOWEST);
+        let step = u64::from(device.capabilities().profile().limits.upload_align_bytes).max(1);
+        let region = device.upload_ring().region_bytes();
+        // Room enough that the sub-allocator finds both ranges in its classes.
+        let mut ranges = ranges_of(&device, 64 * step, 4);
+        let taken = |range: Option<crate::memory::range_buffer::RangeId>| {
+            range.unwrap_or_else(|| panic!("a range"))
+        };
+        // The ranges aligned on a power of two that divides the copy step.
+        let align = 1 << step.trailing_zeros();
+        // A span smaller than the room, then one of ten steps.
+        let small = taken(ranges.take_range(step / 2, align));
+        let large = taken(ranges.take_range(10 * step, align));
+        let marked = step / 2 + 10 * step;
+        assert_eq!(ranges.pending_bytes(), marked);
+        assert!(device.begin_upload_region(0).is_ok());
+        // The region keeps three steps; the small span leaves two and a half.
+        assert!(
+            device
+                .take_upload_chunk(0, region - 3 * step, &mut |_| {})
+                .is_ok()
+        );
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert_eq!(recorder.send_ranges(&mut ranges), Ok(()));
+        // The small span whole; two steps of the large one, never refused for its size.
+        assert_eq!(ranges.pending_bytes(), 8 * step);
+        // Less than a step left: nothing taken, nothing written, the span in its place.
+        assert_eq!(recorder.send_ranges(&mut ranges), Ok(()));
+        assert_eq!(ranges.pending_bytes(), 8 * step);
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(
+            copies_of(&tape),
+            [(small.offset(), step / 2), (large.offset(), 2 * step)],
+            "each copy at the offset of its span"
+        );
+        // An empty reservoir of chunks: `gpu.tape_full`, the span whole, the tape not refused.
+        let device = device_of(CHUNKS_LOWEST);
+        assert!(device.begin_upload_region(0).is_ok());
+        let mut ranges = ranges_of(&device, 64 * step, 1);
+        taken(ranges.take_range(step, align));
+        let holders: Vec<PassRecorder<'_>> = (1..CHUNKS_LOWEST)
+            .map(|_| {
+                device
+                    .begin_copy(&HEADER)
+                    .unwrap_or_else(|error| panic!("a pass: {error}"))
+            })
+            .collect();
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let fill = BufferRange {
+            buffer: BufferRef::Upload,
+            offset: 0,
+            bytes: 4,
+        };
+        for value in 0..fills_per_chunk() {
+            recorder.fill_buffer(fill, value);
+        }
+        assert!(matches!(
+            recorder.send_ranges(&mut ranges),
+            Err(GpuError::TapeFull { .. })
+        ));
+        assert_eq!(ranges.pending_bytes(), step, "the span stays whole");
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("the tape is not refused: {error}"));
+        assert_eq!(tape.commands(), fills_per_chunk());
+        drop(holders);
+        // A render pass: refused before any send.
+        let target = device
+            .create_texture(
+                &crate::memory::kinds::TextureDesc {
+                    usage: crate::memory::kinds::TextureUsage::RENDER_TARGET,
+                    ..crate::retire::tests::texture_desc(4)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let colors = [crate::tape::format::ColorAttachment {
+            target: crate::tape::format::TextureRegion {
+                texture: target,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            load: crate::tape::format::LoadAction::DontCare,
+            store: crate::tape::format::StoreAction::DontCare,
+        }];
+        let mut render = device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &colors,
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &HEADER,
+            )
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        assert!(matches!(
+            render.send_ranges(&mut ranges),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(ranges.pending_bytes(), step);
+        let tape = render
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert!(copies_of(&tape).is_empty(), "no copy in a render pass");
     }
 }

@@ -464,14 +464,16 @@ impl GpuDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
-        self.take_upload_slice(region, OPEN, bytes, write)
+        self.take_upload_slice(region, OPEN, bytes, bytes, write)
     }
 
     /// The taking common to every pass: exactly `bytes` from `region`, once its state is
     /// `expected`, the state the header of the pass says (an image region open, a background
     /// region leased); the same load and the same comparison for every kind of region. A pass
     /// without a region names an index outside the ring: the bounds check refuses it, and the
-    /// refusal says so, on the path of the refusal only.
+    /// refusal says so, on the path of the refusal only. A refusal for want of room counts
+    /// `counted` bytes refused to the region: `bytes`, unless the caller counts its refusals
+    /// itself (a send of a buffer of ranges, which counts what still waits once).
     ///
     /// # Errors
     ///
@@ -482,6 +484,7 @@ impl GpuDevice {
         region: u32,
         expected: u8,
         bytes: u64,
+        counted: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
@@ -506,11 +509,21 @@ impl GpuDevice {
             Err(GpuError::UploadFull { left, .. }) => {
                 // Relaxed: counts read at the service point, after the seal of the region.
                 ring.refused.fetch_add(1, Ordering::Relaxed);
-                held.refused_bytes.fetch_add(bytes, Ordering::Relaxed);
+                held.refused_bytes.fetch_add(counted, Ordering::Relaxed);
                 held.refused_slices.fetch_add(1, Ordering::Relaxed);
                 Err(GpuError::UploadFull { asked: bytes, left })
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Adds `bytes` to the bytes the region `region` refused for want of room since its
+    /// opening: what a send of a buffer of ranges still holds after a refusal, counted once.
+    /// On the path of a refusal only; nothing for a region outside the ring.
+    pub(crate) fn add_refused_upload_bytes(&self, region: u32, bytes: u64) {
+        if let Ok(held) = self.objects.upload.region(region) {
+            // Relaxed: counts read at the service point, after the seal of the region.
+            held.refused_bytes.fetch_add(bytes, Ordering::Relaxed);
         }
     }
 
