@@ -3,18 +3,20 @@
 //! The counting allocator of t3dd_alloc sees every allocation of the process; one test in
 //! this program, so that no other test allocates while its window is open.
 
+#[path = "l2_common/machine.rs"]
+mod machine;
+
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::mpsc;
 use std::time::Instant;
 
+use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Scheduler, SchedulerConfig, TaskContext, TaskError,
-    TaskKind, TaskPayload,
+    AttachedRole, Band, CoreOccupancy, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -60,16 +62,9 @@ fn a_warm_scheduler_allocates_nothing() {
 
 /// Runs the rounds; the bytes allocated by the process during the counted ones.
 fn run() -> Result<usize, TaskError> {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", 4)],
-        128,
-        16_384,
-    );
-    let topology = CpuTopology::from_description(&description)?;
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
+    let mut config = quiet_config();
     config.arena_initial_bytes = Some(64 << 10);
-    let scheduler = Scheduler::start(&config, &topology)?;
+    let scheduler = Scheduler::start(&config, &one_level(4))?;
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let started = Instant::now();
