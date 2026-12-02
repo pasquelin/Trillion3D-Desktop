@@ -8948,8 +8948,6 @@ fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
     showing && (woken || live)
 }
 
-/// Whether what a control opened over the content holds the focus of the application: its list
-/// (`list`), or the submenu of a line of it (`sub`), each in a window of its own.
 /// What a pass of the pointer over the main window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pass {
@@ -8974,6 +8972,8 @@ fn pass_of(plays: bool, let_go: &mut bool) -> Pass {
     }
 }
 
+/// Whether what a control opened over the content holds the focus of the application: its list
+/// (`list`), or the submenu of a line of it (`sub`), each in a window of its own.
 fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
     list || sub
 }
