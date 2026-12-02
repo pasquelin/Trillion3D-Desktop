@@ -49,6 +49,20 @@ impl Words {
         x
     }
 
+    /// Writes `words` whole in `style` and `color` from `x`, in the middle of the band `y`,
+    /// `height` high: words the caller measured already and made room for, so nothing is measured
+    /// again and nothing cut.
+    pub(crate) fn write_whole(
+        canvas: &mut Canvas,
+        text: &Text,
+        (x, y, height): (i64, i64, i64),
+        (style, color): (Style, Pixel),
+        words: &str,
+    ) {
+        let top = text.centred(style, y, height);
+        text.draw(canvas, (x, top), style, color, words);
+    }
+
     /// Writes `words` in `style` and `color`, the top of its line at `at`, within `room` pixels,
     /// cut at `cut` with an ellipsis past it; where it ends.
     pub(crate) fn write_at(

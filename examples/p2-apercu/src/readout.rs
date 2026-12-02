@@ -143,6 +143,9 @@ const MILLIS_UNIT: &str = "\u{a0}ms";
 /// Where a number lies in its words: its first byte and the byte after its last.
 pub(crate) type Number = (usize, usize);
 
+/// Words and where their number lies in them.
+pub(crate) type Numbered<'w> = (&'w str, Number);
+
 /// The digits of `value`, one at least.
 fn digits(value: u64) -> u32 {
     value.checked_ilog10().map_or(1, |log| log + 1)
@@ -150,8 +153,9 @@ fn digits(value: u64) -> u32 {
 
 /// Writes into `out` the widest number of `whole` digits before the decimal sign of the system
 /// and `decimals` after it (none: no sign), nines: its digits having one width, as wide as any
-/// number of that size.
-fn write_widest(out: &mut String, (whole, decimals): (u32, usize)) {
+/// number of that size. Where it lies.
+fn write_widest(out: &mut String, (whole, decimals): (u32, usize)) -> Number {
+    let start = out.len();
     for _ in 0..whole {
         out.push('9');
     }
@@ -161,6 +165,7 @@ fn write_widest(out: &mut String, (whole, decimals): (u32, usize)) {
             out.push('9');
         }
     }
+    (start, out.len())
 }
 
 /// The time of `work` in tenths of a millisecond and its share of the budget of an image shown of
@@ -281,6 +286,9 @@ pub(crate) struct Words {
     /// words. A figure takes the room of the wider of its usual reading and of itself, set at its
     /// end: its unit never moves while it reads no wider, as in the web editor's readout.
     pub(crate) usual: [String; 3],
+    /// Where the number of each usual reading lies in it: measured in the same parts as its
+    /// figure, so that a figure as wide as its usual reading takes no more room.
+    pub(crate) usual_numbers: [Number; 3],
     pub(crate) bubble: String,
     pub(crate) status: String,
 }
@@ -294,20 +302,20 @@ impl Words {
             memory: String::with_capacity(bytes),
             numbers: [(0, 0); 3],
             usual: std::array::from_fn(|_| String::with_capacity(bytes)),
+            usual_numbers: [(0, 0); 3],
             bubble: String::with_capacity(bytes),
             status: String::with_capacity(bytes),
         }
     }
 
-    /// The three figures of the header in their order, each with where its number lies and its
-    /// usual reading; an empty one is not shown.
-    pub(crate) fn figures(&self) -> [(&str, Number, &str); 3] {
+    /// The three figures of the header in their order, each with where its number lies, and its
+    /// usual reading with where its number lies; an empty one is not shown.
+    pub(crate) fn figures(&self) -> [(Numbered<'_>, Numbered<'_>); 3] {
         let lines = [&self.rate, &self.work, &self.memory];
         std::array::from_fn(|index| {
             (
-                lines[index].as_str(),
-                self.numbers[index],
-                self.usual[index].as_str(),
+                (lines[index].as_str(), self.numbers[index]),
+                (self.usual[index].as_str(), self.usual_numbers[index]),
             )
         })
     }
@@ -320,6 +328,7 @@ impl Words {
             memory,
             numbers,
             usual,
+            usual_numbers,
             bubble,
             status,
         } = self;
@@ -335,12 +344,12 @@ impl Words {
         for words in usual.iter_mut() {
             words.clear();
         }
-        write_widest(&mut usual[0], (rate_digits, 0));
+        usual_numbers[0] = write_widest(&mut usual[0], (rate_digits, 0));
         let _ = write!(usual[0], " {per_second}");
-        write_widest(&mut usual[1], (theme::READOUT_WORK_DIGITS, 1));
+        usual_numbers[1] = write_widest(&mut usual[1], (theme::READOUT_WORK_DIGITS, 1));
         usual[1].push_str(MILLIS_UNIT);
         let _ = write!(usual[2], "{memory_name} ");
-        write_widest(&mut usual[2], (theme::READOUT_MEMORY_DIGITS, 0));
+        usual_numbers[2] = write_widest(&mut usual[2], (theme::READOUT_MEMORY_DIGITS, 0));
         let _ = write!(usual[2], "\u{a0}{}", Label::UnitMebibyte.text(language));
         // At rest no rate at all, neither a dash nor its unit: the memory alone. The time of an
         // image goes with the rate, a figure of its own, never written longer than its most (a
