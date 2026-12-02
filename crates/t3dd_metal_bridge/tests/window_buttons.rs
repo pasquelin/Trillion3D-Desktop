@@ -14,7 +14,8 @@
 //! allocation: under `--ignored` it runs nothing. Its own flags are `--shown`, and the two defaults
 //! of the system that simulate a language written from right to left without changing the session
 //! (`-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
-//! from the arguments of the process (`docs/design/presentation.md` 15.9). The context of a test
+//! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
+//! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
 //! screen, there is none, and every test says "skipped".
 //!
@@ -97,10 +98,11 @@ mod apple {
     /// call after each, as on `Resized`, and a turn of the loop between two.
     const RESIZE_STEPS: u32 = 8;
 
-    /// The points of the row right of the group of buttons where the header has its controls, from
-    /// the window's right edge (the reading of the web editor: the settings, the project, the
-    /// readout of the engine), and one just right of the group, from its right edge.
-    const CONTROLS_FROM_RIGHT: [f64; 3] = [68.0, 209.0, 387.0];
+    /// The points of the row beside the group of buttons, toward the far side (right of the group
+    /// in a language written from left to right), where the header has its controls, from the
+    /// window's far edge (the reading of the web editor: the settings, the project, the readout of
+    /// the engine), and one just beside the group, from its far edge.
+    const CONTROLS_FROM_THE_FAR_EDGE: [f64; 3] = [68.0, 209.0, 387.0];
     const BESIDE_THE_GROUP: f64 = 8.0;
 
     /// How far above the bottom of the row a click is tried, in the band the container gained.
@@ -478,14 +480,69 @@ mod apple {
 
     /// The frames the test reads itself: the container of the title bar (when found as the child,
     /// holding a button, of the view that button shares with the content view; the first of
-    /// close, minimize and zoom still in the frame of the window gives it) and the three buttons.
+    /// close, minimize and zoom still in the frame of the window gives it) and the three buttons;
+    /// and the width of the window, from whose edges a side is measured.
     #[derive(Debug, Clone, Copy)]
     struct Seen {
         bar: Option<Frame>,
         buttons: [Frame; 3],
+        window_width: f64,
+    }
+
+    /// The side of the window the buttons start from: the left, or the right in a language written
+    /// from right to left.
+    #[derive(Debug, Clone, Copy)]
+    enum Side {
+        Left,
+        Right,
+    }
+
+    impl Side {
+        /// What the distance of a frame from this side's edge is said as, in a failure.
+        fn said(self) -> &'static str {
+            match self {
+                Side::Left => "",
+                Side::Right => " from the right edge",
+            }
+        }
     }
 
     impl Seen {
+        /// The side the buttons start from, read in their order: close right of zoom is the right.
+        fn side(&self) -> Side {
+            if self.buttons[0].left > self.buttons[2].left {
+                Side::Right
+            } else {
+                Side::Left
+            }
+        }
+
+        /// How far `frame` is from the edge of `side` of the window: its near edge.
+        fn across(&self, frame: &Frame, side: Side) -> f64 {
+            match side {
+                Side::Left => frame.left,
+                Side::Right => self.window_width - frame.right(),
+            }
+        }
+
+        /// The point across (from the window's left edge) `distance` beside the group of the
+        /// buttons, toward the far side of `side`.
+        fn beside_the_group(&self, side: Side, distance: f64) -> f64 {
+            match side {
+                Side::Left => self.group().right() + distance,
+                Side::Right => self.group().left - distance,
+            }
+        }
+
+        /// The point across (from the window's left edge) `distance` from the window's far edge,
+        /// the one opposite `side`.
+        fn short_of_the_far_edge(&self, side: Side, distance: f64) -> f64 {
+            match side {
+                Side::Left => self.window_width - distance,
+                Side::Right => distance,
+            }
+        }
+
         fn same(&self, other: &Seen) -> bool {
             both_or_neither(self.bar.as_ref(), other.bar.as_ref(), Frame::near)
                 && self
@@ -563,7 +620,8 @@ mod apple {
 
     /// The frames of the title bar of `window`, as the test reads them.
     fn seen(window: &NSWindow) -> Result<Seen, String> {
-        let height = window.frame().size.height;
+        let size = window.frame().size;
+        let height = size.height;
         let top_left = |rect: NSRect| Frame {
             left: rect.origin.x,
             top: height - rect.origin.y - rect.size.height,
@@ -584,12 +642,16 @@ mod apple {
             buttons: buttons
                 .each_ref()
                 .map(|button| top_left(button.convertRect_toView(button.bounds(), None))),
+            window_width: size.width,
         })
     }
 
     /// Whether the buttons are at the row: each centred in it, the first at the margin, the gaps
-    /// the system put between them (read in `system`) kept.
+    /// the system put between them (read in `system`) kept. The margin and the gaps are measured
+    /// from the side the system started the buttons from (read in `system`, before any call): the
+    /// left edge, or the right edge in a language written from right to left.
     fn at_row(seen: &Seen, system: &Seen) -> Result<(), String> {
+        let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
             check(
                 (button.centre_down() - ROW_CENTRE).abs() <= ROW.tolerance_pt,
@@ -601,18 +663,18 @@ mod apple {
                 },
             )?;
         }
-        check(
-            (seen.buttons[0].left - ROW.left_pt).abs() <= ROW.tolerance_pt,
-            || {
-                format!(
-                    "the first button at {}, the margin is {}",
-                    seen.buttons[0].left, ROW.left_pt
-                )
-            },
-        )?;
+        let first = seen.across(&seen.buttons[0], side);
+        check((first - ROW.left_pt).abs() <= ROW.tolerance_pt, || {
+            format!(
+                "the first button at {first}{}, the margin is {}",
+                side.said(),
+                ROW.left_pt
+            )
+        })?;
         for index in 1..seen.buttons.len() {
-            let gap = seen.buttons[index].left - seen.buttons[0].left;
-            let system_gap = system.buttons[index].left - system.buttons[0].left;
+            let gap = seen.across(&seen.buttons[index], side) - first;
+            let system_gap = system.across(&system.buttons[index], side)
+                - system.across(&system.buttons[0], side);
             check((gap - system_gap).abs() <= ROW.tolerance_pt, || {
                 format!("button {index} at {gap} from the first, the system had {system_gap}")
             })?;
@@ -833,7 +895,8 @@ mod apple {
     }
 
     /// The hit test of the frame of the window: each button in its centre gives the button; points
-    /// of the row right of the group, where the header has its controls, give the content view (or
+    /// of the row beside the group toward the far side (right of it from left to right, left of it
+    /// from right to left), where the header has its controls, give the content view (or
     /// a view in it), at the middle of the row and in the band the container gained by growing
     /// (from the bottom of the system's bar to the bottom of the row: its middle, and one point
     /// above the row's bottom): the grown container takes no click of the header. First, the band
@@ -880,10 +943,11 @@ mod apple {
                 || format!("the centre of button {index} gives {hit:?}"),
             )?;
         }
-        let beside = now.group().right() + BESIDE_THE_GROUP;
-        let controls = CONTROLS_FROM_RIGHT
+        let side = system.side();
+        let beside = now.beside_the_group(side, BESIDE_THE_GROUP);
+        let controls = CONTROLS_FROM_THE_FAR_EDGE
             .iter()
-            .map(|from_right| size.width - from_right);
+            .map(|&from_far| now.short_of_the_far_edge(side, from_far));
         for left in core::iter::once(beside).chain(controls) {
             for down in downs {
                 let hit = at(left, down);
@@ -918,7 +982,8 @@ mod apple {
     /// back, then the row of the header, ending at 46, placed in the same turn of the main thread,
     /// as the service does when the header gets lower. Red if the container read back is higher
     /// than the larger of its height of the system and 46 points, or if the hit test of the frame,
-    /// right of the group between the two bottoms, does not give the content view (or a view in
+    /// beside the group toward the far side, between the two bottoms, does not give the content
+    /// view (or a view in
     /// it); the fault it catches: the second row placed without the putting back (the container
     /// stays at 52).
     fn system_buttons_lower_row_after_restore_frees_the_header(session: &mut Session) -> Ran {
@@ -947,7 +1012,7 @@ mod apple {
         let buttons = buttons_of(&made.appkit)?;
         let frame = frame_view(&made.appkit, &buttons[0])?;
         let content = made.appkit.contentView().ok_or("no content view")?;
-        let left = now.group().right() + BESIDE_THE_GROUP;
+        let left = now.beside_the_group(system.side(), BESIDE_THE_GROUP);
         let down = (ROW_BOTTOM + ROW_ENDING_LOWER.top_pt + ROW_ENDING_LOWER.height_pt) / 2.0;
         let hit = hit_at(&frame, made.appkit.frame().size.height, left, down);
         check(
