@@ -7,6 +7,24 @@
 //!
 //! A word with a number in it holds `{}` where the number goes ([`fill`]).
 
+/// The name of the engine, written into the words that name it.
+macro_rules! engine_name {
+    () => {
+        "Trillion3D"
+    };
+}
+
+/// The one name of the program, written into every word that names it: the bar of menus of the
+/// system, « About », the licences, the bundle of the application.
+macro_rules! program_name {
+    () => {
+        concat!(engine_name!(), " Editor")
+    };
+}
+
+/// The one name of the program.
+pub(crate) const PROGRAM_NAME: &str = program_name!();
+
 /// A language of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Language {
@@ -199,6 +217,10 @@ pub(crate) enum Label {
     MenuHelp,
     // The rows of the menus, as the editor of the style names them.
     MenuAbout,
+    /// The version of the program in « About », its number in place of `{}`.
+    AboutVersion,
+    /// The line of the rights in « About ».
+    AboutRights,
     MenuShortcuts,
     MenuNewFile,
     MenuImportProject,
@@ -1031,7 +1053,7 @@ impl Label {
     fn row(self) -> [&'static str; 15] {
         use Label as L;
         match self {
-            L::Brand => ["Trillion3D"; 15],
+            L::Brand => [PROGRAM_NAME; 15],
             L::MenuFile => ["Fichier", "File", "Datei", "Archivo", "फ़ाइल", "Berkas", "File", "ファイル", "파일", "Arquivo", "Файл", "Dosya", "Tệp", "文件", "ملف"],
             L::MenuEdit => ["Édition", "Edit", "Bearbeiten", "Edición", "संपादन", "Sunting", "Modifica", "編集", "편집", "Editar", "Правка", "Düzen", "Sửa", "编辑", "تحرير"],
             L::MenuActor => ["Acteur", "Actor", "Akteur", "Actor", "एक्टर", "Aktor", "Attore", "アクター", "액터", "Ator", "Актор", "Aktör", "Tác nhân", "角色", "ممثل"],
@@ -1039,7 +1061,9 @@ impl Label {
             L::MenuTools => ["Outils", "Tools", "Werkzeuge", "Herramientas", "उपकरण", "Alat", "Strumenti", "ツール", "도구", "Ferramentas", "Инструменты", "Araçlar", "Công cụ", "工具", "أدوات"],
             L::MenuBuild => ["Construire", "Build", "Erstellen", "Compilar", "बिल्ड", "Bangun", "Compila", "ビルド", "빌드", "Compilar", "Сборка", "Derle", "Dựng", "构建", "بناء"],
             L::MenuHelp => ["Aide", "Help", "Hilfe", "Ayuda", "सहायता", "Bantuan", "Aiuto", "ヘルプ", "도움말", "Ajuda", "Справка", "Yardım", "Trợ giúp", "帮助", "مساعدة"],
-            L::MenuAbout => ["À propos de Trillion3D Editor", "About Trillion3D Editor", "Über Trillion3D Editor", "Acerca de Trillion3D Editor", "Trillion3D Editor के बारे में", "Tentang Trillion3D Editor", "Informazioni su Trillion3D Editor", "Trillion3D Editorについて", "Trillion3D Editor 정보", "Sobre o Trillion3D Editor", "О Trillion3D Editor", "Trillion3D Editor hakkında", "Giới thiệu về Trillion3D Editor", "关于 Trillion3D Editor", "حول Trillion3D Editor"],
+            L::MenuAbout => [concat!("À propos de ", program_name!()), concat!("About ", program_name!()), concat!("Über ", program_name!()), concat!("Acerca de ", program_name!()), concat!(program_name!(), " के बारे में"), concat!("Tentang ", program_name!()), concat!("Informazioni su ", program_name!()), concat!(program_name!(), "について"), concat!(program_name!(), " 정보"), concat!("Sobre o ", program_name!()), concat!("О ", program_name!()), concat!(program_name!(), " hakkında"), concat!("Giới thiệu về ", program_name!()), concat!("关于 ", program_name!()), concat!("حول ", program_name!())],
+            L::AboutVersion => ["Version {}", "Version {}", "Version {}", "Versión {}", "संस्करण {}", "Versi {}", "Versione {}", "バージョン {}", "버전 {}", "Versão {}", "Версия {}", "Sürüm {}", "Phiên bản {}", "版本 {}", "الإصدار {}"],
+            L::AboutRights => [concat!("© 2026 ", engine_name!(), ". Tous droits réservés."), concat!("© 2026 ", engine_name!(), ". All rights reserved."), concat!("© 2026 ", engine_name!(), ". Alle Rechte vorbehalten."), concat!("© 2026 ", engine_name!(), ". Todos los derechos reservados."), concat!("© 2026 ", engine_name!(), "। सर्वाधिकार सुरक्षित।"), concat!("© 2026 ", engine_name!(), ". Hak cipta dilindungi."), concat!("© 2026 ", engine_name!(), ". Tutti i diritti riservati."), concat!("© 2026 ", engine_name!(), "。無断転載を禁じます。"), concat!("© 2026 ", engine_name!(), ". 모든 권리 보유."), concat!("© 2026 ", engine_name!(), ". Todos os direitos reservados."), concat!("© 2026 ", engine_name!(), ". Все права защищены."), concat!("© 2026 ", engine_name!(), ". Tüm hakları saklıdır."), concat!("© 2026 ", engine_name!(), ". Bảo lưu mọi quyền."), concat!("© 2026 ", engine_name!(), "。保留所有权利。"), concat!("© 2026 ", engine_name!(), ". جميع الحقوق محفوظة.")],
             L::MenuShortcuts => ["Raccourcis clavier", "Keyboard Shortcuts", "Tastenkürzel", "Atajos de teclado", "कीबोर्ड शॉर्टकट", "Pintasan keyboard", "Scorciatoie da tastiera", "キーボードショートカット", "키보드 단축키", "Atalhos de teclado", "Сочетания клавиш", "Klavye kısayolları", "Phím tắt bàn phím", "键盘快捷键", "اختصارات لوحة المفاتيح"],
             L::MenuNewFile => ["Nouveau fichier", "New file", "Neue Datei", "Nuevo archivo", "नई फ़ाइल", "File baru", "Nuovo file", "新しいファイル", "새 파일", "Novo arquivo", "Новый файл", "Yeni dosya", "Tệp mới", "新建文件", "ملف جديد"],
             L::MenuImportProject => ["Importer un projet (.zip)…", "Import Project (.zip)…", "Projekt importieren (.zip)…", "Importar un proyecto (.zip)…", "प्रोजेक्ट इंपोर्ट करें (.zip)…", "Impor proyek (.zip)…", "Importa un progetto (.zip)…", "プロジェクトを読み込む（.zip）…", "프로젝트 가져오기 (.zip)…", "Importar um projeto (.zip)…", "Импортировать проект (.zip)…", "Proje içe aktar (.zip)…", "Nhập dự án (.zip)…", "导入项目（.zip）…", "استيراد مشروع (.zip)…"],
@@ -1091,7 +1115,7 @@ impl Label {
             L::MenuExportGame => ["Exporter le jeu (HTML/JS)…", "Export Game (HTML/JS)…", "Spiel exportieren (HTML/JS)…", "Exportar el juego (HTML/JS)…", "गेम एक्सपोर्ट करें (HTML/JS)…", "Ekspor game (HTML/JS)…", "Esporta il gioco (HTML/JS)…", "ゲームを書き出す（HTML/JS）…", "게임 내보내기 (HTML/JS)…", "Exportar o jogo (HTML/JS)…", "Экспортировать игру (HTML/JS)…", "Oyunu dışa aktar (HTML/JS)…", "Xuất game (HTML/JS)…", "导出游戏（HTML/JS）…", "تصدير اللعبة (HTML/JS)…"],
             L::MenuExportGameFolder => ["Exporter le jeu dans un dossier…", "Export Game to a Folder…", "Spiel in einen Ordner exportieren…", "Exportar el juego a una carpeta…", "गेम को फ़ोल्डर में एक्सपोर्ट करें…", "Ekspor game ke folder…", "Esporta il gioco in una cartella…", "ゲームをフォルダーに書き出す…", "폴더로 게임 내보내기…", "Exportar o jogo para uma pasta…", "Экспортировать игру в папку…", "Oyunu bir klasöre dışa aktar…", "Xuất game vào một thư mục…", "将游戏导出到文件夹…", "تصدير اللعبة إلى مجلد…"],
             L::MenuExportProject => ["Exporter le projet (.zip)", "Export Project (.zip)", "Projekt exportieren (.zip)", "Exportar el proyecto (.zip)", "प्रोजेक्ट एक्सपोर्ट करें (.zip)", "Ekspor proyek (.zip)", "Esporta il progetto (.zip)", "プロジェクトを書き出す（.zip）", "프로젝트 내보내기 (.zip)", "Exportar o projeto (.zip)", "Экспортировать проект (.zip)", "Projeyi dışa aktar (.zip)", "Xuất dự án (.zip)", "导出项目（.zip）", "تصدير المشروع (.zip)"],
-            L::MenuLearn => ["Apprendre Trillion3D", "Learn Trillion3D", "Trillion3D lernen", "Aprender Trillion3D", "Trillion3D सीखें", "Pelajari Trillion3D", "Impara Trillion3D", "Trillion3Dを学ぶ", "Trillion3D 배우기", "Aprender o Trillion3D", "Изучить Trillion3D", "Trillion3D’yi öğren", "Học Trillion3D", "学习 Trillion3D", "تعلّم Trillion3D"],
+            L::MenuLearn => [concat!("Apprendre ", engine_name!()), concat!("Learn ", engine_name!()), concat!(engine_name!(), " lernen"), concat!("Aprender ", engine_name!()), concat!(engine_name!(), " सीखें"), concat!("Pelajari ", engine_name!()), concat!("Impara ", engine_name!()), concat!(engine_name!(), "を学ぶ"), concat!(engine_name!(), " 배우기"), concat!("Aprender o ", engine_name!()), concat!("Изучить ", engine_name!()), concat!(engine_name!(), "’yi öğren"), concat!("Học ", engine_name!()), concat!("学习 ", engine_name!()), concat!("تعلّم ", engine_name!())],
             L::MenuApi => ["Référence de l’API", "API Reference", "API-Referenz", "Referencia de la API", "API संदर्भ", "Referensi API", "Riferimento dell’API", "APIリファレンス", "API 참조", "Referência da API", "Справочник по API", "API başvurusu", "Tài liệu tham khảo API", "API 参考", "مرجع API"],
             L::MenuExamples => ["Exemples", "Examples", "Beispiele", "Ejemplos", "उदाहरण", "Contoh", "Esempi", "サンプル", "예제", "Exemplos", "Примеры", "Örnekler", "Ví dụ", "示例", "أمثلة"],
             L::MenuSandbox => ["Bac à sable", "Sandbox", "Sandkasten", "Zona de pruebas", "सैंडबॉक्स", "Bak pasir", "Area di prova", "サンドボックス", "샌드박스", "Área de testes", "Песочница", "Deneme alanı", "Hộp cát", "沙盒", "بيئة تجريبية"],
@@ -1628,7 +1652,7 @@ impl Label {
             L::DocumentImage => ["Image", "Image", "Bild", "Imagen", "छवि", "Gambar", "Immagine", "画像", "이미지", "Imagem", "Изображение", "Görüntü", "Hình ảnh", "图像", "صورة"],
             L::TemplateEmpty => ["Vide", "Empty", "Leer", "Vacío", "खाली", "Kosong", "Vuoto", "空", "비어 있음", "Vazio", "Пусто", "Boş", "Trống", "空白", "فارغ"],
             L::TemplateBasic => ["Base", "Basic", "Basis", "Básico", "बुनियादी", "Dasar", "Base", "基本", "기본", "Básico", "Базовый", "Temel", "Cơ bản", "基础", "أساسي"],
-            L::LicencesIntro => ["Trillion3D Editor est livré avec les logiciels ci-dessous. Chacun garde sa propre licence, reproduite ici en entier.", "Trillion3D Editor ships with the software below. Each keeps its own licence, reproduced here in full.", "Trillion3D Editor wird mit der folgenden Software ausgeliefert. Jede behält ihre eigene Lizenz, hier vollständig wiedergegeben.", "Trillion3D Editor se entrega con el software siguiente. Cada uno conserva su propia licencia, reproducida aquí completa.", "Trillion3D Editor नीचे दिए सॉफ़्टवेयर के साथ आता है। हर एक का अपना लाइसेंस है, यहाँ पूरा दिया गया है।", "Trillion3D Editor dikirim bersama perangkat lunak di bawah. Masing-masing memiliki lisensinya sendiri, dimuat lengkap di sini.", "Trillion3D Editor è distribuito con il software qui sotto. Ognuno mantiene la propria licenza, riprodotta qui per intero.", "Trillion3D Editor には以下のソフトウェアが含まれます。それぞれ独自のライセンスを持ち、ここに全文を掲載します。", "Trillion3D Editor에는 아래 소프트웨어가 함께 제공됩니다. 각각 고유한 라이선스를 가지며 여기에 전문을 싣습니다.", "O Trillion3D Editor é distribuído com o software abaixo. Cada um mantém sua própria licença, reproduzida aqui por inteiro.", "Trillion3D Editor поставляется с программами ниже. Каждая сохраняет свою лицензию, приведённую здесь полностью.", "Trillion3D Editor aşağıdaki yazılımlarla gelir. Her biri kendi lisansını korur; burada tam olarak verilmiştir.", "Trillion3D Editor đi kèm các phần mềm dưới đây. Mỗi phần mềm giữ giấy phép riêng, được ghi đầy đủ tại đây.", "Trillion3D Editor 附带以下软件。每个软件都保留自己的许可证，全文载于此处。", "يأتي Trillion3D Editor مع البرامج أدناه. يحتفظ كل منها بترخيصه الخاص، المنسوخ هنا كاملًا."],
+            L::LicencesIntro => [concat!(program_name!(), " est livré avec les logiciels ci-dessous. Chacun garde sa propre licence, reproduite ici en entier."), concat!(program_name!(), " ships with the software below. Each keeps its own licence, reproduced here in full."), concat!(program_name!(), " wird mit der folgenden Software ausgeliefert. Jede behält ihre eigene Lizenz, hier vollständig wiedergegeben."), concat!(program_name!(), " se entrega con el software siguiente. Cada uno conserva su propia licencia, reproducida aquí completa."), concat!(program_name!(), " नीचे दिए सॉफ़्टवेयर के साथ आता है। हर एक का अपना लाइसेंस है, यहाँ पूरा दिया गया है।"), concat!(program_name!(), " dikirim bersama perangkat lunak di bawah. Masing-masing memiliki lisensinya sendiri, dimuat lengkap di sini."), concat!(program_name!(), " è distribuito con il software qui sotto. Ognuno mantiene la propria licenza, riprodotta qui per intero."), concat!(program_name!(), " には以下のソフトウェアが含まれます。それぞれ独自のライセンスを持ち、ここに全文を掲載します。"), concat!(program_name!(), "에는 아래 소프트웨어가 함께 제공됩니다. 각각 고유한 라이선스를 가지며 여기에 전문을 싣습니다."), concat!("O ", program_name!(), " é distribuído com o software abaixo. Cada um mantém sua própria licença, reproduzida aqui por inteiro."), concat!(program_name!(), " поставляется с программами ниже. Каждая сохраняет свою лицензию, приведённую здесь полностью."), concat!(program_name!(), " aşağıdaki yazılımlarla gelir. Her biri kendi lisansını korur; burada tam olarak verilmiştir."), concat!(program_name!(), " đi kèm các phần mềm dưới đây. Mỗi phần mềm giữ giấy phép riêng, được ghi đầy đủ tại đây."), concat!(program_name!(), " 附带以下软件。每个软件都保留自己的许可证，全文载于此处。"), concat!("يأتي ", program_name!(), " مع البرامج أدناه. يحتفظ كل منها بترخيصه الخاص، المنسوخ هنا كاملًا.")],
             L::CaptureUnbound => ["Aucune", "None", "Keine", "Ninguna", "कोई नहीं", "Tidak ada", "Nessuna", "なし", "없음", "Nenhuma", "Нет", "Yok", "Không có", "无", "لا شيء"],
             L::CapturePrompt => ["Appuyez sur la nouvelle combinaison…", "Press the new combination…", "Neue Kombination drücken…", "Pulse la nueva combinación…", "नया संयोजन दबाएँ…", "Tekan kombinasi baru…", "Premi la nuova combinazione…", "新しい組み合わせを押してください…", "새 조합을 누르세요…", "Pressione a nova combinação…", "Нажмите новое сочетание…", "Yeni birleşimi basın…", "Nhấn tổ hợp mới…", "请按下新的组合键…", "اضغط التركيبة الجديدة…"],
             L::PanelGeneration => ["Génération", "Generation", "Generierung", "Generación", "जनरेशन", "Generasi", "Generazione", "生成", "생성", "Geração", "Генерация", "Üretim", "Tạo sinh", "生成", "التوليد"],
@@ -1965,6 +1989,19 @@ mod tests {
         let sign = decimal_sign();
         assert_eq!(decimal_sign(), sign);
         assert!(!sign.is_ascii_digit());
+    }
+
+    #[test]
+    fn the_program_names_itself_by_its_one_name_in_every_language() {
+        for label in [Label::Brand, Label::MenuAbout, Label::LicencesIntro] {
+            for (language, _) in LANGUAGES {
+                let words = label.text(language);
+                assert!(
+                    words.contains(PROGRAM_NAME),
+                    "{label:?} in {language:?}: {words}"
+                );
+            }
+        }
     }
 
     #[test]

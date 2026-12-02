@@ -14,7 +14,7 @@
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::labels::{Label, Language};
+use crate::labels::Language;
 use crate::session::Editor;
 use crate::shell::{Line, MENUS, Row};
 
@@ -94,14 +94,6 @@ fn item_of(
     let id = id_of(menu, row, within);
     Ok(match line.row {
         Row::Separator => Box::new(PredefinedMenuItem::separator()),
-        Row::About => Box::new(PredefinedMenuItem::about(
-            Some(&words),
-            Some(muda::AboutMetadata {
-                name: Some(Label::Brand.text(language).to_owned()),
-                version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-                ..muda::AboutMetadata::default()
-            }),
-        )),
         // Greyed as the editor of the style greys a row it cannot play; a heading greyed too,
         // the system's menus having no heading of their own.
         Row::Inert | Row::Heading => {
@@ -167,6 +159,7 @@ impl SystemMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::labels::Label;
     use crate::shell::MENU_COUNT;
 
     /// Each menu as the editor of the style lists it with the scene in front, in French: a rule
@@ -361,7 +354,7 @@ mod tests {
 
     /// The titles of the bar, in the order of the editor of the style.
     const TITLES: [&str; MENU_COUNT] = [
-        "Trillion3D",
+        "Trillion3D Editor",
         "Fichier",
         "Édition",
         "Acteur",

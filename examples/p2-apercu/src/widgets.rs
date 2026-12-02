@@ -67,6 +67,8 @@
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
+//! | `AppMark` | the mark of the program, provisional | `draw` at a side |
+//! | `AboutCard` | what the program is: the mark, the name, the version, the rights, the button to the licences | `draw`; `button` |
 //! | `draw_unsaved_mark` | the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
@@ -91,6 +93,7 @@
 //! reserved when its state is made. No ring of focus (the chart forbids it): a field being edited
 //! shows its caret and its selection.
 
+mod about;
 mod asset;
 mod axis_mark;
 mod browser_bar;
@@ -141,6 +144,7 @@ mod tree;
 mod vector;
 mod window;
 
+pub(crate) use about::{AboutCard, AboutWords};
 pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use axis_mark::{AxisMark, AxisMarkLook};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};

@@ -155,11 +155,21 @@ pub(crate) enum WindowKind {
     NewDocument,
     /// The licences of the programs shipped with the editor.
     Licences,
+    /// What the program is: its mark, its name, its version, its rights.
+    About,
 }
+
+/// How many windows of the editor there are besides the main one and the settings.
+pub(crate) const WINDOW_KINDS: usize = 4;
 
 impl WindowKind {
     /// Every window, in the order of [`Editor::windows`].
-    pub(crate) const ALL: [Self; 3] = [Self::Modules, Self::NewDocument, Self::Licences];
+    pub(crate) const ALL: [Self; WINDOW_KINDS] = [
+        Self::Modules,
+        Self::NewDocument,
+        Self::Licences,
+        Self::About,
+    ];
 
     /// Its place.
     pub(crate) fn index(self) -> usize {
@@ -244,8 +254,8 @@ pub(crate) struct Editor {
     pub(crate) settings_front: bool,
     /// The other windows open, by [`WindowKind::index`], and those asked again while open,
     /// brought to the front.
-    pub(crate) windows: [bool; 3],
-    pub(crate) windows_front: [bool; 3],
+    pub(crate) windows: [bool; WINDOW_KINDS],
+    pub(crate) windows_front: [bool; WINDOW_KINDS],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
     /// The levels and the subjects the log shows, a bit each (`command::LogLevel::ALL`,
@@ -292,8 +302,8 @@ impl Editor {
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
             settings_open: false,
             settings_front: false,
-            windows: [false; 3],
-            windows_front: [false; 3],
+            windows: [false; WINDOW_KINDS],
+            windows_front: [false; WINDOW_KINDS],
             modules: crate::sample_data::MODULES
                 .iter()
                 .map(|module| module.on)

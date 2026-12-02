@@ -282,7 +282,7 @@ pub(crate) struct Seen {
     /// Whether the window of settings is open.
     pub(crate) settings: bool,
     /// Whether each window of the editor is open, by its place.
-    pub(crate) windows: [bool; 3],
+    pub(crate) windows: [bool; crate::session::WINDOW_KINDS],
     /// Whether each module of the engine is on.
     pub(crate) modules: [bool; crate::sample_data::MODULE_COUNT],
     /// The kind of document the window of a new document has chosen, if it is open.
@@ -1675,7 +1675,7 @@ mod tests {
             rows: 5,
             settings: false,
             dialog: false,
-            windows: [false; 3],
+            windows: [false; crate::session::WINDOW_KINDS],
             modules: [true; crate::sample_data::MODULE_COUNT],
             kind: None,
             folder: None,

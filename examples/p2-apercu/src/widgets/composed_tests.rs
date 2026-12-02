@@ -2980,3 +2980,46 @@ fn a_list_of_rounds_fills_the_one_chosen_rules_between_its_lines_and_draws_witho
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
+
+#[test]
+fn about_shows_the_mark_on_the_accent_then_the_name_and_a_button_to_the_licences_centred() {
+    let text = test_kit::text(2.0);
+    let look = Look::chart(2.0);
+    let mut canvas = Canvas::with_capacity(800 * 800);
+    canvas.resize(800, 800);
+    canvas.fill(0, 0, 800, 800, look.chassis);
+    let room = Rect::new(40, 30, 720, 740);
+    let words = AboutWords {
+        name: "Trillion3D Editor",
+        version: "Version 0.0.0",
+        rights: "© 2026",
+        licences: "Licences",
+    };
+    AboutCard::draw(
+        &mut canvas,
+        (&text, &look),
+        room,
+        &words,
+        &ButtonState::default(),
+    );
+    let side = crate::theme::px(crate::theme::ABOUT_MARK, look.scale);
+    let middle = room.x + room.w / 2;
+    // The square of the accent at the top, centred, the cube in it.
+    assert_eq!(canvas.pixel(middle, room.y + 1), Some(look.accent));
+    assert_eq!(
+        canvas.pixel(middle - side / 2 - 1, room.y + side / 2),
+        Some(look.chassis)
+    );
+    let cube =
+        (room.y..room.y + side).any(|y| canvas.pixel(middle, y) == Some(look.accent_content));
+    assert!(cube, "the cube in the colour over the accent");
+    // The button under the words, centred.
+    let button = AboutCard::button((&text, &look), room, &words);
+    assert!(button.y > room.y + side + text.line_height(Style::Body) * 2);
+    assert!((button.x + button.w / 2 - middle).abs() <= 1);
+    // The name written between the mark and the button.
+    let inked = (room.y + side..button.y).any(|y| {
+        (room.x..room.right()).any(|x| canvas.pixel(x, y).is_some_and(|p| p != look.chassis))
+    });
+    assert!(inked, "the name, the version, the rights");
+}

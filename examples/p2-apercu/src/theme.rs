@@ -306,6 +306,13 @@ pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
 pub(crate) const MODULES_WINDOW: ((f64, f64), (f64, f64)) = ((640.0, 560.0), (420.0, 320.0));
 pub(crate) const NEW_DOCUMENT_WINDOW: ((f64, f64), (f64, f64)) = ((860.0, 680.0), (720.0, 520.0));
 pub(crate) const LICENCES_WINDOW: ((f64, f64), (f64, f64)) = ((720.0, 600.0), (480.0, 360.0));
+/// The window « About », and the least it is resized to (points).
+pub(crate) const ABOUT_WINDOW: ((f64, f64), (f64, f64)) = ((420.0, 360.0), (360.0, 320.0));
+/// The side of the mark of the program in « About » (points).
+pub(crate) const ABOUT_MARK: f64 = 72.0;
+/// The mark of the program, provisional: the share of its side its corners are rounded by, and
+/// the share the cube at its middle takes.
+pub(crate) const APP_MARK: (f64, f64) = (0.225, 0.6);
 /// The columns of the table of the licences after the name: the version, the licence.
 pub(crate) const LICENCE_COLUMNS: [f64; 2] = [90.0, 200.0];
 /// The list of the categories of a window (its pages, the kinds of a new document): its width,

@@ -30,9 +30,10 @@ use crate::text::Text;
 use crate::theme;
 use crate::widgets::WindowHead;
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, Cells, Column, Cursor, EmptyState, Event, FieldKind,
-    FileNameField, FolderColumns, FolderTree, Intent, Key, Look, NavList, Order, RadioList, Rect,
-    Round, ScrollBar, Table, TableIntent, TextField, TileIntent, TileLay, TileSpec, Tiles, Toggle,
+    self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
+    EmptyState, Event, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key, Look,
+    NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    TileLay, TileSpec, Tiles, Toggle,
 };
 
 /// The room of the words of a search and of a name, in bytes.
@@ -298,6 +299,12 @@ enum Content {
         order: Vec<usize>,
         offset: i64,
     },
+    About {
+        /// The button to the licences.
+        licences: ButtonState,
+        /// The line of the version, in the language of the window.
+        version: String,
+    },
 }
 
 impl Content {
@@ -306,7 +313,7 @@ impl Content {
         match self {
             Self::Modules { search, .. } => search.focus_back(),
             Self::NewDocument { name, .. } => name.field.focus_back(),
-            Self::Licences { .. } => {}
+            Self::Licences { .. } | Self::About { .. } => {}
         }
     }
 }
@@ -328,6 +335,7 @@ fn title(kind: WindowKind) -> Label {
         WindowKind::Modules => Label::ModulesTitle,
         WindowKind::NewDocument => Label::NewDocumentTitle,
         WindowKind::Licences => Label::Licences,
+        WindowKind::About => Label::MenuAbout,
     }
 }
 
@@ -337,6 +345,28 @@ fn sizes(kind: WindowKind) -> ((f64, f64), (f64, f64)) {
         WindowKind::Modules => theme::MODULES_WINDOW,
         WindowKind::NewDocument => theme::NEW_DOCUMENT_WINDOW,
         WindowKind::Licences => theme::LICENCES_WINDOW,
+        WindowKind::About => theme::ABOUT_WINDOW,
+    }
+}
+
+/// The line of the version of « About » in `language`. Off the images.
+fn version_line(language: Language) -> String {
+    let mut line = String::new();
+    labels::fill(
+        &mut line,
+        Label::AboutVersion.text(language),
+        &[env!("CARGO_PKG_VERSION")],
+    );
+    line
+}
+
+/// The words of « About » in `language`, its line of the version `version`.
+fn about_words(language: Language, version: &str) -> AboutWords<'_> {
+    AboutWords {
+        name: labels::PROGRAM_NAME,
+        version,
+        rights: Label::AboutRights.text(language),
+        licences: Label::Licences.text(language),
     }
 }
 
@@ -346,6 +376,7 @@ pub(crate) fn snapshot_name(kind: WindowKind) -> &'static str {
         WindowKind::Modules => "modules",
         WindowKind::NewDocument => "new-document",
         WindowKind::Licences => "licences",
+        WindowKind::About => "about",
     }
 }
 
@@ -581,6 +612,10 @@ impl EditorWindow {
                 order: (0..LICENCES.len()).collect(),
                 offset: 0,
             },
+            WindowKind::About => Content::About {
+                licences: ButtonState::default(),
+                version: version_line(language),
+            },
         };
         Ok(Self {
             pane,
@@ -639,6 +674,7 @@ impl EditorWindow {
         match &mut self.content {
             Content::Modules { captions: kept, .. } => *kept = captions(language),
             Content::NewDocument { scene, .. } => scene.words = linked_words(language),
+            Content::About { version, .. } => *version = version_line(language),
             Content::Licences { .. } => {}
         }
         self.pane.stale = true;
@@ -758,6 +794,12 @@ impl EditorWindow {
                 let words = Label::LicencesIntro.text(language);
                 let top = body.y + widgets::legend_height(text, look, body.w, words) + look.gap;
                 layout.list = Rect::new(body.x, top, body.w, (body.bottom() - top).max(0));
+            }
+            WindowKind::About => {
+                if let Content::About { version, .. } = &self.content {
+                    let words = about_words(language, version);
+                    layout.buttons[0] = AboutCard::button((text, look), body, &words);
+                }
             }
         }
         layout
@@ -1026,6 +1068,9 @@ impl EditorWindow {
                 }
                 None
             }
+            Content::About { licences, .. } => (licences.event(event, layout.buttons[0])
+                == Intent::Pressed)
+                .then_some(Asked::Call(Action::Window(WindowKind::Licences, true))),
         }
     }
 
@@ -1170,6 +1215,13 @@ impl EditorWindow {
             Content::Licences { table, .. } => {
                 if layout.list.contains(point) {
                     table.cursor()
+                } else {
+                    Cursor::Default
+                }
+            }
+            Content::About { .. } => {
+                if layout.buttons[0].contains(point) {
+                    Cursor::hand(false)
                 } else {
                     Cursor::Default
                 }
@@ -1402,6 +1454,10 @@ impl EditorWindow {
                     (layout.list, *offset),
                     (&columns, &Licences(order)),
                 );
+            }
+            Content::About { licences, version } => {
+                let words = about_words(language, version);
+                AboutCard::draw(canvas, (text, look), layout.body, &words, licences);
             }
         }
         self.pane.present(gpu)

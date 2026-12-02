@@ -28,8 +28,6 @@ pub(crate) enum Row {
     Import,
     /// The system's box to choose where to save the scene.
     SaveAs,
-    /// The system's box that tells what the editor is.
-    About,
     /// Not in the engine yet: greyed, as the editor of the style greys a row it cannot play.
     Inert,
     /// A switch not in the engine yet: greyed, ticked as the editor of the style ticks it at the
@@ -180,7 +178,11 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
     (
         Label::Brand,
         &[
-            does(Row::About, Label::MenuAbout, ""),
+            act(
+                Action::Window(WindowKind::About, true),
+                Label::MenuAbout,
+                "",
+            ),
             RULE,
             does(Row::Shortcuts, Label::MenuShortcuts, ""),
             RULE,
@@ -366,7 +368,6 @@ impl Row {
             // A box of the system, which the menu asks.
             Self::Import
             | Self::SaveAs
-            | Self::About
             | Self::Inert
             | Self::Switch(_)
             | Self::Heading
@@ -1213,7 +1214,6 @@ mod tests {
                             | Row::Separator
                             | Row::Import
                             | Row::SaveAs
-                            | Row::About
                             | Row::Sub(_)
                     ),
                     "the row {place} of the menu {menu} plays nothing"

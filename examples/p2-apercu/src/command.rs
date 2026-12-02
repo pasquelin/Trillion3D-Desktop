@@ -1465,6 +1465,7 @@ pub(crate) fn window_row(kind: WindowKind) -> Label {
         WindowKind::Modules => Label::MenuModules,
         WindowKind::NewDocument => Label::MenuNewDocument,
         WindowKind::Licences => Label::Licences,
+        WindowKind::About => Label::MenuAbout,
     }
 }
 
