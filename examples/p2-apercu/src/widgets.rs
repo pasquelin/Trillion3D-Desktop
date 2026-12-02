@@ -66,7 +66,7 @@
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
-//! | `WindowHead` | the head of every window of the editor | `draw`; `part_at` (content, pulled, button, edge); `tools_rect`; `event` → a button |
+//! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
 //! | `draw_unsaved_mark` | the mark of a file not saved | drawn only |
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
@@ -689,9 +689,11 @@ pub(crate) struct Look {
     pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
-    /// The room the system keeps for its buttons of a window at the start of a head (where it
-    /// puts them there), and the space before a title where it does not.
-    pub(crate) window_start: (i64, i64),
+    /// The space before the title of a window, where the head draws it.
+    pub(crate) window_start: i64,
+    /// The height of the bar of title the system draws over a window other than the main one,
+    /// read from the system when the editor opens: none until then, and where it draws none.
+    pub(crate) window_bar: i64,
     /// The width of the list of categories of a window, the space inside it, and the space a line
     /// of a list of wide lines keeps before its words (the pages of the settings).
     pub(crate) nav: (i64, i64, i64),
@@ -934,7 +936,8 @@ impl Look {
             sash_step: px(theme::SASH_STEP),
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
-            window_start: (px(theme::WINDOW_BUTTONS), px(theme::INSET)),
+            window_start: px(theme::INSET),
+            window_bar: 0,
             nav: (px(theme::NAV.0), px(theme::NAV.1), px(theme::NAV.2)),
             nav_rule: theme::ELEVATED,
             setting_padding: px(12.0),

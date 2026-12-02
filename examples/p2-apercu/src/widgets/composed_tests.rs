@@ -1973,46 +1973,39 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
 }
 
 #[test]
-fn a_window_keeps_room_in_its_bar_for_controls_that_do_not_move_it() {
-    let look = Look::chart(1.0);
+fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_one_ground() {
+    let text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
+    let mut look = Look::chart(1.0);
+    // The bar of the system as the editor read it at its opening.
+    look.window_bar = look.title_bar - 3 * look.gap;
     let size = (600, 400);
-    let mut head = WindowHead::WINDOW;
-    // Two buttons of a glyph, a gap apart.
-    head.tools = 2 * look.control + look.gap;
-    let tools = head.tools_rect(&look, size.0);
-    assert_eq!(tools.w, head.tools);
-    let (side, _) = ToolButton::sizes(&look, ToolHost::Header);
-    if !SYSTEM_BUTTONS {
-        assert!(
-            tools.right() <= size.0 - side,
-            "before the button that closes it"
-        );
+    let (main, other) = (WindowHead::MAIN, WindowHead::WINDOW);
+    assert_eq!(main.height(&look), look.title_bar, "the editor's band");
+    let mut canvas = Canvas::with_capacity(600 * 400);
+    canvas.resize(600, 400);
+    canvas.fill(0, 0, 600, 400, [1, 2, 3, 255]);
+    other.draw(&mut canvas, (&text, &look), size.0, "Licences");
+    let height = other.height(&look);
+    let row = |y: i64| (0..size.0).map(move |x| (x, y));
+    let ground = (0..height).flat_map(row).all(|(x, y)| {
+        canvas.pixel(x, y) == Some(look.chassis) || (!SYSTEM_BUTTONS && x > look.window_start)
+    });
+    assert!(ground, "the head is the ground of the window");
+    if SYSTEM_BUTTONS {
+        assert_eq!(height, look.window_bar, "as high as the system's bar");
+        // The title is the system's, centred by it: none is drawn under its bar.
+        assert!(row(height).all(|(x, y)| canvas.pixel(x, y) == Some([1, 2, 3, 255])));
+    } else {
+        assert_eq!(height, look.title_bar);
     }
-    assert!(
-        tools.y >= 0 && tools.bottom() <= WindowHead::height(&look),
-        "in the head"
-    );
-    // A press on them is the content, not the head that moves the window; the button in them
-    // plays.
-    let second = (tools.right() as f32 - 10.0, center(tools).1);
+    // Pulling the head moves the window; under it is the content.
+    let away = ((size.0 / 2) as f32, (height / 2) as f32);
+    assert_eq!(other.part_at(&look, (size, false), away), WindowPart::Drag);
+    let under = ((size.0 / 2) as f32, height as f32);
     assert_eq!(
-        head.part_at(&look, (size, true), second),
+        other.part_at(&look, (size, false), under),
         WindowPart::Content
     );
-    let button = Rect::new(tools.right() - look.control, tools.y, look.control, tools.h);
-    let mut state = ButtonState::default();
-    let [down, up] = click(second);
-    state.event(down, button);
-    assert_eq!(state.event(up, button), Intent::Pressed);
-    // Elsewhere on the head, pulling moves the window.
-    let away = (
-        (look.window_start.0 + 10) as f32,
-        (look.title_bar / 2) as f32,
-    );
-    assert_eq!(head.part_at(&look, (size, true), away), WindowPart::Drag);
-    // Wider than its head: kept within it.
-    head.tools = 10_000;
-    assert!(head.tools_rect(&look, size.0).x >= 0);
 }
 
 const KEY_WORDS: KeyWords<'static> = KeyWords {

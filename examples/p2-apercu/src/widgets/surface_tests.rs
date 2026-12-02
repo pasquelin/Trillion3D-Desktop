@@ -631,22 +631,15 @@ fn the_menus_of_a_bar_open_in_a_surface_of_their_own() {
 
 #[test]
 fn the_head_of_a_window_says_what_lies_under_a_point() {
-    let look = Look::chart(1.0);
-    let mut head = WindowHead::WINDOW;
-    head.tools = 120;
+    let mut look = Look::chart(1.0);
+    look.window_bar = look.title_bar;
+    let head = WindowHead::WINDOW;
     let size = (800, 600);
     let part = |point: (f32, f32)| head.part_at(&look, (size, true), point);
-    let tools = head.tools_rect(&look, size.0);
-    assert_eq!(tools.w, 120);
-    assert_eq!(
-        part(center(tools)),
-        WindowPart::Content,
-        "the commands of the caller"
-    );
     assert_eq!(part((400.0, 300.0)), WindowPart::Content);
     let title = (
-        (look.window_start.0 + 20) as f32,
-        (look.title_bar / 2) as f32,
+        (look.window_start + 20) as f32,
+        (head.height(&look) / 2) as f32,
     );
     assert_eq!(part(title), WindowPart::Drag);
     let side = (2.0, 300.0);
@@ -656,10 +649,6 @@ fn the_head_of_a_window_says_what_lies_under_a_point() {
     } else {
         assert_eq!(part(side), WindowPart::Edge(Grip::West));
         assert_eq!(part(close), WindowPart::Button(WindowButton::Close));
-        assert!(
-            tools.right() <= close.0 as i64,
-            "the commands before the buttons"
-        );
     }
     let not_resized = head.part_at(&look, (size, false), side);
     assert_eq!(not_resized, WindowPart::Content);

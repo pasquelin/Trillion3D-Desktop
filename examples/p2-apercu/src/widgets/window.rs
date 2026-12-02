@@ -1,17 +1,19 @@
-//! The head of every window of the editor, each a window of the system whose bar of title the
-//! system does not draw: its title, the room of the commands of the caller, the buttons of the
-//! window where the system draws none, and what lies under a point (what the window holds, the
-//! head that moves it, a button, an edge that resizes it), which the host gives to the system.
-//! Nothing here moves or resizes a window by hand: the system does.
+//! The head of every window of the editor, each a window of the system. The main window's bar of
+//! title is not drawn by the system: its head is the editor's, the buttons of the system moved onto
+//! its line. Any other window is headed by the system's own bar of title, its buttons where the
+//! system puts them and its title centred by it, over the ground the head lays under that bar;
+//! where the system draws no buttons, the head draws them and the title. Its parts say what lies
+//! under a point (what the window holds, the head that moves it, a button, an edge that resizes
+//! it), which the host gives to the system. Nothing here moves or resizes a window by hand: the
+//! system does.
 
 use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, ToolHost};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
-/// Whether the system puts the buttons of a window in its head (macOS: at its start, the window
-/// made with its bar of title hidden and its content under it); elsewhere the head draws its own,
-/// at its end.
+/// Whether the system puts the buttons of a window in its head (macOS: at its start, with its own
+/// bar of title over every window but the main one); elsewhere the head draws its own, at its end.
 pub(crate) const SYSTEM_BUTTONS: bool = cfg!(target_os = "macos");
 
 /// A button of a window that the head draws where the system draws none.
@@ -57,9 +59,9 @@ pub(crate) enum Grip {
 /// moves and resizes the window itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowPart {
-    /// What the window holds, and the commands of the caller in its head.
+    /// What the window holds.
     Content,
-    /// The head away from its buttons and commands: pulling it moves the window.
+    /// The head away from its buttons: pulling it moves the window.
     Drag,
     /// A button of the window the head draws.
     Button(WindowButton),
@@ -67,16 +69,13 @@ pub(crate) enum WindowPart {
     Edge(Grip),
 }
 
-/// The head of a window of the editor, the same for the main window and every other: a window of
-/// the system whose bar of title the system does not draw, its content the whole window. On the
-/// ground of the chassis, its title in its style after the room of the system's buttons (or an
-/// inset where the system puts none), the commands of the caller at its end, and the buttons of the
-/// window there where the system draws none.
+/// The head of a window of the editor, one writing for the main window and every other: the
+/// ground of its band, and where the system draws no bar of title, the title and the buttons of
+/// the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowHead {
-    /// The width it keeps at its end for the commands of the caller (a choice of scope); none by
-    /// default.
-    pub(crate) tools: i64,
+    /// Whether it heads the main window: its band is the editor's, the system's bar hidden.
+    main: bool,
     /// How many of the buttons of [`BUTTONS`] it draws, from the end.
     count: usize,
     /// The buttons of the window it draws, in the order of [`BUTTONS`].
@@ -84,9 +83,9 @@ pub(crate) struct WindowHead {
 }
 
 impl WindowHead {
-    /// The head of a window: it closes, is put away, is zoomed.
+    /// The head of a window other than the main one: it closes, is put away, is zoomed.
     pub(crate) const WINDOW: Self = Self {
-        tools: 0,
+        main: false,
         count: BUTTONS.len(),
         buttons: [ButtonState::AT_REST; 3],
     };
@@ -97,14 +96,31 @@ impl WindowHead {
         ..Self::WINDOW
     };
 
-    /// Its height.
-    pub(crate) fn height(look: &Look) -> i64 {
-        look.title_bar
+    /// The head of the main window: the editor's band, the system's buttons moved onto its line.
+    pub(crate) const MAIN: Self = Self {
+        main: true,
+        ..Self::WINDOW
+    };
+
+    /// Whether it draws the title and the buttons of the window: where the system draws no bar of
+    /// title over it.
+    const fn draws_title(&self) -> bool {
+        !SYSTEM_BUTTONS
+    }
+
+    /// Its height: the editor's band over the main window, and over any other the bar of title of
+    /// the system where it draws one (read from the system), the editor's band elsewhere.
+    pub(crate) fn height(&self, look: &Look) -> i64 {
+        if self.main || self.draws_title() {
+            look.title_bar
+        } else {
+            look.window_bar
+        }
     }
 
     /// The button `index` of [`BUTTONS`] of a head `width` wide, where the system draws none.
     fn button_rect(&self, look: &Look, width: i64, index: usize) -> Option<Rect> {
-        if SYSTEM_BUTTONS || index >= self.count {
+        if !self.draws_title() || index >= self.count {
             return None;
         }
         let (side, _) = ToolButton::sizes(look, ToolHost::Header);
@@ -117,26 +133,6 @@ impl WindowHead {
         ))
     }
 
-    /// Where its title starts.
-    fn title_start(look: &Look) -> i64 {
-        if SYSTEM_BUTTONS {
-            look.window_start.0
-        } else {
-            look.window_start.1
-        }
-    }
-
-    /// Where the commands of the caller go in a head `width` wide: the width it keeps, at its end
-    /// before the buttons it draws, the height of a control; the title gives way to them.
-    pub(crate) fn tools_rect(&self, look: &Look, width: i64) -> Rect {
-        let (side, _) = ToolButton::sizes(look, ToolHost::Header);
-        let end = (self.count.checked_sub(1))
-            .and_then(|last| self.button_rect(look, width, last))
-            .map_or(width - look.gap / 2, |first| first.x - look.gap / 2);
-        let room = self.tools.clamp(0, (end - Self::title_start(look)).max(0));
-        Rect::new(end - room, (look.title_bar - side) / 2, room, side)
-    }
-
     /// What lies under `point` of a window `size` large, resizable or not.
     pub(crate) fn part_at(
         &self,
@@ -145,7 +141,7 @@ impl WindowHead {
         point: (f32, f32),
     ) -> WindowPart {
         let (x, y) = (point.0 as i64, point.1 as i64);
-        if resizable && !SYSTEM_BUTTONS {
+        if resizable && self.draws_title() {
             let grab = look.window_grip;
             let (west, east) = (x < grab, x >= size.0 - grab);
             let (north, south) = (y < grab, y >= size.1 - grab);
@@ -164,20 +160,17 @@ impl WindowHead {
                 return WindowPart::Edge(grip);
             }
         }
-        if y >= look.title_bar {
+        if y >= self.height(look) {
             return WindowPart::Content;
         }
         let button = (0..BUTTONS.len()).find(|index| {
             self.button_rect(look, size.0, *index)
                 .is_some_and(|rect| rect.contains(point))
         });
-        if let Some(index) = button {
-            return WindowPart::Button(BUTTONS[index].0);
+        match button {
+            Some(index) => WindowPart::Button(BUTTONS[index].0),
+            None => WindowPart::Drag,
         }
-        if self.tools_rect(look, size.0).contains(point) {
-            return WindowPart::Content;
-        }
-        WindowPart::Drag
     }
 
     /// Takes `event` for a head `width` wide: the button of the window it draws that is pressed.
@@ -201,20 +194,29 @@ impl WindowHead {
         pressed
     }
 
-    /// Draws the head of a window `width` wide with `title` from the top of `canvas`: its ground,
-    /// its title, the buttons it draws; gives where its title ends.
+    /// Draws the head of a window `width` wide from the top of `canvas`: its ground and, where the
+    /// system draws no bar of title, `title` and the buttons of the window.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         width: i64,
         title: &str,
-    ) -> i64 {
-        canvas.fill(0, 0, width, look.title_bar, look.chassis);
-        let start = Self::title_start(look);
-        let end = self.tools_rect(look, width).x - look.gap;
-        let top = text.centred(Style::Title, 0, look.title_bar);
-        let title_end = text.draw_within(
+    ) {
+        let height = self.height(look);
+        canvas.fill(0, 0, width, height, look.chassis);
+        if !self.draws_title() {
+            return;
+        }
+        let start = look.window_start;
+        let end = (0..self.count)
+            .filter_map(|index| self.button_rect(look, width, index))
+            .map(|rect| rect.x)
+            .min()
+            .unwrap_or(width)
+            - look.gap;
+        let top = text.centred(Style::Title, 0, height);
+        text.draw_within(
             canvas,
             (start, top),
             Style::Title,
@@ -236,6 +238,5 @@ impl WindowHead {
                 );
             }
         }
-        title_end
     }
 }

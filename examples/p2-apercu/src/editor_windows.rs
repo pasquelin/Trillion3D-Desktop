@@ -648,13 +648,14 @@ impl EditorWindow {
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
         let bounds = self.pane.bounds();
-        let head = Rect::new(0, 0, bounds.w, WindowHead::height(look));
+        let head = Rect::new(0, 0, bounds.w, WindowHead::WINDOW.height(look));
+        // The same margin on every side of what it holds, under the bar of its title.
         let pad = look.dialog_padding;
         let body = Rect::new(
             pad,
-            head.bottom(),
+            head.bottom() + pad,
             (bounds.w - 2 * pad).max(0),
-            (bounds.h - head.h - pad).max(0),
+            (bounds.h - head.h - 2 * pad).max(0),
         );
         let mut layout = Layout {
             head,
@@ -1217,6 +1218,7 @@ impl EditorWindow {
         let page = page_of_window(&self.content);
         let canvas = &mut self.pane.canvas;
         widgets::Ground::window(canvas, look, bounds);
+        // The bar of its title is the system's, over the ground of its head.
         WindowHead::WINDOW.draw(
             canvas,
             (text, look),

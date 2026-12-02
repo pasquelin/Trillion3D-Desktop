@@ -989,9 +989,9 @@ impl Config {
 
     /// Where its parts lie.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
-        // The head of the window, the editor's (`WindowHead`): its title, and the choices of
-        // where the values go at its end; the content under it.
-        let head_height = WindowHead::height(look).min(self.room.h);
+        // The head of the window (`WindowHead`), under the bar of title of the system; the content
+        // under it.
+        let head_height = WindowHead::WINDOW.height(look).min(self.room.h);
         let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
         let inside = Rect::new(
             self.room.x,
@@ -1019,10 +1019,14 @@ impl Config {
         let width = (inside.right() - across - left).max(0);
         // The title of the page: 16 points semibold, as the web editor's.
         let title_height = widgets::page_title_height(text);
+        // The choices of where the values go at the end of the line of the title, which gives
+        // way to them.
+        let title_top = inside.y + down;
         let scopes = self
             .scoped()
-            .then(|| self.scope_rects(text, look, (head.right() - across, head.y, head.h)));
-        let title = Rect::new(left, inside.y + down, width, title_height);
+            .then(|| self.scope_rects(text, look, (left + width, title_top, title_height)));
+        let title_width = scopes.map_or(width, |rects| (rects[0].x - look.gap - left).max(0));
+        let title = Rect::new(left, title_top, title_width, title_height);
         let legend = self.pages.get(self.page).map_or("", |page| page.about);
         let legend = if self.searching() { "" } else { legend };
         let about = Rect::new(
@@ -1067,8 +1071,8 @@ impl Config {
         self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
     }
 
-    /// The two choices of where the values are written, ending at `right` in the head of the
-    /// window, `top` and `tall`.
+    /// The two choices of where the values are written, ending at `right` on the line of the
+    /// title of the page, `top` and `tall`.
     fn scope_rects(
         &self,
         text: &Text,
@@ -1961,15 +1965,10 @@ impl Config {
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
-        // The ground of the window (§4.12) and its head, the editor's: the system draws its frame
-        // and its buttons of the window, in the head.
+        // The ground of the window (§4.12) and its head: the system draws its frame, its bar of
+        // title and its buttons over it.
         widgets::Ground::window(canvas, look, self.room);
-        // The head keeps the room of the choices of where the values go at its end.
-        let mut head = WindowHead::WINDOW;
-        head.tools = layout
-            .scopes
-            .map_or(0, |rects| layout.head.right() - look.gap / 2 - rects[0].x);
-        head.draw(
+        WindowHead::WINDOW.draw(
             canvas,
             (text, look),
             layout.head.w,
@@ -3050,21 +3049,24 @@ mod tests {
         // A page with no choice of where its values go: none in the bar.
         let general = open(PageId::General);
         assert!(general.layout(&text, &look).scopes.is_none());
-        // The page of the world has it, in the head of the window, the whole project first.
+        // The page of the world has it, under the bar of the window, at the end of the line of
+        // the title of the page, which gives way to it; the whole project first.
         let mut world = open(PageId::World);
         let layout = world.layout(&text, &look);
         let Some(rects) = layout.scopes else {
             panic!("the world has the choice of where its values go");
         };
-        // After the start of the title, which the system's buttons push on this system.
-        let title_start = if crate::widgets::SYSTEM_BUTTONS {
-            look.window_start.0
-        } else {
-            look.window_start.1
-        };
+        let line = layout.title.y + layout.title.h / 2;
         for rect in rects {
-            assert!(rect.y >= layout.head.y && rect.bottom() <= layout.head.bottom());
-            assert!(rect.x > layout.head.x + title_start);
+            assert!(
+                rect.y >= layout.head.bottom(),
+                "under the bar of the window"
+            );
+            assert!(
+                rect.x >= layout.title.right(),
+                "after the title of the page"
+            );
+            assert!((rect.y + rect.h / 2 - line).abs() <= 1, "on its line");
         }
         assert_eq!(world.scope(), 0);
         let intent = click(&mut world, middle(rects[1]), (&text, &look), &session);
@@ -3154,12 +3156,12 @@ mod tests {
         assert_eq!(config.items, vec![Item::Empty]);
         let layout = config.layout(&text, &look);
         assert!(
-            layout
-                .scopes
-                .is_some_and(|rects| rects.iter().all(|rect| rect.y >= layout.head.y
-                    && rect.bottom() <= layout.head.bottom()
+            layout.scopes.is_some_and(|rects| rects
+                .iter()
+                .all(|rect| rect.y >= layout.head.bottom()
+                    && rect.x >= layout.title.right()
                     && rect.right() <= layout.head.right())),
-            "the head keeps room for the choices"
+            "the line of the title keeps room for the choices"
         );
         // Folded by its chevron: the fifteen pages again.
         assert!(config.nav_intent(NavIntent::Fold(5, false), &text, &look));

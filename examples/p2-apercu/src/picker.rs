@@ -73,7 +73,7 @@ impl PickerWindow {
         (anchor, look): (Rect, &Look),
     ) -> Result<Self, String> {
         let content = ColorField::window_size(look);
-        let size = (content.0, content.1 + WindowHead::height(look));
+        let size = (content.0, content.1 + WindowHead::DIALOG.height(look));
         let origin = opener
             .inner_position()
             .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
@@ -108,7 +108,7 @@ impl PickerWindow {
     /// The size of its content under its head, in pixels.
     pub(crate) fn content_size(&self, look: &Look) -> (i64, i64) {
         let bounds = self.pane.bounds();
-        (bounds.w, (bounds.h - WindowHead::height(look)).max(0))
+        (bounds.w, (bounds.h - self.head.height(look)).max(0))
     }
 
     /// Takes `event` of its window, in its pixels: whether it asks to close (a button of its head,
@@ -123,7 +123,7 @@ impl PickerWindow {
         if asked == Some(WindowButton::Close) {
             return None;
         }
-        Some(under_head(event, WindowHead::height(look) as f32))
+        Some(under_head(event, self.head.height(look) as f32))
     }
 
     /// What its content shows changed: it is drawn again.
@@ -174,7 +174,7 @@ impl PickerWindow {
         field.draw_window(&mut self.content, (text, look), (size, words));
         let canvas = &mut self.pane.canvas;
         self.head.draw(canvas, (text, look), size.0, &self.title);
-        canvas.paste(&self.content, (0, WindowHead::height(look)));
+        canvas.paste(&self.content, (0, self.head.height(look)));
         self.pane.present(gpu)
     }
 

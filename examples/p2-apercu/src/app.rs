@@ -714,6 +714,9 @@ struct Running {
     /// The language the editor opened in: the one « System » gives back.
     opening_language: Language,
     zoom: f64,
+    /// The height, in points, of the bar of title the system draws over the other windows: read
+    /// once at the opening.
+    window_bar: f64,
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
@@ -887,6 +890,8 @@ impl Running {
         look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
+        // The system's bar is as high at any zoom of the editor: in the pixels of the screen.
+        look.window_bar = (self.window_bar * self.window.scale_factor()).round() as i64;
         look
     }
 
@@ -1304,7 +1309,7 @@ impl Running {
             if let Some(window) = self.picker.as_mut()
                 && let Some(at) = window.pane.cursor
             {
-                let head = widgets::WindowHead::height(&look) as f64;
+                let head = widgets::WindowHead::DIALOG.height(&look) as f64;
                 let shape = if at.1 < head {
                     window.head_cursor(&look, (at.0 as f32, at.1 as f32))
                 } else {
@@ -4736,6 +4741,7 @@ impl App {
             presenter,
             window,
             system_buttons,
+            window_bar: crate::panes::window_bar(event_loop),
             adapter_name: adapter.name,
             layer: Canvas::with_capacity(largest_pixels),
             layer_stale: true,
@@ -6418,7 +6424,7 @@ impl App {
                 let picker = running.picker.as_ref().ok_or("no picker open")?;
                 let (width, height) = picker.content_size(&look);
                 // In the pixels of its window: its content lies under its head.
-                let head = widgets::WindowHead::height(&look) as f32;
+                let head = widgets::WindowHead::DIALOG.height(&look) as f32;
                 let at =
                     |share: (f32, f32)| (width as f32 * share.0, head + height as f32 * share.1);
                 let mods = widgets::Mods::default();

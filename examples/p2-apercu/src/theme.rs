@@ -177,9 +177,6 @@ pub(crate) fn header_band(scale: f64) -> i64 {
     let (air, line) = header_line(scale);
     air + line + air
 }
-/// The room the three buttons of the window take at the start of the header, when the header is
-/// the bar of the title of the window (macOS).
-pub(crate) const WINDOW_BUTTONS: f64 = 78.0;
 /// A rail of icons, its button, and the size of its icons (the editor of the style, comfortable).
 pub(crate) const RAIL: f64 = 48.0;
 pub(crate) const RAIL_BUTTON: f64 = 36.0;

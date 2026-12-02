@@ -2,8 +2,8 @@
 //! settings, the other windows of the editor (the picker of a colour among them), and the surfaces
 //! without a frame that a control opens (a list, a menu).
 //! Each is a window of the system with its own surface, presented through the one device of
-//! [`Gpu`]: the system draws its frame and its buttons, moves it and ranks it; a window of the editor has the
-//! editor's head (`WindowHead`), not the system's bar of title; what it holds is drawn by the
+//! [`Gpu`]: the system draws its frame, its bar of title and its buttons, moves it and ranks it;
+//! what it holds, under that bar, is drawn by the
 //! same components as the main window, into its own canvas, and presented through the same bridge
 //! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
 //!
@@ -14,7 +14,7 @@ use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::macos::WindowAttributesExtMacOS;
-use winit::window::{Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
+use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
 use crate::presenter::{Gpu, Presenter, Shown};
@@ -50,15 +50,28 @@ impl PaneKind {
     }
 }
 
-/// A window of the editor as the main window is made: the system's bar of title not drawn, its
-/// buttons kept over the content, which takes the whole window; the head is the editor's
-/// (`WindowHead`), and pulling it moves the window.
-fn head_of_ours(attributes: WindowAttributes) -> WindowAttributes {
-    let ours = widgets::SYSTEM_BUTTONS;
+/// A window other than the main one: headed by the system's bar of title, its buttons where the
+/// system puts them and its title centred by it, dark; where the system draws one, the bar lets
+/// the content under it show, so that the bar and the body are the one ground of the editor
+/// (`WindowHead` lays it, its height the bar's, read by [`window_bar`]).
+fn head_of_the_system(attributes: WindowAttributes) -> WindowAttributes {
+    let under = widgets::SYSTEM_BUTTONS;
     attributes
-        .with_titlebar_transparent(ours)
-        .with_title_hidden(ours)
-        .with_fullsize_content_view(ours)
+        .with_theme(Some(Theme::Dark))
+        .with_titlebar_transparent(under)
+        .with_fullsize_content_view(under)
+}
+
+/// The height, in points, of the bar of title the system draws over a window other than the main
+/// one: read once, from a window made hidden with that bar and its content not under it (the
+/// difference of its outer and inner heights), then let go; none if the system refuses it. Off
+/// the images: it makes a window.
+pub(crate) fn window_bar(event_loop: &ActiveEventLoop) -> f64 {
+    let attributes = Window::default_attributes().with_visible(false);
+    event_loop.create_window(attributes).map_or(0.0, |probe| {
+        let (outer, inner) = (probe.outer_size(), probe.inner_size());
+        f64::from(outer.height.saturating_sub(inner.height)) / probe.scale_factor()
+    })
 }
 
 /// Where a pane opens: centred over a window, or at a point of a window's content, in pixels.
@@ -140,11 +153,11 @@ impl Pane {
             PaneKind::Window {
                 title,
                 least: Some(least),
-            } => head_of_ours(attributes)
+            } => head_of_the_system(attributes)
                 .with_title(title)
                 .with_resizable(true)
                 .with_min_inner_size(LogicalSize::new(least.0, least.1)),
-            PaneKind::Window { title, least: None } => head_of_ours(attributes)
+            PaneKind::Window { title, least: None } => head_of_the_system(attributes)
                 .with_title(title)
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE),

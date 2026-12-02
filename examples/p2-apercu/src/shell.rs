@@ -496,11 +496,11 @@ pub(crate) fn project_ask(line: usize, recent: usize) -> Option<ProjectAsk> {
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
-    let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::height(&look));
-    // The head of the window, the same as every window of the editor, without a title: in the
-    // editor of the style its start holds the menus alone, which are the system's here (its bar
-    // of menus); the buttons of the window are the system's, at its start.
-    WindowHead::WINDOW.draw(paint.canvas, (paint.text, &look), row.width, "");
+    let row = Rect::new(rect.x, rect.y, rect.width, WindowHead::MAIN.height(&look));
+    // The head of the main window, without a title: in the editor of the style its start holds
+    // the menus alone, which are the system's here (its bar of menus); the buttons of the window
+    // are the system's, at its start.
+    WindowHead::MAIN.draw(paint.canvas, (paint.text, &look), row.width, "");
     // At the end, a gutter in, as the header begins: the settings (8 after the scene), the scene
     // (12 after the project), the project, the readout (12 before it), as the editor of the style
     // lays them. No button of the full screen: the system's window has it.
