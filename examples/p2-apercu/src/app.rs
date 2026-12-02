@@ -5637,6 +5637,9 @@ impl App {
             "main: image by {cause}, {:.1} ms, {shown:?}",
             millis(presented - began)
         ));
+        // An image the screen did not take is asked again: the screen never keeps an older state
+        // until the next event.
+        running.woken |= asked_again(shown);
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
             copied - painted,
@@ -8860,6 +8863,13 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
     })
 }
 
+/// Whether an image composed and `shown` so must be asked again: the screen did not take it (the
+/// GPU still read its region, or the surface gave no image). One presented, or composed for a
+/// window that shows nothing (the system gives it no image), is not.
+fn asked_again(shown: Option<Shown>) -> bool {
+    matches!(shown, Some(Shown::InFlight | Shown::NoImage))
+}
+
 /// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks
 /// for images one after another; never for a window that shows nothing.
 fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
@@ -9827,6 +9837,18 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
+    }
+
+    /// An image the screen did not take is asked again at the next turn of the loop: a click at
+    /// rest whose one image fell on a region the GPU still read shows all the same.
+    #[test]
+    fn an_image_the_screen_did_not_take_is_asked_again() {
+        assert!(asked_again(Some(Shown::InFlight)), "the GPU still read it");
+        assert!(asked_again(Some(Shown::NoImage)), "no image of the surface");
+        assert!(!asked_again(Some(Shown::Presented)), "shown");
+        assert!(!asked_again(None), "a window that shows nothing");
+        // Asked again, the loop asks an image at once.
+        assert!(wants_image(asked_again(Some(Shown::InFlight)), false, true));
     }
 
     #[test]

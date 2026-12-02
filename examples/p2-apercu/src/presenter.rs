@@ -68,9 +68,15 @@ const EPOCH_SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
     None => NonZeroUsize::MIN,
 };
 
-/// The most buffers alive at once: the upload ring, and rings let go while the GPU still reads
-/// them (a window grown past the ring).
-const MAX_BUFFERS: usize = 8;
+/// Fixed (count): the windows that present at once, at most, all through the one device: the
+/// main one, its three floating windows (a list, its submenu, a bubble), the palette of colours,
+/// the settings, a window of each kind of the editor, and each panel apart in a window of its own.
+const WINDOWS_AT_MOST: usize =
+    1 + 3 + 1 + 1 + crate::session::WINDOW_KINDS + crate::session::PANEL_COUNT;
+
+/// The most buffers alive at once: the upload ring of each window that presents, and as many let
+/// go while the GPU still reads them (a window grown past its ring, which grows by doubling).
+const MAX_BUFFERS: usize = 2 * WINDOWS_AT_MOST;
 
 /// The most textures alive at once: the output image, and those of sizes passed, given back
 /// once the GPU is done with them (a window resized by hand makes many).
@@ -322,8 +328,8 @@ impl Presenter {
         let output = new_output(device, extent)?;
         let before = core::mem::replace(&mut self.output, output);
         retire(device, before, &mut gpu.retiring)?;
-        if self.ring.region_bytes() < image_bytes(extent) {
-            let ring = new_ring(device, image_pixels(extent))?;
+        if let Some(pixels) = ring_grown(self.ring.region_bytes(), image_pixels(extent)) {
+            let ring = new_ring(device, pixels)?;
             let before = core::mem::replace(&mut self.ring, ring);
             retire(device, before.slot(), &mut gpu.retiring)?;
         }
@@ -427,6 +433,15 @@ fn encode(
     batch.present(device, surface, copy.destination, image, None)
 }
 
+/// The pixels of each region of the upload ring made for an image of `needed` pixels, when the
+/// regions of the ring held, of `held_bytes` bytes, are too small: twice as many as they hold at
+/// least, so that a window resized by hand makes a few rings, not one at each step; none when they
+/// hold it.
+fn ring_grown(held_bytes: usize, needed: usize) -> Option<usize> {
+    let held = held_bytes / PIXEL_BYTES;
+    (held < needed).then(|| needed.max(held.saturating_mul(2)))
+}
+
 /// An upload ring of [`IMAGES_IN_FLIGHT`] regions of `pixels` pixels each.
 fn new_ring(device: &BridgeDevice, pixels: usize) -> Result<UploadRing, String> {
     let regions = NonZeroUsize::new(IMAGES_IN_FLIGHT).unwrap_or(NonZeroUsize::MIN);
@@ -470,4 +485,35 @@ fn retire(
         .map_err(|error| refused("an object let go", error))?;
     retiring.push(slot);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window grown by hand, a few pixels at each step, from a small window to a large screen,
+    /// makes a few upload rings (they grow by doubling), not one at each step; one that holds the
+    /// image is kept.
+    #[test]
+    fn a_window_grown_by_hand_makes_a_few_rings_not_one_at_each_step() {
+        let mut held = image_bytes(LayerExtent {
+            width: 400,
+            height: 300,
+        });
+        let mut made = 0;
+        for step in 0..1_000_u32 {
+            let extent = LayerExtent {
+                width: 400 + 4 * step,
+                height: 300 + 2 * step,
+            };
+            if let Some(pixels) = ring_grown(held, image_pixels(extent)) {
+                assert!(pixels >= image_pixels(extent), "it holds the image");
+                held = pixels * PIXEL_BYTES;
+                made += 1;
+            }
+        }
+        // From 400 by 300 to 4396 by 2298, 84 times the pixels: seven doublings, never more.
+        assert!(made <= 7, "{made} rings made");
+        assert_eq!(ring_grown(held, held / PIXEL_BYTES), None, "kept");
+    }
 }
