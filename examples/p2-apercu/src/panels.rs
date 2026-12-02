@@ -1533,17 +1533,26 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
 /// What the field `name` of the form of place `place` does, as the web editor's tooltip of its
 /// line says it, when it is written here.
 fn form_help(place: u8, name: Label) -> Option<Label> {
-    if place != FORM_HLOD {
-        return None;
-    }
-    Some(match name {
-        Label::HlodExpert => Label::HlodExpertHelp,
-        Label::HlodObject => Label::HlodObjectHelp,
-        Label::HlodGrouped => Label::HlodGroupedHelp,
-        Label::HlodNear => Label::HlodNearHelp,
-        Label::HlodMedium => Label::HlodMediumHelp,
-        Label::HlodFar => Label::HlodFarHelp,
-        Label::HlodForever => Label::HlodForeverHelp,
+    // A line per number of a group of numbers (the gains of the sky and of the air, the wind)
+    // says what the whole group does, as the web editor's lines of its channels.
+    Some(match (place, name) {
+        (FORM_ATMOSPHERE, Label::SkyHazeFar) => Label::SkyHazeFarHelp,
+        (FORM_ATMOSPHERE, Label::SkyHazeStart) => Label::SkyHazeStartHelp,
+        (FORM_ATMOSPHERE, Label::SkyRed | Label::SkyGreen | Label::SkyBlue) => Label::SkyGainHelp,
+        (FORM_ATMOSPHERE, Label::SkyAirRed | Label::SkyAirGreen | Label::SkyAirBlue) => {
+            Label::SkyAirGainHelp
+        }
+        (FORM_ATMOSPHERE, Label::SkyInFog) => Label::SkyInFogHelp,
+        (FORM_ATMOSPHERE, Label::SkySunLeast) => Label::SkySunLeastHelp,
+        (FORM_ATMOSPHERE, Label::SkySunHalo) => Label::SkySunHaloHelp,
+        (FORM_ATMOSPHERE, Label::SkyGroundColour) => Label::SkyGroundColourHelp,
+        (FORM_HLOD, Label::HlodExpert) => Label::HlodExpertHelp,
+        (FORM_HLOD, Label::HlodObject) => Label::HlodObjectHelp,
+        (FORM_HLOD, Label::HlodGrouped) => Label::HlodGroupedHelp,
+        (FORM_HLOD, Label::HlodNear) => Label::HlodNearHelp,
+        (FORM_HLOD, Label::HlodMedium) => Label::HlodMediumHelp,
+        (FORM_HLOD, Label::HlodFar) => Label::HlodFarHelp,
+        (FORM_HLOD, Label::HlodForever) => Label::HlodForeverHelp,
         _ => return None,
     })
 }
@@ -5559,6 +5568,22 @@ mod tests {
                     assert_eq!(field.tool, Some(Icon::Eye));
                 }
                 _ => assert_eq!(field.tool, None, "{}", field.name),
+            }
+        }
+    }
+
+    /// Each line of a part of the sky says what it does, as the web editor's tooltip of its line,
+    /// in every language: none is left without its words.
+    #[test]
+    fn each_line_of_the_sky_says_what_it_does_in_every_language() {
+        for place in [FORM_ATMOSPHERE] {
+            for (name, ..) in form_rows(place) {
+                let help = form_help(place, *name);
+                assert!(help.is_some(), "{place} {name:?}");
+                for language in (0..).map_while(Language::of_rank) {
+                    let words = help.map_or("", |help| help.text(language));
+                    assert!(!words.is_empty(), "{place} {name:?} {language:?}");
+                }
             }
         }
     }
