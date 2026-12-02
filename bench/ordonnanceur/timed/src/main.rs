@@ -13,34 +13,11 @@
 //! written to a file.
 
 mod fire;
-mod params;
 mod pump;
 
-use params::Reader;
+use bench_runner::{ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
-
-/// What this build was compiled for.
-fn compiled() -> Value {
-    json!({
-        "debug_assertions": cfg!(debug_assertions),
-        // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at.
-        "panic": if cfg!(panic = "unwind") { "unwind" } else { "abort" },
-        "target_arch": std::env::consts::ARCH,
-        // A few extensions of each architecture the engine targets: the command checks that
-        // each is on exactly when the level read turns it on, and that one at least is on.
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-            "sse2": cfg!(target_feature = "sse2"),
-            "sse4.2": cfg!(target_feature = "sse4.2"),
-            "avx2": cfg!(target_feature = "avx2"),
-            "fma": cfg!(target_feature = "fma"),
-            "avx512f": cfg!(target_feature = "avx512f"),
-        },
-    })
-}
 
 /// The arguments, each with its value (`--describe` has none).
 fn arguments() -> Result<Vec<(String, String)>, String> {
@@ -66,7 +43,9 @@ fn arguments() -> Result<Vec<(String, String)>, String> {
 fn run() -> Result<(), String> {
     let given = arguments()?;
     if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
+        // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at,
+        // and the command checks the panic strategy described.
+        println!("{}", build_description());
         return Ok(());
     }
     let text = given
@@ -75,10 +54,10 @@ fn run() -> Result<(), String> {
         .map(|(_, v)| v.as_str())
         .ok_or("--params is required")?;
     let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let result = fire::run(&Reader(&params))?;
+    let result = fire::run(&ParamsReader(&params))?;
     println!(
         "{}",
-        json!({ "compiled": compiled(), "params": params, "result": result })
+        json!({ "compiled": build_description(), "params": params, "result": result })
     );
     Ok(())
 }

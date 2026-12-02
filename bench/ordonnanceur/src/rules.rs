@@ -7,7 +7,7 @@
 //! at that scale. No relative threshold on top (DEC-130). The quantiles are interpolated between
 //! the two nearest ranks, as the other benches of P1 read them.
 
-use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
+use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile};
 use serde_json::{Value, json};
 
 use crate::copies::Build;
@@ -20,19 +20,6 @@ const P99: f64 = 0.99;
 const Q1: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
 const Q3: f64 = 0.75;
-
-/// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when there
-/// is none.
-pub fn quantile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let at = q * (sorted.len() - 1) as f64;
-    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
-    // drop nothing.
-    let (low, high) = (at.floor() as usize, at.ceil() as usize);
-    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
-}
 
 /// What the rule reads of a set of values.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -384,12 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn quantiles_are_interpolated_between_ranks() {
-        let sorted = [1.0, 2.0, 3.0, 4.0, 5.0];
-        assert_eq!(quantile(&sorted, 0.5), 3.0);
-        assert_eq!(quantile(&sorted, 0.25), 2.0);
-        assert_eq!(quantile(&[1.0, 2.0], 0.5), 1.5);
-        assert_eq!(quantile(&[], 0.5), 0.0);
+    fn a_summary_reads_its_values_sorted() {
         let s = Summary::of(&[5.0, 1.0, 3.0, 2.0, 4.0]);
         assert_eq!((s.p50, s.iqr, s.count), (3.0, 2.0, 5));
     }

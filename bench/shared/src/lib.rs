@@ -117,6 +117,22 @@ pub struct Context {
     pub settings: MachineSettings,
 }
 
+impl Context {
+    /// Why the machine was not at rest around a part `what` of the run (« the launch »), from
+    /// its conditions `before` and `after` it ([`Machine::conditions`]): the rule a run is
+    /// judged by, with the limits in force for this run; empty when at rest. A thermal pressure
+    /// the system does not give is not held against the machine.
+    pub fn not_at_rest_around(&self, what: &str, before: &Value, after: &Value) -> Vec<String> {
+        conditions_not_at_rest(
+            self.trial,
+            self.settings.load_limit_percent(),
+            self.settings.thermal_pressure_limit(),
+            what,
+            &[("before", before), ("after", after)],
+        )
+    }
+}
+
 /// One bench: what it measures is its own; the machine side is [`main`]'s.
 pub trait Bench {
     /// Name of the bench, its folder under `bench/`.
@@ -1207,41 +1223,119 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     if !seen.running_before.compilers.is_empty() || !seen.running_after.compilers.is_empty() {
         not_at_rest.push("a compiler or Cargo ran before or after the run".to_owned());
     }
-    if seen.after["load_percent"]
+    if seen.after[LOAD_PERCENT]
         .as_u64()
         .is_none_or(|load| load >= seen.load_limit)
     {
         not_at_rest.push(format!(
             "the load after the run was {}, the limit {} %",
-            seen.after["load_percent"], seen.load_limit
+            seen.after[LOAD_PERCENT], seen.load_limit
         ));
     }
     let mut not_read = Vec::new();
     for (when, conditions) in [("before", seen.before), ("after", seen.after)] {
-        let level = &conditions[THERMAL_LEVEL];
-        match (level.as_u64(), conditions[THERMAL_UNREAD].as_str()) {
-            (Some(l), _) if l <= seen.thermal_limit => {}
-            (None, Some(why)) => {
-                not_read.push(format!("the thermal pressure {when} the run: {why}"));
-            }
-            (None, None) => not_at_rest.push(format!(
-                "the thermal pressure {when} the run could not be read"
-            )),
-            (Some(_), _) => not_at_rest.push(format!(
-                "the thermal pressure {when} the run was {level}, over the limit of {}",
-                seen.thermal_limit
-            )),
+        let thermal = thermal_at_rest(conditions, seen.thermal_limit);
+        if let Thermal::NotGiven(why) = thermal {
+            not_read.push(format!("the thermal pressure {when} the run: {why}"));
         }
+        not_at_rest.extend(thermal.why(when, "the run", seen.thermal_limit));
     }
     (not_at_rest, integrity, not_read)
 }
 
+/// The total load of the other programs in the conditions, in percent of one core; `null`
+/// when not read.
+const LOAD_PERCENT: &str = "load_percent";
+/// The compilers and Cargo running, in the conditions.
+const COMPILERS_RUNNING: &str = "compilers_running";
+/// The other benches and measured programs running, in the conditions.
+const TOOLS_RUNNING: &str = "benches_or_measured_programs_running";
 /// The level of thermal pressure in the conditions: 0 nominal; `null` when not read
 /// (`thermal_pressure_unread` says why) or when the reading failed.
 const THERMAL_LEVEL: &str = "thermal_pressure_level";
 /// Why the thermal pressure is not read on this system, in the conditions; `null` when the
 /// system gives it.
 const THERMAL_UNREAD: &str = "thermal_pressure_unread";
+
+/// What the thermal pressure of one reading of the conditions says of a machine at rest: the one
+/// writing of that rule, for a run ([`verdicts`]) and for a part of a run
+/// ([`Context::not_at_rest_around`]).
+enum Thermal<'a> {
+    /// At most the limit.
+    AtRest,
+    /// Not given by the system (`thermal.rs`), and why: not held against the machine.
+    NotGiven(&'a str),
+    /// Its reading failed: not at rest.
+    Unread,
+    /// Over the limit: not at rest.
+    Over(u64),
+}
+
+impl Thermal<'_> {
+    /// Why the machine was not at rest, for a reading `when` (« before », « after ») the part
+    /// `what`, `limit` the limit in force; none when the reading is not held against it.
+    fn why(&self, when: &str, what: &str, limit: u64) -> Option<String> {
+        match self {
+            Thermal::AtRest | Thermal::NotGiven(_) => None,
+            Thermal::Unread => Some(format!(
+                "the thermal pressure {when} {what} could not be read"
+            )),
+            Thermal::Over(level) => Some(format!(
+                "the thermal pressure {when} {what} was {level}, over the limit of {limit}"
+            )),
+        }
+    }
+}
+
+/// The thermal pressure of `conditions` against `limit`.
+fn thermal_at_rest(conditions: &Value, limit: u64) -> Thermal<'_> {
+    match (
+        conditions[THERMAL_LEVEL].as_u64(),
+        conditions[THERMAL_UNREAD].as_str(),
+    ) {
+        (Some(level), _) if level <= limit => Thermal::AtRest,
+        (None, Some(why)) => Thermal::NotGiven(why),
+        (None, None) => Thermal::Unread,
+        (Some(level), _) => Thermal::Over(level),
+    }
+}
+
+/// Why the machine was not at rest around a part `what` of a run (« the launch », « the calm
+/// starts »), from `readings` of its conditions ([`Machine::conditions`]), each named by when it
+/// was taken: by the limits a run is judged by, `load_limit` % and `thermal_limit`, the same
+/// rule as [`verdicts`]. A trial never is; in each reading, a load not read or at the limit or
+/// over, a thermal pressure over the limit or whose reading failed, a compiler, Cargo or another
+/// bench running. A thermal pressure the system does not give is not held against the machine.
+/// Empty when at rest.
+fn conditions_not_at_rest(
+    trial: bool,
+    load_limit: u64,
+    thermal_limit: u64,
+    what: &str,
+    readings: &[(&str, &Value)],
+) -> Vec<String> {
+    let mut because = Vec::new();
+    if trial {
+        because.push("a trial does not wait for a quiet machine".to_owned());
+    }
+    for &(when, conditions) in readings {
+        match conditions[LOAD_PERCENT].as_u64() {
+            None => because.push(format!("the load {when} {what} was not read")),
+            Some(load) if load >= load_limit => because.push(format!(
+                "the load {when} {what} was {load} %, the limit {load_limit} %"
+            )),
+            Some(_) => {}
+        }
+        because.extend(thermal_at_rest(conditions, thermal_limit).why(when, what, thermal_limit));
+        for key in [COMPILERS_RUNNING, TOOLS_RUNNING] {
+            let running = &conditions[key];
+            if running.as_array().is_none_or(|r| !r.is_empty()) {
+                because.push(format!("{key} {when} {what}: {running}"));
+            }
+        }
+    }
+    because
+}
 
 /// The command that runs the bench again from the root of the repository: the launch, then the
 /// arguments as read. The result file is written relative to the root when it is under it,
@@ -1764,7 +1858,7 @@ impl Machine {
         };
         let pressure = pressure.finish();
         let conditions = json!({
-            "load_percent": load_percent,
+            LOAD_PERCENT: load_percent,
             "load_averages_1_5_15_minutes": collect("sysctl", averages).map(|t| load_averages(&t)).unwrap_or(Value::Null),
             THERMAL_LEVEL: pressure.level,
             THERMAL_UNREAD: pressure.unread,
@@ -1774,8 +1868,8 @@ impl Machine {
             "energy_mode": lines(energy),
             "thermal": lines(collect("pmset", thermal)),
             "busiest_processes": busiest,
-            "compilers_running": running.compilers,
-            "benches_or_measured_programs_running": running.tools,
+            COMPILERS_RUNNING: running.compilers,
+            TOOLS_RUNNING: running.tools,
         });
         (conditions, running)
     }
@@ -2164,6 +2258,38 @@ impl RunFolder {
         who: &'static str,
         left_runs: LeftRuns,
     ) -> Result<(RunFolder, Vec<String>), Stop> {
+        RunFolder::make_with(bench, run_name, who, left_runs)
+    }
+
+    /// Makes the bench's folder, removes there the run folders an interrupted run left, then
+    /// makes the run folder of this process and marks it, the same step: the run folder is
+    /// `prefix` then the number of the process, and its mark the empty file `marker` in it. A
+    /// left run folder is one whose name starts with `prefix` and that holds `marker`: never a
+    /// folder of another name, nor one without the mark. The bench holds the machine's lock
+    /// ([`main`]), so no other run of it is going on. `who` names the bench in a message; gives
+    /// the folder and the names removed.
+    pub fn make_marked(
+        bench: &Resolved,
+        prefix: &str,
+        marker: &str,
+        who: &'static str,
+    ) -> Result<(RunFolder, Vec<String>), Stop> {
+        let run_name = format!("{prefix}{}", std::process::id());
+        let left = |own: &Path| remove_marked_runs(own, prefix, marker);
+        let (folder, removed) = RunFolder::make_with(bench, &run_name, who, left)?;
+        let mark = folder.run.join(marker);
+        // Dropped on a failure: the run folder is removed with it.
+        fs::write(&mark, "").map_err(|e| Stop::Failed(format!("{}: {e}", mark.display())))?;
+        Ok((folder, removed))
+    }
+
+    /// [`RunFolder::make`], `left_runs` any step that removes the left run folders.
+    fn make_with(
+        bench: &Resolved,
+        run_name: &str,
+        who: &'static str,
+        left_runs: impl FnOnce(&Path) -> Result<Vec<String>, Stop>,
+    ) -> Result<(RunFolder, Vec<String>), Stop> {
         let own = &bench.folder;
         let mut folder = RunFolder {
             run: own.join(run_name),
@@ -2203,6 +2329,25 @@ impl RunFolder {
     pub fn path(&self) -> &Path {
         &self.run
     }
+}
+
+/// Removes, in the bench's folder `own`, each folder whose name starts with `prefix` and that
+/// holds the file `marker`: the names removed. A folder `own` that cannot be listed holds none.
+fn remove_marked_runs(own: &Path, prefix: &str, marker: &str) -> Result<Vec<String>, Stop> {
+    let mut removed = Vec::new();
+    let Ok(entries) = fs::read_dir(own) else {
+        return Ok(removed);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if name.starts_with(prefix) && path.join(marker).is_file() {
+            fs::remove_dir_all(&path)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+            removed.push(name);
+        }
+    }
+    Ok(removed)
 }
 
 impl Drop for RunFolder {
@@ -2354,9 +2499,207 @@ fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     Some(value[..value.find(';')?].trim())
 }
 
+/// The `q` quantile of `sorted` values (`q` in [0, 1]), interpolated between the two nearest
+/// ranks; 0 when there is none.
+pub fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let at = q * (sorted.len() - 1) as f64;
+    // Whole numbers already, between 0 and the last rank (`q` is in [0, 1]): the conversions
+    // drop nothing.
+    let (low, high) = (at.floor() as usize, at.ceil() as usize);
+    sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
+}
+
+/// What the measured program of a bench was compiled for, as it describes itself
+/// (`--describe`): its debug assertions, its panic strategy, its architecture, and a few
+/// extensions of each architecture the engine targets, which [`CpuLevel::check_described`]
+/// checks against the level read. Called in the measured program, it describes that build:
+/// Cargo compiles every crate of a build with the same profile and the same target flags.
+pub fn build_description() -> Value {
+    json!({
+        "debug_assertions": cfg!(debug_assertions),
+        "panic": if cfg!(panic = "unwind") { "unwind" } else { "abort" },
+        "target_arch": std::env::consts::ARCH,
+        "target_features": {
+            "neon": cfg!(target_feature = "neon"),
+            "bf16": cfg!(target_feature = "bf16"),
+            "i8mm": cfg!(target_feature = "i8mm"),
+            "sse2": cfg!(target_feature = "sse2"),
+            "sse4.2": cfg!(target_feature = "sse4.2"),
+            "avx2": cfg!(target_feature = "avx2"),
+            "fma": cfg!(target_feature = "fma"),
+            "avx512f": cfg!(target_feature = "avx512f"),
+        },
+    })
+}
+
+/// The settings of one launch of a measured program, as its bench's command gives them (one
+/// JSON object, `--params`): the command owns every setting and its default; the program only
+/// reads what it is given, and a missing or malformed field is an error, never a default of its
+/// own.
+pub struct ParamsReader<'a>(pub &'a Value);
+
+impl<'a> ParamsReader<'a> {
+    /// The field `key`, read by `read`; `kind` names what it must be, for the error.
+    fn one<T>(
+        &self,
+        key: &str,
+        kind: &str,
+        read: impl FnOnce(&'a Value) -> Option<T>,
+    ) -> Result<T, String> {
+        let field = self
+            .0
+            .get(key)
+            .ok_or_else(|| format!("--params lacks '{key}'"))?;
+        read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
+    }
+
+    /// A whole number.
+    pub fn whole(&self, key: &str) -> Result<u64, String> {
+        self.one(key, "a whole number", Value::as_u64)
+    }
+
+    /// A list of texts.
+    pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
+        self.one(key, "a list", Value::as_array)?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("--params: '{key}' holds a value that is not text"))
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quantiles_are_interpolated_between_ranks() {
+        let sorted = [1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(quantile(&sorted, 0.5), 3.0);
+        assert_eq!(quantile(&sorted, 0.25), 2.0);
+        assert!((quantile(&sorted, 0.99) - 4.96).abs() < 1e-9);
+        assert_eq!(quantile(&[1.0, 2.0], 0.5), 1.5);
+        assert_eq!(quantile(&[7.0], 0.99), 7.0);
+        assert_eq!(quantile(&[], 0.5), 0.0);
+    }
+
+    #[test]
+    fn a_missing_or_malformed_param_is_an_error() {
+        let params = json!({ "n": 3, "names": ["a", "b"], "bad": ["a", 2] });
+        let r = ParamsReader(&params);
+        assert_eq!(r.whole("n"), Ok(3));
+        assert!(r.whole("missing").is_err());
+        assert!(r.whole("names").is_err());
+        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned(), "b".to_owned()]));
+        assert!(r.texts("bad").is_err());
+        assert!(r.texts("n").is_err());
+    }
+
+    /// The description names the build this test is: its debug assertions, its architecture,
+    /// and the extensions the common check reads.
+    #[test]
+    fn a_build_describes_what_it_was_compiled_for() {
+        let described = build_description();
+        assert_eq!(described["debug_assertions"], json!(cfg!(debug_assertions)));
+        assert_eq!(described["target_arch"], json!(std::env::consts::ARCH));
+        assert!(described["panic"].is_string());
+        let features = described["target_features"].as_object();
+        assert!(features.is_some_and(|f| f.contains_key("neon") && f.contains_key("avx2")));
+    }
+
+    fn conditions(load: Value, thermal: Value, unread: Value) -> Value {
+        json!({
+            LOAD_PERCENT: load,
+            THERMAL_LEVEL: thermal,
+            THERMAL_UNREAD: unread,
+            COMPILERS_RUNNING: [],
+            TOOLS_RUNNING: [],
+        })
+    }
+
+    /// Around a part of a run, the machine is at rest by the rule of a run: a thermal pressure
+    /// the system does not give is not held against it, one whose reading failed is; a load not
+    /// read or at the limit, a compiler running, or a trial are, each one reason.
+    #[test]
+    fn a_part_of_a_run_is_at_rest_by_the_rule_of_a_run() {
+        let at = |trial, before: &Value, after: &Value| {
+            conditions_not_at_rest(
+                trial,
+                400,
+                0,
+                "the launch",
+                &[("before", before), ("after", after)],
+            )
+        };
+        let calm = conditions(json!(50), json!(0), Value::Null);
+        assert!(at(false, &calm, &calm).is_empty());
+        assert_eq!(at(true, &calm, &calm).len(), 1);
+        let not_given = conditions(json!(50), Value::Null, json!("not given on this system"));
+        assert!(at(false, &not_given, &calm).is_empty());
+        let failed = conditions(json!(50), Value::Null, Value::Null);
+        assert_eq!(
+            at(false, &calm, &failed),
+            ["the thermal pressure after the launch could not be read"]
+        );
+        let hot = conditions(json!(50), json!(1), Value::Null);
+        assert_eq!(
+            at(false, &hot, &calm),
+            ["the thermal pressure before the launch was 1, over the limit of 0"]
+        );
+        let loaded = conditions(json!(400), json!(0), Value::Null);
+        assert_eq!(
+            at(false, &calm, &loaded),
+            ["the load after the launch was 400 %, the limit 400 %"]
+        );
+        let unread_load = conditions(Value::Null, json!(0), Value::Null);
+        assert_eq!(
+            at(false, &unread_load, &calm),
+            ["the load before the launch was not read"]
+        );
+        let mut compiling = calm.clone();
+        compiling[COMPILERS_RUNNING] = json!(["1 rustc"]);
+        assert_eq!(at(false, &calm, &compiling).len(), 1);
+        let mut listing_unread = calm.clone();
+        listing_unread[TOOLS_RUNNING] = Value::Null;
+        assert_eq!(at(false, &listing_unread, &calm).len(), 1);
+    }
+
+    /// A run folder made marked removes the marked run folders of the bench left behind, and
+    /// only them, and holds its own mark.
+    #[test]
+    fn a_marked_run_folder_removes_only_the_marked_runs_left() {
+        let base = env::temp_dir().join(format!("bench-runner-test-marked-{}", std::process::id()));
+        let own = base.join("own");
+        let made = ["run-7", "run-8", "other-9"]
+            .iter()
+            .try_for_each(|name| fs::create_dir_all(own.join(name)))
+            .and_then(|()| fs::write(own.join("run-7").join(".mark"), ""))
+            .and_then(|()| fs::write(own.join("other-9").join(".mark"), ""));
+        let run = resolved(&own)
+            .map_err(Stop::Failed)
+            .and_then(|b| RunFolder::make_marked(&b, "run-", ".mark", "test"));
+        let removed = run.as_ref().ok().map(|(_, removed)| removed.clone());
+        let marked = run
+            .as_ref()
+            .is_ok_and(|(r, _)| r.path().join(".mark").is_file());
+        let named = run.as_ref().is_ok_and(|(r, _)| {
+            r.path().file_name() == Some(format!("run-{}", std::process::id()).as_ref())
+        });
+        drop(run);
+        let kept = (own.join("run-8").is_dir(), own.join("other-9").is_dir());
+        let gone = !own.join("run-7").exists();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(removed, Some(vec!["run-7".to_owned()]));
+        assert!(marked && named && gone);
+        assert_eq!(kept, (true, true));
+    }
 
     /// Where a scratch setting `path` lands against the repository at `repo`: `None` refused,
     /// `Some(true)` inside, `Some(false)` outside.

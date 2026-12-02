@@ -93,72 +93,6 @@ fn json_of(what: &str, printed: &str) -> Result<Value, Stop> {
     serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
 }
 
-/// Removes the run folders an interrupted run of this bench left in its own folder `own`: this
-/// bench holds the machine's lock, so no other run of it is going on. Only a folder that holds
-/// the marker of a run is removed.
-fn remove_left_runs(own: &Path) -> Result<Vec<String>, Stop> {
-    let mut removed = Vec::new();
-    let Ok(entries) = std::fs::read_dir(own) else {
-        return Ok(removed);
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path();
-        if name.starts_with(RUN_PREFIX) && path.join(RUN_MARKER).is_file() {
-            std::fs::remove_dir_all(&path)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
-            removed.push(name);
-        }
-    }
-    Ok(removed)
-}
-
-/// Why the machine was not at rest around a launch, by the limits of the machine side in force
-/// (`bench/shared/README.md`): its load, its thermal pressure, a compiler or another bench
-/// running, before or after; a trial never is. A thermal pressure the system does not give is
-/// not read and does not count, as for the run.
-fn not_at_rest(
-    trial: bool,
-    load_limit: u64,
-    thermal_limit: u64,
-    readings: &[(&str, &Value)],
-) -> Vec<String> {
-    let mut because = Vec::new();
-    if trial {
-        because.push("a trial does not wait for a quiet machine".to_owned());
-    }
-    for &(when, conditions) in readings {
-        match conditions["load_percent"].as_u64() {
-            None => because.push(format!("the load {when} the launch was not read")),
-            Some(load) if load >= load_limit => because.push(format!(
-                "the load {when} the launch was {load} %, the limit {load_limit} %"
-            )),
-            Some(_) => {}
-        }
-        match (
-            conditions["thermal_pressure_level"].as_u64(),
-            conditions["thermal_pressure_unread"].as_str(),
-        ) {
-            (Some(level), _) if level <= thermal_limit => {}
-            (None, Some(_)) => {}
-            (None, None) => because.push(format!(
-                "the thermal pressure {when} the launch could not be read"
-            )),
-            (Some(level), _) => because.push(format!(
-                "the thermal pressure {when} the launch was {level}, over the limit of \
-                 {thermal_limit}"
-            )),
-        }
-        for key in ["compilers_running", "benches_or_measured_programs_running"] {
-            let running = &conditions[key];
-            if running.as_array().is_none_or(|r| !r.is_empty()) {
-                because.push(format!("{key} {when} the launch: {running}"));
-            }
-        }
-    }
-    because
-}
-
 /// The machines the design names that this run does not measure (DEC-142, DEC-148), each said
 /// blocked here and why. `arch` is that of the machine read, so that the same bench run on one
 /// of them leaves it out.
@@ -253,18 +187,11 @@ impl Bench for Ordonnanceur {
             .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
-        let (folder, removed) = RunFolder::make(
-            &work,
-            &format!("{RUN_PREFIX}{}", std::process::id()),
-            "ordonnanceur",
-            remove_left_runs,
-        )?;
-        let marker = folder.path().join(RUN_MARKER);
+        let (folder, removed) =
+            RunFolder::make_marked(&work, RUN_PREFIX, RUN_MARKER, "ordonnanceur")?;
         let run = folder.path().to_path_buf();
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);
-        std::fs::write(&marker, "")
-            .map_err(|e| Stop::Failed(format!("{}: {e}", marker.display())))?;
         for &build in Build::BOTH {
             let commit = match build {
                 Build::Reference => &reference.commit,
@@ -333,13 +260,7 @@ impl Bench for Ordonnanceur {
             for &build in &order {
                 let output = self.launch(context, rank, build, &params)?;
                 let after = context.machine.conditions();
-                let not_at_rest = not_at_rest(
-                    context.trial,
-                    // The machine side's limits of a machine at rest, in force for this run.
-                    context.settings.load_limit_percent(),
-                    context.settings.thermal_pressure_limit(),
-                    &[("before", &before), ("after", &after)],
-                );
+                let not_at_rest = context.not_at_rest_around("the launch", &before, &after);
                 launches.push(Launch {
                     rank,
                     build,
@@ -393,46 +314,6 @@ impl Bench for Ordonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn conditions(load: u64, thermal: Value, unread: Value) -> Value {
-        json!({
-            "load_percent": load,
-            "thermal_pressure_level": thermal,
-            "thermal_pressure_unread": unread,
-            "compilers_running": [],
-            "benches_or_measured_programs_running": [],
-        })
-    }
-
-    /// A launch is at rest by the machine side's limits; a pressure the system does not give is
-    /// not read and does not count; a compiler running, a load over the limit or a trial do.
-    #[test]
-    fn a_launch_is_at_rest_by_the_limits_of_the_machine_side() {
-        let calm = conditions(50, json!(0), Value::Null);
-        assert!(not_at_rest(false, 400, 0, &[("before", &calm), ("after", &calm)]).is_empty());
-        let unread = conditions(50, Value::Null, json!("not read on windows"));
-        assert!(not_at_rest(false, 400, 0, &[("before", &unread), ("after", &calm)]).is_empty());
-        let failed = conditions(50, Value::Null, Value::Null);
-        assert_eq!(
-            not_at_rest(false, 400, 0, &[("before", &calm), ("after", &failed)]).len(),
-            1
-        );
-        let loaded = conditions(450, json!(0), Value::Null);
-        assert_eq!(
-            not_at_rest(false, 400, 0, &[("before", &loaded), ("after", &calm)]).len(),
-            1
-        );
-        let mut compiling = calm.clone();
-        compiling["compilers_running"] = json!(["1 rustc"]);
-        assert_eq!(
-            not_at_rest(false, 400, 0, &[("before", &calm), ("after", &compiling)]).len(),
-            1
-        );
-        assert_eq!(
-            not_at_rest(true, 400, 0, &[("before", &calm), ("after", &calm)]).len(),
-            1
-        );
-    }
 
     #[test]
     fn only_another_architecture_is_said_blocked() {

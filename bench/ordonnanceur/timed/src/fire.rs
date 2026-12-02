@@ -28,7 +28,8 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-use crate::params::Reader;
+use bench_runner::ParamsReader;
+
 use crate::pump::PumpOutcome as _;
 
 /// The fires of the bench's timers, each counted by its timer: one relaxed atomic addition, the
@@ -283,7 +284,7 @@ fn play_on(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Played, Str
 
 /// The part: the paths named in `params`, in the order of [`Path::ALL`], then the step of the
 /// clock read once, outside any lot.
-pub fn run(params: &Reader) -> Result<Value, String> {
+pub fn run(params: &ParamsReader) -> Result<Value, String> {
     let names = params.texts("paths")?;
     let mut paths = Vec::new();
     for name in &names {
