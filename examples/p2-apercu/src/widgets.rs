@@ -557,6 +557,9 @@ pub(crate) struct Look {
     pub(crate) floating: Floating,
     /// An edge.
     pub(crate) edge: i64,
+    /// The rule parting two groups of a row: the space on each side of it, its length across
+    /// ([`Rule::parting`]).
+    pub(crate) parting: (i64, i64),
     /// The space between the edge of a field and its text.
     pub(crate) field_padding: i64,
     /// The space between the edge of a field of text or of a number and its words.
@@ -885,6 +888,7 @@ impl Look {
                 ),
             },
             edge: px(theme::EDGE),
+            parting: (px(theme::PARTING.0), px(theme::PARTING.1)),
             field_padding: px(8.0),
             input_padding: px(theme::INPUT_PADDING),
             search_inset: px(theme::SEARCH_INSET),

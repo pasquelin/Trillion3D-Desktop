@@ -109,18 +109,19 @@ pub(crate) const STATUS_SPACES: (f64, f64, f64, f64) = (14.0, 6.0, 12.0, 6.0);
 /// scene, and between a glyph and its words (the glyph of the scene, the mark of a scene not
 /// saved).
 pub(crate) const HEADER_SPACES: (f64, f64) = (12.0, 4.0);
-/// The readout of the header: the share of the budget of the screen (its period) the work of an
-/// image takes from which the readout is written in the colour of a warning, and past which (the
-/// screen waits for the image) in the colour of a refusal.
+/// The readout of the header: the share of the budget of an image shown (the screen's period
+/// times the periods an image is held on it) the work of an image takes from which its images a
+/// second and its time are written in the colour of a warning, and past which (the screen waits
+/// for the image) in the colour of a refusal.
 pub(crate) const READOUT_NEAR_BUDGET: f64 = 0.8;
 pub(crate) const READOUT_OVER_BUDGET: f64 = 1.0;
 /// An image presented more than this many periods of the screen after the one before is late
 /// (the screen showed the one before again), in the status bar.
 pub(crate) const READOUT_LATE_PERIODS: f64 = 1.5;
-/// The rooms of the numbers of the readout, in whole digits, each as wide as so many digits
-/// written in the font (digits of one width), its number set at its end, against its unit, a
-/// number wider than its room widening it: the images a second, three (more if the screen shows
-/// more); the time of an image, two and a tenth (99,9 ms); the memory, three (999 Mio).
+/// The usual readings of the figures of the readout, in whole digits (digits of one width), each
+/// figure taking the room of the wider of its usual reading and of itself, set at its end: the
+/// images a second, three (more if the screen shows more); the time of an image, two and a tenth
+/// (99,9 ms); the memory, three (999 Mio).
 pub(crate) const READOUT_RATE_DIGITS: u32 = 3;
 pub(crate) const READOUT_WORK_DIGITS: u32 = 2;
 pub(crate) const READOUT_MEMORY_DIGITS: u32 = 3;
@@ -418,6 +419,10 @@ pub(crate) const TOGGLE_WIDTH: f64 = 26.0;
 /// The width of every edge and every rule, in points: one point, as the web editor's (two pixels
 /// on a screen of two pixels to the point).
 pub(crate) const EDGE: f64 = 1.0;
+/// The rule parting two groups of a row (the bar of the view, the figures of the readout of the
+/// header), in points: the space on each side of it, and its length across the row; an edge wide,
+/// as the web editor's (`mx-1 h-4 w-px`).
+pub(crate) const PARTING: (f64, f64) = (4.0, 16.0);
 
 /// The share of the width of a line of property its name takes, and at most, in points.
 pub(crate) const LABEL_SHARE: f64 = 0.3;

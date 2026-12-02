@@ -232,6 +232,33 @@ impl Rule {
     pub(crate) fn down(canvas: &mut Canvas, look: &Look, (x, y): (i64, i64), height: i64) {
         canvas.fill(x, y, look.edge, height, look.border);
     }
+
+    /// The room along a row (or a column) the rule parting two groups of it takes: the space on
+    /// each side of it and its own width.
+    pub(crate) fn parting_length(look: &Look) -> i64 {
+        2 * look.parting.0 + look.edge
+    }
+
+    /// The rule parting two groups of a row in `room` (as long as [`Self::parting_length`] along
+    /// it), across the row and centred on it; of a column, the same turned. The bar of the view
+    /// and the readout of the header part their groups with it.
+    pub(crate) fn parting(canvas: &mut Canvas, look: &Look, room: Rect, lay: super::Lay) {
+        let (space, length) = look.parting;
+        match lay {
+            super::Lay::Row => Self::down(
+                canvas,
+                look,
+                (room.x + space, room.y + (room.h - length) / 2),
+                length,
+            ),
+            super::Lay::Column => Self::across(
+                canvas,
+                look,
+                (room.x + (room.w - length) / 2, room.y + space),
+                length,
+            ),
+        }
+    }
 }
 
 /// A ground under what is drawn over it.

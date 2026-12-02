@@ -184,11 +184,6 @@ impl Toolbar {
         look.edge + look.menu_padding
     }
 
-    /// The length of a rule along the bar, with its spaces.
-    fn rule(look: &Look) -> i64 {
-        look.gap + look.edge
-    }
-
     /// The width of the list `list`: its value as wide as its widest line, so that it keeps its
     /// width whatever is chosen.
     fn list_width(text: &Text, look: &Look, host: ToolHost, list: &ToolList<'_>) -> i64 {
@@ -233,7 +228,7 @@ impl Toolbar {
                 (ToolItem::List(list), Lay::Column) => {
                     (side, Self::list_width(text, look, host, list))
                 }
-                (ToolItem::Separator, _) => (Self::rule(look), side),
+                (ToolItem::Separator, _) => (super::Rule::parting_length(look), side),
             };
             if let Some(most) = wrap
                 && along > inset
@@ -585,22 +580,7 @@ impl Toolbar {
                 ToolItem::List(list) => {
                     self.draw_list(canvas, (text, look), rect, &list, (&button, open));
                 }
-                ToolItem::Separator => match self.lay {
-                    Lay::Row => canvas.fill(
-                        rect.x + look.gap / 2,
-                        rect.y + rect.h / 4,
-                        look.edge,
-                        rect.h / 2,
-                        look.border,
-                    ),
-                    Lay::Column => canvas.fill(
-                        rect.x + rect.w / 4,
-                        rect.y + look.gap / 2,
-                        rect.w / 2,
-                        look.edge,
-                        look.border,
-                    ),
-                },
+                ToolItem::Separator => super::Rule::parting(canvas, look, rect, self.lay),
             }
         }
     }
