@@ -60,6 +60,8 @@ impl BufferUsage {
     pub const SHADER_READ: Self = Self(1 << 2);
     /// Written by a shader, through its case in the table.
     pub const SHADER_WRITE: Self = Self(1 << 3);
+    /// Read by the GPU as the arguments or the count of an indirect batch.
+    pub const INDIRECT: Self = Self(1 << 4);
 
     /// Both sets of uses.
     #[must_use]
@@ -83,11 +85,12 @@ impl BufferUsage {
     }
 
     /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 4] = [
+    const NAMED: [(u32, &'static str); 5] = [
         (Self::COPY_SOURCE.0, "copy_source"),
         (Self::COPY_DESTINATION.0, "copy_destination"),
         (Self::SHADER_READ.0, "shader_read"),
         (Self::SHADER_WRITE.0, "shader_write"),
+        (Self::INDIRECT.0, "indirect"),
     ];
 
     /// The names of the uses of this set, in the order of their bits.

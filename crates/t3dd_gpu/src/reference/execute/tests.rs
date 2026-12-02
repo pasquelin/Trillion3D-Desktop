@@ -37,9 +37,14 @@ const HEADER: PassHeader = PassHeader {
 
 /// A buffer of `bytes` bytes on `device`, a source and a target of copies.
 fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
+    buffer_with(device, bytes, BufferUsage::COPY_SOURCE)
+}
+
+/// A buffer of `bytes` bytes on `device`, a source and a target of copies, of `usage` too.
+fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) -> BufferId {
     let desc = buffer_desc(bytes);
     let desc = BufferDesc {
-        usage: desc.usage.with(BufferUsage::COPY_SOURCE),
+        usage: desc.usage.with(BufferUsage::COPY_SOURCE).with(usage),
         ..desc
     };
     device
@@ -378,8 +383,8 @@ fn a_transient_target_lives_through_its_pass() {
 fn indirect_batch_count_from_gpu() {
     let device = device(&DeviceOptions::default());
     // Room for four records of four words; the batch reads two at most.
-    let args = buffer(&device, 64);
-    let count = buffer(&device, 16);
+    let args = buffer_with(&device, 64, BufferUsage::INDIRECT);
+    let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
     let texture = device
         .create_texture(
             &TextureDesc {
@@ -1608,4 +1613,67 @@ fn usage_mismatch_is_refused() {
         &texture_content(&device, target),
         [255, 0, 0, 255]
     ));
+    // An indirect batch reads its arguments and its count only in buffers made with
+    // `indirect`: without it, skipped at fault and nothing drawn; with it, executed.
+    let indirect = |args_usage, count_usage| {
+        let args = buffer_with(&device, 32, args_usage);
+        let count = buffer_with(&device, 16, count_usage);
+        let one = tape(&device, |pass| pass.fill_buffer(whole(count, 16), 1));
+        let draws = indirect_draws(&device, args, count);
+        let before = reference(&device).indirect_draws();
+        let report = run(&device, &[&one, &draws]);
+        (report, reference(&device).indirect_draws() - before)
+    };
+    let without = BufferUsage::COPY_SOURCE;
+    for (what, args, count) in [
+        ("arguments without indirect", without, BufferUsage::INDIRECT),
+        ("a count without indirect", BufferUsage::INDIRECT, without),
+    ] {
+        let (report, drawn) = indirect(args, count);
+        assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "{what}: {report:?}"
+        );
+        assert_eq!(drawn, 0, "{what}: nothing drawn");
+    }
+    let (report, drawn) = indirect(BufferUsage::INDIRECT, BufferUsage::INDIRECT);
+    assert_eq!(report.commands, 3, "{report:?}");
+    assert_eq!(drawn, 1);
+}
+
+/// A render pass into a target of its own that draws one indirect batch, its arguments in
+/// `args`, its count in the first word of `count`, at most one draw.
+fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
+    let target = texture(device, TextureUsage::RENDER_TARGET);
+    let colors = [ColorAttachment {
+        target: TextureRegion {
+            texture: target,
+            mip: 0,
+            layer: 0,
+            x: 0,
+            y: 0,
+        },
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            recorder.draw_indirect(&IndirectBatch {
+                args: whole(args, 16),
+                count: whole(count, 4),
+                max_count: 1,
+                stride: 16,
+            });
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of indirect draws: {error}"))
 }

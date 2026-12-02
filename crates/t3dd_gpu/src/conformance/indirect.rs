@@ -4,7 +4,7 @@
 use crate::backend::submit::SkipReason;
 use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
-use crate::memory::kinds::{TextureFormat, TextureUsage};
+use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
@@ -51,9 +51,13 @@ fn draws_of(stage: &Stage<'_>) -> Option<u64> {
 /// its most: skipped and counted `Faulty` at its encoding, nothing executed.
 pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let args_bytes = u64::from(STRIDE * RECORDS);
+    // Filled and read back by copies, read by the batch as its arguments and its count.
+    let usage = BufferUsage::COPY_SOURCE
+        .with(BufferUsage::COPY_DESTINATION)
+        .with(BufferUsage::INDIRECT);
     let (args, count) = (
-        stage.copy_buffer(args_bytes)?,
-        stage.copy_buffer(COUNT_BYTES)?,
+        stage.buffer(args_bytes, usage)?,
+        stage.buffer(COUNT_BYTES, usage)?,
     );
     let target = stage.texture(
         TARGET_EXTENT,

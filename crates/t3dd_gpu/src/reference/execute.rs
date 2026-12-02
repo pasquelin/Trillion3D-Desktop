@@ -173,6 +173,12 @@ impl Shape {
         }
     }
 
+    /// Whether an indirect batch may read its arguments or its count in it: a buffer with
+    /// `INDIRECT`.
+    fn read_indirect(&self) -> bool {
+        self.sort == Sort::Buffer && self.usage & BufferUsage::INDIRECT.bits() != 0
+    }
+
     /// Whether `extent` texels from `place` lie in the texture, one sample each.
     fn holds(&self, place: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
         let [mip, layer, x, y] = place;
@@ -1346,8 +1352,18 @@ impl ReferenceDevice {
                 let count = words.range().ok_or(faulty(OUTSIDE))?;
                 let max_count = words.word();
                 let stride = words.word();
-                let (args_native, _) = self.native_range(handles, args)?;
-                let (count_native, _) = self.native_range(handles, count)?;
+                let (args_native, args_shape) = self.native_range(handles, args)?;
+                let (count_native, count_shape) = self.native_range(handles, count)?;
+                if !args_shape.read_indirect() {
+                    return Err(faulty(GpuError::UsageMismatch {
+                        what: "indirect arguments in a buffer without indirect",
+                    }));
+                }
+                if !count_shape.read_indirect() {
+                    return Err(faulty(GpuError::UsageMismatch {
+                        what: "an indirect count in a buffer without indirect",
+                    }));
+                }
                 let needed = u64::from(max_count) * u64::from(stride);
                 let aligned = stride != 0
                     && u64::from(stride).is_multiple_of(INDIRECT_ALIGN)
