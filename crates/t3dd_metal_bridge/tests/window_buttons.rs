@@ -1,5 +1,6 @@
-//! The tests of the buttons of the system in a row of the header (F35), in real windows, without
-//! the harness (`docs/design/presentation.md` 15.9).
+//! The tests of the buttons of the system in a row of the header (F35), and of the head of a window
+//! held in the full screen of the system (F36), in real windows, without the harness
+//! (`docs/design/presentation.md` 15.9 and 16.10).
 //!
 //! AppKit and the loop of events of winit need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process. Its
@@ -10,8 +11,10 @@
 //! by the test itself, never from the answer of the function alone.
 //!
 //! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
-//! and reports the tests; each test prints its notes (what AppKit did). It has no test of
-//! allocation: under `--ignored` it runs nothing. Its own flags are `--shown`, and the two defaults
+//! and reports the tests; each test prints its notes (what AppKit did). Its two tests of allocation
+//! (the head held in full screen: a second call, and its signs) run under `--ignored`, as the step
+//! `bridge-alloc` runs them, without debug assertions (under which `objc2` allocates to check each
+//! message); being in full screen, they need `--shown` too. Its own flags are `--shown`, and the two defaults
 //! of the system that simulate a language written from right to left without changing the session
 //! (`-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
 //! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
@@ -23,8 +26,9 @@
 //! **The windows are hidden by default**: never shown, made by an application of the background
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
 //! nothing on the screen of the person working on the machine. The place of the buttons, their
-//! frames, the hit test and a resizing are read on a hidden window. The tests that need a window on
-//! the screen (the focus, a sheet, full screen) say "skipped" then; `--shown` shows the windows and
+//! frames, the hit test, a resizing and the answer of the head out of full screen are read on a
+//! hidden window. The tests that need a window on the screen (the focus, a sheet, full screen, so
+//! every test of the head held) say "skipped" then; `--shown` shows the windows and
 //! runs them, a pass to make when the person at the machine expects it. Each window lives only for
 //! its test; every wait has its bound, and the bound is a failure.
 
@@ -43,13 +47,17 @@ mod apple {
     use std::time::Instant;
 
     use objc2::rc::Retained;
+    use objc2::runtime::NSObjectProtocol;
     use objc2_app_kit::{
-        NSAlert, NSApplication, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
+        NSAlert, NSApplication, NSButton, NSControl, NSMenu, NSScreen, NSView, NSWindow,
+        NSWindowButton, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRect};
     use t3dd_metal_bridge::{
-        BridgeError, ButtonRow, ButtonsPlacement, MainThreadMarker, TitleBarPlace,
-        place_system_buttons, restore_system_buttons,
+        BarState, BridgeError, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer,
+        HeadGivenBack, MainThreadMarker, TitleBarPlace, hold_full_screen_head,
+        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
+        show_full_screen_signs,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -147,8 +155,9 @@ mod apple {
         Alone(fn() -> Ran),
     }
 
-    /// Every test of the binary; none is a test of allocation.
-    const TESTS: [Test<Body>; 15] = [
+    /// Every test of the binary; the two tests of allocation are those of the head held in full
+    /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
+    const TESTS: [Test<Body>; 25] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -223,6 +232,56 @@ mod apple {
             name: "system_buttons_restore_after_resize",
             allocation: false,
             body: Body::WithSession(system_buttons_restore_after_resize),
+        },
+        Test {
+            name: "full_screen_head_answers_out_of_full_screen",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_answers_out_of_full_screen),
+        },
+        Test {
+            name: "menu_band_read",
+            allocation: false,
+            body: Body::WithSession(menu_band_read),
+        },
+        Test {
+            name: "full_screen_head_buttons_on_the_row",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_buttons_on_the_row),
+        },
+        Test {
+            name: "full_screen_head_hides_the_bar",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_hides_the_bar),
+        },
+        Test {
+            name: "full_screen_head_second_call_writes_nothing",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_second_call_writes_nothing),
+        },
+        Test {
+            name: "full_screen_head_signs_follow_the_pointer",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_signs_follow_the_pointer),
+        },
+        Test {
+            name: "full_screen_head_given_back_then_system_buttons_back",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_given_back_then_system_buttons_back),
+        },
+        Test {
+            name: "full_screen_head_buttons_act",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_buttons_act),
+        },
+        Test {
+            name: "full_screen_head_second_call_allocates_nothing",
+            allocation: true,
+            body: Body::WithSession(full_screen_head_second_call_allocates_nothing),
+        },
+        Test {
+            name: "full_screen_head_signs_allocate_nothing",
+            allocation: true,
+            body: Body::WithSession(full_screen_head_signs_allocate_nothing),
         },
     ];
 
@@ -409,6 +468,46 @@ mod apple {
                 ROW.tolerance_pt,
             )
             .map_err(|error| format!("restore_system_buttons refused: {error}"))
+        }
+
+        /// The head of the window held on the row, by the function.
+        fn hold(
+            &self,
+            made: &Made,
+            head: &mut Option<FullScreenHead>,
+        ) -> Result<HeadAnswer, String> {
+            hold_full_screen_head(&handle_of(&made.window)?, self.main, &ROW, head)
+                .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+        }
+
+        /// The head of the window given back, by the function.
+        fn release(&self, made: &Made, head: FullScreenHead) -> Result<HeadGivenBack, String> {
+            release_full_screen_head(&handle_of(&made.window)?, self.main, head)
+                .map_err(|error| format!("release_full_screen_head refused: {error}"))
+        }
+
+        /// The window taken to full screen, its head held, `inside` run with the head and the
+        /// answer of the first call, the head given back, then the window taken out of full
+        /// screen; the first failure is given back.
+        fn with_head<T>(
+            &mut self,
+            made: &Made,
+            inside: impl FnOnce(&mut Self, &mut Option<FullScreenHead>, HeadAnswer) -> Result<T, String>,
+        ) -> Result<T, String> {
+            self.through_full_screen(made, |session| {
+                let mut head = None;
+                let ran = session
+                    .hold(made, &mut head)
+                    .and_then(|answer| inside(session, &mut head, answer));
+                let released = match head.take() {
+                    Some(head) => session.release(made, head).map(|_| ()),
+                    None => Ok(()),
+                };
+                match (ran, released) {
+                    (Ok(value), Ok(())) => Ok(value),
+                    (Err(first), _) | (Ok(_), Err(first)) => Err(first),
+                }
+            })
         }
     }
 
@@ -1252,6 +1351,455 @@ mod apple {
             format!("out of full screen: put back at {now:?}, a window never placed has {system:?}")
         })?;
         Ok(Outcome::Passed)
+    }
+
+    /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
+    fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
+        match answer {
+            HeadAnswer::Held {
+                group_pt,
+                bar,
+                wrote,
+            } => Ok((group_pt, bar, wrote)),
+            other => Err(format!("{other:?} where Held was due")),
+        }
+    }
+
+    /// The rank of close, minimize and zoom among the three buttons.
+    const CLOSE: usize = 0;
+    const MINIMIZE: usize = 1;
+    const ZOOM: usize = 2;
+
+    /// A rectangle in the window's coordinates (origin at the bottom), from its top-left corner.
+    fn from_top_left(window: &NSWindow, rect: NSRect) -> Frame {
+        let height = window.frame().size.height;
+        Frame {
+            left: rect.origin.x,
+            top: height - rect.origin.y - rect.size.height,
+            width: rect.size.width,
+            height: rect.size.height,
+        }
+    }
+
+    /// The buttons made by AppKit in the content view of `window`, read by the test among the
+    /// children of the content view, in their order from the starting side of `side`: close,
+    /// minimize, zoom. Red if there are not three.
+    fn made_buttons(window: &NSWindow, side: Side) -> Result<[Retained<NSButton>; 3], String> {
+        let content = window.contentView().ok_or("no content view")?;
+        let mut found: Vec<Retained<NSButton>> = content
+            .subviews()
+            .iter()
+            .filter_map(|child| child.downcast::<NSButton>().ok())
+            .collect();
+        found.sort_by(|a, b| {
+            let (a, b) = (a.frame().origin.x, b.frame().origin.x);
+            match side {
+                Side::Left => a.total_cmp(&b),
+                Side::Right => b.total_cmp(&a),
+            }
+        });
+        let count = found.len();
+        <[Retained<NSButton>; 3]>::try_from(found).map_err(|_| {
+            format!("{count} buttons in the content view where the three made were due")
+        })
+    }
+
+    /// The frames of the buttons made, read by the test from the window's top-left corner.
+    fn made_seen(window: &NSWindow, buttons: &[Retained<NSButton>; 3]) -> Seen {
+        Seen {
+            bar: None,
+            buttons: buttons.each_ref().map(|button| {
+                from_top_left(window, button.convertRect_toView(button.bounds(), None))
+            }),
+            window_width: window.frame().size.width,
+        }
+    }
+
+    /// The view the hit test of the content view gives at the centre of `frame` (from the
+    /// window's top-left corner), the point in the coordinates of the parent of the content view,
+    /// those of the window (presentation.md 16.4 step 8).
+    fn hit_at_centre(window: &NSWindow, frame: &Frame) -> Result<Option<Retained<NSView>>, String> {
+        let content = window.contentView().ok_or("no content view")?;
+        let height = window.frame().size.height;
+        Ok(content.hitTest(NSPoint::new(
+            frame.left + frame.width / 2.0,
+            height - frame.centre_down(),
+        )))
+    }
+
+    /// presentation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window
+    /// without decorations `NoButtons`; no head is held and no frame moved. Runs in hidden windows
+    /// too. Red if an answer is another, a head is held, or a frame moved.
+    fn full_screen_head_answers_out_of_full_screen(session: &mut Session) -> Ran {
+        let made = session.editor_window(SIZE)?;
+        let before = seen(&made.appkit)?;
+        let mut head = None;
+        let answer = session.hold(&made, &mut head)?;
+        check(matches!(answer, HeadAnswer::NotFullScreen), || {
+            format!("out of full screen the answer is {answer:?}")
+        })?;
+        check(head.is_none(), || {
+            "a head held out of full screen".to_owned()
+        })?;
+        check(seen(&made.appkit)?.same(&before), || {
+            "a frame moved out of full screen".to_owned()
+        })?;
+        drop(made);
+        let bare = session.open(
+            Window::default_attributes()
+                .with_inner_size(SIZE)
+                .with_decorations(false),
+        )?;
+        let before = seen(&bare.appkit).ok();
+        let answer = session.hold(&bare, &mut head)?;
+        check(matches!(answer, HeadAnswer::NoButtons), || {
+            format!("a window without decorations answered {answer:?}")
+        })?;
+        check(head.is_none(), || {
+            "a head held on a window without decorations".to_owned()
+        })?;
+        let after = seen(&bare.appkit).ok();
+        check(
+            both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
+            || "a frame of a window without decorations moved".to_owned(),
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.10: the band read out of full screen, then in it (shown windows). Red
+    /// if, out of full screen, the room left above the window is not zero, or the height of the
+    /// menu bar shown is zero while the system says the menu bar is visible; in full screen on a
+    /// screen with a housing of a camera (its safe area not zero), if the system leaves less room
+    /// above the window than the safe area (the band to reserve would not be zero). The values are
+    /// noted (the unit of the height the main menu reports among them); on a screen without a
+    /// housing, its part says "skipped" in a note.
+    fn menu_band_read(session: &mut Session) -> Ran {
+        let made = session.editor_window(SIZE)?;
+        let handle = handle_of(&made.window)?;
+        let band = read_menu_band(&handle, session.main)
+            .map_err(|error| format!("read_menu_band refused: {error}"))?;
+        println!(
+            "    note: {}, out of full screen: {band:?}",
+            session.windows_seen()
+        );
+        check(!band.full_screen && band.left_by_system_pt == 0.0, || {
+            format!("out of full screen: {band:?}")
+        })?;
+        if band.scale == 0.0 {
+            println!("    note: the window has no screen: the band reads zeros");
+        } else if NSMenu::menuBarVisible(session.main) {
+            check(band.menu_shown_pt > 0.0, || {
+                format!("the menu bar visible, its height read is zero: {band:?}")
+            })?;
+        } else {
+            println!("    note: the menu bar is not visible: its height shown is not checked");
+        }
+        if !session.shown {
+            println!("    note: the part in full screen: {NEEDS_SHOWN}");
+            return Ok(Outcome::Passed);
+        }
+        let main = session.main;
+        let band = session.through_full_screen(&made, |_| {
+            read_menu_band(&handle, main)
+                .map_err(|error| format!("read_menu_band refused: {error}"))
+        })?;
+        println!("    note: in full screen: {band:?}");
+        check(band.full_screen, || {
+            "in full screen, not said so".to_owned()
+        })?;
+        if band.safe_top_pt > 0.0 {
+            check(
+                band.left_by_system_pt + ROW.tolerance_pt >= band.safe_top_pt,
+                || {
+                    format!(
+                        "a screen with a housing, the system leaves less than its safe area: {band:?}"
+                    )
+                },
+            )?;
+        } else {
+            println!(
+                "    note: the part of a screen without a housing of a camera: skipped (none \
+                 plugged in); the values above are those of this screen"
+            );
+        }
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.10: in full screen and after the call, the three buttons made are in the
+    /// content view of our window, centred on the row to the tolerance, the first at the margin,
+    /// at the gaps of the system; each takes the hit test of the content view at its centre. Red
+    /// if one of those is not so.
+    fn full_screen_head_buttons_on_the_row(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let system = seen(&made.appkit)?;
+        session.with_head(&made, |_, _, answer| {
+            let (group, bar, wrote) = held(answer)?;
+            println!("    note: held: the bar {bar:?}, wrote {wrote}, the group {group:?}");
+            let buttons = made_buttons(&made.appkit, system.side())?;
+            let now = made_seen(&made.appkit, &buttons);
+            println!("    note: the buttons made: {now:?}");
+            at_row(&now, &system)?;
+            for (index, (button, frame)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
+                let hit = hit_at_centre(&made.appkit, frame)?;
+                check(
+                    hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
+                    || format!("the centre of button {index} gives {hit:?}"),
+                )?;
+            }
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10: the window that holds our close button in full screen is not ours,
+    /// its content view hidden, and it ignores the mouse; the state says `Hidden`. A note says
+    /// whether it existed at the call that follows the entry. Red if one of those is not so (the
+    /// stop of presentation.md 16.12 (a)).
+    fn full_screen_head_hides_the_bar(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        session.with_head(&made, |_, _, answer| {
+            let (_, bar, _) = held(answer)?;
+            println!("    note: at the call that follows the entry, the bar is {bar:?}");
+            check(bar == BarState::Hidden, || {
+                format!("the state of the bar is {bar:?}")
+            })?;
+            let close = made
+                .appkit
+                .standardWindowButton(NSWindowButton::CloseButton)
+                .ok_or("no close button")?;
+            let window = close.window().ok_or("our close button is in no window")?;
+            check(
+                Retained::as_ptr(&window) != Retained::as_ptr(&made.appkit),
+                || "our close button is in our own window".to_owned(),
+            )?;
+            let content = window
+                .contentView()
+                .ok_or("the window of the bar has no content view")?;
+            check(content.isHidden(), || {
+                "the content view of the bar is not hidden".to_owned()
+            })?;
+            check(window.ignoresMouseEvents(), || {
+                "the window of the bar does not ignore the mouse".to_owned()
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10: a second call, nothing changed, answers `wrote: false`, and no frame
+    /// of the buttons made moves. Red if it says it wrote, or a frame moved. (Its allocations:
+    /// `full_screen_head_second_call_allocates_nothing`.)
+    fn full_screen_head_second_call_writes_nothing(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let system = seen(&made.appkit)?;
+        session.with_head(&made, |session, head, answer| {
+            let _ = held(answer)?;
+            let buttons = made_buttons(&made.appkit, system.side())?;
+            let first = made_seen(&made.appkit, &buttons);
+            let (_, _, wrote) = held(session.hold(&made, head)?)?;
+            check(!wrote, || "the second call wrote".to_owned())?;
+            check(made_seen(&made.appkit, &buttons).same(&first), || {
+                "a frame of a button made moved".to_owned()
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
+    /// allocate nothing. Red if they allocate (a test of allocation, without debug assertions:
+    /// the step `bridge-alloc`, with `--shown`).
+    fn full_screen_head_second_call_allocates_nothing(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let handle = handle_of(&made.window)?;
+        let main = session.main;
+        session.with_head(&made, |_, head, answer| {
+            let _ = held(answer)?;
+            let mut read = None;
+            let counted = allocation_counter::measure(|| {
+                let band = read_menu_band(&handle, main);
+                read = Some((band, hold_full_screen_head(&handle, main, &ROW, head)));
+            });
+            let (band, answer) = read.ok_or("the measure ran nothing")?;
+            band.map_err(|error| format!("read_menu_band refused: {error}"))?;
+            let (_, _, wrote) = held(answer.map_err(|error| format!("hold refused: {error}"))?)?;
+            check(!wrote, || "the second call wrote".to_owned())?;
+            check(counted.count_total == 0, || {
+                format!("{} allocations", counted.count_total)
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10: after `show_full_screen_signs(…, true)`, close and zoom made are in
+    /// relief and minimize is not; after `false`, none is. The buttons are read by the hit test of
+    /// the content view at their centres, the view given taken as a control by the safe
+    /// conversion of `objc2`, never through the head. Red if one of those is not so. (The sign
+    /// itself is looked at by hand; its allocations: `full_screen_head_signs_allocate_nothing`.)
+    fn full_screen_head_signs_follow_the_pointer(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let system = seen(&made.appkit)?;
+        let main = session.main;
+        session.with_head(&made, |_, head, answer| {
+            let _ = held(answer)?;
+            let head = head.as_ref().ok_or("no head held")?;
+            let buttons = made_buttons(&made.appkit, system.side())?;
+            let frames = made_seen(&made.appkit, &buttons).buttons;
+            let mut controls = Vec::new();
+            for (index, frame) in frames.iter().enumerate() {
+                let hit = hit_at_centre(&made.appkit, frame)?
+                    .ok_or_else(|| format!("nothing at the centre of button {index}"))?;
+                controls.push(hit.downcast::<NSControl>().map_err(|_| {
+                    format!("the view at the centre of button {index} is no control")
+                })?);
+            }
+            for shown in [true, false] {
+                show_full_screen_signs(main, head, shown);
+                let relief: Vec<bool> = controls.iter().map(|c| c.isHighlighted()).collect();
+                let wanted = [shown, false, shown];
+                check(relief == wanted, || {
+                    format!("after {shown}, close, minimize and zoom in relief: {relief:?}")
+                })?;
+            }
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10, 16.4 (costs): `show_full_screen_signs`, both ways, allocates
+    /// nothing. Red if it does (a test of allocation, without debug assertions: the step
+    /// `bridge-alloc`, with `--shown`).
+    fn full_screen_head_signs_allocate_nothing(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let main = session.main;
+        session.with_head(&made, |_, head, answer| {
+            let _ = held(answer)?;
+            let head = head.as_ref().ok_or("no head held")?;
+            let counted = allocation_counter::measure(|| {
+                show_full_screen_signs(main, head, true);
+                show_full_screen_signs(main, head, false);
+            });
+            check(counted.count_total == 0, || {
+                format!("{} allocations", counted.count_total)
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// presentation.md 16.10: the head held, the window out of full screen, then the head given
+    /// back and the buttons of the system placed (F35). Red if a button made is still in a window,
+    /// if the content view of the bar given back is still hidden, if a button of the window has
+    /// a hidden ancestor, or if they are not at the row. Notes say whether, out of full screen and
+    /// before the giving back, the hidden view came back with the bar into our window
+    /// (presentation.md 16.12 (f)).
+    fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let PlacedWindow { made, system, .. } = placed_window(session)?;
+        let (head, buttons, bar_content) = session.through_full_screen(&made, |session| {
+            let mut head = None;
+            let _ = held(session.hold(&made, &mut head)?)?;
+            let buttons = made_buttons(&made.appkit, system.side())?;
+            let bar_content = made
+                .appkit
+                .standardWindowButton(NSWindowButton::CloseButton)
+                .and_then(|close| close.window())
+                .and_then(|window| window.contentView());
+            Ok((head, buttons, bar_content))
+        })?;
+        let head = head.ok_or("no head held")?;
+        let close = made
+            .appkit
+            .standardWindowButton(NSWindowButton::CloseButton)
+            .ok_or("no close button")?;
+        let back_in_ours = close
+            .window()
+            .is_some_and(|window| Retained::as_ptr(&window) == Retained::as_ptr(&made.appkit));
+        println!(
+            "    note: out of full screen, before the giving back: close is {} our window; the \
+             content view of the bar {}",
+            if back_in_ours { "in" } else { "out of" },
+            match &bar_content {
+                Some(content) if content.isHidden() => "still hidden",
+                Some(_) => "shown",
+                None => "not found",
+            }
+        );
+        let given = session.release(&made, head)?;
+        println!("    note: given back: {given:?}");
+        for (index, button) in buttons.iter().enumerate() {
+            check(button.window().is_none(), || {
+                format!("button {index} made is still in a window")
+            })?;
+        }
+        if let Some(content) = &bar_content {
+            check(!content.isHidden(), || {
+                "the content view of the bar given back is still hidden".to_owned()
+            })?;
+        }
+        for (index, button) in buttons_of(&made.appkit)?.iter().enumerate() {
+            check(!button.isHiddenOrHasHiddenAncestor(), || {
+                format!("button {index} of the window has a hidden ancestor")
+            })?;
+        }
+        let _ = placed(session.place(&made, &ROW)?)?;
+        at_row(&seen(&made.appkit)?, &system)?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
+    /// window answers the action of close and of zoom (without a target, the action goes up from
+    /// our view, the first responder, to the window). Notes say the names of the actions, whether
+    /// the factory gave a target, and whether each action is the one of the button of the window of
+    /// the same rank. Red if one of those is not so: the stop of presentation.md 16.12 (c). The
+    /// click itself is looked at by hand.
+    fn full_screen_head_buttons_act(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let system = seen(&made.appkit)?;
+        session.with_head(&made, |_, _, answer| {
+            let _ = held(answer)?;
+            let buttons = made_buttons(&made.appkit, system.side())?;
+            let originals = buttons_of(&made.appkit)?;
+            for rank in [CLOSE, ZOOM] {
+                let action = buttons[rank]
+                    .action()
+                    .ok_or_else(|| format!("button {rank} made has no action"))?;
+                let original = originals[rank].action();
+                println!(
+                    "    note: button {rank} made: action {:?}, a target given by the factory: \
+                     {}; the action of the button of the window: {:?} (the same: {})",
+                    action.name(),
+                    buttons[rank].target().is_some(),
+                    original.map(|sel| sel.name()),
+                    original == Some(action),
+                );
+                check(made.appkit.respondsToSelector(action), || {
+                    format!("our window does not answer {:?}", action.name())
+                })?;
+            }
+            check(!buttons[MINIMIZE].isEnabled(), || {
+                "minimize made is not greyed".to_owned()
+            })?;
+            Ok(Outcome::Passed)
+        })
     }
 
     /// The choice of the runner on `arguments`, with `own_flags`.
