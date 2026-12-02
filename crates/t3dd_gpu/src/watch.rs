@@ -1147,6 +1147,15 @@ mod tests {
             refusal(result).map(|(code, _)| code),
             Some(codes::WAIT_TIMED_OUT)
         );
+        // A value past the last submitted on its queue would never come: refused.
+        let never = TimelinePoint {
+            value: later.value + 1,
+            ..later
+        };
+        assert_eq!(
+            refusal(device.wait_until(never, nanos(SHORT))).map(|(code, _)| code),
+            Some(codes::WAIT_NOT_SUBMITTED)
+        );
         // A delay past `gpu.wait.max_ms` is refused, nothing waited for.
         let max_ms = WatchOptions::default().wait_max_ms()?;
         let past = NanoDuration(u64::from(max_ms) * NANOS_PER_MS + 1);
