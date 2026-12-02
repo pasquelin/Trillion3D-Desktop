@@ -1214,6 +1214,11 @@ pub(crate) enum Label {
     SkyGroupCloudReach,
     SkyGroupHaze,
     SkyGroupVisibility,
+    // The part of the game mode that names the sequence the game starts with, what it shows when
+    // none is chosen, what it does (`gameMode.startSequence*`).
+    GmStartSequence,
+    GmStartSequenceNone,
+    GmStartSequenceHelp,
 }
 
 impl Label {
@@ -2249,6 +2254,25 @@ impl Label {
             L::SkyGroupCloudReach => ["Portée et qualité", "Reach and quality", "Reichweite und Qualität", "Alcance y calidad", "दूरी और गुणवत्ता", "Jangkauan dan kualitas", "Portata e qualità", "範囲と品質", "범위와 품질", "Alcance e qualidade", "Дальность и качество", "Menzil ve kalite", "Phạm vi và chất lượng", "范围与质量", "المدى والجودة"],
             L::SkyGroupHaze => ["Brume sur les nuages", "Haze on the clouds", "Dunst auf den Wolken", "Bruma sobre las nubes", "बादलों पर धुंध", "Kabut pada awan", "Foschia sulle nuvole", "雲のかすみ", "구름 위의 안개", "Névoa sobre as nuvens", "Дымка на облаках", "Bulutlar üzerindeki pus", "Sương mờ trên mây", "云上的薄雾", "الضباب على السحب"],
             L::SkyGroupVisibility => ["Visibilité", "Visibility", "Sichtbarkeit", "Visibilidad", "दृश्यता", "Visibilitas", "Visibilità", "可視性", "가시성", "Visibilidade", "Видимость", "Görünürlük", "Hiển thị", "可见性", "الرؤية"],
+            L::GmStartSequence => ["Séquence de départ", "Start sequence", "Startsequenz", "Secuencia de inicio", "शुरुआती सीक्वेंस", "Sekuens awal", "Sequenza di partenza", "開始シーケンス", "시작 시퀀스", "Sequência inicial", "Стартовая последовательность", "Başlangıç sekansı", "Chuỗi khởi đầu", "起始序列", "تسلسل البداية"],
+            L::GmStartSequenceNone => ["Aucune", "None", "Keine", "Ninguna", "कोई नहीं", "Tidak ada", "Nessuna", "なし", "없음", "Nenhuma", "Нет", "Yok", "Không có", "无", "لا شيء"],
+            L::GmStartSequenceHelp => [
+                "La séquence de niveau jouée une fois au lancement du jeu, quelle que soit la scène où il commence, juste après les lecteurs de séquence qui démarrent avec cette scène : ses plans de caméra l’emportent sur les leurs. Elle ne rejoue ni à un changement de scène, ni quand une scène recommence. Aucune : le jeu commence sans.",
+                "The Level Sequence played once as the game launches, whichever scene it starts on, right after the Sequence Players that start with that scene: its camera cuts win over theirs. It does not play again on a change of scene, nor when a scene starts over. None: the game starts without one.",
+                "Die Level-Sequenz, die einmal beim Start des Spiels abgespielt wird, in welcher Szene es auch beginnt, direkt nach den Sequenzabspielern, die mit dieser Szene starten: Ihre Kameraschnitte haben Vorrang vor deren Schnitten. Sie spielt weder bei einem Szenenwechsel noch beim Neustart einer Szene erneut. Keine: Das Spiel startet ohne.",
+                "La secuencia de nivel que se reproduce una vez al lanzar el juego, sea cual sea la escena en la que empiece, justo después de los reproductores de secuencias que empiezan con esa escena: sus cortes de cámara prevalecen sobre los de ellos. No vuelve a reproducirse en un cambio de escena ni cuando una escena se reinicia. Ninguna: el juego empieza sin ella.",
+                "वह लेवल सीक्वेंस जो गेम के लॉन्च होने पर एक बार चलता है, चाहे गेम किसी भी सीन से शुरू हो, उस सीन के साथ शुरू होने वाले सीक्वेंस प्लेयरों के ठीक बाद: उसके कैमरा कट उनके कटों पर भारी पड़ते हैं। वह सीन बदलने पर, या सीन के दोबारा शुरू होने पर फिर नहीं चलता। कोई नहीं: गेम उसके बिना शुरू होता है।",
+                "Level Sequence yang diputar sekali saat game diluncurkan, di adegan mana pun game dimulai, tepat setelah pemutar sekuens yang dimulai bersama adegan itu: potongan kameranya mengalahkan milik mereka. Ia tidak diputar lagi saat pergantian adegan, maupun saat adegan dimulai ulang. Tidak ada: game dimulai tanpanya.",
+                "La Level Sequence riprodotta una volta all’avvio del gioco, qualunque sia la scena in cui parte, subito dopo i lettori di sequenze che partono con quella scena: i suoi stacchi di camera prevalgono sui loro. Non si riproduce di nuovo né a un cambio di scena né quando una scena ricomincia. Nessuna: il gioco parte senza.",
+                "ゲーム起動時に一度だけ再生されるレベル シーケンスです。ゲームがどのシーンで始まる場合でも、そのシーンと一緒に開始するシーケンスプレイヤーの直後に再生され、そのカメラ カットが優先されます。シーン切り替えやシーンのやり直しでは再生されません。なし：ゲームはシーケンスなしで始まります。",
+                "게임이 시작될 때 한 번 재생되는 레벨 시퀀스입니다. 게임이 어느 씬에서 시작하든, 그 씬과 함께 시작하는 시퀀스 플레이어 바로 뒤에 재생되며, 이 시퀀스의 카메라 컷이 그쪽 컷보다 우선합니다. 씬 전환이나 씬 재시작 때는 다시 재생되지 않습니다. 없음: 게임은 시퀀스 없이 시작됩니다.",
+                "A sequência de nível reproduzida uma vez ao iniciar o jogo, seja qual for a cena em que ele começa, logo depois dos reprodutores de sequência que começam com essa cena: seus cortes de câmera prevalecem sobre os deles. Ela não é reproduzida de novo numa troca de cena nem quando uma cena recomeça. Nenhuma: o jogo começa sem ela.",
+                "Level Sequence, которая воспроизводится один раз при запуске игры, в какой бы сцене та ни начиналась, сразу после проигрывателей последовательности, стартующих с этой сценой: её планы камеры главнее их планов. Она не воспроизводится снова ни при смене сцены, ни при перезапуске сцены. Нет: игра начинается без неё.",
+                "Oyun başlatılırken, hangi sahnede başlarsa başlasın, bu sahneyle birlikte başlayan Sekans oynatıcılarından hemen sonra bir kez oynatılan Level Sequence: kamera kesmeleri onlarınkilere üstün gelir. Sahne değişince de, bir sahne yeniden başlayınca da tekrar oynatılmaz. Yok: oyun onsuz başlar.",
+                "Level Sequence được phát một lần khi trò chơi khởi chạy, dù trò chơi bắt đầu ở cảnh nào, ngay sau các Trình phát chuỗi bắt đầu cùng cảnh đó: các đoạn cắt camera của nó lấn át của chúng. Nó không phát lại khi chuyển cảnh, cũng không khi một cảnh bắt đầu lại. Không có: trò chơi bắt đầu mà không có chuỗi nào.",
+                "游戏启动时播放一次的关卡序列，无论游戏从哪个场景开始，紧接在随该场景启动的序列播放器之后：它的摄像机剪切优先于它们的。切换场景时不会重播，场景重新开始时也不会。无：游戏将在没有序列的情况下开始。",
+                "Level Sequence الذي يُشغَّل مرة واحدة عند إطلاق اللعبة، أياً كان المشهد الذي تبدأ فيه، مباشرة بعد مشغّلات التسلسل التي تبدأ مع ذلك المشهد: تتغلب لقطات كاميرته على لقطاتها. لا يُعاد تشغيله عند تغيير المشهد ولا عند إعادة بدء مشهد. لا شيء: تبدأ اللعبة من دونه.",
+            ],
         }
     }
 }

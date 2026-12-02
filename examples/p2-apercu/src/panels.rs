@@ -110,7 +110,8 @@ fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
-        PanelId::GameMode => sections(0, GAME_GROUPS_FIRST as usize + CHARACTER_GROUPS.len()),
+        // The project, this scene, the groups of the character, the sequence the game starts with.
+        PanelId::GameMode => sections(0, GAME_START_SEQUENCE as usize + 1),
         PanelId::Properties if chosen => sections(ENTITY_FIRST, ENTITY_SECTIONS.len()),
         PanelId::Properties => sections(0, SCENE_SECTIONS.len()),
         _ => 0,
@@ -1051,13 +1052,36 @@ const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
         Some(Icon::FileClock),
         None,
     ),
+    (
+        (Icon::Play, theme::TINT_SEQUENCE),
+        Label::GmStartSequenceNone,
+        None,
+        None,
+    ),
+    // This scene plays its project's avatar and keys until it names its own.
+    (
+        (Icon::Person, theme::TINT_PLAYER),
+        Label::GmAvatarNone,
+        None,
+        Some(0),
+    ),
+    (
+        (Icon::Controls, theme::TINT_CONTROLS),
+        Label::GmBuiltInKeys,
+        None,
+        None,
+    ),
 ];
 
 /// The place of the field of the sky of the scene, then those of the game mode: the scene the game
-/// starts on, the avatar, the interface, the keys, the scene the editor opens.
+/// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
+/// game starts with, the avatar and the keys of this scene.
 const ASSET_SKY: u8 = 0;
 const ASSET_GAME_FIRST: u8 = 1;
 const ASSET_EDITOR_START: u8 = 5;
+const ASSET_START_SEQUENCE: u8 = 6;
+const ASSET_SCENE_AVATAR: u8 = 7;
+const ASSET_SCENE_CONTROLS: u8 = 8;
 
 /// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
 /// was given (none: the one of the opening).
@@ -1242,7 +1266,7 @@ type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 /// applied only when changing it has an effect in the preview today. A line of a list, a file or
 /// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
 /// then what the setting does; the others are greyed by their own control.
-const UNBUILT_LINES: [UnbuiltLine; 20] = [
+const UNBUILT_LINES: [UnbuiltLine; 23] = [
     (
         PanelId::Properties,
         Label::SectionScene,
@@ -1335,11 +1359,24 @@ const UNBUILT_LINES: [UnbuiltLine; 20] = [
         Some(Label::GmControlsHelp),
     ),
     (PanelId::GameMode, Label::GmProject, Label::GmSave, None),
+    (
+        PanelId::GameMode,
+        Label::GmStartSequence,
+        Label::DocumentSequence,
+        Some(Label::GmStartSequenceHelp),
+    ),
     (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
+    (PanelId::GameMode, Label::GmThisScene, Label::GmAvatar, None),
     (
         PanelId::GameMode,
         Label::GmThisScene,
         Label::GmInterface,
+        None,
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmThisScene,
+        Label::GmControls,
         None,
     ),
     (
@@ -1380,7 +1417,12 @@ pub(crate) fn unbuilt_fields(
             .iter()
             .map(move |title| (PanelId::Properties, part, title.text(language)))
     });
-    forms.chain(lines).chain(groups)
+    // The groups of the character of this scene, whose own values are not developed yet.
+    let scene = Label::GmThisScene.text(language);
+    let character = CHARACTER_TITLES
+        .iter()
+        .map(move |title| (PanelId::GameMode, scene, title.text(language)));
+    forms.chain(lines).chain(groups).chain(character)
 }
 
 /// The fields of the form of example of place `place`, named in `language`, and their count: no
@@ -1665,15 +1707,38 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     }
     if folds.open(panel, 0) {
         // In the web editor's order: the scenes the game and the editor open on, the player and
-        // its avatar, the interface and the keys, what the game saved.
+        // its avatar, the groups of its character, the interface and the keys, what the game
+        // saved.
         lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
         lines.asset(paint, Label::GmEditorStart, ASSET_EDITOR_START);
         lines.choice(paint, Label::GmPlayer, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
+        // The groups stand in the body of the project, lined up with its lines, a rule between
+        // two and under the last.
+        for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            let section = GAME_GROUPS_FIRST + group;
+            let open = folds.open(panel, section);
+            if !lines.group_head(paint, (section, *title), open, group > 0) {
+                return;
+            }
+            if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
+                return;
+            }
+        }
+        lines.close_groups(paint);
         lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
         lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
         // No game has saved anything yet: nothing to clear.
         lines.waiting_button(paint, Label::GmSave, Label::GmClearSave);
+    }
+    // The sequence the game starts with, then what this scene plays over its project.
+    let open = folds.open(panel, GAME_START_SEQUENCE);
+    let head = (GAME_START_SEQUENCE, Label::GmStartSequence, "");
+    if !lines.head(paint, head, open, None) {
+        return;
+    }
+    if open {
+        lines.asset(paint, Label::DocumentSequence, ASSET_START_SEQUENCE);
     }
     let open = folds.open(panel, 1);
     if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
@@ -1681,20 +1746,32 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     }
     if open {
         lines.choice(paint, Label::GmPlayer, LIST_SCENE_VIEW);
+        lines.asset(paint, Label::GmAvatar, ASSET_SCENE_AVATAR);
+        if !lines.groups(paint, &CHARACTER_TITLES) {
+            return;
+        }
+        lines.close_groups(paint);
         lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
-    }
-    for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
-        let section = GAME_GROUPS_FIRST + group;
-        let open = folds.open(panel, section);
-        if !lines.head(paint, (section, *title, ""), open, None) {
-            return;
-        }
-        if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
-            return;
-        }
+        lines.asset(paint, Label::GmControls, ASSET_SCENE_CONTROLS);
     }
     scroll.end_seen = true;
 }
+
+/// The section of the panel of the game mode that names the sequence the game starts with: after
+/// the project, its groups and this scene.
+const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_TITLES.len() as u8;
+
+/// The titles of the groups of the settings of the character, in order: this scene shows them
+/// folded, its own values not developed yet.
+const CHARACTER_TITLES: [Label; CHARACTER_GROUPS.len()] = {
+    let mut titles = [Label::GmWalking; CHARACTER_GROUPS.len()];
+    let mut group = 0;
+    while group < titles.len() {
+        titles[group] = CHARACTER_GROUPS[group].0;
+        group += 1;
+    }
+    titles
+};
 
 /// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
 /// in the line of its title), its head the component of a head, with its one tool `tool` playing
@@ -2657,9 +2734,10 @@ struct Lines<'f> {
 /// The sections a line of which wears a glyph of its own (a field of a file, a list of the modes
 /// of play): each list of them keeps the column of the glyph, so that all start at the same place;
 /// in any other, a list fills its control.
-const GLYPH_SECTIONS: [Label; 3] = [
+const GLYPH_SECTIONS: [Label; 4] = [
     Label::SectionBackground,
     Label::GmProject,
+    Label::GmStartSequence,
     Label::GmThisScene,
 ];
 
@@ -2783,11 +2861,11 @@ impl Lines<'_> {
             if self.y + self.control > self.area.bottom() {
                 return false;
             }
+            if !first {
+                self.rule_within(paint);
+            }
             // A head scrolled above the top of the panel is passed, not drawn.
             if self.y >= self.area.y {
-                if !first {
-                    paint.rule(self.area.x + self.inset, self.y, self.row_width());
-                }
                 let row = Rect::new(self.area.x, self.y, self.area.width, self.control);
                 paint.section_unbuilt(row, *title);
             }
@@ -2795,6 +2873,55 @@ impl Lines<'_> {
             self.y += self.control;
         }
         true
+    }
+
+    /// The head of the group `title` standing in the body of the section laid last, lined up with
+    /// its lines, folding as section `section`, a rule across the lines above it when `ruled`;
+    /// whether there was room. The section around it still names its lines.
+    fn group_head(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (section, title): (u8, Label),
+        open: bool,
+        ruled: bool,
+    ) -> bool {
+        if self.y + self.control > self.area.bottom() {
+            return false;
+        }
+        if ruled {
+            self.rule_within(paint);
+        }
+        // A head scrolled above the top of the panel is passed, not drawn.
+        if self.y >= self.area.y {
+            let fold = Fold {
+                panel: self.panel,
+                section,
+            };
+            paint.section(
+                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Hit::Fold(fold),
+                (title, ""),
+                open,
+                None,
+            );
+        }
+        self.y += self.control;
+        true
+    }
+
+    /// A rule across the lines of the section laid last, where the next line starts: between two
+    /// groups standing in its body.
+    fn rule_within(&self, paint: &mut Paint<'_>) {
+        if self.y >= self.area.y && self.y < self.area.bottom() {
+            paint.rule(self.area.x + self.inset, self.y, self.row_width());
+        }
+    }
+
+    /// The rule under the last group standing in the body of the section laid last, when lines of
+    /// that section follow it, and the gap of a line before them.
+    fn close_groups(&mut self, paint: &mut Paint<'_>) {
+        self.rule_within(paint);
+        self.y += self.gap;
     }
 
     /// A line whose value is a file of the project: its field, its three buttons; inert while
@@ -4166,23 +4293,80 @@ mod tests {
     /// The project's part of the game mode lays its lines in the web editor's order — the scene
     /// the game starts on, the scene the editor opens (« Dernière ouverte », its own glyph in full
     /// ink), the player, its avatar — the player wearing the glyph of its mode, each line its
-    /// explanation in its tooltip.
+    /// explanation in its tooltip; the groups of the character stand in it between the avatar and
+    /// the interface; then the sequence the game starts with, then this scene.
     #[test]
     fn the_game_mode_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
         let mut bench = FoldBench::new();
-        bench.paint(PanelId::GameMode);
+        let panel = PanelId::GameMode;
+        // Every group folded, that the whole panel is seen.
+        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            if *open {
+                bench.folds.toggle(Fold {
+                    panel,
+                    section: GAME_GROUPS_FIRST + group,
+                });
+            }
+        }
+        bench.paint(panel);
+        let top = |hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect.y,
+            None => panic!("{hit:?} drawn"),
+        };
+        let head = |section| Hit::Fold(Fold { panel, section });
+        let mut order = vec![
+            top(Hit::Asset(ASSET_GAME_FIRST)),
+            top(Hit::Asset(ASSET_EDITOR_START)),
+            top(Hit::List(LIST_GAME_VIEW)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 1)),
+        ];
+        order.extend(
+            (0..)
+                .take(CHARACTER_GROUPS.len())
+                .map(|group| top(head(GAME_GROUPS_FIRST + group))),
+        );
+        order.extend([
+            top(Hit::Asset(ASSET_GAME_FIRST + 2)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 3)),
+            top(head(GAME_START_SEQUENCE)),
+        ]);
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // The project folded, the sequence and this scene seen whole.
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
         let top = |hit: Hit| match bench.ui.rect_of(hit) {
             Some(rect) => rect.y,
             None => panic!("{hit:?} drawn"),
         };
         let order = [
-            top(Hit::Asset(ASSET_GAME_FIRST)),
-            top(Hit::Asset(ASSET_EDITOR_START)),
-            top(Hit::List(LIST_GAME_VIEW)),
-            top(Hit::Asset(ASSET_GAME_FIRST + 1)),
-            top(Hit::Asset(ASSET_GAME_FIRST + 2)),
+            top(head(GAME_START_SEQUENCE)),
+            top(Hit::Asset(ASSET_START_SEQUENCE)),
+            top(head(1)),
+            top(Hit::List(LIST_SCENE_VIEW)),
+            top(Hit::Asset(ASSET_SCENE_AVATAR)),
+            top(Hit::List(LIST_SCENE_INTERFACE)),
+            top(Hit::Asset(ASSET_SCENE_CONTROLS)),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // The groups of this scene between its avatar and its interface, greyed and shut.
+        let avatar = top(Hit::Asset(ASSET_SCENE_AVATAR));
+        let control = bench.inputs.look.control;
+        let gap = bench.inputs.look.gap;
+        let middle = f64::from(BENCH.0) / 2.0;
+        let first = avatar + control + gap + control / 2;
+        assert!(matches!(
+            bench.ui.at((middle, first as f64)),
+            Some(Hit::Unbuilt(_, None))
+        ));
+        let Some(sequence) = bench.ui.rect_of(Hit::Asset(ASSET_START_SEQUENCE)) else {
+            panic!("the sequence the game starts with drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(sequence.middle()),
+            Some(Hit::Unbuilt(_, Some(Label::GmStartSequenceHelp)))
+        ));
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
         let spec = asset_spec(ASSET_EDITOR_START, Language::French, None);
         assert_eq!(
             (spec.name, spec.empty, spec.empty_glyph),
@@ -5072,7 +5256,11 @@ mod tests {
         let forms: usize = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX))
             .map(|place| form_rows(place).len())
             .sum();
-        let groups: usize = SKY_GROUPS.iter().map(|(_, titles)| titles.len()).sum();
+        let groups: usize = SKY_GROUPS
+            .iter()
+            .map(|(_, titles)| titles.len())
+            .sum::<usize>()
+            + CHARACTER_TITLES.len();
         assert_eq!(listed.len(), forms + UNBUILT_LINES.len() + groups);
         let resolution = Label::QualityResolution.text(Language::French);
         assert!(
@@ -5102,6 +5290,15 @@ mod tests {
         bench.paint(PanelId::Properties);
         assert!(unbuilt(over(&bench, Hit::List(LIST_BACKGROUND))));
         assert!(unbuilt(over(&bench, Hit::Asset(ASSET_SKY))));
+        // The groups of the character folded, that the keys under them are seen.
+        for section in (GAME_GROUPS_FIRST..).take(CHARACTER_GROUPS.len()) {
+            if bench.folds.open(PanelId::GameMode, section) {
+                bench.folds.toggle(Fold {
+                    panel: PanelId::GameMode,
+                    section,
+                });
+            }
+        }
         bench.paint(PanelId::GameMode);
         assert!(unbuilt(over(&bench, Hit::List(LIST_GAME_VIEW))));
         assert!(unbuilt(over(&bench, Hit::Asset(ASSET_GAME_FIRST))));

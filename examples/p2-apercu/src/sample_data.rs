@@ -734,8 +734,9 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
 pub(crate) const NEW_TILES_MOST: usize = 12;
 
 /// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
-/// the avatar, the interface and the map of keys of the game mode, the scene the editor opens.
-pub(crate) const ASSET_FIELDS: usize = 6;
+/// the avatar, the interface and the map of keys of the game mode, the scene the editor opens, the
+/// sequence the game starts with, the avatar and the map of keys of this scene.
+pub(crate) const ASSET_FIELDS: usize = 9;
 
 /// The files of example each field of a file offers, by its place (the engine lists no file of a
 /// kind yet): as the files of the project would be named.
@@ -746,6 +747,9 @@ pub(crate) static ASSET_FILES: [&[&str]; ASSET_FIELDS] = [
     &["Interfaces/Hud.gui.json", "Interfaces/Pause.gui.json"],
     &["Controls/Default.input.json"],
     &["Scenes/Main.scene.json", "Scenes/Menu.scene.json"],
+    &["Sequences/Opening.seq.json"],
+    &["Avatars/Walker.avatar.json"],
+    &["Controls/Default.input.json"],
 ];
 
 /// A model of generation of example: its name and the service it runs on.
