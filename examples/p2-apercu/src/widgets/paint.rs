@@ -101,6 +101,76 @@ pub(crate) fn rounded(
     }
 }
 
+/// Draws the edge of `rect` in `ink`, `edge` pixels thick inside it, its corners rounded by
+/// `radius`, dashed along its length: from the start of its top side, round the corners, `dash`
+/// pixels drawn, then `dash` left. Smoothed as [`rounded`]; only the ring of the edge is visited.
+pub(crate) fn dashed(
+    canvas: &mut Canvas,
+    rect: Rect,
+    radius: i64,
+    (ink, edge, dash): (Pixel, i64, i64),
+) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    let radius = radius.clamp(0, rect.w.min(rect.h) / 2);
+    let edge = edge.clamp(1, rect.w.min(rect.h));
+    let dash = dash.max(1) as f32;
+    let center = (
+        rect.x as f32 + rect.w as f32 / 2.0,
+        rect.y as f32 + rect.h as f32 / 2.0,
+    );
+    let half = (rect.w as f32 / 2.0, rect.h as f32 / 2.0);
+    let inner_half = (half.0 - edge as f32, half.1 - edge as f32);
+    let (r, inner_radius) = (radius as f32, (radius - edge).max(0) as f32);
+    // The straight lengths between the corners' circles, and a quarter of a circle.
+    let (left, top) = (rect.x as f32 + r, rect.y as f32 + r);
+    let (right, bottom) = (rect.right() as f32 - r, rect.bottom() as f32 - r);
+    let (across, down) = (right - left, bottom - top);
+    let quarter = std::f32::consts::FRAC_PI_2 * r;
+    let turned = |(x, y): (f32, f32), corner: (f32, f32)| r * (y - corner.1).atan2(x - corner.0);
+    // How far along the edge, clockwise from the start of its top side, the point `p` lies.
+    let along = |p: (f32, f32)| -> f32 {
+        let (x, y) = p;
+        let (in_across, in_down) = ((left..=right).contains(&x), (top..=bottom).contains(&y));
+        match (in_across, in_down, x < center.0, y < center.1) {
+            (true, _, _, true) => x - left,
+            (true, _, _, false) => across + 2.0 * quarter + down + (right - x),
+            (false, true, false, _) => across + quarter + (y - top),
+            (false, true, true, _) => 2.0 * across + 3.0 * quarter + down + (bottom - y),
+            (false, false, false, true) => across + turned(p, (right, top)) + quarter,
+            (false, false, false, false) => across + quarter + down + turned(p, (right, bottom)),
+            (false, false, true, false) => {
+                2.0 * across + quarter + down + turned(p, (left, bottom))
+            }
+            (false, false, true, true) => {
+                2.0 * across + 3.0 * quarter + 2.0 * down + turned(p, (left, top)) + 2.0 * quarter
+            }
+        }
+    };
+    let visit = |canvas: &mut Canvas, x: i64, y: i64| {
+        let point = (x as f32 + HALF, y as f32 + HALF);
+        let outside = (HALF - box_distance(point, center, half, r)).clamp(0.0, 1.0);
+        let inside = (HALF - box_distance(point, center, inner_half, inner_radius)).clamp(0.0, 1.0);
+        if outside - inside > 0.0 && (along(point) / dash) as i64 % 2 == 0 {
+            lay(canvas, x, y, ink, outside - inside);
+        }
+    };
+    let band = radius.max(edge);
+    let rows = rect.y.max(0)..rect.bottom().min(i64::from(canvas.height()));
+    for y in rows {
+        if y < rect.y + band || y >= rect.bottom() - band {
+            for x in rect.x..rect.right() {
+                visit(canvas, x, y);
+            }
+        } else {
+            for x in (rect.x..rect.x + edge).chain(rect.right() - edge..rect.right()) {
+                visit(canvas, x, y);
+            }
+        }
+    }
+}
+
 /// The frame of a field at `rect`: the surface, its edge (in `edge` if given, else the color of
 /// edges), small corners; faded when it cannot be played. One drawing for every field.
 pub(crate) fn field_frame(

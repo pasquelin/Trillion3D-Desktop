@@ -239,6 +239,9 @@ pub(crate) const RAIL_EMPTY_SHARE: u8 = 12;
 /// The zone of the window where the panel of the icon carried would open: its edge dashed in the
 /// accent, its veil the accent at this share (about 10 %).
 pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
+/// The ghost of the icon carried, holding its place on its rail while it is carried: its glyph
+/// at this share over the ground of the rail (about 35 %), so the icons around it never move.
+pub(crate) const RAIL_GHOST_SHARE: u8 = 90;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.
