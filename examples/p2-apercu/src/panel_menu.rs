@@ -15,9 +15,11 @@ const PLACES: [Label; ZONE_COUNT] = [
     Label::ZoneLeftTop,
     Label::ZoneLeftBottom,
     Label::ZoneLowStart,
+    Label::ZoneLowStartSecond,
     Label::ZoneRightTop,
     Label::ZoneRightBottom,
     Label::ZoneLowEnd,
+    Label::ZoneLowEndSecond,
 ];
 
 /// The count of the lines: « Move To », a rule, « Detach to Window » (« Attach » for a panel in a
@@ -132,7 +134,7 @@ mod tests {
             .collect();
         assert_eq!(
             ticked,
-            [false, false, false, false, true, false],
+            [false, false, false, false, false, true, false, false],
             "Droite, en bas"
         );
         let words = |entry: &MenuEntry<'_>| match entry {
@@ -171,6 +173,20 @@ mod tests {
                 PanelZone::LowStart,
                 u32::MAX
             ))
+        );
+        // Each half of each end of the low band is a place of its own.
+        assert_eq!(
+            ask(&editor, MOVE_LINE, Some(7)),
+            Some(Action::PanelMove(
+                PanelId::Quality,
+                PanelZone::LowEndSecond,
+                u32::MAX
+            ))
+        );
+        let written: Vec<String> = places.iter().map(words).collect();
+        assert_eq!(
+            written[2..4],
+            ["Bas gauche, moitié gauche", "Bas gauche, moitié droite"]
         );
         assert_eq!(
             ask(&editor, DETACH_LINE, None),

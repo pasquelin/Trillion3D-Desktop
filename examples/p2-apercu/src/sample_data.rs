@@ -734,8 +734,9 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
 pub(crate) const NEW_TILES_MOST: usize = 12;
 
 /// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
-/// the avatar, the interface and the map of keys of the game mode.
-pub(crate) const ASSET_FIELDS: usize = 5;
+/// the avatar, the interface and the map of keys of the game mode, the scene the editor opens, the
+/// sequence the game starts with, the avatar and the map of keys of this scene.
+pub(crate) const ASSET_FIELDS: usize = 9;
 
 /// The files of example each field of a file offers, by its place (the engine lists no file of a
 /// kind yet): as the files of the project would be named.
@@ -744,6 +745,10 @@ pub(crate) static ASSET_FILES: [&[&str]; ASSET_FIELDS] = [
     &["Scenes/Main.scene.json", "Scenes/Menu.scene.json"],
     &["Avatars/Walker.avatar.json"],
     &["Interfaces/Hud.gui.json", "Interfaces/Pause.gui.json"],
+    &["Controls/Default.input.json"],
+    &["Scenes/Main.scene.json", "Scenes/Menu.scene.json"],
+    &["Sequences/Opening.seq.json"],
+    &["Avatars/Walker.avatar.json"],
     &["Controls/Default.input.json"],
 ];
 
@@ -783,6 +788,9 @@ pub(crate) type SampleField = (
 /// The bytes a prompt holds.
 const PROMPT_BYTES: usize = 512;
 
+/// The lines the box of a prompt shows, as the web editor's (`LongText`, `rows={4}`).
+const PROMPT_ROWS: u8 = 4;
+
 /// The fields of the model of example in use, as its schema would declare them: the prompt, the
 /// size of the image, the steps, the seed.
 pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
@@ -791,7 +799,7 @@ pub(crate) static GENERATION_FIELDS: [SampleField; 5] = {
     [
         (
             Label::GenPrompt,
-            FormKind::Text(PROMPT_BYTES),
+            FormKind::Text(PROMPT_BYTES, PROMPT_ROWS),
             true,
             FormValue::Text(""),
         ),
@@ -846,6 +854,202 @@ pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
     ),
 ];
 
+/// A switch of a field of example, `on` by default.
+const fn switch_field(name: Label, on: bool) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Switch,
+        false,
+        crate::widgets::FormValue::On(on),
+    )
+}
+
+/// A number of a field of example: `step`, `decimals`, from `min` up with no end.
+const fn from_least(step: f64, decimals: usize, min: f64) -> crate::widgets::FormKind {
+    bounded(step, decimals, (min, f64::INFINITY))
+}
+
+/// The world of the scene, as the web editor's details lay it: the gravity (m/s², the Earth's by
+/// default), the height under which a player falling starts again (m).
+pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
+    number_field(Label::FieldGravity, from_least(0.1, 2, 0.0), 9.81),
+    number_field(
+        Label::FieldKillZ,
+        bounded(1.0, 0, (f64::NEG_INFINITY, f64::INFINITY)),
+        -30.0,
+    ),
+];
+
+/// The grading of the image of the scene: the exposure follows the light by default, its own
+/// figure kept for when it does not.
+pub(crate) static GRADING_FIELDS: [SampleField; 2] = [
+    switch_field(Label::PostExposureAuto, true),
+    number_field(Label::PostExposure, from_least(0.05, 2, 0.01), 1.0),
+];
+
+/// The vignette of the image of the scene: how strongly its edges darken, the engine's own.
+pub(crate) static VIGNETTE_FIELDS: [SampleField; 1] = [number_field(
+    Label::PostVignette,
+    from_least(0.05, 2, 0.0),
+    0.4,
+)];
+
+/// The sharpening of the image of the scene, from 0 to 10, none by default.
+pub(crate) static SHARPEN_FIELDS: [SampleField; 1] = [number_field(
+    Label::PostAmount,
+    bounded(0.1, 1, (0.0, 10.0)),
+    0.0,
+)];
+
+/// The bloom of the image of the scene: its intensity, its threshold (every point glows at -1),
+/// its radius, the engine's own.
+pub(crate) static BLOOM_FIELDS: [SampleField; 3] = [
+    number_field(Label::PostIntensity, from_least(0.05, 3, 0.0), 0.675),
+    number_field(Label::PostThreshold, from_least(0.05, 2, -1.0), -1.0),
+    number_field(Label::PostRadius, from_least(0.1, 1, 0.0), 4.0),
+];
+
+/// The depth of field of the image of the scene: off by default (its distance and its aperture
+/// show once it is on).
+pub(crate) static FOCUS_FIELDS: [SampleField; 1] = [switch_field(Label::PostEnabled, false)];
+
+/// A number of a field of example: `step`, `decimals`, with no bound.
+const fn free(step: f64, decimals: usize) -> crate::widgets::FormKind {
+    bounded(step, decimals, (f64::NEG_INFINITY, f64::INFINITY))
+}
+
+/// A colour of a field of example, its red, green and blue, not required.
+const fn colour_field(name: Label, [red, green, blue]: [u8; 3]) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Colour,
+        false,
+        crate::widgets::FormValue::Colour([blue, green, red, u8::MAX]),
+    )
+}
+
+/// White, black, and the greys of the albedo of the ground (0.402) and of the clouds (0.98) of
+/// the engine, as the web editor writes them (its colours in sRGB).
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+const GROUND_GREY: [u8; 3] = [170, 170, 170];
+const CLOUD_GREY: [u8; 3] = [253, 253, 253];
+
+/// A share from none to the whole.
+const SHARE: crate::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
+
+/// The atmosphere of the sky, its first lines as the web editor lays them, with the engine's
+/// defaults: the haze over the distance, where it starts, the gains of the sky and of the air (a
+/// line per channel), the part of the sky in the fog, the lowest sun, the halo of the sun, the
+/// colour of the ground.
+pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
+    number_field(Label::SkyHazeFar, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyHazeStart, from_least(0.1, 2, 0.0), 0.1),
+    number_field(Label::SkyRed, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyGreen, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyBlue, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirRed, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirGreen, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirBlue, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyInFog, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkySunLeast, bounded(1.0, 0, (-90.0, 90.0)), -90.0),
+    number_field(Label::SkySunHalo, bounded(0.01, 3, (-0.999, 0.999)), 0.8),
+    colour_field(Label::SkyGroundColour, GROUND_GREY),
+];
+
+/// The sun of the sky, its first lines as the web editor lays them, with the engine's defaults:
+/// its place (its height, its heading), its intensity, its tint by temperature, its colour, the
+/// size of its disk, its shadows, the tint of its disk, its shadows in the air.
+pub(crate) static SUN_FIELDS: [SampleField; 10] = [
+    number_field(Label::SkySunHeight, free(1.0, 4), -16.2856),
+    number_field(Label::SkySunHeading, free(1.0, 4), 43.7319),
+    number_field(Label::SkySunIntensity, from_least(0.1, 2, 0.0), 6.0),
+    switch_field(Label::SkyNaturalTint, true),
+    number_field(Label::SkyTemperature, free(10.0, 0), 6500.0),
+    colour_field(Label::SkyColour, WHITE),
+    number_field(Label::SkyDiskSize, bounded(0.01, 4, (0.0, 180.0)), 0.7357),
+    switch_field(Label::SkyCastsShadows, true),
+    colour_field(Label::SkyDiskTint, WHITE),
+    switch_field(Label::SkyShadowsInAir, true),
+];
+
+/// The light of the sky, its first lines as the web editor lays them, with the engine's
+/// defaults: its intensity, its colour, the colour that may stand under the horizon and its share,
+/// its capture in real time and its size.
+pub(crate) static SKY_LIGHT_FIELDS: [SampleField; 7] = [
+    number_field(Label::SkyIntensity, free(0.1, 2), 1.0),
+    colour_field(Label::SkyColour, WHITE),
+    switch_field(Label::SkySolidBelow, false),
+    colour_field(Label::SkyColourBelow, BLACK),
+    number_field(Label::SkyBelowShare, SHARE, 1.0),
+    switch_field(Label::SkyLiveCapture, true),
+    number_field(Label::SkyCaptureSize, from_least(1.0, 0, 1.0), 128.0),
+];
+
+/// The fog of height, its first lines as the web editor lays them, with the engine's defaults.
+pub(crate) static FOG_FIELDS: [SampleField; 6] = [
+    number_field(Label::SkyDensity, from_least(0.001, 3, 0.0), 0.002),
+    colour_field(Label::SkyColour, BLACK),
+    number_field(Label::SkyFalloff, from_least(0.001, 3, 0.0), 0.02),
+    number_field(Label::SkyBaseHeight, free(1.0, 2), 0.0),
+    number_field(Label::SkyMaxOpacity, SHARE, 1.0),
+    number_field(Label::SkyFogStart, from_least(1.0, 0, 0.0), 0.0),
+];
+
+/// The clouds, their first lines as the web editor lays them, with the engine's defaults: the
+/// wind is a line per number of it.
+pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
+    number_field(Label::SkyCoverage, free(0.01, 2), -0.2),
+    number_field(Label::SkyDensity, free(0.001, 3), 0.008),
+    number_field(Label::SkyAltitude, free(0.1, 1), 5.0),
+    number_field(Label::SkyThickness, from_least(0.1, 1, 0.1), 10.0),
+    number_field(Label::SkyPatternSize, from_least(1.0, 0, 1.0), 256.0),
+    number_field(Label::SkyWindX, free(0.1, 2), 1.0),
+    number_field(Label::SkyWindZ, free(0.1, 2), 1.0),
+    number_field(Label::SkyWindUp, free(0.1, 2), 0.5),
+    number_field(Label::SkyWindSpeed, free(0.01, 6), 0.333_333),
+    colour_field(Label::SkyColour, CLOUD_GREY),
+    number_field(Label::SkyCloudSkyLight, free(0.05, 2), 0.5),
+    number_field(Label::SkyStorm, free(0.05, 2), 0.0),
+];
+
+/// The distance in metres the objects of the scene are drawn themselves to, by default: the range
+/// of the first grid of the web editor (`GRID_LOADING_RANGE`, `features/compile/hlodModel.ts`);
+/// the stages of the engine's chain after them reach 512 m, then twice as far each
+/// (`LOADING_RANGE · 2^level`, the same file), as the web editor reads them (`hlodStages.ts`).
+const HLOD_REACH: f64 = 256.0;
+
+/// The farthest an end of a stage reaches, in metres (`MAX_LOADING_RANGE`,
+/// `features/compile/loadingDistances.ts`); the nearest, the camera, where the objects start.
+const HLOD_FARTHEST: f64 = 20_000.0;
+
+/// A stage of the HLOD named `name`, from `from` to `to` times the reach of the objects, in whole
+/// metres; its words are its language's ([`crate::panels::form_fields`]).
+const fn hlod_stage(name: Label, (from, to): (f64, f64)) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Span(
+            crate::widgets::NumberSpec::new(1.0, 0).within(0.0, HLOD_FARTHEST),
+            ["", "", ""],
+        ),
+        false,
+        crate::widgets::FormValue::Span(from * HLOD_REACH, to * HLOD_REACH),
+    )
+}
+
+/// The HLOD of the scene in its simple mode, as the web editor lays it: the switch of the expert
+/// mode, the stages from near to far, each a span in metres, whether the last is drawn at any
+/// distance.
+pub(crate) static HLOD_FIELDS: [SampleField; 7] = [
+    switch_field(Label::HlodExpert, false),
+    hlod_stage(Label::HlodObject, (0.0, 1.0)),
+    hlod_stage(Label::HlodGrouped, (1.0, 2.0)),
+    hlod_stage(Label::HlodNear, (2.0, 4.0)),
+    hlod_stage(Label::HlodMedium, (4.0, 8.0)),
+    hlod_stage(Label::HlodFar, (8.0, 16.0)),
+    switch_field(Label::HlodForever, false),
+];
+
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
 const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
     crate::widgets::FormKind::Number(
@@ -867,11 +1071,13 @@ const fn number_field(name: Label, kind: crate::widgets::FormKind, default: f64)
 const SPEED: crate::widgets::FormKind = bounded(0.1, 1, (0.0, 20.0));
 
 /// The groups of the settings of the character of example the panel of the game mode folds: the
-/// title of each, whether it is open at the opening (what a game is tuned by first), its fields
-/// as a schema of the engine would declare them.
-pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
+/// title of each, what it holds (the sentence under its open head), whether it is open at the
+/// opening (what a game is tuned by first), its fields as a schema of the engine would declare
+/// them.
+pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = [
     (
         Label::GmWalking,
+        Label::GmWalkingHelp,
         true,
         &[
             number_field(Label::GmWalkSpeed, SPEED, 6.0),
@@ -881,6 +1087,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmJumping,
+        Label::GmJumpingHelp,
         true,
         &[
             number_field(Label::GmJumpSpeed, SPEED, 4.2),
@@ -890,6 +1097,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmBody,
+        Label::GmBodyHelp,
         false,
         &[number_field(
             Label::GmEyeHeight,
@@ -899,6 +1107,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmView,
+        Label::GmViewHelp,
         true,
         &[
             number_field(Label::GmLookSpeed, bounded(0.05, 2, (0.05, 5.0)), 1.0),
@@ -908,6 +1117,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmCrouching,
+        Label::GmCrouchingHelp,
         false,
         &[
             (
@@ -921,6 +1131,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmSwimming,
+        Label::GmSwimmingHelp,
         false,
         &[
             number_field(Label::GmSwimSpeed, SPEED, 3.0),
@@ -929,6 +1140,7 @@ pub(crate) static CHARACTER_GROUPS: [(Label, bool, &[SampleField]); 7] = [
     ),
     (
         Label::GmSimulation,
+        Label::GmSimulationHelp,
         false,
         &[number_field(
             Label::GmSubsteps,

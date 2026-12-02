@@ -6,7 +6,8 @@
 //! scene over the details, two halves) and the low band: the files alone under the left column
 //! and the document, the right column going down to the bottom; with the log, the problems or the
 //! history open, the band runs the whole width, the files and that panel side by side, and the
-//! right column stops above it. Each panel is a darker rounded card parted from the others, from
+//! right column stops above it. Each end of the band has two halves side by side, as each column
+//! has two stacked. Each panel is a darker rounded card parted from the others, from
 //! the header and from the status bar by a gutter; a zone no panel takes takes no room.
 //!
 //! The layout is a pure function of the size, the density, the panels open and the sizes of
@@ -35,6 +36,9 @@ pub(crate) struct Sizes {
     pub(crate) low_split: f64,
     /// The share of the left column its top half takes.
     pub(crate) left_split: f64,
+    /// The share of the start of the low band its first half takes, and of its end.
+    pub(crate) start_split: f64,
+    pub(crate) end_split: f64,
 }
 
 impl Sizes {
@@ -46,6 +50,8 @@ impl Sizes {
         split: theme::RIGHT_SPLIT,
         low_split: theme::LOW_SPLIT,
         left_split: theme::LEFT_SPLIT,
+        start_split: theme::LOW_HALF_SPLIT,
+        end_split: theme::LOW_HALF_SPLIT,
     };
 }
 
@@ -57,13 +63,16 @@ pub(crate) struct Zones {
     pub(crate) left_rail: Rect,
     pub(crate) right_rail: Rect,
     /// The zones of the panels ([`PanelZone`]), if a panel is open there and has room: the two
-    /// halves of the left column, of the right column, the start and the end of the low band.
+    /// halves of the left column, of the right column, of the start and of the end of the low
+    /// band.
     pub(crate) left: Option<Rect>,
     pub(crate) left_bottom: Option<Rect>,
     pub(crate) right_top: Option<Rect>,
     pub(crate) right_bottom: Option<Rect>,
     pub(crate) low_start: Option<Rect>,
+    pub(crate) low_start_second: Option<Rect>,
     pub(crate) low_end: Option<Rect>,
+    pub(crate) low_end_second: Option<Rect>,
     /// The document: its band of tabs and the view under it.
     pub(crate) document: Rect,
     pub(crate) view: Rect,
@@ -88,8 +97,20 @@ impl Zones {
             PanelZone::RightTop => self.right_top,
             PanelZone::RightBottom => self.right_bottom,
             PanelZone::LowStart => self.low_start,
+            PanelZone::LowStartSecond => self.low_start_second,
             PanelZone::LowEnd => self.low_end,
+            PanelZone::LowEndSecond => self.low_end_second,
         }
+    }
+
+    /// The start of the low band, its halves shown together, if one is.
+    pub(crate) fn low_start_whole(&self) -> Option<Rect> {
+        joined(self.low_start, self.low_start_second)
+    }
+
+    /// The end of the low band, its halves shown together, if one is.
+    pub(crate) fn low_end_whole(&self) -> Option<Rect> {
+        joined(self.low_end, self.low_end_second)
     }
 
     /// The zone shown under the point `at`, if one.
@@ -113,7 +134,9 @@ impl Zones {
             self.right_top,
             self.right_bottom,
             self.low_start,
+            self.low_start_second,
             self.low_end,
+            self.low_end_second,
             Some(self.document),
         ];
         let shown: Vec<Rect> = zones
@@ -150,10 +173,54 @@ impl Zones {
             right_top: down_some(self.right_top),
             right_bottom: down_some(self.right_bottom),
             low_start: down_some(self.low_start),
+            low_start_second: down_some(self.low_start_second),
             low_end: down_some(self.low_end),
+            low_end_second: down_some(self.low_end_second),
             document: down(self.document),
             view: down(self.view),
         }
+    }
+}
+
+/// The rectangle from the left of `first` to the right of `second`, the one shown when the other
+/// is not.
+fn joined(first: Option<Rect>, second: Option<Rect>) -> Option<Rect> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(Rect::new(
+            first.x,
+            first.y,
+            second.right() - first.x,
+            first.height,
+        )),
+        (one, other) => one.or(other),
+    }
+}
+
+/// `whole` cut across in two, the first taking `share` of it past a `gutter` between them, when
+/// both halves are open; else the one open takes it whole.
+fn side_by_side(
+    whole: Rect,
+    (first_open, second_open): (bool, bool),
+    share: f64,
+    gutter: i64,
+) -> (Option<Rect>, Option<Rect>) {
+    match (first_open, second_open) {
+        (true, true) => {
+            let first =
+                ((whole.width - gutter) as f64 * share.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1)) as i64;
+            (
+                Some(Rect::new(whole.x, whole.y, first, whole.height)),
+                Some(Rect::new(
+                    whole.x + first + gutter,
+                    whole.y,
+                    whole.width - first - gutter,
+                    whole.height,
+                )),
+            )
+        }
+        (true, false) => (Some(whole), None),
+        (false, true) => (None, Some(whole)),
+        (false, false) => (None, None),
     }
 }
 
@@ -219,7 +286,13 @@ fn arrange_open(
     // alone, the right column going down to the bottom; its end open (the log, the problems, the
     // history), the band takes the whole width, its start and its end side by side, and the right
     // column stops above it.
-    let (start_open, end_open) = (open(PanelZone::LowStart), open(PanelZone::LowEnd));
+    // Each end of the band has two halves side by side, its first on the left.
+    let start_halves = (open(PanelZone::LowStart), open(PanelZone::LowStartSecond));
+    let end_halves = (open(PanelZone::LowEnd), open(PanelZone::LowEndSecond));
+    let (start_open, end_open) = (
+        start_halves.0 || start_halves.1,
+        end_halves.0 || end_halves.1,
+    );
     let low_height = p(sizes.low.max(theme::COLUMN_LEAST)).min(middle_height / 2);
     let band_y = bottom - low_height;
     let right_height = if end_open {
@@ -269,24 +342,15 @@ fn arrange_open(
             low_height,
         )
     });
-    let (low_start, low_end) = match band {
-        Some(band) if start_open && end_open => {
-            let share = sizes.low_split.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-            let half = ((band.width - gutter) as f64 * share) as i64;
-            (
-                Some(Rect::new(band.x, band.y, half, band.height)),
-                Some(Rect::new(
-                    band.x + half + gutter,
-                    band.y,
-                    band.width - half - gutter,
-                    band.height,
-                )),
-            )
-        }
-        Some(band) if start_open => (Some(band), None),
-        Some(band) => (None, Some(band)),
-        None => (None, None),
-    };
+    let (start, end) = band.map_or((None, None), |band| {
+        side_by_side(band, (start_open, end_open), sizes.low_split, gutter)
+    });
+    let (low_start, low_start_second) = start.map_or((None, None), |start| {
+        side_by_side(start, start_halves, sizes.start_split, gutter)
+    });
+    let (low_end, low_end_second) = end.map_or((None, None), |end| {
+        side_by_side(end, end_halves, sizes.end_split, gutter)
+    });
     let upper_bottom = band.map_or(bottom, |band| band.y - gutter);
     let upper_height = (upper_bottom - top).max(0);
     let (left, left_bottom) = if left_shown {
@@ -322,7 +386,9 @@ fn arrange_open(
         right_top,
         right_bottom,
         low_start,
+        low_start_second,
         low_end,
+        low_end_second,
         document,
         view,
     }
@@ -333,7 +399,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_zone_a_carried_panel_would_open_in_is_the_one_aimed_at_for_each_of_the_six() {
+    fn the_zone_a_carried_panel_would_open_in_is_the_one_aimed_at_for_each_of_the_eight() {
         let editor = Editor::new(crate::history::DEPTH);
         let size = ((1440, 900), 1.0);
         // The palette, open on the left, carried to each zone in turn.
@@ -420,6 +486,66 @@ mod tests {
         let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
         assert_eq!(zones.left, None);
         assert_eq!(zones.left_bottom.map(|rect| rect.y), Some(first.y));
+    }
+
+    #[test]
+    fn each_end_of_the_low_band_shows_its_two_halves_side_by_side_its_first_on_the_left() {
+        let mut editor = Editor::new(crate::history::DEPTH);
+        editor
+            .layout
+            .place(PanelId::Library, PanelZone::LowStartSecond, 0);
+        editor.set_open(PanelId::Library, true);
+        let zones = arrange((1440, 900), 1.0, &editor, Sizes::OPENING);
+        let (Some(files), Some(library)) = (zones.low_start, zones.low_start_second) else {
+            panic!("the two halves of the start of the low band");
+        };
+        // Side by side on one line, a gutter between them, as wide as the start alone was.
+        assert_eq!((files.y, files.height), (library.y, library.height));
+        assert_eq!(library.x - files.right(), 6);
+        assert!((files.width - library.width).abs() <= 1, "two halves");
+        assert_eq!(
+            (files.x, library.right()),
+            (48, zones.document.right()),
+            "under the left column and the document"
+        );
+        assert_eq!(
+            zones.low_start_whole().map(|rect| rect.width),
+            Some(library.right() - 48)
+        );
+        assert_eq!(zones.check(1440, 900), Ok(()));
+        // The end of the band in its two halves too: the band the whole width, in four.
+        editor
+            .layout
+            .place(PanelId::History, PanelZone::LowEndSecond, 0);
+        editor.set_open(PanelId::Log, true);
+        editor.set_open(PanelId::History, true);
+        let sizes = Sizes {
+            start_split: 0.3,
+            ..Sizes::OPENING
+        };
+        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        let halves = [
+            zones.low_start,
+            zones.low_start_second,
+            zones.low_end,
+            zones.low_end_second,
+        ];
+        let [Some(first), Some(second), Some(third), Some(fourth)] = halves else {
+            panic!("four halves: {halves:?}");
+        };
+        assert_eq!((first.x, fourth.right()), (48, 1392), "the whole width");
+        for (left, right) in [(first, second), (second, third), (third, fourth)] {
+            assert_eq!(right.x - left.right(), 6, "{left:?} {right:?}");
+        }
+        let start = zones.low_start_whole().unwrap_or_default();
+        assert_eq!(first.width, ((start.width - 6) as f64 * 0.3) as i64);
+        assert!((third.width - fourth.width).abs() <= 1);
+        assert_eq!(zones.check(1440, 900), Ok(()));
+        // The first half of an end closed: its second takes the end whole.
+        editor.set_open(PanelId::Files, false);
+        let zones = arrange((1440, 900), 1.0, &editor, sizes);
+        assert_eq!(zones.low_start, None);
+        assert_eq!(zones.low_start_second, Some(start));
     }
 
     #[test]

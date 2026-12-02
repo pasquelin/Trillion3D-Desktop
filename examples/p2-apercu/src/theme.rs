@@ -275,6 +275,9 @@ pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
 pub(crate) const RAIL_GHOST_SHARE: u8 = 90;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
+/// The share of each end of the low band its first (left) half takes when its second holds a
+/// panel too.
+pub(crate) const LOW_HALF_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.
 pub(crate) const TAB: f64 = 40.0;
 /// The button that closes a tab of a document: its side, and the room after it before the
@@ -419,6 +422,37 @@ pub(crate) const EDGE: f64 = 1.0;
 /// The share of the width of a line of property its name takes, and at most, in points.
 pub(crate) const LABEL_SHARE: f64 = 0.3;
 pub(crate) const LABEL_MAX: f64 = 200.0;
+
+/// The five columns of a line of property, after the web editor's: the name (above), the box of
+/// the glyph of what a chooser holds (a control square), the control, the room of the tools of a
+/// chooser, and the end that keeps room for so many buttons a control square each. The glyph and
+/// the tools are open only in a panel where a line holds a file; each width is a value here, so
+/// that a change of the web is a change of a value.
+pub(crate) const FIELD_GLYPH: f64 = CONTROL;
+/// The space between the columns of a chooser and between its tools, in points.
+pub(crate) const FIELD_GAP: f64 = 4.0;
+/// The tools a chooser keeps room for (take from the browser, show in it, open it), and the side
+/// of the slot of each, in points.
+pub(crate) const FIELD_TOOLS: i64 = 3;
+pub(crate) const FIELD_TOOL: f64 = CONTROL;
+/// The buttons the end of a line keeps room for (padlock and reset).
+pub(crate) const LINE_ACTIONS: i64 = 2;
+/// The width of the lines of a section, in points, at the normal and at the dense density, under
+/// which the fields of a file of the section keep the room of one tool and fold their three into
+/// one « ⋯ »: the name of a file keeps 60 points of text beside its glyph and three tools (the
+/// web editor's `@container` rule, worked out in `index-components.css`).
+pub(crate) const FIELD_FOLD_ROW: (f64, f64) = (419.0, 388.0);
+/// The width of the lines of a section, in points, at the normal and at the dense density, under
+/// which a plain list gives way of its glyph and fills its control: its choice keeps 60 points of
+/// text beside the box of the glyph (the same rule of the web editor's).
+pub(crate) const FIELD_YIELD_ROW: (f64, f64) = (282.0, 268.0);
+
+/// How far the pointer moves, in points, before a press on a number or on the box of a slider
+/// becomes a drag (the web editor's `SCRUB_SLACK`).
+pub(crate) const DRAG_SLACK: f64 = 4.0;
+/// The steps a page key moves the box of a slider, and Shift an arrow (the web editor's
+/// `FAST_MULTIPLIER`).
+pub(crate) const FAST_STEPS: f64 = 10.0;
 
 /// The band of an axis at the start of a field, in points.
 pub(crate) const AXIS_BAND: f64 = 2.0;

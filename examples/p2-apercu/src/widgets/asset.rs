@@ -2,7 +2,9 @@
 //! its name as the browser writes it (« Aucun » or the word of the host when empty, « Nom
 //! (introuvable) » when the file is gone, never replaced in silence), a chevron; then its three
 //! buttons, always drawn and played only when they can be: take the file chosen in the browser,
-//! show it in the browser, open it in a tab. The reset is the one of the line of property.
+//! show it in the browser, open it in a tab. In a section too narrow for them, the three fold into
+//! one « ⋯ » in the room of one, which opens them as the lines of a menu, each greyed when it could
+//! not play. The reset is the one of the line of property.
 //!
 //! A click on the field opens its list under it, in a surface of its own: a search at its head,
 //! which takes what is typed, and the files whose name holds the words searched, in the one
@@ -15,7 +17,8 @@ use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
-    ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton, ToolHost, paint,
+    ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton,
+    paint,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -35,6 +38,9 @@ pub(crate) struct AssetSpec<'a> {
     pub(crate) missing: bool,
     /// The word shown when no file is set.
     pub(crate) empty: &'a str,
+    /// The glyph of an empty that means something (the scene opened last): drawn in full ink in
+    /// place of the quiet glyph of the kind.
+    pub(crate) empty_glyph: Option<Icon>,
     /// The word added to the name of a file that is gone.
     pub(crate) missing_word: &'a str,
     /// Whether each button can play: take, show, open.
@@ -122,12 +128,24 @@ pub(crate) struct AssetField {
     /// The words of the line at the foot of the list that asks the box of files of the system;
     /// none, no such line.
     browse: Option<&'static str>,
+    /// Whether its section is too narrow for its three tools: they fold into one « ⋯ », the first
+    /// button, which opens them in a menu.
+    folded: bool,
+    /// The words of the three tools as lines of that menu: take, show, open.
+    tool_words: [&'static str; 3],
+    /// Whether the list open is the menu of its tools (else its files).
+    tools_open: bool,
+    /// Whether each tool could play when its menu opened.
+    playable: [bool; 3],
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
 }
 
 /// The glyphs of the three buttons: take, show, open.
 const BUTTONS: [Icon; 3] = [Icon::ArrowLeft, Icon::Search, Icon::ArrowDiagonal];
+
+/// What each tool of the field means: take, show, open.
+const TOOL_INTENTS: [AssetIntent; 3] = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
 
 impl AssetField {
     /// A field. Off the images: it allocates the storage of its search.
@@ -139,6 +157,10 @@ impl AssetField {
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
             finds: Finds::default(),
             browse: None,
+            folded: false,
+            tool_words: [""; 3],
+            tools_open: false,
+            playable: [false; 3],
             disabled: false,
         }
     }
@@ -148,6 +170,42 @@ impl AssetField {
     /// away.
     pub(crate) fn set_browse(&mut self, words: Option<&'static str>) {
         self.browse = words;
+    }
+
+    /// Says whether its section is too narrow for its three tools (`folded`: one « ⋯ » in the room
+    /// of one, as every field of a file of the section), and the words of the tools as the lines
+    /// of its menu, in the language of the window.
+    pub(crate) fn set_tools(&mut self, folded: bool, words: [&'static str; 3]) {
+        if folded != self.folded {
+            // The buttons take other places: none stays under the pointer or pressed.
+            self.buttons = [ButtonState::default(); 3];
+        }
+        self.folded = folded;
+        self.tool_words = words;
+    }
+
+    /// The lines of the menu of its tools: the glyph and the words of each, greyed when it could
+    /// not play.
+    fn tool_lines(&self) -> [MenuEntry<'static>; 3] {
+        std::array::from_fn(|index| {
+            MenuEntry::Item(MenuItem {
+                icon: Some((BUTTONS[index], None)),
+                disabled: !self.playable[index],
+                ..MenuItem::new(self.tool_words[index])
+            })
+        })
+    }
+
+    /// What `intent` of the menu of its tools means.
+    fn meant_tool(intent: Intent) -> AssetIntent {
+        match intent {
+            Intent::Chosen(index) => TOOL_INTENTS
+                .get(index)
+                .copied()
+                .unwrap_or(AssetIntent::Closed),
+            Intent::Closed => AssetIntent::Closed,
+            _ => AssetIntent::None,
+        }
     }
 
     /// Whether its list is open: the tests read it.
@@ -160,8 +218,11 @@ impl AssetField {
     /// play), or not allowed when it cannot be played or over a button that cannot.
     pub(crate) fn cursor(&self) -> super::Cursor {
         match self.button_over() {
-            Some(index) => super::Cursor::hand(self.disabled || self.buttons[index].disabled),
-            None => super::Cursor::hand(self.disabled),
+            // « ⋯ » plays while the field does: its lines say what cannot.
+            Some(index) if !self.folded => {
+                super::Cursor::hand(self.disabled || self.buttons[index].disabled)
+            }
+            _ => super::Cursor::hand(self.disabled),
         }
     }
 
@@ -173,6 +234,12 @@ impl AssetField {
         files: &[&str],
         (size, point): ((i64, i64), (f32, f32)),
     ) -> super::Cursor {
+        if self.tools_open {
+            let whole = Rect::new(0, 0, size.0, size.1);
+            return self
+                .list
+                .cursor_framed(look, &self.tool_lines()[..], (whole, point));
+        }
         let (search, list) = Self::surface_parts(look, size);
         if search.contains(point) {
             return self.search.cursor();
@@ -187,25 +254,23 @@ impl AssetField {
         self.buttons.iter().position(ButtonState::over)
     }
 
-    /// The field and its three buttons in `rect`.
-    fn parts(look: &Look, rect: Rect) -> (Rect, [Rect; 3]) {
-        let side = look.control_inline;
-        let slot = |index: i64| {
-            Rect::new(
-                rect.right() - (3 - index) * (side + look.gap / 2) + look.gap / 2,
-                rect.y + (rect.h - side) / 2,
-                side,
-                side,
-            )
-        };
-        let buttons = [slot(0), slot(1), slot(2)];
-        let field = Rect::new(
-            rect.x,
-            rect.y,
-            (buttons[0].x - look.gap - rect.x).max(0),
-            rect.h,
-        );
-        (field, buttons)
+    /// The columns of the field in `rect` (the box of its glyph, the field, the room of its tools:
+    /// of one, « ⋯ », when they are folded) and its three buttons, each a box filling the slot of
+    /// its tool; folded, the first is « ⋯ » and the others have no room.
+    fn parts(&self, look: &Look, rect: Rect) -> (ChooserColumns, [Rect; 3]) {
+        if self.folded {
+            let columns = ChooserColumns::keeping(look, rect, 1);
+            let none = Rect::new(columns.tools.right(), columns.tools.y, 0, 0);
+            return (columns, [columns.tool(look, 0), none, none]);
+        }
+        let columns = ChooserColumns::of(look, rect);
+        let button = |index: i64| columns.tool(look, index);
+        (columns, [button(0), button(1), button(2)])
+    }
+
+    /// The field itself in `rect`, between the box of its glyph and the room of its tools.
+    pub(crate) fn field_in(&self, look: &Look, rect: Rect) -> Rect {
+        self.parts(look, rect).0.control
     }
 
     /// The search under the field at `field`.
@@ -262,6 +327,10 @@ impl AssetField {
         if !self.list.is_open() {
             return self.closed_event(event, (text, look), (rect, spec));
         }
+        if self.tools_open {
+            let intent = self.list.event_opener(event, &self.tool_lines()[..]);
+            return Self::meant_tool(intent);
+        }
         if Self::typed(event) {
             let search = Rect::new(0, 0, rect.w, look.control);
             self.search.event(event, search, look, text);
@@ -280,9 +349,17 @@ impl AssetField {
         rect: Rect,
         files: &[&str],
     ) -> Option<Surface> {
+        if self.tools_open {
+            let list = self.list.surface((text, look), &self.tool_lines()[..])?;
+            let more = self.parts(look, rect).1[0];
+            return Some(Surface {
+                anchor: more,
+                ..list
+            });
+        }
         let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         let list = self.list.surface((text, look), &found)?;
-        let (field, _) = Self::parts(look, rect);
+        let field = self.field_in(look, rect);
         let head = look.control + look.menu_gap;
         Some(Surface {
             anchor: field,
@@ -312,6 +389,17 @@ impl AssetField {
         if !self.list.is_open() {
             return AssetIntent::None;
         }
+        if self.tools_open {
+            let lines = self.tool_lines();
+            let intent = match event {
+                Event::Key(..) | Event::FocusLost => self.list.event_opener(event, &lines[..]),
+                _ => {
+                    let whole = Rect::new(0, 0, size.0, size.1);
+                    self.list.event_framed(event, look, &lines[..], whole)
+                }
+            };
+            return Self::meant_tool(intent);
+        }
         let (search, list) = Self::surface_parts(look, size);
         let on_search = matches!(event, Event::Down(point, _) if search.contains(point));
         if Self::typed(event) || on_search {
@@ -338,8 +426,14 @@ impl AssetField {
         if !self.list.is_open() {
             return;
         }
+        let whole = Rect::new(0, 0, size.0, size.1);
+        paint::surface_frame(canvas, look, whole);
+        if self.tools_open {
+            self.list
+                .draw_framed(canvas, (text, look), &self.tool_lines()[..], whole);
+            return;
+        }
         let (search, list) = Self::surface_parts(look, size);
-        paint::surface_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
         self.search.draw(canvas, text, look, search, "");
         let found = Footed::of(&self.finds, (files, self.search.text()), self.browse);
         self.list.draw_framed(canvas, (text, look), &found, list);
@@ -352,25 +446,36 @@ impl AssetField {
         (text, look): (&Text, &Look),
         (rect, spec): (Rect, &AssetSpec<'_>),
     ) -> AssetIntent {
-        let (field, buttons) = Self::parts(look, rect);
+        let (columns, buttons) = self.parts(look, rect);
+        let field = columns.control;
         let search = Self::search_rect(look, field);
         if let Event::Secondary(point, _) = event
             && field.contains(point)
         {
             return AssetIntent::Menu((point.0 as i64, point.1 as i64));
         }
-        if event.is_pointer() {
-            let meant = [AssetIntent::Take, AssetIntent::Show, AssetIntent::Open];
+        if event.is_pointer() && self.folded {
+            // « ⋯ » opens the menu of the three tools under it.
+            let more = &mut self.buttons[0];
+            more.disabled = false;
+            if more.event(event, buttons[0]) == Intent::Pressed {
+                self.playable = spec.playable;
+                self.tools_open = true;
+                self.list.open_under(buttons[0], None);
+                return AssetIntent::Opened;
+            }
+        } else if event.is_pointer() {
             for (index, button) in self.buttons.iter_mut().enumerate() {
                 button.disabled = !spec.playable[index];
                 if button.event(event, buttons[index]) == Intent::Pressed {
-                    return meant[index];
+                    return TOOL_INTENTS[index];
                 }
             }
         }
         if self.pointer.click(event, field)
             || matches!(event, Event::Key(Key::Enter | Key::Space, _))
         {
+            self.tools_open = false;
             self.search.replace("");
             self.search.start(search, look, text, search.x as f32);
             self.list.open_under(search, None);
@@ -389,19 +494,19 @@ impl AssetField {
         spec: &AssetSpec<'_>,
     ) {
         let disabled = self.disabled;
-        let (field, buttons) = Self::parts(look, rect);
+        let (columns, buttons) = self.parts(look, rect);
+        let field = columns.control;
         paint::field_frame(canvas, look, field, disabled, None);
-        let side = look.glyph_row;
-        let mut x = field.x + look.field_padding;
-        text.icon(
-            canvas,
-            spec.kind.0,
-            x,
-            field.y + (field.h - side) / 2,
-            side,
-            look.faded(spec.kind.1, disabled),
-        );
-        x += side + look.gap;
+        // The glyph of its kind in its box, tinted while a file is set, quiet when none: never a
+        // hole where the other choosers of the panel show a glyph.
+        // An empty that means something wears its own glyph, in full ink.
+        let (glyph, ink) = match (spec.name, spec.empty_glyph) {
+            (Some(_), _) => spec.kind,
+            (None, Some(glyph)) => (glyph, look.text),
+            (None, None) => (spec.kind.0, look.muted),
+        };
+        columns.draw_glyph(canvas, (text, look), glyph, look.faded(ink, disabled));
+        let x = field.x + look.field_padding;
         let chevron = look.glyph_small;
         let chevron_x = field.right() - look.field_padding - chevron;
         text.icon(
@@ -454,16 +559,20 @@ impl AssetField {
                 Cut::End,
             );
         }
+        if self.folded {
+            let mut state = self.buttons[0];
+            state.disabled = disabled;
+            ToolButton::draw_boxed(canvas, (text, look), (Icon::More, buttons[0]), &state);
+            return;
+        }
         for (index, button) in self.buttons.iter().enumerate() {
             let mut state = *button;
             state.disabled = disabled || !spec.playable[index];
-            ToolButton::draw_kept(
+            ToolButton::draw_boxed(
                 canvas,
                 (text, look),
-                (ToolHost::Row, BUTTONS[index]),
-                (buttons[index].x, buttons[index].y),
+                (BUTTONS[index], buttons[index]),
                 &state,
-                (false, false, None),
             );
         }
     }

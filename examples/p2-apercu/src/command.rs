@@ -222,6 +222,33 @@ pub struct SettingNameArgs {
     pub name: String,
 }
 
+/// A field the preview shows but cannot apply yet (`unbuilt`).
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_field", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltField {
+    /// Its panel.
+    #[reflect(trusted)]
+    pub panel: String,
+    /// Its section, in English.
+    #[reflect(trusted)]
+    pub section: String,
+    /// Its name, in English.
+    #[reflect(trusted)]
+    pub field: String,
+}
+
+/// Every field the preview shows but cannot apply yet, and their count.
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltList {
+    /// How many.
+    pub count: u32,
+    /// Each, by panel and section.
+    pub fields: Vec<UnbuiltField>,
+}
+
 /// The codes the commands of the preview refuse with.
 pub(crate) mod codes {
     t3dd_base::error_code!(
@@ -285,7 +312,7 @@ pub mod preview {
     use super::{
         BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
         MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
-        SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
+        SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -384,6 +411,27 @@ pub mod preview {
     #[plan]
     fn pause_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
+    }
+
+    /// List the fields not developed yet.
+    ///
+    /// Every field the preview shows but cannot apply yet (`unbuilt`), by panel and section, and
+    /// their count.
+    #[command(name = "preview.unbuilt.list", effect = observe, phase = immediate,
+              example(args = "{}"))]
+    fn unbuilt_list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+        let fields: Vec<UnbuiltField> =
+            crate::panels::unbuilt_fields(crate::labels::Language::English)
+                .map(|(panel, section, field)| UnbuiltField {
+                    panel: format!("{panel:?}"),
+                    section: section.to_owned(),
+                    field: field.to_owned(),
+                })
+                .collect();
+        Ok(UnbuiltList {
+            count: u32::try_from(fields.len()).unwrap_or(u32::MAX),
+            fields,
+        })
     }
 
     /// Start the world again.
@@ -975,14 +1023,36 @@ pub mod preview {
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "preview.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let editor = &mut session(ctx)?.editor;
-        editor.layout = crate::layout::Layout::OPENING;
-        editor.panels = crate::session::OPENING_PANELS;
-        editor.focused = None;
+        session(ctx)?.editor.reset_layout();
         Ok(NoResult::default())
     }
     #[plan]
     fn layout_reset_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Hide every panel of the main window so that the view takes its room, or give them back.
+    ///
+    /// The rails, the header and the status bar stay, and a panel in a window of its own stays
+    /// open there. Given back, the panels are those open before, as they were: one opened
+    /// meanwhile closes. Asked as it stands, nothing changes.
+    #[command(name = "preview.view_maximized.set", effect = control,
+              example(args = r#"{"on": true}"#))]
+    fn view_maximized_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        if args.on != editor.maximized() {
+            editor.toggle_maximized();
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn view_maximized_set_plan(
+        args: &SwitchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -1402,6 +1472,11 @@ pub(crate) enum Action {
     PanelDetach(PanelId, crate::layout::Frame),
     /// Every panel back where it lay at the opening.
     ResetLayout,
+    /// Every panel of the main window hidden for the view, or given back.
+    Maximize(bool),
+    /// The key and the row of the menu of [`Self::Maximize`]: played as the other state of what
+    /// the editor shows ([`Self::now`]); alone, it hides.
+    ToggleMaximize,
     /// The tree scrolled by lines of a wheel.
     Scroll(f32),
     /// The root of the tree of the scene opened, or folded.
@@ -1541,6 +1616,8 @@ impl Action {
             Self::PanelRail(panel, open) => ("preview.panel_rail.set", panel_args(panel, open)),
             Self::PanelShow(panel) => ("preview.panel.open", panel_args(panel, true)),
             Self::ResetLayout => ("preview.layout.restore", none()),
+            Self::Maximize(on) => ("preview.view_maximized.set", switch(on)),
+            Self::ToggleMaximize => ("preview.view_maximized.set", switch(true)),
             Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
             Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
             Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
@@ -1603,6 +1680,7 @@ impl Action {
             | Self::PanelShow(panel)
             | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout => Label::MenuResetLayout,
+            Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
@@ -1659,6 +1737,8 @@ enum KeyMatch {
     CommandPlace(KeyCode),
     /// The key at this place, with Command and Shift held.
     CommandShiftPlace(KeyCode),
+    /// The key at this place, with Shift held and neither Command, Control nor Option.
+    ShiftPlace(KeyCode),
 }
 
 impl KeyMatch {
@@ -1680,6 +1760,13 @@ impl KeyMatch {
             Self::CommandShiftPlace(code) => {
                 command && modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
+            Self::ShiftPlace(code) => {
+                modifiers.shift_key()
+                    && !command
+                    && !modifiers.control_key()
+                    && !modifiers.alt_key()
+                    && physical == PhysicalKey::Code(code)
+            }
         }
     }
 }
@@ -1687,7 +1774,7 @@ impl KeyMatch {
 /// The keys and their actions, read in this order (charte §5.4: Escape chooses nothing, Cmd+Q
 /// closes, Cmd+Z and Cmd+Shift+Z undo and redo, Delete removes; F frames what is chosen, as the
 /// menu of a row of the tree says).
-const KEYS: [(KeyMatch, Action); 27] = [
+const KEYS: [(KeyMatch, Action); 28] = [
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -1736,6 +1823,7 @@ const KEYS: [(KeyMatch, Action); 27] = [
     (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox),
     (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect),
     (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove),
+    (KeyMatch::ShiftPlace(KeyCode::Space), Action::ToggleMaximize),
 ];
 
 impl KeyMatch {
@@ -1764,6 +1852,8 @@ impl KeyMatch {
             Self::CommandShiftPlace(code) => {
                 vec!["⇧".to_owned(), "⌘".to_owned(), place(code)]
             }
+            Self::ShiftPlace(KeyCode::Space) => vec!["⇧".to_owned(), "␣".to_owned()],
+            Self::ShiftPlace(code) => vec!["⇧".to_owned(), place(code)],
         }
     }
 }
@@ -1808,6 +1898,8 @@ impl KeyMatch {
                 Pressed::Letter(place(code)?),
                 Mods::NONE.with_command(true).with_shift(true),
             ),
+            Self::ShiftPlace(KeyCode::Space) => (Pressed::Space, Mods::NONE.with_shift(true)),
+            Self::ShiftPlace(code) => (Pressed::Letter(place(code)?), Mods::NONE.with_shift(true)),
         };
         Some((key, mods))
     }
@@ -1889,6 +1981,15 @@ impl Action {
     pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
         !matches!(self, Self::Remove | Self::FrameChosen) || (scene_shown && chosen)
     }
+
+    /// The action as it plays with `editor` as it stands: a switch of what the editor shows
+    /// flips it.
+    pub(crate) fn now(self, editor: &crate::session::Editor) -> Self {
+        match self {
+            Self::ToggleMaximize => Self::Maximize(!editor.maximized()),
+            other => other,
+        }
+    }
 }
 
 /// The shortcut a menu writes beside `action`, if it has one.
@@ -1906,6 +2007,7 @@ pub(crate) fn shortcut(action: Action) -> Option<&'static str> {
         Action::CreateBox => "N",
         Action::ToolSelect => "V",
         Action::ToolMove => "M",
+        Action::ToggleMaximize => "⇧␣",
         Action::Settings(true) => "⌘,",
         _ => return None,
     })
@@ -2582,6 +2684,68 @@ mod tests {
         play(Action::PanelDetach(PanelId::Log, frame), &mut session);
         play(Action::ResetLayout, &mut session);
         assert_eq!(session.editor.layout, crate::layout::Layout::OPENING);
+    }
+
+    #[test]
+    fn every_panel_of_the_main_window_hides_for_the_view_and_comes_back_as_it_was() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        // As the window plays it: a switch flips what the editor shows.
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.now(&session.editor).request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            assert_eq!(host.boundary(session), 1, "{name} applied");
+        };
+        let frame = crate::layout::Frame {
+            x: 40.0,
+            y: 60.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        // The log in a window of its own stays open there; every panel in a zone hides.
+        play(Action::PanelDetach(PanelId::Log, frame), &mut session);
+        let before = session.editor.panels;
+        play(Action::ToggleMaximize, &mut session);
+        let editor = &session.editor;
+        assert!(editor.maximized());
+        assert!(
+            PanelZone::ALL
+                .into_iter()
+                .all(|zone| editor.open_in(zone).is_none())
+        );
+        assert!(editor.open(PanelId::Log), "its window stays");
+        assert_eq!(
+            editor.panels_kept(),
+            before,
+            "the file keeps what comes back"
+        );
+        // A panel opened meanwhile closes when the others come back, as they were.
+        play(Action::Panel(PanelId::History, true), &mut session);
+        assert!(session.editor.maximized(), "still for the view");
+        play(Action::ToggleMaximize, &mut session);
+        assert!(!session.editor.maximized());
+        assert_eq!(session.editor.panels, before);
+        // By its key, Shift and Space; Space alone is no shortcut of it.
+        let space = (
+            Key::Named(NamedKey::Space),
+            PhysicalKey::Code(KeyCode::Space),
+        );
+        assert_eq!(
+            key_action(&space.0, space.1, ModifiersState::SHIFT),
+            Some(Action::ToggleMaximize)
+        );
+        assert_eq!(key_action(&space.0, space.1, ModifiersState::empty()), None);
+        // The layout of the opening ends it.
+        play(Action::ToggleMaximize, &mut session);
+        play(Action::ResetLayout, &mut session);
+        assert!(!session.editor.maximized());
+        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
     }
 
     #[test]

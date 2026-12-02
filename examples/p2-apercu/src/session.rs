@@ -195,23 +195,32 @@ pub(crate) enum PanelZone {
     LeftBottom,
     RightTop,
     RightBottom,
+    /// The first half of the start of the low band (under the left column), nearest its left
+    /// edge.
     LowStart,
+    /// The second half of the start of the low band, to the right of its first.
+    LowStartSecond,
+    /// The first half of the end of the low band (its right part), nearest its left edge.
     LowEnd,
+    /// The second half of the end of the low band, to the right of its first.
+    LowEndSecond,
 }
 
 /// The count of the zones.
-pub(crate) const ZONE_COUNT: usize = 6;
+pub(crate) const ZONE_COUNT: usize = 8;
 
 impl PanelZone {
     /// Every zone: those the left rail carries (its column, then the start of the low band at
-    /// its foot), then those of the right rail.
+    /// its foot), then those of the right rail; the first half of each before its second.
     pub(crate) const ALL: [Self; ZONE_COUNT] = [
         Self::Left,
         Self::LeftBottom,
         Self::LowStart,
+        Self::LowStartSecond,
         Self::RightTop,
         Self::RightBottom,
         Self::LowEnd,
+        Self::LowEndSecond,
     ];
 
     /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
@@ -219,9 +228,11 @@ impl PanelZone {
         "left-top",
         "left-bottom",
         "low-start",
+        "low-start-second",
         "right-top",
         "right-bottom",
         "low-end",
+        "low-end-second",
     ];
 
     /// The zone named `name`.
@@ -238,28 +249,46 @@ impl PanelZone {
         match self {
             Self::Left | Self::LeftBottom => 0,
             Self::RightTop | Self::RightBottom => 1,
-            Self::LowStart | Self::LowEnd => 2,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond => 2,
         }
     }
 
     /// Whether the right rail carries its icons (else the left one).
     pub(crate) const fn on_right(self) -> bool {
-        matches!(self, Self::RightTop | Self::RightBottom | Self::LowEnd)
+        matches!(
+            self,
+            Self::RightTop | Self::RightBottom | Self::LowEnd | Self::LowEndSecond
+        )
     }
 
     /// Whether its icons lie at the foot of their rail (the low band), else at its top.
     pub(crate) const fn at_foot(self) -> bool {
-        matches!(self, Self::LowStart | Self::LowEnd)
+        matches!(
+            self,
+            Self::LowStart | Self::LowStartSecond | Self::LowEnd | Self::LowEndSecond
+        )
     }
 
-    /// The other half of its column, if it has one (the low band's two zones are each whole).
-    pub(crate) const fn other_half(self) -> Option<Self> {
+    /// Whether it is the second half of its zone (below in a column, to the right in the low
+    /// band).
+    pub(crate) const fn second(self) -> bool {
+        matches!(
+            self,
+            Self::LeftBottom | Self::RightBottom | Self::LowStartSecond | Self::LowEndSecond
+        )
+    }
+
+    /// The other half of its zone: the two halves of a column, and of each end of the low band.
+    pub(crate) const fn other_half(self) -> Self {
         match self {
-            Self::Left => Some(Self::LeftBottom),
-            Self::LeftBottom => Some(Self::Left),
-            Self::RightTop => Some(Self::RightBottom),
-            Self::RightBottom => Some(Self::RightTop),
-            Self::LowStart | Self::LowEnd => None,
+            Self::Left => Self::LeftBottom,
+            Self::LeftBottom => Self::Left,
+            Self::RightTop => Self::RightBottom,
+            Self::RightBottom => Self::RightTop,
+            Self::LowStart => Self::LowStartSecond,
+            Self::LowStartSecond => Self::LowStart,
+            Self::LowEnd => Self::LowEndSecond,
+            Self::LowEndSecond => Self::LowEnd,
         }
     }
 
@@ -295,6 +324,9 @@ pub(crate) struct Editor {
     pub(crate) panels: [bool; PANEL_COUNT],
     /// Where each panel lies, and the sizes of the zones.
     pub(crate) layout: crate::layout::Layout,
+    /// While every panel of the main window is hidden for the view to take the room: the panels
+    /// that were open in their zones, by [`PanelId::index`], which come back when it ends.
+    hidden: Option<[bool; PANEL_COUNT]>,
     /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
     /// gives it its part, a press in a panel too, a press in the document takes it away. The
     /// buttons of the rails of its panels open show in the accent.
@@ -365,6 +397,7 @@ impl Editor {
             made: 0,
             panels: OPENING_PANELS,
             layout: crate::layout::Layout::OPENING,
+            hidden: None,
             focused: None,
             tree_first: 0,
             scene_open: true,
@@ -394,6 +427,74 @@ impl Editor {
     /// Whether `panel` is open.
     pub(crate) fn open(&self, panel: PanelId) -> bool {
         self.panels[panel.index()]
+    }
+
+    /// Whether every panel of the main window is hidden for the view to take the room.
+    pub(crate) fn maximized(&self) -> bool {
+        self.hidden.is_some()
+    }
+
+    /// Hides every panel open in a zone of the main window, the view taking the room (the rails,
+    /// the header and the status bar stay; a panel in a window of its own stays open there); or,
+    /// hidden, gives back those it hid, as they were: one opened meanwhile closes.
+    pub(crate) fn toggle_maximized(&mut self) {
+        let in_zone = |editor: &Self, panel: PanelId| {
+            editor.open(panel) && editor.layout.window(panel).is_none()
+        };
+        match self.hidden.take() {
+            Some(hidden) => {
+                for panel in PanelId::ALL {
+                    if in_zone(self, panel) {
+                        self.set_open(panel, false);
+                    }
+                }
+                for panel in PanelId::ALL {
+                    if hidden[panel.index()] && self.layout.railed(panel) {
+                        self.set_open(panel, true);
+                    }
+                }
+            }
+            None => {
+                let hidden = PanelId::ALL.map(|panel| in_zone(self, panel));
+                for panel in PanelId::ALL {
+                    if hidden[panel.index()] {
+                        self.set_open(panel, false);
+                    }
+                }
+                self.hidden = Some(hidden);
+            }
+        }
+    }
+
+    /// The panels open as the file of the layout keeps them: hidden for the view, those that
+    /// would come back, one a zone, and those in windows of their own.
+    pub(crate) fn panels_kept(&self) -> [bool; PANEL_COUNT] {
+        let Some(hidden) = self.hidden else {
+            return self.panels;
+        };
+        let apart = |panel: PanelId| self.layout.window(panel).is_some();
+        let mut kept = PanelId::ALL.map(|panel| self.open(panel) && apart(panel));
+        for panel in PanelId::ALL {
+            if !hidden[panel.index()] || !self.layout.railed(panel) || apart(panel) {
+                continue;
+            }
+            // The panels of one zone take it in turn: the last given back keeps it.
+            for other in PanelId::ALL {
+                if self.layout.zone(other) == self.layout.zone(panel) && !apart(other) {
+                    kept[other.index()] = false;
+                }
+            }
+            kept[panel.index()] = true;
+        }
+        kept
+    }
+
+    /// Every panel back where it lay at the opening, open as it was then; none hidden.
+    pub(crate) fn reset_layout(&mut self) {
+        self.layout = crate::layout::Layout::OPENING;
+        self.panels = OPENING_PANELS;
+        self.hidden = None;
+        self.focused = None;
     }
 
     /// Whether `panel` is open in the part of the frame that has the focus.

@@ -150,8 +150,8 @@ impl ColorField {
         }
     }
 
-    /// The color: the tests read it (the host reads the color an intent carries).
-    #[cfg(test)]
+    /// The color: a form reads it as the value of its field (a host reads the color an intent
+    /// carries).
     pub(crate) fn color(&self) -> Pixel {
         self.color
     }

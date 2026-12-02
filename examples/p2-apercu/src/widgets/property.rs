@@ -47,6 +47,18 @@ impl PropertyLine {
         }
     }
 
+    /// The parts of a line whose name stands on `name` and whose control (several lines) lies a
+    /// `gap` under it, `height` high and as wide as the name's row: no column of the name, no
+    /// column of actions (the web editor's stacked `PropertyRow`).
+    pub(crate) fn stacked(name: Rect, (gap, height): (i64, i64)) -> Self {
+        let control = Rect::new(name.x, name.bottom() + gap, name.w, height);
+        Self {
+            label: name,
+            control,
+            actions: Rect::new(control.right(), control.y, 0, height),
+        }
+    }
+
     /// How far the column of the actions reaches past the end of a row, in pixels.
     pub(crate) fn bleed(look: &Look) -> i64 {
         (look.control - look.glyph_row) / 2
@@ -75,6 +87,29 @@ impl PropertyLine {
             self.actions.y + (self.actions.h - side) / 2,
             side,
             side,
+        )
+    }
+
+    /// Greys the line as what cannot be played (a setting not developed yet): its control and its
+    /// end under the grey of `ground`, its name still read.
+    pub(crate) fn grey(&self, canvas: &mut Canvas, look: &Look, ground: Pixel) {
+        let span = Rect::new(
+            self.control.x,
+            self.control.y,
+            self.actions.right() - self.control.x,
+            self.control.h,
+        );
+        paint::grey(canvas, look, span, ground);
+    }
+
+    /// The whole line, from its name to the end of its column of actions, down to the bottom of
+    /// its control (under its name when it stands above it).
+    pub(crate) fn whole(&self) -> Rect {
+        Rect::new(
+            self.label.x,
+            self.label.y,
+            self.actions.right() - self.label.x,
+            self.label.bottom().max(self.control.bottom()) - self.label.y,
         )
     }
 
@@ -157,6 +192,106 @@ impl PropertyLine {
         let room = self.label_room(look, glyph.map(|(_, side)| side));
         let top = text.centred(style, self.label.y, self.label.h);
         text.draw_within(canvas, (x, top), style, look.muted, name, room, Cut::End);
+    }
+}
+
+/// The columns of a chooser (a list, a file) in a section where a line wears a glyph of its own,
+/// within the control of its line: the box of the glyph of what it holds, its control, the room of
+/// its tools (a list has none), so that every chooser of the section starts at the same place and
+/// none leaves a hole where the others show a glyph. Every other kind of control fills the whole
+/// control of its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChooserColumns {
+    /// The box of the glyph.
+    pub(crate) glyph: Rect,
+    /// The control.
+    pub(crate) control: Rect,
+    /// The room of the tools.
+    pub(crate) tools: Rect,
+    /// The tools the room is kept for.
+    count: i64,
+}
+
+impl ChooserColumns {
+    /// The columns of the chooser whose line gives it `span`, the room of all its tools kept; on a
+    /// line too narrow, the tools and then the glyph shrink before the control is left nothing.
+    pub(crate) fn of(look: &Look, span: Rect) -> Self {
+        Self::keeping(look, span, look.field_columns.2)
+    }
+
+    /// The same columns keeping the room of `count` tools (one, where a narrow section folds them
+    /// into « ⋯ »).
+    pub(crate) fn keeping(look: &Look, span: Rect, count: i64) -> Self {
+        let (glyph_side, gap, _, tool) = look.field_columns;
+        let glyph_w = glyph_side.min(span.w);
+        let glyph = Rect::new(
+            span.x,
+            span.y + (span.h - glyph_side).max(0) / 2,
+            glyph_w,
+            glyph_side.min(span.h),
+        );
+        let room = (span.w - glyph_w - 2 * gap).max(0);
+        let tools_w = (count * tool + (count - 1).max(0) * gap).min(room);
+        let tools = Rect::new(span.right() - tools_w, span.y, tools_w, span.h);
+        let control_x = (glyph.right() + gap).min(tools.x);
+        let control = Rect::new(
+            control_x,
+            span.y,
+            (tools.x - gap - control_x).max(0),
+            span.h,
+        );
+        Self {
+            glyph,
+            control,
+            tools,
+            count,
+        }
+    }
+
+    /// The same columns for a chooser with no tools (a list): its control reaches the end of the
+    /// room of the tools, where every other control of the lines ends; only the box of the glyph
+    /// stays, so that it starts where the others do.
+    pub(crate) fn without_tools(self) -> Self {
+        let end = self.tools.right();
+        Self {
+            control: Rect::new(
+                self.control.x,
+                self.control.y,
+                (end - self.control.x).max(0),
+                self.control.h,
+            ),
+            tools: Rect::new(end, self.tools.y, 0, self.tools.h),
+            count: 0,
+            ..self
+        }
+    }
+
+    /// The slot of the tool `index` (0 the first) in the room of the tools: a control square each,
+    /// the last ending with the room.
+    pub(crate) fn tool(&self, look: &Look, index: i64) -> Rect {
+        let (_, gap, _, side) = look.field_columns;
+        let count = self.count;
+        let x = self.tools.right() - (count - index) * side - (count - 1 - index) * gap;
+        Rect::new(x, self.tools.y + (self.tools.h - side) / 2, side, side)
+    }
+
+    /// Draws `icon` in the box of the glyph in `ink`.
+    pub(crate) fn draw_glyph(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        icon: Icon,
+        ink: Pixel,
+    ) {
+        let side = look.glyph_row.min(self.glyph.w);
+        text.icon(
+            canvas,
+            icon,
+            self.glyph.x + (self.glyph.w - side) / 2,
+            self.glyph.y + (self.glyph.h - side) / 2,
+            side,
+            ink,
+        );
     }
 }
 
@@ -281,6 +416,29 @@ pub(crate) fn draw_legend(
 /// The height of the legend `words` within `width`, as [`draw_legend`] draws it.
 pub(crate) fn legend_height(text: &Text, look: &Look, width: i64, words: &str) -> i64 {
     lines_height(text, Style::Row, words, width.min(look.legend_width))
+}
+
+/// Draws the sentence a section says of itself from `at` within `width`, under its head and over
+/// its lines: muted, wrapped on as many lines as it needs, as the web editor's description of a
+/// section; gives the top under it.
+pub(crate) fn draw_about(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (at, width): ((i64, i64), i64),
+    words: &str,
+) -> i64 {
+    draw_lines(
+        canvas,
+        text,
+        (at, width),
+        (Style::Label, look.muted, Align::Start),
+        words,
+    )
+}
+
+/// The height of the sentence `words` of a section within `width`, as [`draw_about`] draws it.
+pub(crate) fn about_height(text: &Text, width: i64, words: &str) -> i64 {
+    lines_height(text, Style::Label, words, width)
 }
 
 /// Draws a line of alert under a line of property, from `at` within `width`: in the color of

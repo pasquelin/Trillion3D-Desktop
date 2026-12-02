@@ -36,6 +36,13 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// Where the outer corner of a window goes for its content to lie at this frame's corner,
+    /// the window's content lying now at `inner` and its outer corner at `outer`: the system
+    /// places a window by its outer corner, which its bar of title may stand above its content.
+    pub(crate) fn outer_corner(self, inner: (f64, f64), outer: (f64, f64)) -> (f64, f64) {
+        (self.x - (inner.0 - outer.0), self.y - (inner.1 - outer.1))
+    }
+
     /// The frame brought onto the screens `screens` (each a frame): one that shows less than
     /// `least` points of width or of height on every screen goes onto the first, as near its
     /// place as it fits there, no larger than it. None, it stays.
@@ -209,8 +216,15 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
     let sizes = layout.sizes;
     let _ = writeln!(
         out,
-        "sizes {} {} {} {} {} {}",
-        sizes.left, sizes.right, sizes.low, sizes.split, sizes.low_split, sizes.left_split
+        "sizes {} {} {} {} {} {} {} {}",
+        sizes.left,
+        sizes.right,
+        sizes.low,
+        sizes.split,
+        sizes.low_split,
+        sizes.left_split,
+        sizes.start_split,
+        sizes.end_split
     );
     for panel in PanelId::ALL {
         if let Some(frame) = layout.window(panel) {
@@ -270,21 +284,36 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
                 open[panel.index()] = flag(words.next())?;
             }
             Some("sizes") => {
-                let mut number = || -> Result<f64, String> {
-                    words
-                        .next()
-                        .and_then(|word| word.parse::<f64>().ok())
+                let number = |word: Option<&str>| -> Result<f64, String> {
+                    word.and_then(|word| word.parse::<f64>().ok())
                         .filter(|value| value.is_finite() && *value > 0.0)
                         .ok_or_else(|| "a size is no number above zero".to_owned())
                 };
                 let sizes = &mut layout.sizes;
-                (sizes.left, sizes.right, sizes.low) = (number()?, number()?, number()?);
-                (sizes.split, sizes.low_split, sizes.left_split) =
-                    (number()?, number()?, number()?);
-                if [sizes.split, sizes.low_split, sizes.left_split]
-                    .iter()
-                    .any(|share| *share >= 1.0)
-                {
+                for size in [
+                    &mut sizes.left,
+                    &mut sizes.right,
+                    &mut sizes.low,
+                    &mut sizes.split,
+                    &mut sizes.low_split,
+                    &mut sizes.left_split,
+                ] {
+                    *size = number(words.next())?;
+                }
+                // The halves of the ends of the low band came later: a file without their two
+                // shares keeps the opening's.
+                if let Some(start) = words.next() {
+                    sizes.start_split = number(Some(start))?;
+                    sizes.end_split = number(words.next())?;
+                }
+                let shares = [
+                    sizes.split,
+                    sizes.low_split,
+                    sizes.left_split,
+                    sizes.start_split,
+                    sizes.end_split,
+                ];
+                if shares.iter().any(|share| *share >= 1.0) {
                     return Err("a share of a zone is not under one".to_owned());
                 }
                 sized = true;
@@ -413,8 +442,11 @@ mod tests {
         layout.place(PanelId::Log, PanelZone::LeftBottom, 0);
         layout.place(PanelId::Quality, PanelZone::RightTop, 0);
         layout.set_railed(PanelId::History, false);
+        layout.place(PanelId::Problems, PanelZone::LowEndSecond, 0);
+        layout.place(PanelId::Library, PanelZone::LowStartSecond, 0);
         layout.sizes.left = 412.5;
         layout.sizes.left_split = 0.3;
+        layout.sizes.end_split = 0.25;
         // The details in a window of their own, the game mode open in their zone meanwhile.
         let frame = Frame {
             x: -1200.5,
@@ -432,6 +464,17 @@ mod tests {
             "{text}"
         );
         assert_eq!(read(&text), Ok((layout, open, ReadoutMode::Period)));
+        assert!(
+            text.contains("\npanel problems low-end-second 1 0\n"),
+            "{text}"
+        );
+        // A file written before the halves of the low band: their shares are the opening's; one
+        // share of the two alone is refused.
+        let before = text.replace(" 0.5 0.25\n", "\n");
+        let mut halves = layout;
+        halves.sizes.end_split = Sizes::OPENING.end_split;
+        assert_eq!(read(&before), Ok((halves, open, ReadoutMode::Period)));
+        assert!(read(&text.replace(" 0.5 0.25\n", " 0.5\n")).is_err());
         // The way of counting of the readout kept; a file without it says the default; one
         // unknown is refused.
         let without = text.replace("readout period\n", "");
@@ -467,7 +510,7 @@ mod tests {
             "a zone unknown"
         );
         assert!(
-            read(&text.replace(" 0.3\n", " 1.5\n")).is_err(),
+            read(&text.replace(" 0.3 0.5 0.25\n", " 1.5 0.5 0.25\n")).is_err(),
             "a share too large"
         );
         let both = text.replace(
@@ -477,6 +520,31 @@ mod tests {
         assert!(read(&both).is_err(), "two open in one zone");
         assert!(read("not a layout").is_err());
         assert!(read("").is_err());
+    }
+
+    #[test]
+    fn a_window_moved_by_a_command_puts_its_content_at_the_place_kept_whatever_its_bar() {
+        let kept = Frame {
+            x: 300.0,
+            y: 200.0,
+            width: 360.0,
+            height: 400.0,
+        };
+        // A bar of title of 28 points above the content: the outer corner 28 points higher.
+        assert_eq!(
+            kept.outer_corner((50.0, 128.0), (50.0, 100.0)),
+            (300.0, 172.0)
+        );
+        // The content under the bar, as the main window's: the corners are one.
+        assert_eq!(
+            kept.outer_corner((50.0, 100.0), (50.0, 100.0)),
+            (300.0, 200.0)
+        );
+        // On a screen to the left of the first, a frame of the system around the content.
+        assert_eq!(
+            kept.outer_corner((-1499.0, 31.0), (-1500.0, 3.0)),
+            (299.0, 172.0)
+        );
     }
 
     #[test]

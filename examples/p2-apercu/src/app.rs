@@ -33,6 +33,7 @@ use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source};
 use crate::config::{Config, ConfigIntent};
+use crate::densities::Densities;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
@@ -671,6 +672,14 @@ struct Running {
     /// for that event, and the view is out of its reach.
     detached: Vec<Detached>,
     apart: Option<PanelId>,
+    /// The panel whose window of its own had the last press or key, if one did: a list or a
+    /// menu its controls open hangs from that window.
+    surface_from: Option<PanelId>,
+    /// The texts at the densities of the windows of their own on a screen of another density
+    /// than the main window's; the pixels to the point of the screen of the window of its own
+    /// whose places, pointer and density stand in the main window's, while they do.
+    densities: Densities,
+    screen_apart: Option<f64>,
     /// The journal of the events, and the windows over the content it last told.
     events: EventsLog,
     floating: Floating,
@@ -680,6 +689,49 @@ struct Running {
 }
 
 impl Running {
+    /// Trades the places drawn, the pointer and the density (the look, the screen and the text)
+    /// of the main window with those of the window of its own at `index`; twice, each has its own
+    /// again.
+    fn trade_places(&mut self, index: usize) {
+        if let Some(detached) = self.detached.get_mut(index) {
+            std::mem::swap(&mut self.ui, &mut detached.ui);
+            std::mem::swap(&mut self.cursor, &mut detached.pane.cursor);
+            let main = (
+                &mut self.text,
+                &mut self.inputs.look,
+                &mut self.screen_apart,
+            );
+            self.densities
+                .trade(main, (&mut detached.look, &mut detached.screen));
+        }
+    }
+
+    /// Plays `act` with the places, the pointer and the density of the window of its own at
+    /// `index`, if one, standing in the main window's; as it is when those of one stand there
+    /// already.
+    fn standing_in<R>(&mut self, index: Option<usize>, act: impl FnOnce(&mut Self) -> R) -> R {
+        let index = index.filter(|_| !self.densities.traded());
+        if let Some(index) = index {
+            self.trade_places(index);
+        }
+        let result = act(self);
+        if let Some(index) = index {
+            self.trade_places(index);
+        }
+        result
+    }
+
+    /// The rank of the window of its own of a panel that is the window `opener`, if it is one.
+    fn apart_rank(&self, opener: Option<WindowId>) -> Option<usize> {
+        let opener = opener?;
+        self.detached.iter().position(|one| one.pane.id() == opener)
+    }
+
+    /// The window the event being given came from: a panel's own, or the main one.
+    fn events_window(&self) -> WindowId {
+        window_apart(&self.detached, self.apart).map_or_else(|| self.window.id(), Window::id)
+    }
+
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
@@ -793,7 +845,14 @@ impl Running {
 
     /// The density of the interface: the screen's, times the zoom.
     fn scale(&self) -> f64 {
-        self.window.scale_factor() * self.zoom
+        self.screen() * self.zoom
+    }
+
+    /// The pixels to the point of the screen: the main window's, or that of the window of its own
+    /// whose places stand in its.
+    fn screen(&self) -> f64 {
+        self.screen_apart
+            .unwrap_or_else(|| self.window.scale_factor())
     }
 
     /// The look of the controls at the density of the window, numbers written with the decimal
@@ -802,17 +861,19 @@ impl Running {
         let scale = self.scale();
         let mut look = widgets::Look::chart(scale);
         look.decimal = labels::decimal_sign();
+        look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
         // The system's bar is as high at any zoom of the editor: in the pixels of the screen.
-        look.window_bar = (self.window_bar * self.window.scale_factor()).round() as i64;
+        look.window_bar = (self.window_bar * self.screen()).round() as i64;
         look
     }
 
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
+        let action = action.now(&self.session.editor);
         let (name, args) = action.request(self.session.swarm.paused());
         self.log.called(source);
         match self.host.call(name, args) {
@@ -907,7 +968,7 @@ impl Running {
                 )
             }
             Edge::Low => {
-                let band = match (zones.low_start, zones.low_end) {
+                let band = match (zones.low_start_whole(), zones.low_end_whole()) {
                     (Some(low), Some(log)) => {
                         Rect::new(low.x, low.y, log.right() - low.x, low.height)
                     }
@@ -925,13 +986,30 @@ impl Running {
             }
             // The gutter between the files and the log, the problems or the history.
             Edge::LowSplit => {
-                let (low, log) = (zones.low_start?, zones.low_end?);
+                let (low, log) = (zones.low_start_whole()?, zones.low_end_whole()?);
                 place(
                     Rect::new(low.right(), low.y, gutter, low.height),
                     SashAxis::Columns,
                     (low.x, log.right()),
                     (column, gutter + column),
                     low.right(),
+                )
+            }
+            // The gutter between the two halves of an end of the low band.
+            Edge::LowStartSplit | Edge::LowEndSplit => {
+                let (first, second) = if edge == Edge::LowStartSplit {
+                    (zones.low_start?, zones.low_start_second?)
+                } else {
+                    (zones.low_end?, zones.low_end_second?)
+                };
+                let whole = (second.right() - first.x - gutter) as f64;
+                let least = (whole * editor::SPLIT_RANGE.0) as i64;
+                place(
+                    Rect::new(first.right(), first.y, gutter, first.height),
+                    SashAxis::Columns,
+                    (first.x, second.right()),
+                    (least, gutter + least),
+                    first.right(),
                 )
             }
         }
@@ -1063,8 +1141,20 @@ impl Running {
             }
             Edge::Low => sizes.low = points(zones.status.y as f64 - now - gutter),
             Edge::LowSplit => {
-                if let (Some(first), Some(second)) = (zones.low_start, zones.low_end) {
+                if let (Some(first), Some(second)) =
+                    (zones.low_start_whole(), zones.low_end_whole())
+                {
                     sizes.low_split = share(first, second, true);
+                }
+            }
+            Edge::LowStartSplit => {
+                if let (Some(first), Some(second)) = (zones.low_start, zones.low_start_second) {
+                    sizes.start_split = share(first, second, true);
+                }
+            }
+            Edge::LowEndSplit => {
+                if let (Some(first), Some(second)) = (zones.low_end, zones.low_end_second) {
+                    sizes.end_split = share(first, second, true);
                 }
             }
         }
@@ -1760,26 +1850,44 @@ impl Running {
     /// a change of a control is followed at once.
     fn follow_surfaces(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let main = main_marker()?;
-        let asked = self.surface_asked();
+        // A control of a panel in a window of its own opens its list from that window, where it
+        // lies, at its density: its places and its density stand in the main window's while the
+        // list is asked.
+        let from = self
+            .surface_from
+            .and_then(|panel| self.detached.iter().position(|one| one.panel == panel));
+        let (mut asked, mut floating) = self.standing_in(from, |running| {
+            (running.surface_asked(), running.inputs.look.floating)
+        });
+        let apart = from.filter(|_| asked.as_ref().is_some_and(|(owner, ..)| owner.in_panel()));
+        if apart.is_none() && from.is_some() && asked.is_some() {
+            // Not a control of the panel: asked again of the main window, at its density.
+            (asked, floating) = (self.surface_asked(), self.inputs.look.floating);
+        }
         let from_settings = matches!(asked, Some((_, _, true)));
         let asked = asked.map(|(owner, surface, _)| (owner, surface));
-        let floating = self.inputs.look.floating;
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
+        let opener = apart
+            .map(|index| &self.detached[index].pane.window)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.surface.follow(
             (event_loop, &mut self.gpu, main),
             (opener, &floating),
             asked,
         )?;
         self.surface.request();
-        // The submenu open from a line of the list, from the same window, at the right of the
-        // list where it was placed.
-        let sub = match (self.surface.owner(), self.surface.placed()) {
-            (Some(owner), Some(list)) => {
-                self.sub_asked(owner, list).map(|surface| (owner, surface))
+        // The submenu open from a line of the list, from the same window, at its density, at the
+        // right of the list where it was placed.
+        let sub = self.standing_in(apart, |running| {
+            match (running.surface.owner(), running.surface.placed()) {
+                (Some(owner), Some(list)) => running
+                    .sub_asked(owner, list)
+                    .map(|surface| (owner, surface)),
+                _ => None,
             }
-            _ => None,
-        };
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), from_settings);
+        });
+        let opener = apart
+            .map(|index| &self.detached[index].pane.window)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.sub_surface
             .follow((event_loop, &mut self.gpu, main), (opener, &floating), sub)?;
         self.sub_surface.request();
@@ -1807,6 +1915,7 @@ impl Running {
             };
             self.tooltip = tooltip;
             let opener = &self.windows[index].pane.window;
+            let floating = self.inputs.look.floating;
             self.tip_surface.follow(
                 (event_loop, &mut self.gpu, main),
                 (opener, &floating),
@@ -1815,23 +1924,36 @@ impl Running {
             self.tip_surface.request();
             return Ok(());
         }
-        let asked = match self.surface.owner() {
-            None => tip_asked(self.tip_sources()),
-            Some(Owner::SceneMenu) => self.scene_menu_tip(),
-            Some(_) => None,
-        };
-        tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
-        let shown = asked.and_then(|(_, placement, tip, in_settings)| {
-            if !tooltip.shown(now, &self.inputs.look) {
-                return None;
-            }
-            tooltip.say(&tip);
-            let surface = tooltip.surface(now, (&self.text, &self.inputs.look), placement)?;
-            Some(((Owner::Tip, surface), in_settings))
+        // The pointer over the window of its own of a panel: the bubble of its control there,
+        // beside it, at its density, its places and its density standing in the main window's for
+        // that time.
+        let over = self
+            .detached
+            .iter()
+            .position(|one| one.pane.cursor.is_some());
+        let (shown, floating) = self.standing_in(over, |running| {
+            let asked = match running.surface.owner() {
+                None => tip_asked(running.tip_sources()),
+                Some(Owner::SceneMenu) => running.scene_menu_tip(),
+                Some(_) => None,
+            };
+            tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
+            let look = &running.inputs.look;
+            let shown = asked.and_then(|(_, placement, tip, in_settings)| {
+                if !tooltip.shown(now, look) {
+                    return None;
+                }
+                tooltip.say(&tip);
+                let surface = tooltip.surface(now, (&running.text, look), placement)?;
+                Some(((Owner::Tip, surface), in_settings))
+            });
+            (shown, look.floating)
         });
         self.tooltip = tooltip;
         let in_settings = shown.is_some_and(|(_, in_settings)| in_settings);
-        let opener = opener_of(&self.window, self.settings_pane.as_ref(), in_settings);
+        let opener = over
+            .map(|index| &self.detached[index].pane.window)
+            .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), in_settings));
         self.tip_surface.follow(
             (event_loop, &mut self.gpu, main),
             (opener, &floating),
@@ -1852,14 +1974,19 @@ impl Running {
         (due > self.now_ms()).then(|| self.started + Duration::from_millis(due))
     }
 
-    /// Draws the bubble of help shown into its window.
+    /// Draws the bubble of help shown into its window, at the density of the window it opened
+    /// from.
     fn draw_tip(&mut self) -> Result<(), String> {
         let main = main_marker()?;
-        let (text, look, tooltip) = (&self.text, &self.inputs.look, &self.tooltip);
-        self.tip_surface
-            .draw((&mut self.gpu, main, look), |canvas, size| {
-                tooltip.draw_surface(canvas, (text, look), size);
-            })
+        let from = self.apart_rank(self.tip_surface.opener());
+        self.standing_in(from, |running| {
+            let (text, look, tooltip) = (&running.text, &running.inputs.look, &running.tooltip);
+            running
+                .tip_surface
+                .draw((&mut running.gpu, main, look), |canvas, size| {
+                    tooltip.draw_surface(canvas, (text, look), size);
+                })
+        })
     }
 
     /// What the list of `owner` lying at `list` (in the pixels of the window that opened it)
@@ -1932,8 +2059,15 @@ impl Running {
     }
 
     /// Gives `event`, in the pixels of the surface of `level` open, to the control that opened
-    /// it, and plays what it asks.
+    /// it, at the density of the window it opened from, and plays what it asks.
     fn give_surface(&mut self, level: widgets::Level, event: widgets::Event<'_>) {
+        let opener = self.host(level).opener();
+        let from = self.apart_rank(opener);
+        self.standing_in(from, |running| running.play_surface(level, event));
+    }
+
+    /// Gives `event` to the control that opened the surface of `level`, at the density standing.
+    fn play_surface(&mut self, level: widgets::Level, event: widgets::Event<'_>) {
         // The clock first: a submenu the pointer asks waits from now, a menu the pointer left
         // closes from now.
         self.clock_menus();
@@ -2242,9 +2376,16 @@ impl Running {
         }
     }
 
-    /// Draws the surface of `level` open, if one is, by the control that opened it; then
-    /// presents it.
+    /// Draws the surface of `level` open, if one is, by the control that opened it, at the
+    /// density of the window it opened from; then presents it.
     fn draw_surface(&mut self, level: widgets::Level) -> Result<(), String> {
+        let opener = self.host(level).opener();
+        let from = self.apart_rank(opener);
+        self.standing_in(from, |running| running.paint_surface(level))
+    }
+
+    /// Draws the surface of `level` open at the density standing, and presents it.
+    fn paint_surface(&mut self, level: widgets::Level) -> Result<(), String> {
         let main = main_marker()?;
         let look = self.inputs.look;
         let setup = (&self.text, &self.inputs.look);
@@ -3190,13 +3331,20 @@ impl Running {
                         Pane::open((event_loop, &mut self.gpu), kind, place, size, main)
                     });
                     match opened {
-                        Ok(pane) => self.detached.push(Detached {
-                            panel,
-                            pane,
-                            ui: Ui::new(),
-                            frame,
-                            items: String::new(),
-                        }),
+                        Ok(pane) => {
+                            // Opened by its outer corner: its content brought to the place kept.
+                            place_content(&pane.window, frame);
+                            // At the main window's density until it is first drawn at its own.
+                            self.detached.push(Detached {
+                                panel,
+                                pane,
+                                ui: Ui::new(),
+                                look: self.inputs.look,
+                                screen: None,
+                                frame,
+                                items: String::new(),
+                            });
+                        }
                         Err(message) => {
                             eprintln!("p2-apercu: {message}");
                             self.session.editor.set_open(panel, false);
@@ -3208,14 +3356,14 @@ impl Running {
                     if let Err(message) = detached.pane.close(&mut self.gpu) {
                         eprintln!("p2-apercu: {message}");
                     }
+                    self.forget_densities();
                 }
                 (Some(index), Some(frame)) => {
                     let detached = &mut self.detached[index];
                     if frame != detached.frame {
                         detached.frame = frame;
                         let window = &detached.pane.window;
-                        window
-                            .set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+                        place_content(window, frame);
                         let _ = window.request_inner_size(winit::dpi::LogicalSize::new(
                             frame.width,
                             frame.height,
@@ -3241,13 +3389,37 @@ impl Running {
         }
     }
 
-    /// Draws `panel` into its window of its own, by the one function that draws it in a zone of
-    /// the main window: the ground, then the panel under the bar of title of the system; then
-    /// presents it.
+    /// Draws `panel` into its window of its own at the density of the screen it lies on, by the
+    /// one function that draws it in a zone of the main window, its places and its density
+    /// standing in the main window's: the text at that density made ready when it is not the main
+    /// window's (made once, kept while a window of its own draws at it); then presents it.
     fn draw_detached(&mut self, panel: PanelId) -> Result<(), String> {
         let Some(index) = self.detached.iter().position(|one| one.panel == panel) else {
             return Ok(());
         };
+        let screen = self.detached[index].pane.window.scale_factor();
+        self.detached[index].screen = Some(screen);
+        self.densities.ready(&self.text, screen * self.zoom);
+        let result = self.standing_in(Some(index), |running| {
+            running.inputs.look = running.chart();
+            running.paint_detached(index, panel)
+        });
+        self.forget_densities();
+        result
+    }
+
+    /// Forgets the texts at a density no window of its own draws at any more.
+    fn forget_densities(&mut self) {
+        let detached = &self.detached;
+        self.densities.forget(&self.text, |scale| {
+            detached.iter().any(|one| one.look.scale == scale)
+        });
+    }
+
+    /// Paints `panel` into its window of its own at `index`, its places and its density standing
+    /// in the main window's: the ground, then the panel under the bar of title of the system; then
+    /// presents it.
+    fn paint_detached(&mut self, index: usize, panel: PanelId) -> Result<(), String> {
         let main = main_marker()?;
         let scale = self.scale();
         let bar = if widgets::SYSTEM_BUTTONS {
@@ -3255,9 +3427,8 @@ impl Running {
         } else {
             0
         };
-        let Detached {
-            pane, ui, items, ..
-        } = &mut self.detached[index];
+        let Detached { pane, items, .. } = &mut self.detached[index];
+        let ui = &mut self.ui;
         pane.begin(&mut self.gpu, main)?;
         ui.begin_under();
         let bounds = pane.bounds();
@@ -3344,6 +3515,7 @@ impl Running {
         // closes, its colour kept.
         self.close_picker();
         self.language = asked;
+        self.inputs.look.right_to_left = asked.runs_right_to_left();
         self.layer_stale = true;
         self.woken = true;
         self.texts.scene_tip.clear();
@@ -4672,7 +4844,11 @@ impl Running {
                     .forms
                     .get(usize::from(place))
                     .map_or(Cursor::Default, |form| {
-                        form.cursor_at(&inputs.look, (rect, offset), (&fields[..count], point))
+                        form.cursor_at(
+                            (&self.text, &inputs.look),
+                            (rect, offset),
+                            (&fields[..count], point),
+                        )
                     })
             }
             Hit::Bar(place) => {
@@ -4733,7 +4909,7 @@ impl Running {
                 .lists
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::Select::cursor),
-            Hit::Inert(_) | Hit::Refused(_) => Cursor::NotAllowed,
+            Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(_) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
             Hit::Act(_)
@@ -5028,12 +5204,15 @@ fn paint_panel(
 }
 
 /// A panel shown in a window of the system of its own: the window, the places of what it drew
-/// there and the pointer over it (they stand in the main window's while an event of it is
-/// given), the frame last given to its window or read from it, and the words of its items.
+/// there and the pointer over it, the look it was last drawn with and the pixels to the point of
+/// its screen then (all stand in the main window's while it draws or an event of it is given),
+/// the frame last given to its window or read from it, and the words of its items.
 struct Detached {
     panel: PanelId,
     pane: Pane,
     ui: Ui,
+    look: widgets::Look,
+    screen: Option<f64>,
     frame: crate::layout::Frame,
     items: String,
 }
@@ -5275,6 +5454,9 @@ impl App {
             windows: Vec::with_capacity(WindowKind::ALL.len()),
             detached: Vec::with_capacity(crate::session::PANEL_COUNT),
             apart: None,
+            surface_from: None,
+            densities: Densities::new(),
+            screen_apart: None,
             events: std::mem::take(&mut self.events),
             floating: Floating::default(),
             gpu,
@@ -5565,6 +5747,8 @@ impl App {
                             running.session.editor.layout.sizes.split,
                             running.session.editor.layout.sizes.low_split,
                             running.session.editor.layout.sizes.left_split,
+                            running.session.editor.layout.sizes.start_split,
+                            running.session.editor.layout.sizes.end_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
@@ -5589,6 +5773,9 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
+        if to == KeysTo::Main {
+            running.surface_from = running.apart;
+        }
         if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
@@ -5855,7 +6042,7 @@ impl App {
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, lines) => lines,
             MouseScrollDelta::PixelDelta(position) => {
-                (position.y / (WHEEL_POINTS_PER_STEP * running.window.scale_factor())) as f32
+                (position.y / (WHEEL_POINTS_PER_STEP * running.screen())) as f32
             }
         };
         let step = (lines * running.inputs.look.control as f32) as i64;
@@ -5932,9 +6119,10 @@ impl App {
             return;
         };
         running.woken = true;
+        running.surface_from = running.apart;
         // What the surface open hangs from: a press away from it that closes the surface is not
         // swallowed, it acts on what lies under it.
-        let anchor = running.surface.anchor_in(running.window.id());
+        let anchor = running.surface.anchor_in(running.events_window());
         let away = |at: (f64, f64)| {
             anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
         };
@@ -6081,8 +6269,9 @@ impl App {
         }
     }
 
-    /// A right click in the main window: the tree of the scene under it takes it (the menu of its
-    /// row), and the focus with it; elsewhere it ends the edit of the control that had the focus
+    /// A right click in the main window, or in a window of its own of a panel: the tree of the
+    /// scene under it takes it (the menu of its row), and the focus with it; the icon or the head
+    /// of a panel opens its menu; elsewhere it ends the edit of the control that had the focus
     /// (which keeps what was typed), and plays nothing.
     fn right_button(&mut self) {
         let Some(running) = self.running.as_mut() else {
@@ -6092,6 +6281,7 @@ impl App {
             return;
         };
         running.woken = true;
+        running.surface_from = running.apart;
         let point = (at.0 as f32, at.1 as f32);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
@@ -6108,11 +6298,9 @@ impl App {
                 running.focus = Some(Hit::Tree);
                 running.give_tree(widgets::Event::Secondary(point, mods));
             }
-            // The icon of a panel on its rail, or its head: the menu of the panel (drawn over the
-            // main window: one in a window of its own is found from its icon, which stays).
-            Some(Hit::Rail(panel) | Hit::Head(panel)) if running.apart.is_none() => {
-                running.open_panel_menu(panel, at);
-            }
+            // The icon of a panel on its rail, or its head: the menu of the panel, from the window
+            // clicked (its head in a window of its own opens it there, at its density).
+            Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
             _ => {}
         }
     }
@@ -6149,8 +6337,10 @@ impl App {
                 running.call(Action::Panel(panel, false), Source::Button)
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) => running.detached_moved(panel),
-            WindowEvent::ScaleFactorChanged { .. } => running.layer_stale = true,
+            // Moved onto a screen of another density: drawn again at it, alone.
+            WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. } => running.detached_moved(panel),
             WindowEvent::RedrawRequested => {
                 if let Err(message) = running.draw_detached(panel) {
                     self.fail(event_loop, message);
@@ -6199,19 +6389,14 @@ impl App {
         let Some(index) = running.detached.iter().position(|one| one.panel == panel) else {
             return;
         };
-        let main_cursor =
-            std::mem::replace(&mut running.cursor, running.detached[index].pane.cursor);
-        std::mem::swap(&mut running.ui, &mut running.detached[index].ui);
+        running.trade_places(index);
         running.apart = Some(panel);
         give(self);
         let Some(running) = self.running.as_mut() else {
             return;
         };
         running.apart = None;
-        if let Some(detached) = running.detached.get_mut(index) {
-            std::mem::swap(&mut running.ui, &mut detached.ui);
-            detached.pane.cursor = std::mem::replace(&mut running.cursor, main_cursor);
-        }
+        running.trade_places(index);
     }
 
     /// An event of the window of settings, a window of the system of its own: the pointer, the
@@ -6418,10 +6603,15 @@ impl App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(point) = at {
+                    // A line is a control of the window it opened from, at its density.
+                    let opener = running.host(level).opener();
+                    let control = running
+                        .apart_rank(opener)
+                        .map_or(running.inputs.look.control, |index| {
+                            running.detached[index].look.control
+                        });
                     let down = match delta {
-                        MouseScrollDelta::LineDelta(_, lines) => {
-                            -lines * running.inputs.look.control as f32
-                        }
+                        MouseScrollDelta::LineDelta(_, lines) => -lines * control as f32,
                         MouseScrollDelta::PixelDelta(position) => -position.y as f32,
                     };
                     running.give_surface(level, widgets::Event::Wheel(point, down));
@@ -7062,21 +7252,6 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::BrowseAsset(place) => {
-                let running = self.running.as_mut().ok_or("no window")?;
-                if running.focus != Some(Hit::Asset(place)) {
-                    return Err("the field of a file has not the focus".to_owned());
-                }
-                let files = crate::sample_data::ASSET_FILES
-                    .get(usize::from(place))
-                    .map_or(0, |files| files.len());
-                let mods = widgets::Mods::NONE;
-                for _ in 0..=files {
-                    running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
-                }
-                running.give_focused(widgets::Event::Key(widgets::Key::Enter, mods));
-                Ok(())
-            }
             Gesture::PickerKey(key) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.picker.is_none() {
@@ -7601,7 +7776,8 @@ impl App {
         // The layout kept for the next session, where the person's preferences lie.
         if let Some(path) = self.layout_file() {
             let editor = &running.session.editor;
-            let words = crate::layout::written(&editor.layout, &editor.panels, editor.readout);
+            let open = editor.panels_kept();
+            let words = crate::layout::written(&editor.layout, &open, editor.readout);
             let kept = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -7945,6 +8121,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
+        // A line greyed: why first, then what the setting does.
+        Hit::Unbuilt(_, help) => (Label::NotYet, None, help),
         // Its word follows what a click does; what folds or opens, as the panel says.
         Hit::FoldAll(panel, folding) => (
             if folding {
@@ -8015,6 +8193,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Home
         | Hit::Status(_)
         | Hit::Inert(_)
+        | Hit::Unbuilt(..)
         | Hit::Refused(_)
         | Hit::Scene
         | Hit::Head(_)
@@ -8947,6 +9126,36 @@ fn opener_of<'w>(
     }
 }
 
+/// Moves `window` for its content to lie at the corner of `frame`, in points of the screens: the
+/// system places a window by its outer corner, which may stand above its content by its bar of
+/// title; read off the window itself, the move never slides by that bar.
+fn place_content(window: &Window, frame: crate::layout::Frame) {
+    let scale = window.scale_factor();
+    let corners = window
+        .inner_position()
+        .ok()
+        .zip(window.outer_position().ok());
+    let Some((inner, outer)) = corners else {
+        window.set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+        return;
+    };
+    let (inner, outer) = (
+        inner.to_logical::<f64>(scale),
+        outer.to_logical::<f64>(scale),
+    );
+    if (inner.x, inner.y) != (frame.x, frame.y) {
+        let (x, y) = frame.outer_corner((inner.x, inner.y), (outer.x, outer.y));
+        window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+    }
+}
+
+/// The window of its own of `panel`, among those `detached`, if it shows in one.
+fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&Window> {
+    let panel = panel?;
+    let one = detached.iter().find(|one| one.panel == panel)?;
+    Some(&one.pane.window)
+}
+
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * f64::from(MILLI)
 }
@@ -9464,7 +9673,7 @@ mod tests {
             panic!("a bubble over « Couper »");
         };
         assert_eq!(tip.name, "Couper");
-        assert_eq!(tip.explains, "pas encore dans le moteur");
+        assert_eq!(tip.explains, "Pas encore développé");
         assert_eq!(placement, widgets::Placement::Right);
         assert!(!in_settings);
         // The line where it lies in the main window: the menu's place, plus the line's.

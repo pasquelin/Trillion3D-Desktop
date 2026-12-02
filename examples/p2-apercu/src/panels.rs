@@ -32,12 +32,12 @@ use crate::widgets::{
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u16; crate::session::PANEL_COUNT],
+    folded: [u32; crate::session::PANEL_COUNT],
 }
 
-/// The sections of the properties with no entity chosen that are folded at the opening: those
-/// after the scene and the background.
-const DETAILS_FOLDED: u16 = 0b111_1100;
+/// The sections of the properties with no entity chosen that are folded at the opening, as the
+/// web editor's: the five parts of the sky and the HLOD.
+const DETAILS_FOLDED: u32 = 0b1111_1100;
 
 /// The first section of the panel of the game mode that is a group of the character: after the
 /// project and this scene.
@@ -45,11 +45,11 @@ const GAME_GROUPS_FIRST: u8 = 2;
 
 /// The sections of the panel of the game mode folded at the opening: the groups of the character
 /// a game is not tuned by first.
-const GAME_MODE_FOLDED: u16 = {
+const GAME_MODE_FOLDED: u32 = {
     let mut folded = 0;
     let mut group = 0;
     while group < CHARACTER_GROUPS.len() {
-        if !CHARACTER_GROUPS[group].1 {
+        if !CHARACTER_GROUPS[group].2 {
             folded |= 1 << (group + GAME_GROUPS_FIRST as usize);
         }
         group += 1;
@@ -80,7 +80,7 @@ impl Folds {
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
     /// open, none shown included (the button of a panel of sections is never greyed).
-    fn shown(&self, panel: PanelId, shown: u16) -> FoldShown {
+    fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
         if self.folded[panel.index()] & shown == shown {
             FoldShown::Folded
         } else {
@@ -89,7 +89,7 @@ impl Folds {
     }
 
     /// Folds the sections `shown` of `panel` while one is open, else opens them all.
-    fn fold_all(&mut self, panel: PanelId, shown: u16) {
+    fn fold_all(&mut self, panel: PanelId, shown: u32) {
         let bits = &mut self.folded[panel.index()];
         if *bits & shown == shown {
             *bits &= !shown;
@@ -100,17 +100,18 @@ impl Folds {
 }
 
 /// The first `count` sections from `first`, a bit each.
-const fn sections(first: u8, count: usize) -> u16 {
-    (((1_u32 << count) - 1) << first) as u16
+const fn sections(first: u8, count: usize) -> u32 {
+    (((1_u64 << count) - 1) << first) as u32
 }
 
 /// The sections `panel` shows, a bit each, `chosen` when an entity is chosen: those the button of
 /// its head folds and opens; none for a panel with no sections.
-fn sections_of(panel: PanelId, chosen: bool) -> u16 {
+fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
-        PanelId::GameMode => sections(0, GAME_GROUPS_FIRST as usize + CHARACTER_GROUPS.len()),
+        // The project, this scene, the groups of the character, the sequence the game starts with.
+        PanelId::GameMode => sections(0, GAME_START_SEQUENCE as usize + 1),
         PanelId::Properties if chosen => sections(ENTITY_FIRST, ENTITY_SECTIONS.len()),
         PanelId::Properties => sections(0, SCENE_SECTIONS.len()),
         _ => 0,
@@ -545,7 +546,10 @@ pub(crate) fn quality(
         filter: "",
         title_holds: true,
         headed: false,
+        section: QUALITY_SECTIONS[0],
+        columns: false,
     };
+    let mut value = String::new();
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
@@ -554,6 +558,10 @@ pub(crate) fn quality(
         if !open {
             continue;
         }
+        // The groups say first what following the preset or not means.
+        if section == QUALITY_GROUPS && !lines.note(paint, Label::QualityGroupsHint) {
+            return;
+        }
         for place in quality_settings(section) {
             lines.setting(paint, place, samples);
         }
@@ -561,12 +569,20 @@ pub(crate) fn quality(
             QUALITY_PRESET => {
                 lines.choice(paint, Label::QualityScope, LIST_QUALITY_SCOPE);
                 lines.waiting_button(paint, Label::QualityBenchmark, Label::QualityMeasure);
-                lines.note(paint, Label::QualityMeasuredNone)
+                // Only « Auto » reads the measure kept for this card: under a preset named, none
+                // read does not mean none kept, and nothing is said.
+                let chosen = &paint.inputs.list_chosen;
+                let (words, _, preset) =
+                    list_choices(LIST_QUALITY_FIRST, paint.language, (samples, chosen));
+                let auto = words.get(preset) == Some(&Label::LevelAuto.text(paint.language));
+                !auto || lines.note(paint, Label::QualityMeasuredNone)
             }
             QUALITY_RESOLUTION => {
-                lines.choice(paint, Label::QualityMode, LIST_QUALITY_MODE);
+                value.clear();
+                mode_words(paint, &mut value);
+                lines.list(paint, Label::QualityMode, LIST_QUALITY_MODE, &value);
                 let ended = lines.form(paint, FORM_RESOLUTION);
-                let mut value = String::new();
+                value.clear();
                 match drawn {
                     Some((width, height)) => crate::labels::fill(
                         &mut value,
@@ -586,6 +602,59 @@ pub(crate) fn quality(
         }
     }
     scroll.end_seen = true;
+}
+
+/// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
+/// share of the view per side (« Native · 100 % »), the mode alone when its share follows the view;
+/// « Custom · N % » when the scale of the line under it is not the mode's share.
+fn mode_words(paint: &Paint<'_>, out: &mut String) {
+    let scale = paint
+        .inputs
+        .forms
+        .get(usize::from(FORM_RESOLUTION))
+        .and_then(|form| form.value(0));
+    let scale = match scale {
+        Some(FormValue::Number(scale)) => Some(scale),
+        _ => None,
+    };
+    write_mode_words(paint.language, &paint.inputs.list_chosen, scale, out);
+}
+
+/// [`mode_words`] in `language`, the mode chosen read in `chosen`, the scale `scale` in percent.
+fn write_mode_words(
+    language: Language,
+    chosen: &[usize; LISTS],
+    scale: Option<f64>,
+    out: &mut String,
+) {
+    let (words, _, chosen) = kept_choices(LIST_QUALITY_MODE, language, chosen);
+    let mode = words.get(chosen).copied().unwrap_or("");
+    let share = RESOLUTION_SHARES.get(chosen).copied().flatten();
+    let scale = scale.map(|scale| scale.round() as i64);
+    let share_words = Label::QualityModeShare.text(language);
+    // A scale on the share of a mode is that mode, recorded with no scale of its own, as the web
+    // editor records it; « Custom » only for a scale on no share.
+    let named = scale.and_then(|scale| {
+        RESOLUTION_SHARES
+            .iter()
+            .position(|share| *share == Some(scale))
+    });
+    match (share, scale, named) {
+        (Some(_), Some(scale), None) => crate::labels::fill(
+            out,
+            share_words,
+            &[Label::QualityModeCustom.text(language), &scale.to_string()],
+        ),
+        (Some(_), Some(scale), Some(at)) => crate::labels::fill(
+            out,
+            share_words,
+            &[words.get(at).copied().unwrap_or(mode), &scale.to_string()],
+        ),
+        (Some(share), None, _) => {
+            crate::labels::fill(out, share_words, &[mode, &share.to_string()]);
+        }
+        (None, ..) => out.push_str(mode),
+    }
 }
 
 /// The tool of the head of the history, `empty` or not: it clears it, or, with nothing to clear,
@@ -691,15 +760,21 @@ const LIST_SCENE_INTERFACE: u8 = 15;
 /// its settings are written, the mode of its resolution.
 const LIST_QUALITY_SCOPE: u8 = 16;
 const LIST_QUALITY_MODE: u8 = 17;
+/// The place of the list of the curve of display of the grading of the scene.
+const LIST_TONE_MAPPING: u8 = 18;
 
 /// The names of the fields of a colour of the details, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
 /// the scene. The title of the window of the picker of each too.
 pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBackgroundColour];
 
+/// The default of each field of a colour of the details, by the same places, when it has one: the
+/// colour of an actor is its own and has none; the background's is the ground of the view.
+const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
+
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
-pub(crate) const LISTS: usize = 18;
+pub(crate) const LISTS: usize = 19;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -785,6 +860,16 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeTurbo,
 ];
 
+/// The share of the view per side, in whole percent, each mode of [`RESOLUTION_MODES`] draws, in
+/// their order: none for the engine's own, which follows the size of the view; then the web
+/// editor's fractions, native 1, then 1/1.5, 1/1.7, 1/2 and 1/3, rounded to the whole percent it
+/// compares a scale in.
+const RESOLUTION_SHARES: [Option<i64>; 6] =
+    [None, Some(100), Some(67), Some(59), Some(50), Some(33)];
+
+/// The curves of display of the grading of a scene, the engine's own first.
+const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
+
 /// The views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
     Label::GmFirstPerson,
@@ -793,6 +878,28 @@ const GAME_VIEWS: [Label; 5] = [
     Label::GmVehicle,
     Label::GmAircraft,
 ];
+
+/// The glyph of each mode of [`GAME_VIEWS`], in their order, worn wherever a mode is drawn: one
+/// glyph a mode, worn by no other control nor kind of file.
+const MODE_GLYPHS: [Icon; 5] = [
+    Icon::PersonEye,
+    Icon::CameraPerson,
+    Icon::MapFolded,
+    Icon::Car,
+    Icon::AirplaneTakeoff,
+];
+
+/// The glyph of the mode the list of place `place` holds at its choice `chosen`, when it is a list
+/// of the modes of play: the project's, or the scene's after its first choice (what the project
+/// plays, which names no mode of its own).
+fn mode_glyph(place: u8, chosen: usize) -> Option<Icon> {
+    let mode = match place {
+        LIST_GAME_VIEW => Some(chosen),
+        LIST_SCENE_VIEW => chosen.checked_sub(1),
+        _ => None,
+    }?;
+    MODE_GLYPHS.get(mode).copied()
+}
 
 /// The place of the list of a panel named `name` (`--open`): details.background,
 /// quality.<rank>, quality.scope, quality.mode, generation.family, generation.operation,
@@ -852,6 +959,7 @@ pub(crate) fn kept_choices(
         LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
         LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
         LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
+        LIST_TONE_MAPPING => (None, &TONE_MAPPINGS),
         _ => (None, &BACKGROUNDS),
     };
     let mut count = 0;
@@ -900,31 +1008,80 @@ pub(crate) fn list_choices(
     (words, options.len().min(LIST_CHOICES_MOST), chosen)
 }
 
-/// The glyph and tint of the kind of the file of each field of a file, the word it shows when
-/// empty, and the file of example it holds at the opening.
-const ASSET_KINDS: [((Icon, Pixel), Label, Option<usize>); crate::sample_data::ASSET_FIELDS] = [
-    ((Icon::Cloud, theme::TINT_DATA), Label::NoneChosen, None),
-    ((Icon::Scene, theme::TINT_SCENE), Label::NoneChosen, Some(0)),
+/// What a field of a file shows: the glyph and tint of the kind of its file, the word it shows
+/// when empty and the glyph of that empty when it means something, the file of example it holds
+/// at the opening.
+type AssetKind = ((Icon, Pixel), Label, Option<Icon>, Option<usize>);
+
+/// What each field of a file shows, by its place.
+const ASSET_KINDS: [AssetKind; crate::sample_data::ASSET_FIELDS] = [
+    (
+        (Icon::Cloud, theme::TINT_DATA),
+        Label::NoneChosen,
+        None,
+        None,
+    ),
+    (
+        (Icon::Scene, theme::TINT_SCENE),
+        Label::NoneChosen,
+        None,
+        Some(0),
+    ),
     (
         (Icon::Person, theme::TINT_PLAYER),
         Label::GmAvatarNone,
+        None,
         None,
     ),
     (
         (Icon::Square, theme::TINT_CONTROLS),
         Label::NoneChosen,
         None,
+        None,
     ),
     (
         (Icon::Controls, theme::TINT_CONTROLS),
         Label::GmBuiltInKeys,
         None,
+        None,
+    ),
+    // Left empty, the editor opens the scene opened last: a choice of its own, with its glyph.
+    (
+        (Icon::Scene, theme::TINT_SCENE),
+        Label::GmLastOpened,
+        Some(Icon::FileClock),
+        None,
+    ),
+    (
+        (Icon::Play, theme::TINT_SEQUENCE),
+        Label::GmStartSequenceNone,
+        None,
+        None,
+    ),
+    // This scene plays its project's avatar and keys until it names its own.
+    (
+        (Icon::Person, theme::TINT_PLAYER),
+        Label::GmAvatarNone,
+        None,
+        Some(0),
+    ),
+    (
+        (Icon::Controls, theme::TINT_CONTROLS),
+        Label::GmBuiltInKeys,
+        None,
+        None,
     ),
 ];
 
-/// The place of the field of the sky of the scene, then those of the game mode.
+/// The place of the field of the sky of the scene, then those of the game mode: the scene the game
+/// starts on, the avatar, the interface, the keys, the scene the editor opens, the sequence the
+/// game starts with, the avatar and the keys of this scene.
 const ASSET_SKY: u8 = 0;
 const ASSET_GAME_FIRST: u8 = 1;
+const ASSET_EDITOR_START: u8 = 5;
+const ASSET_START_SEQUENCE: u8 = 6;
+const ASSET_SCENE_AVATAR: u8 = 7;
+const ASSET_SCENE_CONTROLS: u8 = 8;
 
 /// What the field of a file of place `place` shows in `language`, `chosen` the file of example it
 /// was given (none: the one of the opening).
@@ -933,11 +1090,13 @@ pub(crate) fn asset_spec(
     language: Language,
     chosen: Option<usize>,
 ) -> crate::widgets::AssetSpec<'static> {
-    let (kind, empty, opening) = ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
-        (Icon::File, theme::TINT_GROUP),
-        Label::NoneChosen,
-        None,
-    ));
+    let (kind, empty, empty_glyph, opening) =
+        ASSET_KINDS.get(usize::from(place)).copied().unwrap_or((
+            (Icon::File, theme::TINT_GROUP),
+            Label::NoneChosen,
+            None,
+            None,
+        ));
     let files = crate::sample_data::ASSET_FILES
         .get(usize::from(place))
         .copied()
@@ -949,13 +1108,14 @@ pub(crate) fn asset_spec(
             .and_then(|index| files.get(index).copied()),
         missing: false,
         empty: empty.text(language),
+        empty_glyph,
         missing_word: "",
         playable: [false; 3],
     }
 }
 
 /// The most fields a form of example has.
-pub(crate) const FORM_FIELDS_MOST: usize = 8;
+pub(crate) const FORM_FIELDS_MOST: usize = 12;
 
 /// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
@@ -969,17 +1129,301 @@ const FORM_CHARACTER_FIRST: u8 = 1;
 const FORM_RESOLUTION: u8 = 8;
 const FORM_DIAGNOSTIC: u8 = 9;
 
+/// The places of the forms of the details of the scene, after those of the quality: its world,
+/// then the grading, the vignette, the sharpening, the bloom and the depth of field of its image.
+const FORM_WORLD: u8 = 10;
+const FORM_GRADING: u8 = 11;
+const FORM_VIGNETTE: u8 = 12;
+const FORM_SHARPEN: u8 = 13;
+const FORM_BLOOM: u8 = 14;
+const FORM_FOCUS: u8 = 15;
+
+/// The places of the forms of the five parts of the sky of the scene and of its HLOD, after those
+/// of its image: the atmosphere, the sun, the light of the sky, the fog of height, the clouds.
+const FORM_ATMOSPHERE: u8 = 16;
+const FORM_SUN: u8 = 17;
+const FORM_SKY_LIGHT: u8 = 18;
+const FORM_FOG: u8 = 19;
+const FORM_CLOUDS: u8 = 20;
+const FORM_HLOD: u8 = 21;
+/// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
+/// form of the part, the title of each of its groups and what the group holds. The preview has
+/// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
+/// editor writes under its open head is said by its tooltip, after « Not developed yet ».
+const SKY_GROUPS: [(u8, &[(Label, Label)]); 5] = [
+    (
+        FORM_ATMOSPHERE,
+        &[
+            (Label::SkyGroupAir, Label::SkyGroupAirHelp),
+            (Label::SkyGroupPlanet, Label::SkyGroupPlanetHelp),
+            (Label::SkyGroupRender, Label::SkyGroupRenderHelp),
+        ],
+    ),
+    (
+        FORM_SUN,
+        &[
+            (Label::SkyGroupShafts, Label::SkyGroupShaftsHelp),
+            (Label::SkyGroupSunClouds, Label::SkyGroupSunCloudsHelp),
+            (Label::SkyGroupAdvanced, Label::SkyGroupAdvancedHelp),
+        ],
+    ),
+    (
+        FORM_SKY_LIGHT,
+        &[
+            (Label::SkyGroupSource, Label::SkyGroupSourceHelp),
+            (Label::SkyGroupOcclusion, Label::SkyGroupOcclusionHelp),
+            (Label::SkyGroupUnderClouds, Label::SkyGroupUnderCloudsHelp),
+            (Label::SkyGroupRays, Label::SkyGroupRaysHelp),
+        ],
+    ),
+    (
+        FORM_FOG,
+        &[
+            (Label::SkyGroupFogLight, Label::SkyGroupFogLightHelp),
+            (Label::SkyGroupFogReach, Label::SkyGroupFogReachHelp),
+            (Label::SkyGroupViews, Label::SkyGroupViewsHelp),
+        ],
+    ),
+    (
+        FORM_CLOUDS,
+        &[
+            (Label::SkyGroupStorm, Label::SkyGroupStormHelp),
+            (Label::SkyGroupLayout, Label::SkyGroupLayoutHelp),
+            (Label::SkyGroupShape, Label::SkyGroupShapeHelp),
+            (Label::SkyGroupCloudLight, Label::SkyGroupCloudLightHelp),
+            (Label::SkyGroupCloudReach, Label::SkyGroupCloudReachHelp),
+            (Label::SkyGroupHaze, Label::SkyGroupHazeHelp),
+            (Label::SkyGroupVisibility, Label::SkyGroupVisibilityHelp),
+        ],
+    ),
+];
+
+/// The folded groups that follow the form of place `form`, each its title and what it holds: none
+/// for a form that is not a part of the sky.
+fn sky_groups(form: u8) -> &'static [(Label, Label)] {
+    SKY_GROUPS
+        .iter()
+        .find(|(place, _)| *place == form)
+        .map_or(&[], |(_, titles)| titles)
+}
+
+/// The fields of the HLOD: its switch « At any distance », and its last stage, whose far end that
+/// switch opens.
+const HLOD_FOREVER: usize = 6;
+const HLOD_LAST_STAGE: usize = 5;
+
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
+    use crate::sample_data as data;
     match place {
         FORM_GENERATION => &GENERATION_FIELDS,
-        FORM_RESOLUTION => &crate::sample_data::RESOLUTION_FIELDS,
-        FORM_DIAGNOSTIC => &crate::sample_data::DIAGNOSTIC_FIELDS,
+        FORM_RESOLUTION => &data::RESOLUTION_FIELDS,
+        FORM_DIAGNOSTIC => &data::DIAGNOSTIC_FIELDS,
+        FORM_WORLD => &data::WORLD_FIELDS,
+        FORM_GRADING => &data::GRADING_FIELDS,
+        FORM_VIGNETTE => &data::VIGNETTE_FIELDS,
+        FORM_SHARPEN => &data::SHARPEN_FIELDS,
+        FORM_BLOOM => &data::BLOOM_FIELDS,
+        FORM_FOCUS => &data::FOCUS_FIELDS,
+        FORM_ATMOSPHERE => &data::ATMOSPHERE_FIELDS,
+        FORM_SUN => &data::SUN_FIELDS,
+        FORM_SKY_LIGHT => &data::SKY_LIGHT_FIELDS,
+        FORM_FOG => &data::FOG_FIELDS,
+        FORM_CLOUDS => &data::CLOUD_FIELDS,
+        FORM_HLOD => &data::HLOD_FIELDS,
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
-            .map_or(&[], |(_, _, fields)| fields),
+            .map_or(&[], |(_, _, _, fields)| fields),
     }
+}
+
+/// The panel and the section the form of place `place` lies in, and whether the preview cannot
+/// apply its fields yet (`unbuilt`): none of the forms of example acts on the preview today.
+fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
+    Some(match place {
+        FORM_GENERATION => (PanelId::Generation, Label::GenParameters, true),
+        FORM_RESOLUTION => (PanelId::Quality, Label::QualityResolution, true),
+        FORM_DIAGNOSTIC => (PanelId::Quality, Label::QualityDebug, true),
+        FORM_WORLD..=FORM_HLOD => {
+            let (title, ..) = SCENE_SECTIONS
+                .iter()
+                .find(|(.., form, _)| *form == Some(place))?;
+            (PanelId::Properties, *title, true)
+        }
+        _ => {
+            let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
+            let (title, _, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
+            (PanelId::GameMode, *title, true)
+        }
+    })
+}
+
+/// A line drawn outside a form that the preview cannot apply yet (`unbuilt`): its panel, its
+/// section, its name, and what the setting does, when the line has words for it.
+type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
+
+/// The lines drawn outside a form that the preview cannot apply yet (`unbuilt`): a setting is
+/// applied only when changing it has an effect in the preview today. A line of a list, a file or
+/// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
+/// then what the setting does; the others are greyed by their own control.
+const UNBUILT_LINES: [UnbuiltLine; 23] = [
+    (
+        PanelId::Properties,
+        Label::SectionScene,
+        Label::FieldFile,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldBackground,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldSky,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionBackground,
+        Label::FieldBackgroundColour,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionTransform,
+        Label::FieldRotation,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionTransform,
+        Label::FieldScale,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionMotion,
+        Label::FieldVelocity,
+        None,
+    ),
+    (
+        PanelId::Quality,
+        Label::RowQualityPreset,
+        Label::QualityScope,
+        Some(Label::QualityScopeHelp),
+    ),
+    (
+        PanelId::Quality,
+        Label::RowQualityPreset,
+        Label::QualityBenchmark,
+        Some(Label::QualityBenchmarkHelp),
+    ),
+    (
+        PanelId::Quality,
+        Label::QualityResolution,
+        Label::QualityMode,
+        Some(Label::QualityModeHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmStartScene,
+        Some(Label::GmStartSceneHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmEditorStart,
+        Some(Label::GmEditorStartHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmPlayer,
+        Some(Label::GmPlayerHelp),
+    ),
+    (PanelId::GameMode, Label::GmProject, Label::GmAvatar, None),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmInterface,
+        Some(Label::GmInterfaceHelp),
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmProject,
+        Label::GmControls,
+        Some(Label::GmControlsHelp),
+    ),
+    (PanelId::GameMode, Label::GmProject, Label::GmSave, None),
+    (
+        PanelId::GameMode,
+        Label::GmStartSequence,
+        Label::DocumentSequence,
+        Some(Label::GmStartSequenceHelp),
+    ),
+    (PanelId::GameMode, Label::GmThisScene, Label::GmPlayer, None),
+    (PanelId::GameMode, Label::GmThisScene, Label::GmAvatar, None),
+    (
+        PanelId::GameMode,
+        Label::GmThisScene,
+        Label::GmInterface,
+        None,
+    ),
+    (
+        PanelId::GameMode,
+        Label::GmThisScene,
+        Label::GmControls,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::PostGrading,
+        Label::PostToneMapping,
+        None,
+    ),
+];
+
+/// Whether the line `name` of the section `section` of `panel` is one the preview cannot apply
+/// yet (`unbuilt`), and then what the setting does, when the line has words for it.
+fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<Label>> {
+    UNBUILT_LINES
+        .iter()
+        .find(|(at, within, named, _)| *at == panel && *within == section && *named == name)
+        .map(|(.., help)| *help)
+}
+
+/// Every field the preview shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
+/// section, its name; the lines of the forms first, then the others.
+pub(crate) fn unbuilt_fields(
+    language: Language,
+) -> impl Iterator<Item = (PanelId, &'static str, &'static str)> {
+    let forms = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX)).flat_map(move |place| {
+        let section = form_section(place).filter(|(_, _, unbuilt)| *unbuilt);
+        form_rows(place).iter().filter_map(move |(name, ..)| {
+            section.map(|(panel, title, _)| (panel, title.text(language), name.text(language)))
+        })
+    });
+    let lines = UNBUILT_LINES.iter().map(move |(panel, section, name, _)| {
+        (*panel, section.text(language), name.text(language))
+    });
+    // The folded groups of the parts of the sky, under the title of their part.
+    let groups = SKY_GROUPS.iter().flat_map(move |(form, groups)| {
+        let part = form_section(*form).map_or("", |(_, title, _)| title.text(language));
+        groups
+            .iter()
+            .map(move |(title, _)| (PanelId::Properties, part, title.text(language)))
+    });
+    // The groups of the character of this scene, whose own values are not developed yet.
+    let scene = Label::GmThisScene.text(language);
+    let character = CHARACTER_HEADS
+        .iter()
+        .map(move |(title, _)| (PanelId::GameMode, scene, title.text(language)));
+    forms.chain(lines).chain(groups).chain(character)
 }
 
 /// The fields of the form of example of place `place`, named in `language`, and their count: no
@@ -996,41 +1440,158 @@ pub(crate) fn form_fields(
                 kind: FormKind::Switch,
                 required: false,
                 default: FormValue::On(false),
+                unbuilt: false,
+                tool: None,
             },
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
-                kind: *kind,
+                // A span says where it starts, where it ends and its unit in the language of the
+                // window.
+                kind: match *kind {
+                    FormKind::Span(spec, _) => FormKind::Span(
+                        spec,
+                        [
+                            Label::HlodFrom.text(language),
+                            Label::HlodTo.text(language),
+                            Label::Metres.text(language),
+                        ],
+                    ),
+                    other => other,
+                },
                 required: *required,
                 default: *default,
+                unbuilt: form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt),
+                // Each stage of the HLOD has its eye, which shows it at any distance.
+                tool: (place == FORM_HLOD && matches!(kind, FormKind::Span(..)))
+                    .then_some(Icon::Eye),
             },
         )
     });
     (fields, rows.len().min(FORM_FIELDS_MOST))
 }
 
-/// The height of the form of place `place`: a line per field.
+/// The height of the form of place `place`: a line per field, and a line of alert under each
+/// field it refuses.
 fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
-    let count = i64::try_from(form_rows(place).len()).unwrap_or(0);
-    count * (paint.p(theme::CONTROL) + paint.p(theme::GAP))
+    let (fields, count) = form_fields(place, paint.language);
+    paint
+        .inputs
+        .forms
+        .get(usize::from(place))
+        .map_or(0, |form| {
+            form.height((paint.text, &paint.inputs.look), &fields[..count])
+        })
 }
 
 /// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
 /// block are not drawn); the block takes the pointer and the keys.
 fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
-    paint.note(block, Hit::Form(place));
     let (fields, count) = form_fields(place, paint.language);
+    let fields = &fields[..count];
     let look = paint.inputs.look;
     if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
         *kept = offset;
     }
-    if let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) {
-        form.draw(
-            paint.canvas,
-            (paint.text, &look),
-            (block.control(), offset),
-            &fields[..count],
-        );
+    let refusal = Label::InvalidValue.text(paint.language);
+    let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) else {
+        return;
+    };
+    // « At any distance » on, the last stage of the HLOD reaches « infinite ».
+    let infinite = Label::HlodInfinite.text(paint.language);
+    form.set_open_end((place == FORM_HLOD).then_some((HLOD_FOREVER, HLOD_LAST_STAGE, infinite)));
+    form.draw(
+        paint.canvas,
+        (paint.text, &look),
+        (block.control(), offset),
+        (fields, refusal),
+    );
+    // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
+    // its own tooltip.
+    if !form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
+        paint.note(block, Hit::Form(place));
+        return;
     }
+    let mut seen = [(0, Rect::default()); FORM_FIELDS_MOST];
+    let mut count = 0;
+    for (line, slot) in form
+        .lines_seen((paint.text, &look), (block.control(), offset), fields)
+        .zip(seen.iter_mut())
+    {
+        let (index, line) = line;
+        *slot = (index, Rect::new(line.x, line.y, line.w, line.h));
+        count += 1;
+    }
+    let rows = form_rows(place);
+    for (index, line) in &seen[..count] {
+        // After « Not developed yet », what the setting does, when the web editor says it.
+        let help = rows
+            .get(*index)
+            .and_then(|(name, ..)| form_help(place, *name));
+        paint.note_unbuilt(*line, help);
+    }
+}
+
+/// What the field `name` of the form of place `place` does, as the web editor's tooltip of its
+/// line says it, when it is written here.
+fn form_help(place: u8, name: Label) -> Option<Label> {
+    // A line per number of a group of numbers (the gains of the sky and of the air, the wind)
+    // says what the whole group does, as the web editor's lines of its channels.
+    Some(match (place, name) {
+        (FORM_RESOLUTION, Label::QualityScale) => Label::QualityScaleHelp,
+        (FORM_RESOLUTION, Label::QualityDynamic) => Label::QualityDynamicHelp,
+        (FORM_ATMOSPHERE, Label::SkyHazeFar) => Label::SkyHazeFarHelp,
+        (FORM_ATMOSPHERE, Label::SkyHazeStart) => Label::SkyHazeStartHelp,
+        (FORM_ATMOSPHERE, Label::SkyRed | Label::SkyGreen | Label::SkyBlue) => Label::SkyGainHelp,
+        (FORM_ATMOSPHERE, Label::SkyAirRed | Label::SkyAirGreen | Label::SkyAirBlue) => {
+            Label::SkyAirGainHelp
+        }
+        (FORM_ATMOSPHERE, Label::SkyInFog) => Label::SkyInFogHelp,
+        (FORM_ATMOSPHERE, Label::SkySunLeast) => Label::SkySunLeastHelp,
+        (FORM_ATMOSPHERE, Label::SkySunHalo) => Label::SkySunHaloHelp,
+        (FORM_ATMOSPHERE, Label::SkyGroundColour) => Label::SkyGroundColourHelp,
+        (FORM_SUN, Label::SkySunHeight | Label::SkySunHeading) => Label::SkySunPlaceHelp,
+        (FORM_SUN, Label::SkySunIntensity) => Label::SkySunIntensityHelp,
+        (FORM_SUN, Label::SkyNaturalTint) => Label::SkyNaturalTintHelp,
+        (FORM_SUN, Label::SkyTemperature) => Label::SkyTemperatureHelp,
+        (FORM_SUN, Label::SkyColour) => Label::SkySunColourHelp,
+        (FORM_SUN, Label::SkyDiskSize) => Label::SkyDiskSizeHelp,
+        (FORM_SUN, Label::SkyCastsShadows) => Label::SkyCastsShadowsHelp,
+        (FORM_SUN, Label::SkyDiskTint) => Label::SkyDiskTintHelp,
+        (FORM_SUN, Label::SkyShadowsInAir) => Label::SkyShadowsInAirHelp,
+        (FORM_SKY_LIGHT, Label::SkyIntensity) => Label::SkyLightIntensityHelp,
+        (FORM_SKY_LIGHT, Label::SkyColour) => Label::SkyLightColourHelp,
+        (FORM_SKY_LIGHT, Label::SkySolidBelow) => Label::SkySolidBelowHelp,
+        (FORM_SKY_LIGHT, Label::SkyColourBelow) => Label::SkyColourBelowHelp,
+        (FORM_SKY_LIGHT, Label::SkyBelowShare) => Label::SkyBelowShareHelp,
+        (FORM_SKY_LIGHT, Label::SkyLiveCapture) => Label::SkyLiveCaptureHelp,
+        (FORM_SKY_LIGHT, Label::SkyCaptureSize) => Label::SkyCaptureSizeHelp,
+        (FORM_FOG, Label::SkyDensity) => Label::SkyFogDensityHelp,
+        (FORM_FOG, Label::SkyColour) => Label::SkyFogColourHelp,
+        (FORM_FOG, Label::SkyFalloff) => Label::SkyFalloffHelp,
+        (FORM_FOG, Label::SkyBaseHeight) => Label::SkyBaseHeightHelp,
+        (FORM_FOG, Label::SkyMaxOpacity) => Label::SkyMaxOpacityHelp,
+        (FORM_FOG, Label::SkyFogStart) => Label::SkyFogStartHelp,
+        (FORM_CLOUDS, Label::SkyCoverage) => Label::SkyCoverageHelp,
+        (FORM_CLOUDS, Label::SkyDensity) => Label::SkyCloudDensityHelp,
+        (FORM_CLOUDS, Label::SkyAltitude) => Label::SkyAltitudeHelp,
+        (FORM_CLOUDS, Label::SkyThickness) => Label::SkyThicknessHelp,
+        (FORM_CLOUDS, Label::SkyPatternSize) => Label::SkyPatternSizeHelp,
+        (
+            FORM_CLOUDS,
+            Label::SkyWindX | Label::SkyWindZ | Label::SkyWindUp | Label::SkyWindSpeed,
+        ) => Label::SkyWindHelp,
+        (FORM_CLOUDS, Label::SkyColour) => Label::SkyCloudColourHelp,
+        (FORM_CLOUDS, Label::SkyCloudSkyLight) => Label::SkyCloudSkyLightHelp,
+        (FORM_CLOUDS, Label::SkyStorm) => Label::SkyStormHelp,
+        (FORM_HLOD, Label::HlodExpert) => Label::HlodExpertHelp,
+        (FORM_HLOD, Label::HlodObject) => Label::HlodObjectHelp,
+        (FORM_HLOD, Label::HlodGrouped) => Label::HlodGroupedHelp,
+        (FORM_HLOD, Label::HlodNear) => Label::HlodNearHelp,
+        (FORM_HLOD, Label::HlodMedium) => Label::HlodMediumHelp,
+        (FORM_HLOD, Label::HlodFar) => Label::HlodFarHelp,
+        (FORM_HLOD, Label::HlodForever) => Label::HlodForeverHelp,
+        _ => return None,
+    })
 }
 
 /// Paints the panel of generation at `rect` (§7.6bis « Génération par IA cloud »), as the
@@ -1077,6 +1638,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         filter: "",
         title_holds: true,
         headed: false,
+        section: GENERATION_SECTIONS[0],
+        columns: false,
     };
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -1116,9 +1679,14 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             );
         }
     }
+    // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
-    let width = Button::width(paint.text, &look, words);
-    let button = Rect::new(foot.right() - inset - width, foot.y + inset, width, control);
+    let button = Rect::new(
+        foot.x + inset,
+        foot.y + inset,
+        foot.width - 2 * inset,
+        control,
+    );
     paint.note_inert(button);
     let mut state = ButtonState::default();
     state.disabled = true;
@@ -1182,39 +1750,81 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         filter: "",
         title_holds: true,
         headed: false,
+        section: Label::GmProject,
+        columns: false,
     };
     if !lines.head(paint, (0, Label::GmProject, ""), folds.open(panel, 0), None) {
         return;
     }
     if folds.open(panel, 0) {
+        // In the web editor's order: the scenes the game and the editor open on, the player and
+        // its avatar, the groups of its character, the interface and the keys, what the game
+        // saved.
         lines.asset(paint, Label::GmStartScene, ASSET_GAME_FIRST);
+        lines.asset(paint, Label::GmEditorStart, ASSET_EDITOR_START);
+        lines.choice(paint, Label::GmPlayer, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
-        lines.choice(paint, Label::GmView, LIST_GAME_VIEW);
+        // The groups stand in the body of the project, lined up with its lines, a rule between
+        // two and under the last; an open one says what it holds over its lines.
+        for (group, (title, help, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            let section = GAME_GROUPS_FIRST + group;
+            let open = folds.open(panel, section);
+            if !lines.group_head(paint, (section, *title), open, group > 0) {
+                return;
+            }
+            if open
+                && !(lines.note(paint, *help) && lines.form(paint, FORM_CHARACTER_FIRST + group))
+            {
+                return;
+            }
+        }
+        lines.close_groups(paint);
         lines.asset(paint, Label::GmInterface, ASSET_GAME_FIRST + 2);
         lines.asset(paint, Label::GmControls, ASSET_GAME_FIRST + 3);
         // No game has saved anything yet: nothing to clear.
         lines.waiting_button(paint, Label::GmSave, Label::GmClearSave);
+    }
+    // The sequence the game starts with, then what this scene plays over its project.
+    let open = folds.open(panel, GAME_START_SEQUENCE);
+    let head = (GAME_START_SEQUENCE, Label::GmStartSequence, "");
+    if !lines.head(paint, head, open, None) {
+        return;
+    }
+    if open {
+        lines.asset(paint, Label::DocumentSequence, ASSET_START_SEQUENCE);
     }
     let open = folds.open(panel, 1);
     if !lines.head(paint, (1, Label::GmThisScene, SCENE_NAME), open, None) {
         return;
     }
     if open {
-        lines.choice(paint, Label::GmView, LIST_SCENE_VIEW);
+        lines.choice(paint, Label::GmPlayer, LIST_SCENE_VIEW);
+        lines.asset(paint, Label::GmAvatar, ASSET_SCENE_AVATAR);
+        if !lines.groups(paint, &CHARACTER_HEADS) {
+            return;
+        }
+        lines.close_groups(paint);
         lines.choice(paint, Label::GmInterface, LIST_SCENE_INTERFACE);
-    }
-    for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
-        let section = GAME_GROUPS_FIRST + group;
-        let open = folds.open(panel, section);
-        if !lines.head(paint, (section, *title, ""), open, None) {
-            return;
-        }
-        if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
-            return;
-        }
+        lines.asset(paint, Label::GmControls, ASSET_SCENE_CONTROLS);
     }
     scroll.end_seen = true;
 }
+
+/// The section of the panel of the game mode that names the sequence the game starts with: after
+/// the project, its groups and this scene.
+const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
+
+/// The groups of the settings of the character, in order, each its title and what it holds: this
+/// scene shows them folded, its own values not developed yet.
+const CHARACTER_HEADS: [(Label, Label); CHARACTER_GROUPS.len()] = {
+    let mut heads = [(Label::GmWalking, Label::GmWalkingHelp); CHARACTER_GROUPS.len()];
+    let mut group = 0;
+    while group < heads.len() {
+        heads[group] = (CHARACTER_GROUPS[group].0, CHARACTER_GROUPS[group].1);
+        group += 1;
+    }
+    heads
+};
 
 /// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
 /// in the line of its title), its head the component of a head, with its one tool `tool` playing
@@ -1843,22 +2453,67 @@ impl DetailTexts {
     }
 }
 
-/// The sections of the properties with no entity chosen, and those of an entity.
-const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
-    (Label::SectionScene, None),
-    (Label::SectionBackground, None),
-    (Label::SectionAtmosphere, Some(true)),
-    (Label::SectionSun, Some(false)),
-    (Label::SectionSkyLight, Some(true)),
-    (Label::SectionFog, Some(false)),
-    (Label::SectionClouds, Some(false)),
+/// A section of the properties with no entity chosen: its title, its switch if it has one, the
+/// place of the form of example of its lines if it has one, the sentence that says what it does.
+type SceneSection = (Label, Option<bool>, Option<u8>, Option<Label>);
+
+/// The sections of the properties with no entity chosen, in the order of the web editor's, each
+/// with its switch if it has one, and the form of example of its lines if it has one: the scene,
+/// its background, the five parts of the sky, the HLOD, the world, then the image (its grading,
+/// its vignette, its sharpening, its bloom, its depth of field), with the sentence that says what
+/// the section does, when it has one.
+const SCENE_SECTIONS: [SceneSection; 14] = [
+    (Label::SectionScene, None, None, None),
+    (Label::SectionBackground, None, None, None),
+    (
+        Label::SectionAtmosphere,
+        Some(true),
+        Some(FORM_ATMOSPHERE),
+        None,
+    ),
+    (Label::SectionSun, Some(false), Some(FORM_SUN), None),
+    (
+        Label::SectionSkyLight,
+        Some(true),
+        Some(FORM_SKY_LIGHT),
+        None,
+    ),
+    (Label::SectionFog, Some(false), Some(FORM_FOG), None),
+    (Label::SectionClouds, Some(false), Some(FORM_CLOUDS), None),
+    (Label::SectionHlod, None, Some(FORM_HLOD), None),
+    (Label::SectionWorld, None, Some(FORM_WORLD), None),
+    (Label::PostGrading, None, Some(FORM_GRADING), None),
+    (
+        Label::PostVignette,
+        None,
+        Some(FORM_VIGNETTE),
+        Some(Label::PostVignetteAbout),
+    ),
+    (
+        Label::PostSharpen,
+        None,
+        Some(FORM_SHARPEN),
+        Some(Label::PostSharpenAbout),
+    ),
+    (
+        Label::PostBloom,
+        None,
+        Some(FORM_BLOOM),
+        Some(Label::PostBloomAbout),
+    ),
+    (
+        Label::PostDepthOfField,
+        None,
+        Some(FORM_FOCUS),
+        Some(Label::PostDepthOfFieldAbout),
+    ),
 ];
 
 /// The sections of the properties of an entity, in order, as the web editor's: the transform
 /// first, its name heading it; no line of its kind nor of its visibility (the eye of the outliner
 /// says it).
 /// The place of the first of them among the sections of the properties, after those of the scene.
-const ENTITY_FIRST: u8 = 8;
+const ENTITY_FIRST: u8 = 16;
 
 const ENTITY_SECTIONS: [Label; 3] = [
     Label::SectionTransform,
@@ -1908,6 +2563,8 @@ pub(crate) fn details(
         filter: &session.editor.filters[2],
         title_holds: false,
         headed: false,
+        section: Label::SectionScene,
+        columns: false,
     };
     let chosen = session
         .editor
@@ -1923,12 +2580,35 @@ pub(crate) fn details(
             text.clear();
             let _ = write!(text, "{count}");
         }
-        for (section, (title, switch)) in (0..).zip(SCENE_SECTIONS) {
+        for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
             if !open {
+                continue;
+            }
+            // Open while off, a part says what to turn on; what it does, when it says so.
+            let ended = match (switch, about) {
+                (Some(false), _) => lines.note(paint, Label::SectionOffHelp),
+                (_, Some(about)) => lines.note(paint, about),
+                _ => true,
+            };
+            if !ended {
+                return;
+            }
+            // A part switched off shows no line: the sentence says how to see them.
+            if switch == Some(false) {
+                continue;
+            }
+            if let Some(form) = form {
+                if !lines.form(paint, form) || !lines.groups(paint, sky_groups(form)) {
+                    return;
+                }
+                // The curve of display of the grading follows its form.
+                if title == Label::PostGrading {
+                    lines.choice(paint, Label::PostToneMapping, LIST_TONE_MAPPING);
+                }
                 continue;
             }
             match section {
@@ -2096,9 +2776,30 @@ struct Lines<'f> {
     title_holds: bool,
     /// Whether a head of a section was laid already (a rule goes above the next).
     headed: bool,
+    /// The title of the section laid last.
+    section: Label,
+    /// Whether a line of the section laid last wears a glyph of its own (a file, a list of the
+    /// modes of play): every chooser of it then keeps the columns of its glyph
+    /// ([`crate::widgets::ChooserColumns`]). The section decides, each for itself.
+    columns: bool,
 }
 
+/// The sections a line of which wears a glyph of its own (a field of a file, a list of the modes
+/// of play): each list of them keeps the column of the glyph, so that all start at the same place;
+/// in any other, a list fills its control.
+const GLYPH_SECTIONS: [Label; 4] = [
+    Label::SectionBackground,
+    Label::GmProject,
+    Label::GmStartSequence,
+    Label::GmThisScene,
+];
+
 impl Lines<'_> {
+    /// The width of a line of property: the room of a section.
+    fn row_width(&self) -> i64 {
+        self.area.width - 2 * self.inset
+    }
+
     /// The head of a section, `aside` its short value at its end, a rule above it but for the
     /// first; whether there was room.
     fn head(
@@ -2112,6 +2813,8 @@ impl Lines<'_> {
             return false;
         }
         self.title_holds = holds(paint.word(title), self.filter);
+        self.section = title;
+        self.columns = GLYPH_SECTIONS.contains(&title);
         let first = !self.headed;
         self.headed = true;
         // A head scrolled above the top of the panel is passed, not drawn.
@@ -2197,6 +2900,83 @@ impl Lines<'_> {
         bottom <= self.area.bottom()
     }
 
+    /// The folded groups `groups` of the section laid last, after its lines, each its title and
+    /// what it holds: each a head standing in its body, lined up with its lines, a rule between
+    /// two. The preview has none of their lines yet: each is greyed, cannot open, and its tooltip
+    /// says so, then what it holds (`unbuilt`). With words searched, a group is kept when its title
+    /// or its section's holds them. Whether they ended within the panel.
+    fn groups(&mut self, paint: &mut Paint<'_>, groups: &[(Label, Label)]) -> bool {
+        let mut first = true;
+        for &(title, help) in groups {
+            if !(self.title_holds || holds(paint.word(title), self.filter)) {
+                continue;
+            }
+            if self.y + self.control > self.area.bottom() {
+                return false;
+            }
+            if !first {
+                self.rule_within(paint);
+            }
+            // A head scrolled above the top of the panel is passed, not drawn.
+            if self.y >= self.area.y {
+                let row = Rect::new(self.area.x, self.y, self.area.width, self.control);
+                paint.section_unbuilt(row, title, help);
+            }
+            first = false;
+            self.y += self.control;
+        }
+        true
+    }
+
+    /// The head of the group `title` standing in the body of the section laid last, lined up with
+    /// its lines, folding as section `section`, a rule across the lines above it when `ruled`;
+    /// whether there was room. The section around it still names its lines.
+    fn group_head(
+        &mut self,
+        paint: &mut Paint<'_>,
+        (section, title): (u8, Label),
+        open: bool,
+        ruled: bool,
+    ) -> bool {
+        if self.y + self.control > self.area.bottom() {
+            return false;
+        }
+        if ruled {
+            self.rule_within(paint);
+        }
+        // A head scrolled above the top of the panel is passed, not drawn.
+        if self.y >= self.area.y {
+            let fold = Fold {
+                panel: self.panel,
+                section,
+            };
+            paint.section(
+                Rect::new(self.area.x, self.y, self.area.width, self.control),
+                Hit::Fold(fold),
+                (title, ""),
+                open,
+                None,
+            );
+        }
+        self.y += self.control;
+        true
+    }
+
+    /// A rule across the lines of the section laid last, where the next line starts: between two
+    /// groups standing in its body.
+    fn rule_within(&self, paint: &mut Paint<'_>) {
+        if self.y >= self.area.y && self.y < self.area.bottom() {
+            paint.rule(self.area.x + self.inset, self.y, self.row_width());
+        }
+    }
+
+    /// The rule under the last group standing in the body of the section laid last, when lines of
+    /// that section follow it, and the gap of a line before them.
+    fn close_groups(&mut self, paint: &mut Paint<'_>) {
+        self.rule_within(paint);
+        self.y += self.gap;
+    }
+
     /// A line whose value is a file of the project: its field, its three buttons; inert while
     /// the field of place `place` of [`crate::ui::Inputs::assets`]: its list of the files of
     /// example opens in a surface of its own; its three buttons wait for the browser.
@@ -2212,10 +2992,20 @@ impl Lines<'_> {
             .copied()
             .flatten();
         let spec = asset_spec(place, paint.language, chosen);
+        // A section too narrow for three tools beside the name of a file folds them into « ⋯ ».
+        let folded = self.row_width() < paint.inputs.look.field_narrow.0;
+        let language = paint.language;
+        let tools = [
+            Label::FileToolTake,
+            Label::FileToolShow,
+            Label::FileToolOpen,
+        ]
+        .map(|label| label.text(language));
         if let Some(field) = paint.inputs.assets.get_mut(usize::from(place)) {
             // The line at the foot of its list that asks the system's box of files, in the
             // language of the window.
-            field.set_browse(Some(Label::BrowseFile.text(paint.language)));
+            field.set_browse(Some(Label::BrowseFile.text(language)));
+            field.set_tools(folded, tools);
             field.draw(
                 paint.canvas,
                 paint.text,
@@ -2224,18 +3014,64 @@ impl Lines<'_> {
                 &spec,
             );
         }
+        self.grey_unbuilt(paint, row, name);
+    }
+
+    /// Greys the line of control `row` named `name` when the preview cannot apply it yet
+    /// (`unbuilt`): its control and its end under the grey, the whole line noted over what it
+    /// drew, so that nothing of it plays and its tooltip says why, then what the setting does.
+    fn grey_unbuilt(&self, paint: &mut Paint<'_>, row: Rect, name: Label) {
+        let Some(help) = unbuilt_line(self.panel, self.section, name) else {
+            return;
+        };
+        let look = paint.inputs.look;
+        let whole = Rect::new(
+            self.area.x + self.inset,
+            row.y,
+            self.area.width - 2 * self.inset,
+            row.height,
+        );
+        let line = crate::widgets::PropertyLine::at(&look, whole.control());
+        line.grey(paint.canvas, &look, look.panel);
+        let whole = line.whole();
+        paint.note_unbuilt(Rect::new(whole.x, whole.y, whole.w, whole.h), help);
     }
 
     /// A line whose value is the list of place `place` of [`crate::ui::Inputs::lists`].
     fn list(&mut self, paint: &mut Paint<'_>, name: Label, place: u8, value: &str) {
         if let Some(row) = self.next(paint, name) {
-            let width = (row.width * 2 / 3).max(paint.p(theme::CATEGORY_WIDTH));
-            paint.list(
-                Rect::new(row.x, row.y, width.min(row.width), row.height),
-                place,
-                value,
-            );
+            self.chooser(paint, row, place, value);
+            self.grey_unbuilt(paint, row, name);
         }
+    }
+
+    /// The list of place `place` showing `value` in the control `row` of its line: the whole
+    /// control, or, in a section where a line wears a glyph of its own, the columns of a chooser,
+    /// so that every list of the section starts where its fields of a file do; a list has no
+    /// tools, so it ends where every other control ends. A list of the modes of play wears the
+    /// glyph of the mode held; any other, quiet, the glyph of a choice in a list, which it gives
+    /// way of in a section too narrow for its choice to be read beside it.
+    fn chooser(&self, paint: &mut Paint<'_>, row: Rect, place: u8, value: &str) {
+        let look = paint.inputs.look;
+        let modes = matches!(place, LIST_GAME_VIEW | LIST_SCENE_VIEW);
+        let yields = !modes && self.row_width() < look.field_narrow.1;
+        if !self.columns || yields {
+            paint.list(row, place, value);
+            return;
+        }
+        let columns = crate::widgets::ChooserColumns::of(&look, row.control()).without_tools();
+        let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
+        let (glyph, ink) = match mode_glyph(place, chosen.unwrap_or(0)) {
+            Some(glyph) => (glyph, look.text),
+            None => (Icon::ListChoice, look.muted),
+        };
+        columns.draw_glyph(paint.canvas, (paint.text, &look), glyph, ink);
+        let control = columns.control;
+        paint.list(
+            Rect::new(control.x, control.y, control.w, control.h),
+            place,
+            value,
+        );
     }
 
     /// A line named `name` whose value is a button saying `words` that the engine cannot play
@@ -2259,22 +3095,26 @@ impl Lines<'_> {
             (words, ButtonKind::Neutral),
             &state,
         );
+        // Listed as not developed yet, the line says so, then what the button does.
+        self.grey_unbuilt(paint, row, name);
     }
 
-    /// A quiet note of a line across the panel, in the muted colour of the text: what a section
+    /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
     /// says of itself. Whether it ended within the panel.
     fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
-        let Some(block) = self.block(self.control) else {
+        let words = paint.word(words);
+        let width = self.area.width - 2 * self.inset;
+        let height = crate::widgets::about_height(paint.text, width, words);
+        let Some(block) = self.block(height) else {
             return self.y <= self.area.bottom();
         };
         self.y += self.gap;
-        let words = paint.word(words);
-        paint.write(
-            (block.x, block.y, block.height),
-            Style::Label,
-            theme::MUTED,
+        let look = paint.inputs.look;
+        crate::widgets::draw_about(
+            paint.canvas,
+            (paint.text, &look),
+            ((block.x, block.y), block.width),
             words,
-            block.width,
         );
         true
     }
@@ -2313,15 +3153,18 @@ impl Lines<'_> {
         let (words, count, chosen) = list_choices(place, paint.language, (samples, chosen));
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            paint.list(row, place, shown);
+            self.chooser(paint, row, place, shown);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
+    /// A line named `name` whose value is the list of place `place` the list keeps itself.
     fn choice(&mut self, paint: &mut Paint<'_>, name: Label, place: u8) {
         let (words, count, chosen) = kept_choices(place, paint.language, &paint.inputs.list_chosen);
         let shown = words[..count].get(chosen).copied().unwrap_or("");
         if let Some(row) = self.next(paint, name) {
-            paint.list(row, place, shown);
+            self.chooser(paint, row, place, shown);
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -2339,9 +3182,12 @@ impl Lines<'_> {
         );
         if let Some(row) = self.next(paint, name) {
             paint.colour(row, place, colour);
-            // The button that puts back the default, at the end of the line: played only when
-            // the colour is not its default.
-            paint.reset(line, colour != theme::VIEWPORT && place == 1);
+            // The button that puts back the default, at the end of the line, only where there is
+            // a default: played only when the colour is not it.
+            if let Some(default) = COLOUR_DEFAULTS.get(usize::from(place)).copied().flatten() {
+                paint.reset(line, colour != default);
+            }
+            self.grey_unbuilt(paint, row, name);
         }
     }
 
@@ -3431,6 +4277,173 @@ mod tests {
         );
     }
 
+    /// The quality says as the web editor's: its groups what following the preset means, the
+    /// measure that nothing was measured only under « Auto », the mode its share of the view, and
+    /// a scale on the share of a mode that mode, « Personnalisée · N % » for a scale on no share.
+    #[test]
+    fn the_quality_says_its_groups_its_measure_under_auto_only_and_a_scale_of_its_own() {
+        let french = Language::French;
+        let mut chosen = [0; LISTS];
+        let mode = |chosen: &[usize; LISTS], scale| {
+            let mut out = String::new();
+            write_mode_words(french, chosen, scale, &mut out);
+            out
+        };
+        assert_eq!(mode(&chosen, Some(100.0)), "Selon la vue");
+        chosen[usize::from(LIST_QUALITY_MODE)] = 1;
+        assert_eq!(mode(&chosen, Some(100.0)), "Native · 100 %");
+        assert_eq!(mode(&chosen, Some(69.0)), "Personnalisée · 69 %");
+        chosen[usize::from(LIST_QUALITY_MODE)] = 2;
+        assert_eq!(mode(&chosen, Some(67.0)), "Qualité · 67 %");
+        // A scale on the share of another mode is that mode, never « Custom ».
+        assert_eq!(mode(&chosen, Some(50.0)), "Performance · 50 %");
+        assert_eq!(mode(&chosen, Some(33.4)), "Ultra performance · 33 %");
+        // The shares are the web editor's fractions in whole percent.
+        let fractions = [1.0, 1.5, 1.7, 2.0, 3.0].map(|of: f64| Some((100.0 / of).round() as i64));
+        assert_eq!(RESOLUTION_SHARES[1..], fractions);
+        // The sentence of the groups lies between their head and their first list.
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Quality;
+        bench.paint(panel);
+        let place = |bench: &FoldBench, hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect,
+            None => panic!("{hit:?} drawn"),
+        };
+        let head = place(
+            &bench,
+            Hit::Fold(Fold {
+                panel,
+                section: QUALITY_GROUPS,
+            }),
+        );
+        let first = place(&bench, Hit::List(LIST_QUALITY_FIRST + 1));
+        let words = Label::QualityGroupsHint.text(french);
+        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let said = crate::widgets::about_height(&bench.text, width, words);
+        assert!(
+            said > bench.text.line_height(Style::Label),
+            "on two lines at least"
+        );
+        assert!(first.y - head.bottom() >= said, "{head:?} {first:?}");
+        // Under « Auto » the measure says nothing was measured; under « Fine », nothing.
+        let resolution = Hit::Fold(Fold {
+            panel,
+            section: QUALITY_RESOLUTION,
+        });
+        let under_auto = place(&bench, resolution).y;
+        let Some(rank) = crate::sample_data::Samples::rank("quality.preset") else {
+            panic!("the preset is a setting");
+        };
+        // « Fine », the fourth preset.
+        if let Err(error) = bench.session.samples.set(rank, "3") {
+            panic!("the preset set: {error}");
+        }
+        bench.paint(panel);
+        let under_fine = place(&bench, resolution).y;
+        let none = Label::QualityMeasuredNone.text(french);
+        let note = crate::widgets::about_height(&bench.text, width, none);
+        assert_eq!(under_auto - under_fine, note + bench.inputs.look.gap);
+    }
+
+    /// The project's part of the game mode lays its lines in the web editor's order — the scene
+    /// the game starts on, the scene the editor opens (« Dernière ouverte », its own glyph in full
+    /// ink), the player, its avatar — the player wearing the glyph of its mode, each line its
+    /// explanation in its tooltip; the groups of the character stand in it between the avatar and
+    /// the interface; then the sequence the game starts with, then this scene.
+    #[test]
+    fn the_game_mode_lays_its_project_as_the_web_editor_s_and_the_player_wears_its_mode() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::GameMode;
+        // Every group folded, that the whole panel is seen.
+        for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+            if *open {
+                bench.folds.toggle(Fold {
+                    panel,
+                    section: GAME_GROUPS_FIRST + group,
+                });
+            }
+        }
+        bench.paint(panel);
+        let top = |hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect.y,
+            None => panic!("{hit:?} drawn"),
+        };
+        let head = |section| Hit::Fold(Fold { panel, section });
+        let mut order = vec![
+            top(Hit::Asset(ASSET_GAME_FIRST)),
+            top(Hit::Asset(ASSET_EDITOR_START)),
+            top(Hit::List(LIST_GAME_VIEW)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 1)),
+        ];
+        order.extend(
+            (0..)
+                .take(CHARACTER_GROUPS.len())
+                .map(|group| top(head(GAME_GROUPS_FIRST + group))),
+        );
+        order.extend([
+            top(Hit::Asset(ASSET_GAME_FIRST + 2)),
+            top(Hit::Asset(ASSET_GAME_FIRST + 3)),
+            top(head(GAME_START_SEQUENCE)),
+        ]);
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // The project folded, the sequence and this scene seen whole.
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
+        let top = |hit: Hit| match bench.ui.rect_of(hit) {
+            Some(rect) => rect.y,
+            None => panic!("{hit:?} drawn"),
+        };
+        let order = [
+            top(head(GAME_START_SEQUENCE)),
+            top(Hit::Asset(ASSET_START_SEQUENCE)),
+            top(head(1)),
+            top(Hit::List(LIST_SCENE_VIEW)),
+            top(Hit::Asset(ASSET_SCENE_AVATAR)),
+            top(Hit::List(LIST_SCENE_INTERFACE)),
+            top(Hit::Asset(ASSET_SCENE_CONTROLS)),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // The groups of this scene between its avatar and its interface, greyed and shut, the
+        // first saying what it holds.
+        let avatar = top(Hit::Asset(ASSET_SCENE_AVATAR));
+        let control = bench.inputs.look.control;
+        let gap = bench.inputs.look.gap;
+        let middle = f64::from(BENCH.0) / 2.0;
+        let first = avatar + control + gap + control / 2;
+        assert!(matches!(
+            bench.ui.at((middle, first as f64)),
+            Some(Hit::Unbuilt(_, Some(Label::GmWalkingHelp)))
+        ));
+        let Some(sequence) = bench.ui.rect_of(Hit::Asset(ASSET_START_SEQUENCE)) else {
+            panic!("the sequence the game starts with drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(sequence.middle()),
+            Some(Hit::Unbuilt(_, Some(Label::GmStartSequenceHelp)))
+        ));
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
+        let spec = asset_spec(ASSET_EDITOR_START, Language::French, None);
+        assert_eq!(
+            (spec.name, spec.empty, spec.empty_glyph),
+            (None, "Dernière ouverte", Some(Icon::FileClock))
+        );
+        let Some(field) = bench.ui.rect_of(Hit::Asset(ASSET_EDITOR_START)) else {
+            panic!("the scene the editor opens drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(field.middle()),
+            Some(Hit::Unbuilt(_, Some(Label::GmEditorStartHelp)))
+        ));
+        // Each mode its glyph, the scene's first choice (the project's) none of them.
+        assert_eq!(mode_glyph(LIST_GAME_VIEW, 0), Some(Icon::PersonEye));
+        assert_eq!(mode_glyph(LIST_GAME_VIEW, 4), Some(Icon::AirplaneTakeoff));
+        assert_eq!(mode_glyph(LIST_SCENE_VIEW, 0), None);
+        assert_eq!(mode_glyph(LIST_SCENE_VIEW, 2), Some(Icon::CameraPerson));
+        assert_eq!(mode_glyph(LIST_GEN_FAMILY, 0), None);
+        assert_eq!(MODE_GLYPHS.len(), GAME_VIEWS.len());
+    }
+
     #[test]
     fn a_light_wears_the_warning_s_ink_and_the_floor_the_tint_of_3d() {
         // `actorIcons.ts` of the web editor: a light `text-warning` (rgb(224,163,80)), a shape
@@ -3745,6 +4758,8 @@ mod tests {
         texts: DetailTexts,
         scroll: Scroll,
         rows: TreeRows,
+        /// The width of the panel, in pixels (the room's, unless a test narrows it).
+        width: i64,
     }
 
     /// The room of the panel, in pixels.
@@ -3777,13 +4792,14 @@ mod tests {
                 texts: DetailTexts::new(),
                 scroll: Scroll::default(),
                 rows: TreeRows::new(),
+                width: i64::from(BENCH.0),
             }
         }
 
         /// Paints `panel` again, whole, as the window paints its layer: its pieces noted again.
         fn paint(&mut self, panel: PanelId) {
             self.ui.begin_under();
-            let rect = Rect::new(0, 0, i64::from(BENCH.0), i64::from(BENCH.1));
+            let rect = Rect::new(0, 0, self.width, i64::from(BENCH.1));
             let mut paint = Paint {
                 canvas: &mut self.canvas,
                 text: &self.text,
@@ -3897,8 +4913,10 @@ mod tests {
         let mut folds = Folds::OPENING;
         let panel = PanelId::Properties;
         let shown = sections_of(panel, false);
-        for section in 0..2 {
-            folds.toggle(Fold { panel, section });
+        for section in (0..).take(SCENE_SECTIONS.len()) {
+            if folds.open(panel, section) {
+                folds.toggle(Fold { panel, section });
+            }
         }
         assert_eq!(folds.shown(panel, shown), FoldShown::Folded);
         folds.fold_all(panel, shown);
@@ -4136,7 +5154,7 @@ mod tests {
         let folds = Folds::OPENING;
         assert!(folds.open(PanelId::GameMode, 0));
         assert!(folds.open(PanelId::GameMode, 1));
-        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             assert_eq!(
                 folds.open(PanelId::GameMode, GAME_GROUPS_FIRST + group),
                 *open
@@ -4155,6 +5173,603 @@ mod tests {
         assert!(scroll.by(100));
         assert_eq!(scroll.offset, 0);
         assert!(!scroll.by(10));
+    }
+
+    /// In every panel with lists, each list starts and ends where the others do and, in a panel
+    /// where a line holds a file, starts where the field of each file does; there, every list shows
+    /// a glyph in the box the files show theirs in: no hole. A list has no tools: it ends where
+    /// every other control of the lines ends (a number, the last tool of a file), never short of it.
+    #[test]
+    fn every_chooser_of_a_panel_shares_its_edges_and_none_leaves_a_hole() {
+        use crate::widgets::ChooserColumns;
+        let panels = [
+            (PanelId::Properties, true),
+            (PanelId::GameMode, true),
+            (PanelId::Quality, false),
+            (PanelId::Generation, false),
+        ];
+        for (panel, files) in panels {
+            let mut bench = FoldBench::new();
+            bench.paint(panel);
+            let look = bench.inputs.look;
+            let lists: Vec<Rect> = (0..u8::try_from(LISTS).unwrap_or(u8::MAX))
+                .filter_map(|place| bench.ui.rect_of(Hit::List(place)))
+                .collect();
+            let fields: Vec<Rect> = (0..u8::try_from(crate::sample_data::ASSET_FIELDS)
+                .unwrap_or(u8::MAX))
+                .filter_map(|place| bench.ui.rect_of(Hit::Asset(place)))
+                .collect();
+            assert!(!lists.is_empty(), "{panel:?} shows lists");
+            assert_eq!(!fields.is_empty(), files, "{panel:?}");
+            let edges = |rect: Rect| (rect.x, rect.right());
+            let first = edges(lists[0]);
+            for list in &lists {
+                assert_eq!(edges(*list), first, "{panel:?}: a list of another width");
+            }
+            for row in &fields {
+                // The field starts after the box of its glyph, its tools folded or not.
+                let field = ChooserColumns::of(&look, row.control()).control;
+                assert_eq!(field.x, first.0, "{panel:?}: a file starts with the lists");
+                // The control of every line (a number's, a file's with its tools) ends there.
+                assert_eq!(
+                    row.right(),
+                    first.1,
+                    "{panel:?}: a list ends with the controls"
+                );
+                // Each list keeps the box of a glyph where the files show theirs, and draws one.
+                let span = Rect::new(row.x, lists[0].y, row.width, row.height);
+                let glyph = ChooserColumns::of(&look, span.control()).glyph;
+                let ground = bench.canvas.pixel(glyph.x, glyph.y);
+                let drawn = (glyph.y..glyph.bottom())
+                    .any(|y| (glyph.x..glyph.right()).any(|x| bench.canvas.pixel(x, y) != ground));
+                assert!(drawn, "{panel:?}: a hole where a glyph goes");
+            }
+        }
+    }
+
+    /// The section decides the columns of its lists, as the web editor's: in Details, the list of
+    /// the background (whose section holds the sky, a file) keeps the box of a glyph and draws the
+    /// glyph of a choice in a list there, quiet; the curve of display of the grading (no glyph in
+    /// its section) fills its control. Narrow, the plain lists give way of their glyph and fill
+    /// their control, a list of the modes of play keeps its own, and each field of a file keeps
+    /// the room of one tool, « ⋯ ».
+    #[test]
+    fn the_section_decides_the_columns_of_its_lists_and_a_narrow_one_folds_and_gives_way() {
+        use crate::widgets::ChooserColumns;
+        let list = |bench: &FoldBench, place: u8| match bench.ui.rect_of(Hit::List(place)) {
+            Some(rect) => rect,
+            None => panic!("the list {place} shown"),
+        };
+        let file = |bench: &FoldBench, place: u8| {
+            let Some(row) = bench.ui.rect_of(Hit::Asset(place)) else {
+                panic!("the file {place} shown");
+            };
+            let look = bench.inputs.look;
+            let field = bench.inputs.assets[usize::from(place)].field_in(&look, row.control());
+            (field, row.control())
+        };
+        let mut bench = FoldBench::new();
+        let look = bench.inputs.look;
+        let (glyph, gap, ..) = look.field_columns;
+        // The scene and the world folded: the grading in view under the background.
+        for section in [0, 8] {
+            bench.folds.toggle(Fold {
+                panel: PanelId::Properties,
+                section,
+            });
+        }
+        bench.paint(PanelId::Properties);
+        let background = list(&bench, LIST_BACKGROUND);
+        let curve = list(&bench, LIST_TONE_MAPPING);
+        assert_eq!(
+            background.x - curve.x,
+            glyph + gap,
+            "only the background keeps a glyph"
+        );
+        assert_eq!(background.right(), curve.right());
+        let box_of = Rect::new(curve.x, background.y, glyph, background.height);
+        let ground = bench.canvas.pixel(box_of.x, box_of.y);
+        let quiet = (box_of.y..box_of.bottom())
+            .any(|y| (box_of.x..box_of.right()).any(|x| bench.canvas.pixel(x, y) != ground));
+        assert!(quiet, "the glyph of a choice in its box");
+        let (field, span) = file(&bench, ASSET_SKY);
+        assert_eq!(field, ChooserColumns::of(&look, span).control);
+        // A panel whose lines are under the two widths of the web editor's rules.
+        bench.width = 2 * 250;
+        bench.paint(PanelId::Properties);
+        let background = list(&bench, LIST_BACKGROUND);
+        let curve = list(&bench, LIST_TONE_MAPPING);
+        assert_eq!(
+            background.x, curve.x,
+            "the plain list gives way of its glyph"
+        );
+        let (field, span) = file(&bench, ASSET_SKY);
+        assert_eq!(field, ChooserColumns::keeping(&look, span, 1).control);
+        assert!(field.right() > ChooserColumns::of(&look, span).control.right());
+        bench.paint(PanelId::GameMode);
+        let (field, _) = file(&bench, ASSET_GAME_FIRST);
+        assert_eq!(
+            list(&bench, LIST_GAME_VIEW).x,
+            field.x,
+            "a list of the modes keeps its own"
+        );
+    }
+
+    /// The switch « At any distance » opens the far end of the last stage of the HLOD, farthest.
+    #[test]
+    fn at_any_distance_opens_the_last_stage_of_the_hlod() {
+        let fields = &crate::sample_data::HLOD_FIELDS;
+        let name = |index: usize| fields.get(index).map(|field| field.0);
+        assert_eq!(name(HLOD_FOREVER), Some(Label::HlodForever));
+        assert_eq!(name(HLOD_LAST_STAGE), Some(Label::HlodFar));
+    }
+
+    /// Every field not developed yet is listed by its panel and its section, and a form of them
+    /// shown in its panel takes nothing.
+    #[test]
+    fn every_field_not_developed_yet_is_listed_and_takes_nothing() {
+        let listed: Vec<_> = unbuilt_fields(Language::French).collect();
+        let forms: usize = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX))
+            .map(|place| form_rows(place).len())
+            .sum();
+        let groups: usize = SKY_GROUPS
+            .iter()
+            .map(|(_, groups)| groups.len())
+            .sum::<usize>()
+            + CHARACTER_HEADS.len();
+        assert_eq!(listed.len(), forms + UNBUILT_LINES.len() + groups);
+        let resolution = Label::QualityResolution.text(Language::French);
+        assert!(
+            listed
+                .iter()
+                .any(|(panel, section, _)| *panel == PanelId::Quality && *section == resolution)
+        );
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Quality);
+        assert_eq!(bench.ui.rect_of(Hit::Form(FORM_RESOLUTION)), None);
+    }
+
+    /// A list, a file or a colour that has no effect in the preview today is greyed whole and
+    /// played by nothing: what lies over its middle is the line not developed yet, its tooltip the
+    /// reason then what the setting does; a list that writes a setting still opens. Each line of a
+    /// form not developed yet has its own tooltip.
+    /// Each group of the character says what it holds, as the web editor's: open in the project,
+    /// its sentence between its head and its first line; folded and greyed in this scene, its
+    /// tooltip after « Not developed yet ».
+    #[test]
+    fn each_group_of_the_character_says_what_it_holds() {
+        let panel = PanelId::GameMode;
+        let mut bench = FoldBench::new();
+        bench.paint(panel);
+        let walking = Fold {
+            panel,
+            section: GAME_GROUPS_FIRST,
+        };
+        assert!(bench.folds.open(panel, GAME_GROUPS_FIRST), "walking open");
+        let Some(head) = bench.ui.rect_of(Hit::Fold(walking)) else {
+            panic!("the head of the walking drawn");
+        };
+        let middle = f64::from(BENCH.0) / 2.0;
+        let Some(first) = (head.bottom()..i64::from(BENCH.1))
+            .find(|y| matches!(bench.ui.at((middle, *y as f64)), Some(Hit::Unbuilt(..))))
+        else {
+            panic!("a line of the walking drawn");
+        };
+        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let words = Label::GmWalkingHelp.text(Language::French);
+        let said = crate::widgets::about_height(&bench.text, width, words);
+        assert!(first - head.bottom() >= said, "{head:?} {first}");
+        // The project folded, this scene's groups are seen: each says what it holds.
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            if let Some(Hit::Unbuilt(_, Some(help))) = bench.ui.at((middle, y as f64))
+                && helps.last() != Some(&help)
+            {
+                helps.push(help);
+            }
+        }
+        let wanted: Vec<_> = CHARACTER_HEADS.iter().map(|(_, help)| *help).collect();
+        assert!(
+            helps
+                .windows(wanted.len())
+                .any(|run| run == wanted.as_slice()),
+            "{helps:?}"
+        );
+        for language in (0..).map_while(Language::of_rank) {
+            for help in &wanted {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_not_developed_yet_is_covered_whole_and_a_live_one_still_plays() {
+        let mut bench = FoldBench::new();
+        let over = |bench: &FoldBench, hit: Hit| {
+            let Some(rect) = bench.ui.rect_of(hit) else {
+                panic!("{hit:?} drawn");
+            };
+            bench.ui.at(rect.middle())
+        };
+        let unbuilt = |at: Option<Hit>| matches!(at, Some(Hit::Unbuilt(..)));
+        bench.paint(PanelId::Properties);
+        assert!(unbuilt(over(&bench, Hit::List(LIST_BACKGROUND))));
+        assert!(unbuilt(over(&bench, Hit::Asset(ASSET_SKY))));
+        // The groups of the character folded, that the keys under them are seen.
+        for section in (GAME_GROUPS_FIRST..).take(CHARACTER_GROUPS.len()) {
+            if bench.folds.open(PanelId::GameMode, section) {
+                bench.folds.toggle(Fold {
+                    panel: PanelId::GameMode,
+                    section,
+                });
+            }
+        }
+        bench.paint(PanelId::GameMode);
+        assert!(unbuilt(over(&bench, Hit::List(LIST_GAME_VIEW))));
+        assert!(unbuilt(over(&bench, Hit::Asset(ASSET_GAME_FIRST))));
+        assert!(matches!(
+            over(&bench, Hit::Asset(ASSET_GAME_FIRST + 3)),
+            Some(Hit::Unbuilt(_, Some(Label::GmControlsHelp)))
+        ));
+        bench.paint(PanelId::Quality);
+        let preset = Hit::List(LIST_QUALITY_FIRST);
+        assert_eq!(over(&bench, preset), Some(preset));
+        assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_SCOPE))));
+        assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_MODE))));
+        // Down the middle of the panel, a line not developed yet each: where the setting is
+        // written, the measure of the graphics card (its button and its name, the whole line),
+        // the mode, then each line of the form of the resolution.
+        let mut lines: Vec<Hit> = Vec::new();
+        let middle = f64::from(BENCH.0) / 2.0;
+        for y in 0..BENCH.1 {
+            if let Some(hit @ Hit::Unbuilt(..)) = bench.ui.at((middle, f64::from(y)))
+                && lines.last() != Some(&hit)
+            {
+                lines.push(hit);
+            }
+        }
+        let resolution = crate::sample_data::RESOLUTION_FIELDS.len();
+        assert_eq!(lines.len(), 3 + resolution, "{lines:?}");
+    }
+
+    /// The details of the scene lay their sections in the order of the web editor's, the world and
+    /// the effects of the image after the sky and the HLOD, each with its lines and their
+    /// defaults, greyed, not developed yet; a part of the sky open while off says what to do.
+    #[test]
+    fn the_details_of_the_scene_follow_the_web_editor_s_sections_to_the_image() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Properties;
+        // The scene, its background and three effects folded, the part of the sun (off) opened.
+        for section in [0, 1, 3, 10, 11, 12] {
+            bench.folds.toggle(Fold { panel, section });
+        }
+        bench.paint(panel);
+        let mut last = i64::MIN;
+        for section in (0..).take(SCENE_SECTIONS.len()) {
+            let Some(head) = bench.ui.rect_of(Hit::Fold(Fold { panel, section })) else {
+                panic!("section {section} drawn");
+            };
+            assert!(head.y > last, "section {section} in its order");
+            last = head.y;
+        }
+        let world = &bench.inputs.forms[usize::from(FORM_WORLD)];
+        assert_eq!(world.value(0), Some(FormValue::Number(9.81)));
+        assert_eq!(world.value(1), Some(FormValue::Number(-30.0)));
+        let tone = Hit::List(LIST_TONE_MAPPING);
+        let Some(curve) = bench.ui.rect_of(tone) else {
+            panic!("the curve of display drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(curve.middle()),
+            Some(Hit::Unbuilt(..))
+        ));
+        // The forms of the scene are all listed as not developed yet.
+        let listed: Vec<_> = unbuilt_fields(Language::English).collect();
+        let world = Label::SectionWorld.text(Language::English);
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|(_, section, _)| *section == world)
+                .count(),
+            2
+        );
+    }
+
+    /// Each part of the sky switched on and the HLOD, opened, show their lines in the web
+    /// editor's order, each greyed with its own tooltip (not developed yet), never a sentence in
+    /// their place; a part switched off says how to see them and shows none.
+    #[test]
+    fn an_open_part_of_the_sky_and_the_hlod_show_their_lines_not_a_sentence() {
+        let panel = PanelId::Properties;
+        // The unbuilt lines down the middle of the panel between the heads of `section` and of
+        // the section after it.
+        let lines_of = |bench: &FoldBench, section: u8| {
+            let head = |section| {
+                bench
+                    .ui
+                    .rect_of(Hit::Fold(Fold { panel, section }))
+                    .map(|rect| rect.y)
+            };
+            let (Some(top), Some(bottom)) = (head(section), head(section + 1)) else {
+                panic!("sections {section} and after drawn");
+            };
+            let middle = f64::from(BENCH.0) / 2.0;
+            let mut lines: Vec<Hit> = Vec::new();
+            for y in top..bottom {
+                if let Some(hit @ Hit::Unbuilt(..)) = bench.ui.at((middle, y as f64))
+                    && lines.last() != Some(&hit)
+                {
+                    lines.push(hit);
+                }
+            }
+            lines.len()
+        };
+        // A part of the sky: its lines, then its folded groups.
+        for (section, rows) in [
+            (
+                2,
+                crate::sample_data::ATMOSPHERE_FIELDS.len() + sky_groups(FORM_ATMOSPHERE).len(),
+            ),
+            (
+                4,
+                crate::sample_data::SKY_LIGHT_FIELDS.len() + sky_groups(FORM_SKY_LIGHT).len(),
+            ),
+            (7, crate::sample_data::HLOD_FIELDS.len()),
+            (3, 0),
+        ] {
+            let mut bench = FoldBench::new();
+            // The scene and its background folded, the section looked at opened alone.
+            for fold in [0, 1, section] {
+                bench.folds.toggle(Fold {
+                    panel,
+                    section: fold,
+                });
+            }
+            bench.paint(panel);
+            assert_eq!(lines_of(&bench, section), rows, "section {section}");
+        }
+        let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
+        assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
+        assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// The button that generates fills the foot of the panel of generation, from one inset of its
+    /// side to the other, as the web editor's.
+    #[test]
+    fn the_button_that_generates_fills_the_foot_of_its_panel() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Generation);
+        let control = bench.inputs.look.control;
+        let inset = bench.inputs.look.field_padding;
+        // The foot: the last line of a control and its two insets of the panel.
+        let mut found = None;
+        for y in (0..i64::from(BENCH.1)).rev() {
+            let row: Vec<i64> = (0..i64::from(BENCH.0))
+                .filter(|x| matches!(bench.ui.at((*x as f64, y as f64)), Some(Hit::Inert(_))))
+                .collect();
+            if let (Some(first), Some(last)) = (row.first(), row.last()) {
+                found = Some((*first, *last + 1, y));
+                break;
+            }
+        }
+        let Some((left, right, _)) = found else {
+            panic!("the button that generates drawn");
+        };
+        let panel = bench.width;
+        assert!(
+            right - left >= panel - 2 * inset - control,
+            "{left}..{right} of {panel}"
+        );
+        assert!(left <= 2 * inset, "{left}");
+    }
+
+    /// Each part of the sky switched on ends on its groups, as the web editor's: each a head of
+    /// its own title under the last line of the part, folded, greyed, taking nothing (a click
+    /// opens none), a rule between two, none above the first.
+    #[test]
+    fn a_part_of_the_sky_ends_on_its_groups_folded_greyed_and_shut() {
+        let panel = PanelId::Properties;
+        let mut bench = FoldBench::new();
+        // The scene and its background folded, the atmosphere (on) opened alone.
+        for fold in [0, 1, 2] {
+            bench.folds.toggle(Fold {
+                panel,
+                section: fold,
+            });
+        }
+        bench.paint(panel);
+        let head = |bench: &FoldBench, section| {
+            bench
+                .ui
+                .rect_of(Hit::Fold(Fold { panel, section }))
+                .map(|rect| rect.y)
+        };
+        // Atmosphere open: its last line, then its three groups before the head of the sun.
+        let (Some(top), Some(bottom)) = (head(&bench, 2), head(&bench, 3)) else {
+            panic!("the atmosphere and the sun drawn");
+        };
+        let control = bench.inputs.look.control;
+        let groups = sky_groups(FORM_ATMOSPHERE);
+        let middle = f64::from(BENCH.0) / 2.0;
+        // Each says, after « Not developed yet », what it holds: the web editor's sentence under
+        // its open head.
+        for (rank, (_, help)) in groups.iter().enumerate() {
+            let rank = i64::try_from(rank).unwrap_or(i64::MAX);
+            let count = i64::try_from(groups.len()).unwrap_or(i64::MAX);
+            let y = bottom - (count - rank) * control + control / 2;
+            assert!(y > top);
+            assert_eq!(
+                bench.ui.at((middle, y as f64)).map(|hit| match hit {
+                    Hit::Unbuilt(_, said) => said,
+                    _ => None,
+                }),
+                Some(Some(*help)),
+                "group {rank} of the atmosphere greyed, shut, saying what it holds"
+            );
+        }
+        // Every group of every part says it in every language, and no two alike.
+        let helps: Vec<_> = SKY_GROUPS
+            .iter()
+            .flat_map(|(_, groups)| groups.iter().map(|(_, help)| *help))
+            .collect();
+        for language in (0..).map_while(Language::of_rank) {
+            for help in &helps {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+            let mut texts: Vec<_> = helps.iter().map(|help| help.text(language)).collect();
+            texts.sort_unstable();
+            texts.dedup();
+            assert_eq!(texts.len(), helps.len(), "{language:?}");
+        }
+        // Each group's title in the language of the window, in the web editor's order.
+        let listed: Vec<_> = unbuilt_fields(Language::French)
+            .filter(|(_, part, _)| *part == Label::SectionAtmosphere.text(Language::French))
+            .map(|(_, _, name)| name)
+            .collect();
+        assert!(
+            listed.ends_with(&["Composition de l’air", "Planète", "Rendu"]),
+            "{listed:?}"
+        );
+        assert_eq!(sky_groups(FORM_CLOUDS).len(), 7);
+        assert!(sky_groups(FORM_WORLD).is_empty());
+    }
+
+    /// Each line of the HLOD, as the web editor's: its tooltip says what it does after « Not
+    /// developed yet »; each stage reads « from [..] m to [..] m » and has its eye at its end.
+    #[test]
+    fn the_lines_of_the_hlod_say_what_they_do_and_each_stage_has_its_unit_and_its_eye() {
+        let panel = PanelId::Properties;
+        let mut bench = FoldBench::new();
+        for fold in [0, 1, 7] {
+            bench.folds.toggle(Fold {
+                panel,
+                section: fold,
+            });
+        }
+        bench.paint(panel);
+        let middle = f64::from(BENCH.0) / 2.0;
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            if let Some(Hit::Unbuilt(_, help)) = bench.ui.at((middle, y as f64))
+                && helps.last() != Some(&help)
+            {
+                helps.push(help);
+            }
+        }
+        let wanted = [
+            Label::HlodExpertHelp,
+            Label::HlodObjectHelp,
+            Label::HlodGroupedHelp,
+            Label::HlodNearHelp,
+            Label::HlodMediumHelp,
+            Label::HlodFarHelp,
+            Label::HlodForeverHelp,
+        ];
+        assert!(
+            helps.windows(wanted.len()).any(|run| run
+                .iter()
+                .zip(wanted)
+                .all(|(help, label)| *help == Some(label))),
+            "{helps:?}"
+        );
+        let (fields, count) = form_fields(FORM_HLOD, Language::French);
+        for field in &fields[..count] {
+            match field.kind {
+                FormKind::Span(_, words) => {
+                    assert_eq!(words, ["de", "à", "m"]);
+                    assert_eq!(field.tool, Some(Icon::Eye));
+                }
+                _ => assert_eq!(field.tool, None, "{}", field.name),
+            }
+        }
+    }
+
+    /// Each line of a part of the sky says what it does, as the web editor's tooltip of its line,
+    /// in every language: none is left without its words.
+    #[test]
+    fn each_line_of_the_sky_says_what_it_does_in_every_language() {
+        for place in [
+            FORM_ATMOSPHERE,
+            FORM_SUN,
+            FORM_SKY_LIGHT,
+            FORM_FOG,
+            FORM_CLOUDS,
+        ] {
+            for (name, ..) in form_rows(place) {
+                let help = form_help(place, *name);
+                assert!(help.is_some(), "{place} {name:?}");
+                for language in (0..).map_while(Language::of_rank) {
+                    let words = help.map_or("", |help| help.text(language));
+                    assert!(!words.is_empty(), "{place} {name:?} {language:?}");
+                }
+            }
+        }
+    }
+
+    /// Each line of the quality of the rendering the preview cannot apply yet says what it does,
+    /// as the web editor's tooltip of its line, after « Not developed yet »: where the settings are
+    /// written, the measure of the graphics card, the mode, the scale, the adaptation.
+    #[test]
+    fn each_line_of_the_quality_says_what_it_does() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Quality);
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            for x in (0..i64::from(BENCH.0)).step_by(10) {
+                if let Some(Hit::Unbuilt(_, Some(help))) = bench.ui.at((x as f64, y as f64))
+                    && !helps.contains(&help)
+                {
+                    helps.push(help);
+                }
+            }
+        }
+        let wanted = [
+            Label::QualityScopeHelp,
+            Label::QualityBenchmarkHelp,
+            Label::QualityModeHelp,
+            Label::QualityScaleHelp,
+            Label::QualityDynamicHelp,
+        ];
+        assert_eq!(helps, wanted);
+        for language in (0..).map_while(Language::of_rank) {
+            for help in wanted {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+        }
+    }
+
+    /// The colour of an actor is its own, with no default: its line has no button that puts one
+    /// back, nothing at all past its field.
+    #[test]
+    fn a_value_with_no_default_has_no_button_that_puts_one_back() {
+        let mut bench = FoldBench::new();
+        let mut shaped = None;
+        let _ = bench.session.swarm.visit(|entity, seen| {
+            if shaped.is_none() && seen.kind.has_shape() {
+                shaped = Some(entity);
+            }
+        });
+        assert!(shaped.is_some(), "an actor with a shape");
+        bench.session.editor.chosen = shaped;
+        let panel = PanelId::Properties;
+        let look_section = ENTITY_FIRST + 1;
+        if !bench.folds.open(panel, look_section) {
+            bench.folds.toggle(Fold {
+                panel,
+                section: look_section,
+            });
+        }
+        bench.paint(panel);
+        let Some(field) = bench.ui.rect_of(Hit::Colour(0)) else {
+            panic!("the colour of the actor drawn");
+        };
+        let y = field.middle().1;
+        for x in field.right()..i64::from(BENCH.0) {
+            assert_eq!(bench.ui.at((x as f64, y)), None, "past the field at {x}");
+        }
+        assert_eq!(COLOUR_DEFAULTS[1], Some(theme::VIEWPORT));
     }
 
     #[test]

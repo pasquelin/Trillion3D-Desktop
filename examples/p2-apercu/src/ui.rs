@@ -175,6 +175,10 @@ pub(crate) enum Hit {
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
+    /// A whole line of property the preview cannot apply yet (`unbuilt`): greyed, played by
+    /// nothing; its tooltip says so first, then what the setting does, when the line has words for
+    /// it. Its number tells it from the others.
+    Unbuilt(u32, Option<Label>),
     /// The name of a line of property cut in its column: it does nothing; its tooltip is its
     /// whole name.
     Name(Label),
@@ -233,17 +237,22 @@ pub(crate) enum Edge {
     LowSplit,
     /// The edge between the two halves of the left column.
     LeftSplit,
+    /// The edge between the two halves of the start of the low band, and of its end.
+    LowStartSplit,
+    LowEndSplit,
 }
 
 impl Edge {
     /// Every edge, in the order of their ranks.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Left,
         Self::Right,
         Self::Low,
         Self::Split,
         Self::LowSplit,
         Self::LeftSplit,
+        Self::LowStartSplit,
+        Self::LowEndSplit,
     ];
 
     /// Its rank among [`Self::ALL`].
@@ -255,6 +264,8 @@ impl Edge {
             Self::Split => 3,
             Self::LowSplit => 4,
             Self::LeftSplit => 5,
+            Self::LowStartSplit => 6,
+            Self::LowEndSplit => 7,
         }
     }
 }
@@ -346,9 +357,14 @@ impl Ui {
     pub(crate) fn first_inert(&self) -> Option<Rect> {
         self.under
             .iter()
-            .filter(|(_, hit)| matches!(hit, Hit::Inert(_)))
+            .filter(|(_, hit)| matches!(hit, Hit::Inert(_) | Hit::Unbuilt(..)))
             .map(|(rect, _)| *rect)
-            .find(|rect| matches!(self.at(rect.middle()), Some(Hit::Inert(_))))
+            .find(|rect| {
+                matches!(
+                    self.at(rect.middle()),
+                    Some(Hit::Inert(_) | Hit::Unbuilt(..))
+                )
+            })
     }
 
     /// How the piece `hit` looks now.
@@ -466,8 +482,9 @@ pub(crate) struct Inputs {
 }
 
 /// The count of the forms of the panels: the generation's, a group of the character each, the
-/// resolution and the diagnostics of the quality of the rendering.
-pub(crate) const FORMS: usize = 10;
+/// resolution and the diagnostics of the quality of the rendering, the world and the five effects
+/// of the image of the scene, the five parts of its sky and its HLOD.
+pub(crate) const FORMS: usize = 22;
 
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
@@ -586,6 +603,13 @@ impl Paint<'_> {
     pub(crate) fn note_inert(&mut self, rect: Rect) {
         let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
         self.note(rect, Hit::Inert(number));
+    }
+
+    /// Notes the whole line at `rect` as one the preview cannot apply yet (`unbuilt`), `help` what
+    /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
+    pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
+        let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
+        self.note(rect, Hit::Unbuilt(number, help));
     }
 
     /// The ground of the frame at `rect` (a bar, a rail): the component of a ground.
@@ -892,6 +916,25 @@ impl Paint<'_> {
             rect.control(),
             &spec,
         );
+    }
+
+    /// The head of a group of lines the preview has none of yet (`unbuilt`) at `rect`, titled
+    /// `title`: folded, greyed whole and played by nothing, its tooltip saying so, then `help`,
+    /// what the group holds.
+    pub(crate) fn section_unbuilt(&mut self, rect: Rect, title: Label, help: Label) {
+        let spec = widgets::SectionSpec {
+            title: self.word(title),
+            aside: "",
+            enable: None,
+        };
+        let look = self.inputs.look;
+        widgets::SectionHead::new(false).draw_greyed(
+            self.canvas,
+            (self.text, &look),
+            (rect.control(), look.panel),
+            &spec,
+        );
+        self.note_unbuilt(rect, Some(help));
     }
 
     /// The button that puts back the default at the end of the line of property at `line`,

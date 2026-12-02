@@ -20,6 +20,9 @@ pub(crate) struct Edit {
     anchor: usize,
     /// The first byte of the text shown: a text wider than its field scrolls to keep the caret.
     scroll: usize,
+    /// Whether it keeps the line breaks given to it (a text of several lines); a line keeps what
+    /// comes before the first.
+    breaks: bool,
 }
 
 /// The intents of an edit, before the field turns them into its own.
@@ -45,7 +48,21 @@ impl Edit {
             caret: 0,
             anchor: 0,
             scroll: 0,
+            breaks: false,
         }
+    }
+
+    /// The same, keeping the line breaks given to it: a text of several lines.
+    pub(crate) fn keeping_breaks(self) -> Self {
+        Self {
+            breaks: true,
+            ..self
+        }
+    }
+
+    /// The caret and the selection, from its start to its end, in bytes.
+    pub(super) fn caret_and_range(&self) -> (usize, (usize, usize)) {
+        (self.caret, self.range())
     }
 
     /// The text.
@@ -143,7 +160,11 @@ impl Edit {
         let room = self.text.capacity() - self.text.len();
         let fitting = &typed[..floor_boundary(typed, room)];
         // A line has no line breaks: a pasted text keeps what comes before its first.
-        let fitting = fitting.split(['\n', '\r']).next().unwrap_or_default();
+        let fitting = if self.breaks {
+            fitting
+        } else {
+            fitting.split(['\n', '\r']).next().unwrap_or_default()
+        };
         if fitting.is_empty() {
             return removed;
         }

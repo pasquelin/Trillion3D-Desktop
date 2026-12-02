@@ -94,6 +94,8 @@ pub(crate) enum Icon {
     Filter,
     /// A list.
     ListView,
+    /// A choice in a list: a rounded box with the point of its list at its end.
+    ListChoice,
     /// Tiles.
     GridView,
     /// Back.
@@ -224,12 +226,24 @@ pub(crate) enum Icon {
     FolderSearch,
     /// Piloting: an airplane seen from above.
     Airplane,
+    /// Played from the eyes of the avatar: a person, an eye at its foot.
+    PersonEye,
+    /// Played from behind the avatar: a camera over a person.
+    CameraPerson,
+    /// Played from above: a map folded in three.
+    MapFolded,
+    /// Played at the wheel: a car seen from its side.
+    Car,
+    /// Played in the air: an airplane leaving its runway.
+    AirplaneTakeoff,
+    /// The scene opened last: a file, a clock over its corner.
+    FileClock,
 }
 
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 99] = [
+    pub(crate) const ALL: [Self; 106] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -264,6 +278,7 @@ impl Icon {
         Self::Log,
         Self::Filter,
         Self::ListView,
+        Self::ListChoice,
         Self::GridView,
         Self::ArrowLeft,
         Self::ArrowRight,
@@ -329,6 +344,12 @@ impl Icon {
         Self::DotGrid,
         Self::FolderSearch,
         Self::Airplane,
+        Self::PersonEye,
+        Self::CameraPerson,
+        Self::MapFolded,
+        Self::Car,
+        Self::AirplaneTakeoff,
+        Self::FileClock,
     ];
 }
 
@@ -669,6 +690,10 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Dot([5.0, 6.0], 1.5),
             Dot([5.0, 12.0], 1.5),
             Dot([5.0, 18.0], 1.5),
+        ],
+        Icon::ListChoice => &[
+            Frame([2.5, 7.0, 21.5, 17.0], 5.0),
+            Fill(&[[14.0, 10.75], [19.0, 10.75], [16.5, 13.75]]),
         ],
         Icon::GridView => &[
             Frame([4.0, 4.0, 10.5, 10.5], 1.0),
@@ -1156,6 +1181,76 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[3.0, 13.5], [12.0, 9.0], [21.0, 13.5]]),
             Path(&[[8.5, 21.0], [12.0, 19.0], [15.5, 21.0]]),
         ],
+        // The head and the shoulders, an eye of two lids and its pupil at the foot.
+        Icon::PersonEye => &[
+            Ring([9.0, 6.5], 3.5),
+            Arc([9.0, 19.0], 6.5, 195.0, 290.0),
+            Arc([17.0, 21.5], 5.0, 220.0, 320.0),
+            Arc([17.0, 13.5], 5.0, 40.0, 140.0),
+            Dot([17.0, 17.5], 1.4),
+        ],
+        // The camera and its lens on top, the head and the shoulders under it.
+        Icon::CameraPerson => &[
+            Frame([3.0, 3.0, 14.0, 10.0], 1.5),
+            Path(&[[14.0, 5.5], [19.0, 3.5], [19.0, 9.5], [14.0, 7.5]]),
+            Ring([12.0, 15.0], 2.5),
+            Arc([12.0, 23.5], 5.5, 200.0, 340.0),
+        ],
+        // Three panels, each folded down the next.
+        Icon::MapFolded => &[
+            Path(&[
+                [3.0, 6.0],
+                [9.0, 4.0],
+                [15.0, 6.0],
+                [21.0, 4.0],
+                [21.0, 18.0],
+                [15.0, 20.0],
+                [9.0, 18.0],
+                [3.0, 20.0],
+                [3.0, 6.0],
+            ]),
+            Path(&[[9.0, 4.0], [9.0, 18.0]]),
+            Path(&[[15.0, 6.0], [15.0, 20.0]]),
+        ],
+        // The body with its roof, the two wheels under it.
+        Icon::Car => &[
+            Path(&[
+                [5.0, 16.0],
+                [3.0, 16.0],
+                [3.0, 12.0],
+                [6.0, 11.0],
+                [8.0, 7.0],
+                [16.0, 7.0],
+                [18.0, 11.0],
+                [21.0, 12.0],
+                [21.0, 16.0],
+                [19.0, 16.0],
+            ]),
+            Path(&[[10.0, 16.0], [14.0, 16.0]]),
+            Ring([7.5, 16.5], 2.0),
+            Ring([16.5, 16.5], 2.0),
+        ],
+        // The runway, the airplane climbing over it: its body, its wing, its tail.
+        Icon::AirplaneTakeoff => &[
+            Path(&[[3.0, 21.0], [21.0, 21.0]]),
+            Path(&[[4.0, 16.0], [20.0, 8.0]]),
+            Path(&[[9.5, 8.5], [13.5, 11.5], [11.0, 16.5]]),
+            Path(&[[5.0, 12.0], [6.5, 15.5]]),
+        ],
+        // The page and its folded corner, a clock over its foot.
+        Icon::FileClock => &[
+            Path(&[
+                [10.0, 21.0],
+                [5.0, 21.0],
+                [5.0, 3.0],
+                [13.0, 3.0],
+                [18.0, 8.0],
+                [18.0, 10.0],
+            ]),
+            Path(&[[13.0, 3.0], [13.0, 8.0], [18.0, 8.0]]),
+            Ring([16.5, 16.5], 4.5),
+            Path(&[[16.5, 14.5], [16.5, 16.5], [18.0, 17.5]]),
+        ],
     }
 }
 
@@ -1304,6 +1399,11 @@ impl IconCache {
             most_icons,
             most_bytes,
         }
+    }
+
+    /// An empty cache of the same bounds.
+    pub(crate) fn emptied(&self) -> Self {
+        Self::new(self.most_icons, self.most_bytes)
     }
 
     /// The bytes of coverage it has room for, in its two generations.

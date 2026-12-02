@@ -77,6 +77,7 @@
 //! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
+//! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
 //! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
 //! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
 //! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
@@ -177,8 +178,8 @@ pub(crate) use paint::floating;
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{
-    AlertLine, PropertyLine, ResetButton, draw_block, draw_field_name, draw_legend, draw_readout,
-    legend_height,
+    AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
+    draw_field_name, draw_legend, draw_readout, legend_height,
 };
 pub(crate) use rail_drag::RailDrag;
 pub(crate) use rename::{NameEdit, NameIntent};
@@ -622,12 +623,15 @@ pub(crate) struct Look {
     pub(crate) menu_grace: u64,
     /// The pixels the pointer moves before a press on a number becomes a drag.
     pub(crate) drag_threshold: f32,
-    /// How much Shift multiplies a step.
+    /// How much Shift multiplies a step, and the steps of a page key on the box of a slider.
     pub(crate) shift_factor: f64,
     /// The decimal sign of the regional format of the computer (a comma in France), shown and read
     /// by a field of a number; given by the host after [`Look::chart`], never taken from the
     /// language of the interface.
     pub(crate) decimal: char,
+    /// Whether the language of the interface runs from right to left: the box of a slider then
+    /// fills from its right edge, a drag and the sideways arrows read from there.
+    pub(crate) right_to_left: bool,
     /// The delay before a tooltip opens, in milliseconds.
     pub(crate) tooltip_delay: u64,
     /// The space between a tooltip and what it explains.
@@ -681,6 +685,13 @@ pub(crate) struct Look {
     pub(crate) label_share: (i64, i64),
     /// The buttons the end of a line of property keeps room for.
     pub(crate) line_actions: i64,
+    /// The columns of a chooser in a panel where a line holds a file: the side of the box of its
+    /// glyph, the space between its columns and its tools, how many tools it keeps room for and
+    /// the side of the slot of each.
+    pub(crate) field_columns: (i64, i64, i64, i64),
+    /// The width of the lines of a section under which the fields of a file of the section fold
+    /// their tools into one « ⋯ », and under which a plain list gives way of its glyph.
+    pub(crate) field_narrow: (i64, i64),
     /// The space between the chevron or the glyph of the name of a line of property and the name.
     pub(crate) label_glyph_gap: i64,
     /// The width of a readout at the end of a line.
@@ -916,9 +927,10 @@ impl Look {
             scroll_linger: SCROLL_LINGER,
             submenu_delay: SUBMENU_DELAY,
             menu_grace: MENU_GRACE,
-            drag_threshold: (4.0 * scale) as f32,
-            shift_factor: 10.0,
+            drag_threshold: (theme::DRAG_SLACK * scale) as f32,
+            shift_factor: theme::FAST_STEPS,
             decimal: ',',
+            right_to_left: false,
             tooltip_delay: theme::TOOLTIP_DELAY,
             tooltip_offset: px(theme::TOOLTIP.0),
             tooltip_padding: (px(theme::TOOLTIP.1), px(theme::TOOLTIP.2)),
@@ -943,7 +955,15 @@ impl Look {
             indent: px(theme::INDENT),
             row_padding: px(4.0),
             label_share: ((theme::LABEL_SHARE * 1000.0) as i64, px(theme::LABEL_MAX)),
-            line_actions: 2,
+            line_actions: theme::LINE_ACTIONS,
+            field_columns: (
+                px(theme::FIELD_GLYPH),
+                px(theme::FIELD_GAP),
+                theme::FIELD_TOOLS,
+                px(theme::FIELD_TOOL),
+            ),
+            // The preview draws at the normal density.
+            field_narrow: (px(theme::FIELD_FOLD_ROW.0), px(theme::FIELD_YIELD_ROW.0)),
             label_glyph_gap: px(theme::LABEL_GLYPH_GAP),
             readout_width: px(56.0),
             swatch: (px(32.0), px(2.0)),

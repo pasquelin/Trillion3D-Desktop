@@ -216,6 +216,29 @@ impl ToolButton {
         text.icon(canvas, icon, x, y, glyph, ink);
     }
 
+    /// Draws the tool of a field of `icon` at `rect` (← 🔍 ↗ of a file): a box in the frame of the
+    /// list beside it, the one frame of a field ([`super::paint::field_frame`]: its edge, its
+    /// surface, its corners); under the pointer no ground, only its glyph in the color of text, as
+    /// a list; faded when it cannot be played. The web editor's tool of a field (`SELECT_BOX`).
+    pub(crate) fn draw_boxed(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (icon, rect): (Icon, Rect),
+        state: &ButtonState,
+    ) {
+        super::paint::field_frame(canvas, look, rect, state.disabled, None);
+        let (_, glyph) = Self::sizes(look, ToolHost::Row);
+        let ink = if state.lit() { look.text } else { look.muted };
+        text.icon(
+            canvas,
+            icon,
+            rect.x + (rect.w - glyph) / 2,
+            rect.y + (rect.h - glyph) / 2,
+            glyph,
+            look.faded(ink, state.disabled),
+        );
+    }
+
     /// The width of the button of a header that writes `label` in `style` after its glyph, if
     /// `glyphed` ([`Self::draw_labelled`]).
     pub(crate) fn labelled_width(
