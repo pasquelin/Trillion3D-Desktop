@@ -46,8 +46,10 @@ pub(crate) enum Icon {
     Eye,
     /// Hidden.
     EyeOff,
-    /// A scene: a landscape in a frame.
+    /// A scene: a cube in the corners of a frame that aims at it.
     Scene,
+    /// An image: a landscape in a frame.
+    Picture,
     /// A cube.
     Cube,
     /// A sphere, with its equator and a meridian.
@@ -227,7 +229,7 @@ pub(crate) enum Icon {
 impl Icon {
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 98] = [
+    pub(crate) const ALL: [Self; 99] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -239,6 +241,7 @@ impl Icon {
         Self::Eye,
         Self::EyeOff,
         Self::Scene,
+        Self::Picture,
         Self::Cube,
         Self::Sphere,
         Self::Sun,
@@ -425,6 +428,23 @@ fn shapes(icon: Icon) -> &'static [Shape] {
             Path(&[[4.0, 4.0], [20.0, 20.0]]),
         ],
         Icon::Scene => &[
+            Path(&[[3.0, 8.0], [3.0, 3.0], [8.0, 3.0]]),
+            Path(&[[16.0, 3.0], [21.0, 3.0], [21.0, 8.0]]),
+            Path(&[[21.0, 16.0], [21.0, 21.0], [16.0, 21.0]]),
+            Path(&[[8.0, 21.0], [3.0, 21.0], [3.0, 16.0]]),
+            Path(&[
+                [12.0, 6.5],
+                [17.0, 9.25],
+                [17.0, 14.75],
+                [12.0, 17.5],
+                [7.0, 14.75],
+                [7.0, 9.25],
+                [12.0, 6.5],
+            ]),
+            Path(&[[7.0, 9.25], [12.0, 12.0], [17.0, 9.25]]),
+            Path(&[[12.0, 12.0], [12.0, 17.5]]),
+        ],
+        Icon::Picture => &[
             Frame([3.0, 4.0, 21.0, 20.0], 2.0),
             Path(&[
                 [3.5, 17.0],

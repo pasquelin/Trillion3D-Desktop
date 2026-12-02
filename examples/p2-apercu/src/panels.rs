@@ -15,8 +15,8 @@ use crate::icons::Icon;
 use crate::labels::Language;
 use crate::labels::{self, Label};
 use crate::sample_data::{
-    CHARACTER_GROUPS, DOCUMENT_KIND_FIRST, DOCUMENT_KINDS, GENERATION_DONE, GENERATION_FIELDS,
-    KIND_COUNT, MODELS, SampleField, TEMPLATE_COUNT, TEMPLATES,
+    CHARACTER_GROUPS, GENERATION_DONE, GENERATION_FIELDS, MODELS, NEW_KIND_COUNT, NEW_KINDS,
+    NEW_TILES_MOST, SampleField,
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
@@ -1252,33 +1252,31 @@ fn band_card(
 }
 
 /// The kinds of document the library offers templates of: those of a new document but the
-/// project.
-pub(crate) const LIBRARY_KIND_COUNT: usize = KIND_COUNT - DOCUMENT_KIND_FIRST;
+/// project, in its order.
+pub(crate) const LIBRARY_KIND_COUNT: usize = NEW_KIND_COUNT;
 
 /// The kinds of the library, a glyph and a name each, in `language`.
 pub(crate) fn library_kinds(language: Language) -> [Answer<'static>; LIBRARY_KIND_COUNT] {
     std::array::from_fn(|index| {
-        DOCUMENT_KINDS
-            .get(index + DOCUMENT_KIND_FIRST)
-            .map_or((None, ""), |(icon, _, label)| {
-                (Some(*icon), label.text(language))
-            })
+        (
+            Some(NEW_KINDS[index].icon),
+            NEW_KINDS[index].name.text(language),
+        )
     })
 }
 
 /// The templates of the kind of place `kind` of the library whose name holds `searched`, as
-/// tiles, in `language`, and their count: no list is built for them.
+/// tiles in the glyph and the tint of their kind, in `language`, and their count: no list is built
+/// for them.
 pub(crate) fn library_templates(
     kind: usize,
     searched: &str,
     language: Language,
-) -> ([TileSpec<'static>; TEMPLATE_COUNT], usize) {
-    let (icon, tint) = DOCUMENT_KINDS
-        .get(kind + DOCUMENT_KIND_FIRST)
-        .map_or((Icon::File, theme::TINT_GROUP), |(icon, tint, _)| {
-            (*icon, *tint)
-        });
-    let mut found = TEMPLATES
+) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
+    let kind = &NEW_KINDS[kind.min(LIBRARY_KIND_COUNT - 1)];
+    let (icon, tint) = (kind.icon, kind.tint);
+    let mut found = kind
+        .templates
         .iter()
         .map(|label| label.text(language))
         .filter(|name| holds(name, searched));
@@ -2462,7 +2460,7 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
         // A folder of a kind of document wears the glyph and the tint of its kind.
         "GUI" => (Icon::GridView, theme::TINT_INTERFACE),
         "HLOD" => (Icon::Collections, theme::TINT_DISTANT),
-        "Images" => (Icon::File, theme::TINT_IMAGE),
+        "Images" => (Icon::Picture, theme::TINT_IMAGE),
         "Materials" => (Icon::Hexagon, theme::TINT_MATERIAL),
         "Sequences" => (Icon::Play, theme::TINT_SEQUENCE),
         "Scripts" => (Icon::Code, theme::TINT_CODE),

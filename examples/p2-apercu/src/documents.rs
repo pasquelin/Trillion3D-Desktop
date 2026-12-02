@@ -8,7 +8,7 @@
 
 use crate::canvas::Canvas;
 use crate::labels::Label;
-use crate::sample_data::{DOCUMENT_COUNT, DOCUMENT_KINDS, DOCUMENTS};
+use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
 use crate::text::{Style, Text};
 use crate::theme;
 use crate::ui::{Hit, Paint, Rect};
@@ -138,7 +138,7 @@ impl Documents {
         for (tab, document) in tabs.iter_mut().zip(&self.open) {
             let (kind, name) = DOCUMENTS[*document];
             tab.label = name;
-            tab.icon = Some(DOCUMENT_KINDS[kind].0);
+            tab.icon = Some(NEW_KINDS[kind].icon);
         }
         (tabs, self.open.len())
     }
@@ -304,7 +304,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), proje
     let Some(shown) = documents.shown() else {
         return;
     };
-    let icon = DOCUMENT_KINDS[DOCUMENTS[shown].0].0;
+    let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
     EmptyState::draw(
@@ -357,15 +357,7 @@ fn home(paint: &mut Paint<'_>, rect: Rect, project: &str) {
     );
     let side = paint.p(theme::HOME_TILE);
     let language = paint.language;
-    let specs: [TileSpec<'static>; DOCUMENT_COUNT] = std::array::from_fn(|document| {
-        let (kind, name) = DOCUMENTS[document];
-        let (icon, tint, label) = DOCUMENT_KINDS[kind];
-        TileSpec {
-            kind: (icon, tint),
-            title: name,
-            sentence: label.text(language),
-        }
-    });
+    let specs = recent_tiles(language);
     let documents = &mut paint.inputs.documents;
     documents.home = HomeLay {
         button,
@@ -389,9 +381,50 @@ fn home(paint: &mut Paint<'_>, rect: Rect, project: &str) {
     );
 }
 
+/// The tiles of the recent documents, in `language`: each the glyph and the tint of its kind, its
+/// name, and the name of its kind.
+fn recent_tiles(language: crate::labels::Language) -> [TileSpec<'static>; DOCUMENT_COUNT] {
+    std::array::from_fn(|document| {
+        let (kind, name) = DOCUMENTS[document];
+        let kind = &NEW_KINDS[kind];
+        TileSpec {
+            kind: (kind.icon, kind.tint),
+            title: name,
+            sentence: kind.name.text(language),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::Icon;
+
+    #[test]
+    fn a_recent_document_wears_the_glyph_and_the_tint_of_its_kind_as_the_web_editor_inks_them() {
+        let french = crate::labels::Language::French;
+        let tiles = recent_tiles(french);
+        let seen = tiles
+            .iter()
+            .map(|tile| (tile.title, tile.kind, tile.sentence))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            seen,
+            [
+                ("Main", (Icon::Scene, theme::TINT_SCENE), "Scène"),
+                ("Stone", (Icon::Hexagon, theme::TINT_MATERIAL), "Matière"),
+                ("Player", (Icon::Code, theme::TINT_CODE), "Script"),
+                (
+                    "Title menu",
+                    (Icon::GridView, theme::TINT_INTERFACE),
+                    "Interface"
+                ),
+                ("Opening", (Icon::Play, theme::TINT_SEQUENCE), "Séquence"),
+                ("Dusk", (Icon::Cloud, theme::TINT_SKY), "Ciel"),
+                ("Logo", (Icon::Picture, theme::TINT_IMAGE), "Image"),
+            ]
+        );
+    }
 
     #[test]
     fn closing_a_tab_chooses_its_neighbour_and_the_last_shows_the_welcome() {

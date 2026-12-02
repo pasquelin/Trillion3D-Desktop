@@ -395,78 +395,21 @@ pub(crate) static LICENCES: &[[&str; 3]] = &[
     ["winit", "0.30.13", "Apache-2.0"],
 ];
 
-/// The count of the kinds of document.
-pub(crate) const KIND_COUNT: usize = 8;
-
-/// The kinds of document the window of a new document offers, in its order: their glyph, the
-/// color of their kind and their name.
-pub(crate) static DOCUMENT_KINDS: [(crate::icons::Icon, Pixel, Label); KIND_COUNT] = [
-    (
-        crate::icons::Icon::Folder,
-        crate::theme::TINT_GROUP,
-        Label::DocumentProject,
-    ),
-    (
-        crate::icons::Icon::Scene,
-        crate::theme::TINT_SCENE,
-        Label::SceneRoot,
-    ),
-    (
-        crate::icons::Icon::Sparkle,
-        crate::theme::TINT_EFFECTS,
-        Label::DocumentMaterial,
-    ),
-    (
-        crate::icons::Icon::Code,
-        crate::theme::TINT_DATA,
-        Label::DocumentScript,
-    ),
-    (
-        crate::icons::Icon::Square,
-        crate::theme::TINT_CONTROLS,
-        Label::DocumentInterface,
-    ),
-    (
-        crate::icons::Icon::Play,
-        crate::theme::TINT_ANIMATION,
-        Label::DocumentSequence,
-    ),
-    (
-        crate::icons::Icon::Cloud,
-        crate::theme::TINT_DATA,
-        Label::FieldSky,
-    ),
-    (
-        crate::icons::Icon::File,
-        crate::theme::TINT_CAMERA,
-        Label::DocumentImage,
-    ),
-];
-
 /// The count of the documents of example of the project.
 pub(crate) const DOCUMENT_COUNT: usize = 7;
 
 /// The documents of example of the project, its recent ones: the place of their kind in
-/// [`DOCUMENT_KINDS`] and their name. The first is the scene the view shows, the one open at the
-/// start.
+/// [`NEW_KINDS`] (whose glyph and tint they wear) and their name. The first is the scene the view
+/// shows, the one open at the start.
 pub(crate) static DOCUMENTS: [(usize, &str); DOCUMENT_COUNT] = [
-    (1, crate::panels::SCENE_NAME),
-    (2, "Stone"),
-    (3, "Player"),
-    (4, "Title menu"),
-    (5, "Opening"),
+    (0, crate::panels::SCENE_NAME),
+    (8, "Stone"),
+    (13, "Player"),
+    (1, "Title menu"),
+    (4, "Opening"),
     (6, "Dusk"),
     (7, "Logo"),
 ];
-
-/// The templates a new document starts from: their names.
-pub(crate) static TEMPLATES: [Label; TEMPLATE_COUNT] = [Label::TemplateEmpty, Label::TemplateBasic];
-
-/// The count of the templates.
-pub(crate) const TEMPLATE_COUNT: usize = 2;
-
-/// The kind of document the window of a new document lands on: the scene.
-pub(crate) const DOCUMENT_KIND_FIRST: usize = 1;
 
 /// A kind of document the window of a new document makes, as the editor of the style offers it:
 /// its glyph and its tint, its name, the title of its page, the end of the name of its files, the
@@ -655,7 +598,7 @@ pub(crate) static NEW_KINDS: [NewKind; NEW_KIND_COUNT] = {
         ),
         kind(
             (
-                Icon::File,
+                Icon::Picture,
                 theme::TINT_IMAGE,
                 Label::DocumentImage,
                 Label::NewImageTitle,
