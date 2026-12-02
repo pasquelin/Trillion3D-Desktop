@@ -519,10 +519,12 @@ impl Throttle {
     }
 
     /// A worker of frame at rest calibrates the loop a start that did not wait left, once the
-    /// calibration of the spinning ended: one worker, once, the places of the measure reserved
-    /// after it. Off the frame.
+    /// calibration of the spinning ended and while no image is in flight: one worker, once, the
+    /// places of the measure reserved after it. Off the frame: a rest during an image leaves it
+    /// to a later one.
     fn settle_length(&self, shared: &Shared) {
         if shared.calibration_roles.load(Ordering::Acquire) != 0
+            || shared.frame_in_flight()
             || self
                 .length
                 .compare_exchange(
@@ -1655,6 +1657,41 @@ mod measure_tests {
         assert!(
             until(|| throttle.reference().is_some()),
             "the loop was never calibrated"
+        );
+        Ok(())
+    }
+
+    /// A start that did not wait leaves the loop of the probe to a worker of frame at rest:
+    /// while an image is in flight — a run of a frame band open —, no rest calibrates it, the
+    /// calibration of the spinning ended or not; the image over, the next rest does.
+    #[test]
+    fn the_loop_of_a_start_that_did_not_wait_is_never_calibrated_during_an_image()
+    -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let go = Arc::new(AtomicBool::new(false));
+        let provider = HeldThreads {
+            go: Arc::clone(&go),
+            caller_may_block: false,
+        };
+        let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        shared.runs_open.fetch_add(1, Ordering::AcqRel);
+        go.store(true, Ordering::Release);
+        let spun = until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
+        throttle.maybe_probe(shared, 0);
+        let calibrated_in_flight = throttle.reference().is_some();
+        shared.runs_open.fetch_sub(1, Ordering::AcqRel);
+        assert!(spun, "the calibration of the spinning never ended");
+        assert!(
+            !calibrated_in_flight,
+            "the loop was calibrated during an image"
+        );
+        // A worker at rest may have taken it first: its calibration is waited for.
+        throttle.maybe_probe(shared, 0);
+        assert!(
+            until(|| throttle.reference().is_some()),
+            "the loop was not calibrated at a rest after the image"
         );
         Ok(())
     }
