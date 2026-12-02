@@ -49,7 +49,7 @@ const GAME_MODE_FOLDED: u32 = {
     let mut folded = 0;
     let mut group = 0;
     while group < CHARACTER_GROUPS.len() {
-        if !CHARACTER_GROUPS[group].1 {
+        if !CHARACTER_GROUPS[group].2 {
             folded |= 1 << (group + GAME_GROUPS_FIRST as usize);
         }
         group += 1;
@@ -1147,59 +1147,60 @@ const FORM_FOG: u8 = 19;
 const FORM_CLOUDS: u8 = 20;
 const FORM_HLOD: u8 = 21;
 /// The groups of each part of the sky, after its lines, folded, in the web editor's order: the
-/// form of the part, the title of each of its groups. The preview has none of their lines yet:
-/// each is greyed and cannot open (`unbuilt`).
-const SKY_GROUPS: [(u8, &[Label]); 5] = [
+/// form of the part, the title of each of its groups and what the group holds. The preview has
+/// none of their lines yet: each is greyed and cannot open (`unbuilt`), and the sentence the web
+/// editor writes under its open head is said by its tooltip, after « Not developed yet ».
+const SKY_GROUPS: [(u8, &[(Label, Label)]); 5] = [
     (
         FORM_ATMOSPHERE,
         &[
-            Label::SkyGroupAir,
-            Label::SkyGroupPlanet,
-            Label::SkyGroupRender,
+            (Label::SkyGroupAir, Label::SkyGroupAirHelp),
+            (Label::SkyGroupPlanet, Label::SkyGroupPlanetHelp),
+            (Label::SkyGroupRender, Label::SkyGroupRenderHelp),
         ],
     ),
     (
         FORM_SUN,
         &[
-            Label::SkyGroupShafts,
-            Label::SkyGroupSunClouds,
-            Label::SkyGroupAdvanced,
+            (Label::SkyGroupShafts, Label::SkyGroupShaftsHelp),
+            (Label::SkyGroupSunClouds, Label::SkyGroupSunCloudsHelp),
+            (Label::SkyGroupAdvanced, Label::SkyGroupAdvancedHelp),
         ],
     ),
     (
         FORM_SKY_LIGHT,
         &[
-            Label::SkyGroupSource,
-            Label::SkyGroupOcclusion,
-            Label::SkyGroupUnderClouds,
-            Label::SkyGroupRays,
+            (Label::SkyGroupSource, Label::SkyGroupSourceHelp),
+            (Label::SkyGroupOcclusion, Label::SkyGroupOcclusionHelp),
+            (Label::SkyGroupUnderClouds, Label::SkyGroupUnderCloudsHelp),
+            (Label::SkyGroupRays, Label::SkyGroupRaysHelp),
         ],
     ),
     (
         FORM_FOG,
         &[
-            Label::SkyGroupFogLight,
-            Label::SkyGroupFogReach,
-            Label::SkyGroupViews,
+            (Label::SkyGroupFogLight, Label::SkyGroupFogLightHelp),
+            (Label::SkyGroupFogReach, Label::SkyGroupFogReachHelp),
+            (Label::SkyGroupViews, Label::SkyGroupViewsHelp),
         ],
     ),
     (
         FORM_CLOUDS,
         &[
-            Label::SkyGroupStorm,
-            Label::SkyGroupLayout,
-            Label::SkyGroupShape,
-            Label::SkyGroupCloudLight,
-            Label::SkyGroupCloudReach,
-            Label::SkyGroupHaze,
-            Label::SkyGroupVisibility,
+            (Label::SkyGroupStorm, Label::SkyGroupStormHelp),
+            (Label::SkyGroupLayout, Label::SkyGroupLayoutHelp),
+            (Label::SkyGroupShape, Label::SkyGroupShapeHelp),
+            (Label::SkyGroupCloudLight, Label::SkyGroupCloudLightHelp),
+            (Label::SkyGroupCloudReach, Label::SkyGroupCloudReachHelp),
+            (Label::SkyGroupHaze, Label::SkyGroupHazeHelp),
+            (Label::SkyGroupVisibility, Label::SkyGroupVisibilityHelp),
         ],
     ),
 ];
 
-/// The titles of the folded groups that follow the form of place `form`: none for a form that is
-/// not a part of the sky.
-fn sky_groups(form: u8) -> &'static [Label] {
+/// The folded groups that follow the form of place `form`, each its title and what it holds: none
+/// for a form that is not a part of the sky.
+fn sky_groups(form: u8) -> &'static [(Label, Label)] {
     SKY_GROUPS
         .iter()
         .find(|(place, _)| *place == form)
@@ -1233,7 +1234,7 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
-            .map_or(&[], |(_, _, fields)| fields),
+            .map_or(&[], |(_, _, _, fields)| fields),
     }
 }
 
@@ -1252,7 +1253,7 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
         }
         _ => {
             let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
-            let (title, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
+            let (title, _, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
             (PanelId::GameMode, *title, true)
         }
     })
@@ -1411,17 +1412,17 @@ pub(crate) fn unbuilt_fields(
         (*panel, section.text(language), name.text(language))
     });
     // The folded groups of the parts of the sky, under the title of their part.
-    let groups = SKY_GROUPS.iter().flat_map(move |(form, titles)| {
+    let groups = SKY_GROUPS.iter().flat_map(move |(form, groups)| {
         let part = form_section(*form).map_or("", |(_, title, _)| title.text(language));
-        titles
+        groups
             .iter()
-            .map(move |title| (PanelId::Properties, part, title.text(language)))
+            .map(move |(title, _)| (PanelId::Properties, part, title.text(language)))
     });
     // The groups of the character of this scene, whose own values are not developed yet.
     let scene = Label::GmThisScene.text(language);
-    let character = CHARACTER_TITLES
+    let character = CHARACTER_HEADS
         .iter()
-        .map(move |title| (PanelId::GameMode, scene, title.text(language)));
+        .map(move |(title, _)| (PanelId::GameMode, scene, title.text(language)));
     forms.chain(lines).chain(groups).chain(character)
 }
 
@@ -1762,14 +1763,16 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
         lines.choice(paint, Label::GmPlayer, LIST_GAME_VIEW);
         lines.asset(paint, Label::GmAvatar, ASSET_GAME_FIRST + 1);
         // The groups stand in the body of the project, lined up with its lines, a rule between
-        // two and under the last.
-        for (group, (title, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        // two and under the last; an open one says what it holds over its lines.
+        for (group, (title, help, _, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             let section = GAME_GROUPS_FIRST + group;
             let open = folds.open(panel, section);
             if !lines.group_head(paint, (section, *title), open, group > 0) {
                 return;
             }
-            if open && !lines.form(paint, FORM_CHARACTER_FIRST + group) {
+            if open
+                && !(lines.note(paint, *help) && lines.form(paint, FORM_CHARACTER_FIRST + group))
+            {
                 return;
             }
         }
@@ -1795,7 +1798,7 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
     if open {
         lines.choice(paint, Label::GmPlayer, LIST_SCENE_VIEW);
         lines.asset(paint, Label::GmAvatar, ASSET_SCENE_AVATAR);
-        if !lines.groups(paint, &CHARACTER_TITLES) {
+        if !lines.groups(paint, &CHARACTER_HEADS) {
             return;
         }
         lines.close_groups(paint);
@@ -1807,18 +1810,18 @@ pub(crate) fn game_mode(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll
 
 /// The section of the panel of the game mode that names the sequence the game starts with: after
 /// the project, its groups and this scene.
-const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_TITLES.len() as u8;
+const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
 
-/// The titles of the groups of the settings of the character, in order: this scene shows them
-/// folded, its own values not developed yet.
-const CHARACTER_TITLES: [Label; CHARACTER_GROUPS.len()] = {
-    let mut titles = [Label::GmWalking; CHARACTER_GROUPS.len()];
+/// The groups of the settings of the character, in order, each its title and what it holds: this
+/// scene shows them folded, its own values not developed yet.
+const CHARACTER_HEADS: [(Label, Label); CHARACTER_GROUPS.len()] = {
+    let mut heads = [(Label::GmWalking, Label::GmWalkingHelp); CHARACTER_GROUPS.len()];
     let mut group = 0;
-    while group < titles.len() {
-        titles[group] = CHARACTER_GROUPS[group].0;
+    while group < heads.len() {
+        heads[group] = (CHARACTER_GROUPS[group].0, CHARACTER_GROUPS[group].1);
         group += 1;
     }
-    titles
+    heads
 };
 
 /// The card of the panel `panel` of the low band at `rect`, titled `title` (§3.1 rule 2: its bar
@@ -2895,15 +2898,15 @@ impl Lines<'_> {
         bottom <= self.area.bottom()
     }
 
-    /// The folded groups `titles` of the section laid last, after its lines: each a head standing
-    /// in its body, lined up with its lines, a rule between two. The preview has none of their
-    /// lines yet: each is greyed, cannot open, and says so in its tooltip (`unbuilt`). With words
-    /// searched, a group is kept when its title or its section's holds them. Whether they ended
-    /// within the panel.
-    fn groups(&mut self, paint: &mut Paint<'_>, titles: &[Label]) -> bool {
+    /// The folded groups `groups` of the section laid last, after its lines, each its title and
+    /// what it holds: each a head standing in its body, lined up with its lines, a rule between
+    /// two. The preview has none of their lines yet: each is greyed, cannot open, and its tooltip
+    /// says so, then what it holds (`unbuilt`). With words searched, a group is kept when its title
+    /// or its section's holds them. Whether they ended within the panel.
+    fn groups(&mut self, paint: &mut Paint<'_>, groups: &[(Label, Label)]) -> bool {
         let mut first = true;
-        for title in titles {
-            if !(self.title_holds || holds(paint.word(*title), self.filter)) {
+        for &(title, help) in groups {
+            if !(self.title_holds || holds(paint.word(title), self.filter)) {
                 continue;
             }
             if self.y + self.control > self.area.bottom() {
@@ -2915,7 +2918,7 @@ impl Lines<'_> {
             // A head scrolled above the top of the panel is passed, not drawn.
             if self.y >= self.area.y {
                 let row = Rect::new(self.area.x, self.y, self.area.width, self.control);
-                paint.section_unbuilt(row, *title);
+                paint.section_unbuilt(row, title, help);
             }
             first = false;
             self.y += self.control;
@@ -4348,7 +4351,7 @@ mod tests {
         let mut bench = FoldBench::new();
         let panel = PanelId::GameMode;
         // Every group folded, that the whole panel is seen.
-        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             if *open {
                 bench.folds.toggle(Fold {
                     panel,
@@ -4396,7 +4399,8 @@ mod tests {
             top(Hit::Asset(ASSET_SCENE_CONTROLS)),
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
-        // The groups of this scene between its avatar and its interface, greyed and shut.
+        // The groups of this scene between its avatar and its interface, greyed and shut, the
+        // first saying what it holds.
         let avatar = top(Hit::Asset(ASSET_SCENE_AVATAR));
         let control = bench.inputs.look.control;
         let gap = bench.inputs.look.gap;
@@ -4404,7 +4408,7 @@ mod tests {
         let first = avatar + control + gap + control / 2;
         assert!(matches!(
             bench.ui.at((middle, first as f64)),
-            Some(Hit::Unbuilt(_, None))
+            Some(Hit::Unbuilt(_, Some(Label::GmWalkingHelp)))
         ));
         let Some(sequence) = bench.ui.rect_of(Hit::Asset(ASSET_START_SEQUENCE)) else {
             panic!("the sequence the game starts with drawn");
@@ -5146,7 +5150,7 @@ mod tests {
         let folds = Folds::OPENING;
         assert!(folds.open(PanelId::GameMode, 0));
         assert!(folds.open(PanelId::GameMode, 1));
-        for (group, (_, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
+        for (group, (_, _, open, _)) in (0..).zip(CHARACTER_GROUPS.iter()) {
             assert_eq!(
                 folds.open(PanelId::GameMode, GAME_GROUPS_FIRST + group),
                 *open
@@ -5306,9 +5310,9 @@ mod tests {
             .sum();
         let groups: usize = SKY_GROUPS
             .iter()
-            .map(|(_, titles)| titles.len())
+            .map(|(_, groups)| groups.len())
             .sum::<usize>()
-            + CHARACTER_TITLES.len();
+            + CHARACTER_HEADS.len();
         assert_eq!(listed.len(), forms + UNBUILT_LINES.len() + groups);
         let resolution = Label::QualityResolution.text(Language::French);
         assert!(
@@ -5325,6 +5329,57 @@ mod tests {
     /// played by nothing: what lies over its middle is the line not developed yet, its tooltip the
     /// reason then what the setting does; a list that writes a setting still opens. Each line of a
     /// form not developed yet has its own tooltip.
+    /// Each group of the character says what it holds, as the web editor's: open in the project,
+    /// its sentence between its head and its first line; folded and greyed in this scene, its
+    /// tooltip after « Not developed yet ».
+    #[test]
+    fn each_group_of_the_character_says_what_it_holds() {
+        let panel = PanelId::GameMode;
+        let mut bench = FoldBench::new();
+        bench.paint(panel);
+        let walking = Fold {
+            panel,
+            section: GAME_GROUPS_FIRST,
+        };
+        assert!(bench.folds.open(panel, GAME_GROUPS_FIRST), "walking open");
+        let Some(head) = bench.ui.rect_of(Hit::Fold(walking)) else {
+            panic!("the head of the walking drawn");
+        };
+        let middle = f64::from(BENCH.0) / 2.0;
+        let Some(first) = (head.bottom()..i64::from(BENCH.1))
+            .find(|y| matches!(bench.ui.at((middle, *y as f64)), Some(Hit::Unbuilt(..))))
+        else {
+            panic!("a line of the walking drawn");
+        };
+        let width = head.width - 2 * theme::px(theme::INSET, 2.0);
+        let words = Label::GmWalkingHelp.text(Language::French);
+        let said = crate::widgets::about_height(&bench.text, width, words);
+        assert!(first - head.bottom() >= said, "{head:?} {first}");
+        // The project folded, this scene's groups are seen: each says what it holds.
+        bench.folds.toggle(Fold { panel, section: 0 });
+        bench.paint(panel);
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            if let Some(Hit::Unbuilt(_, Some(help))) = bench.ui.at((middle, y as f64))
+                && helps.last() != Some(&help)
+            {
+                helps.push(help);
+            }
+        }
+        let wanted: Vec<_> = CHARACTER_HEADS.iter().map(|(_, help)| *help).collect();
+        assert!(
+            helps
+                .windows(wanted.len())
+                .any(|run| run == wanted.as_slice()),
+            "{helps:?}"
+        );
+        for language in (0..).map_while(Language::of_rank) {
+            for help in &wanted {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_line_not_developed_yet_is_covered_whole_and_a_live_one_still_plays() {
         let mut bench = FoldBench::new();
@@ -5533,15 +5588,35 @@ mod tests {
         let control = bench.inputs.look.control;
         let groups = sky_groups(FORM_ATMOSPHERE);
         let middle = f64::from(BENCH.0) / 2.0;
-        for (rank, _) in groups.iter().enumerate() {
+        // Each says, after « Not developed yet », what it holds: the web editor's sentence under
+        // its open head.
+        for (rank, (_, help)) in groups.iter().enumerate() {
             let rank = i64::try_from(rank).unwrap_or(i64::MAX);
             let count = i64::try_from(groups.len()).unwrap_or(i64::MAX);
             let y = bottom - (count - rank) * control + control / 2;
             assert!(y > top);
-            assert!(
-                matches!(bench.ui.at((middle, y as f64)), Some(Hit::Unbuilt(_, None))),
-                "group {rank} of the atmosphere greyed and shut"
+            assert_eq!(
+                bench.ui.at((middle, y as f64)).map(|hit| match hit {
+                    Hit::Unbuilt(_, said) => said,
+                    _ => None,
+                }),
+                Some(Some(*help)),
+                "group {rank} of the atmosphere greyed, shut, saying what it holds"
             );
+        }
+        // Every group of every part says it in every language, and no two alike.
+        let helps: Vec<_> = SKY_GROUPS
+            .iter()
+            .flat_map(|(_, groups)| groups.iter().map(|(_, help)| *help))
+            .collect();
+        for language in (0..).map_while(Language::of_rank) {
+            for help in &helps {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
+            }
+            let mut texts: Vec<_> = helps.iter().map(|help| help.text(language)).collect();
+            texts.sort_unstable();
+            texts.dedup();
+            assert_eq!(texts.len(), helps.len(), "{language:?}");
         }
         // Each group's title in the language of the window, in the web editor's order.
         let listed: Vec<_> = unbuilt_fields(Language::French)
