@@ -5,7 +5,8 @@
 //! back by channel, never shared: no lock, and each band the same pixels as the view drawn whole.
 //! The threads are started once, with the view, and woken at each image; the marks of the image are
 //! read by all of them through one shared, counted reference, which each lets go of before it hands
-//! a band back. The thread that composes the image draws its own bands and, between them and after,
+//! a band back; each mark is dealt to the bands it reaches as it is laid, so that a band reads only
+//! its own. The thread that composes the image draws its own bands and, between them and after,
 //! lays each band handed back into the image, while the others still draw. The bands keep the last
 //! image of the view: an image for the interface alone lays them again.
 
@@ -17,7 +18,7 @@ use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
 use crate::canvas::{Canvas, Pixel};
-use crate::space::{Mark, Target, Viewport};
+use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target, Viewport};
 use crate::theme;
 
 /// The marks of an image held in store at the start, before a first image says how many it takes.
@@ -71,6 +72,113 @@ impl Split {
     }
 }
 
+/// What an image of the view draws, kept to be drawn band by band: its marks in their order, its
+/// floor beside them, and for each band the marks that reach it, by their place, in their order,
+/// dealt as each mark is laid: a band reads only its own, never the whole list.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Sketch {
+    marks: Vec<Mark>,
+    floor: Option<FloorGrid>,
+    by_band: Vec<Vec<u32>>,
+    /// How the view of the image is split: the bands the marks are dealt to.
+    split: Option<Split>,
+}
+
+impl Sketch {
+    /// Room made for `marks` marks, dealt to `bands` bands. Off the images: it allocates.
+    fn with_capacity(marks: usize, bands: usize) -> Self {
+        Self {
+            marks: Vec::with_capacity(marks),
+            floor: None,
+            by_band: (0..bands).map(|_| Vec::with_capacity(marks)).collect(),
+            split: None,
+        }
+    }
+
+    /// Emptied for an image split as `split`.
+    fn start(&mut self, split: Split) {
+        self.marks.clear();
+        self.floor = None;
+        for band in &mut self.by_band {
+            band.clear();
+        }
+        self.split = Some(split);
+    }
+
+    /// Lays `mark`, which reaches the rows `low` to `high`: kept, and dealt to each band it
+    /// reaches. A mark past the bands (or of no row, as one of a point not a number) is dealt to
+    /// none. Allocates only past the room made.
+    fn lay(&mut self, mark: Mark, (low, high): (f32, f32)) {
+        let Some(split) = self.split else {
+            return;
+        };
+        let (top, bottom) = (split.view.top as f32, split.view.bottom() as f32);
+        if !(high >= top && low < bottom) {
+            return;
+        }
+        let Ok(place) = u32::try_from(self.marks.len()) else {
+            return;
+        };
+        self.marks.push(mark);
+        let rows = split.rows as f32;
+        let last = split.count.min(self.by_band.len()).saturating_sub(1);
+        let first = (((low - top) / rows).floor().max(0.0) as usize).min(last);
+        let to = (((high - top) / rows).floor().max(0.0) as usize).min(last);
+        for band in &mut self.by_band[first..=to] {
+            band.push(place);
+        }
+    }
+
+    /// The marks the band `band` draws, in their order, and the floor of the image.
+    fn of_band(&self, band: usize) -> (impl Iterator<Item = &Mark>, Option<&FloorGrid>) {
+        let places = self.by_band.get(band).map_or(&[][..], Vec::as_slice);
+        (
+            places
+                .iter()
+                .filter_map(|place| self.marks.get(*place as usize)),
+            self.floor.as_ref(),
+        )
+    }
+}
+
+impl Draw for Sketch {
+    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
+        let mark = Mark::Line {
+            ends: (from, to),
+            color,
+            size,
+        };
+        if let Some(rows) = mark.rows() {
+            self.lay(mark, rows);
+        }
+    }
+
+    fn floor(&mut self, grid: &FloorGrid) {
+        // One floor an image: a second takes the place of the first.
+        self.floor = Some(*grid);
+        self.lay(Mark::Floor, grid.rows());
+    }
+
+    fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel) {
+        let mark = Mark::Triangle([a, b, c], color);
+        if let Some(rows) = mark.rows() {
+            self.lay(mark, rows);
+        }
+    }
+
+    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
+        let mark = Mark::Dot {
+            at: (x, y),
+            depth,
+            color,
+            size,
+        };
+        if let Some(rows) = mark.rows() {
+            self.lay(mark, rows);
+        }
+    }
+}
+
 /// The buffers of a band: the pixels of its rows, and their depths.
 #[derive(Debug, Default)]
 struct Band {
@@ -87,9 +195,9 @@ impl Band {
         }
     }
 
-    /// Draws the band `band` of `split`: its ground, then each of `marks` that reaches it, in
-    /// their order. Its buffers made to hold it first: they allocate only past their storage.
-    fn draw(&mut self, marks: &[Mark], split: Split, band: usize) {
+    /// Draws the band `band` of `split`: its ground, then each mark of `sketch` that reaches it,
+    /// in their order. Its buffers made to hold it first: they allocate only past their storage.
+    fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
         let pixels = split.pixels();
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());
@@ -98,12 +206,9 @@ impl Band {
         let rows = split.band(band);
         let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
         target.ground();
-        let (top, bottom) = (rows.0 as f32, rows.1 as f32);
+        let (marks, floor) = sketch.of_band(band);
         for mark in marks {
-            let (low, high) = mark.rows();
-            if high >= top && low < bottom {
-                mark.draw(&mut target);
-            }
+            mark.draw(&mut target, floor);
         }
     }
 
@@ -127,7 +232,7 @@ impl Band {
 /// What a worker is given to draw: the marks of the image, the split of the view, the number of a
 /// band and its buffers.
 struct Job {
-    marks: Arc<Vec<Mark>>,
+    marks: Arc<Sketch>,
     split: Split,
     band: usize,
     buffers: Band,
@@ -215,7 +320,7 @@ pub(crate) struct Bands {
     done: Receiver<Done>,
     /// A band by its number; none while a worker holds it.
     bands: Vec<Option<Band>>,
-    marks: Arc<Vec<Mark>>,
+    marks: Arc<Sketch>,
     /// How the last image drawn was split; none before one, or after a failed one.
     split: Option<Split>,
     /// For the tests: the allocations the workers made while they drew, all bands handed back.
@@ -256,27 +361,31 @@ impl Bands {
             bands: (0..count)
                 .map(|_| Some(Band::with_capacity(per_band)))
                 .collect(),
-            marks: Arc::new(Vec::with_capacity(MARKS_RESERVED)),
+            marks: Arc::new(Sketch::with_capacity(MARKS_RESERVED, count)),
             split: None,
             #[cfg(test)]
             worker_allocations: 0,
         }
     }
 
-    /// The marks of the next image, emptied, to be filled.
-    pub(crate) fn marks(&mut self) -> &mut Vec<Mark> {
+    /// The marks of the next image, of the view `view`, emptied, to be filled: each laid is dealt
+    /// to the bands it reaches.
+    pub(crate) fn sketch(&mut self, view: Viewport) -> &mut Sketch {
+        let split = Split::of(view, self.workers.len() + 1, self.bands.len());
         // Every worker let go of them when it handed its bands back: no copy is made.
-        let marks = Arc::make_mut(&mut self.marks);
-        marks.clear();
-        marks
+        let sketch = Arc::make_mut(&mut self.marks);
+        sketch.start(split);
+        sketch
     }
 
-    /// Draws the marks into the bands of `view` and lays them into `canvas`: the bands of the
-    /// workers sent to them, then those of this thread drawn here, each laid at once, and between
-    /// two, each band handed back laid; then the rest, as they come back. An error when a band
-    /// could not be drawn.
-    pub(crate) fn draw(&mut self, view: Viewport, canvas: &mut Canvas) -> Result<(), String> {
-        let split = Split::of(view, self.workers.len() + 1, self.bands.len());
+    /// Draws the marks of the last sketch into its bands and lays them into `canvas`: the bands of
+    /// the workers sent to them, then those of this thread drawn here, each laid at once, and
+    /// between two, each band handed back laid; then the rest, as they come back. An error when a
+    /// band could not be drawn, or nothing was sketched.
+    pub(crate) fn draw(&mut self, canvas: &mut Canvas) -> Result<(), String> {
+        let Some(split) = self.marks.split else {
+            return Err("no image of the view was sketched".to_owned());
+        };
         self.split = None;
         let mut out = 0;
         let mut drawn = true;
@@ -377,7 +486,53 @@ mod tests {
     use std::sync::mpsc::sync_channel;
     use std::time::Duration;
 
-    use super::wait_for;
+    use super::{Sketch, Split, wait_for};
+    use crate::canvas::rgb;
+    use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Viewport};
+
+    /// A mark is no larger than a triangle and its colour, a tag and a word of room: the floor, a
+    /// hundred bytes, is kept beside the marks, not in each.
+    #[test]
+    fn a_mark_is_as_small_as_a_triangle_the_floor_kept_beside_the_marks() {
+        let triangle = std::mem::size_of::<([ScreenPoint; 3], crate::canvas::Pixel)>();
+        assert!(
+            std::mem::size_of::<Mark>() <= triangle + std::mem::size_of::<u64>(),
+            "a mark of {} bytes, a triangle of {triangle}",
+            std::mem::size_of::<Mark>()
+        );
+        assert!(std::mem::size_of::<Mark>() < std::mem::size_of::<FloorGrid>());
+    }
+
+    /// Each band is dealt only the marks that reach its rows, in their order: none of a mark above
+    /// or below the view, every band a mark crosses.
+    #[test]
+    fn each_band_is_dealt_only_the_marks_that_reach_it_in_their_order() {
+        let view = Viewport {
+            left: 0,
+            top: 20,
+            width: 64,
+            height: 100,
+        };
+        // Four bands of 25 rows: 20 to 45, 45 to 70, 70 to 95, 95 to 120.
+        let split = Split::of(view, 1, 4);
+        let mut sketch = Sketch::with_capacity(8, 4);
+        sketch.start(split);
+        let at = |y: f32| ScreenPoint {
+            x: 10.0,
+            y,
+            depth: 0.5,
+        };
+        let ink = rgb(1, 2, 3);
+        // In the first band; across the second and the third; above the view; below it.
+        sketch.fill_triangle(at(22.0), at(30.0), at(40.0), ink);
+        sketch.fill_triangle(at(50.0), at(60.0), at(80.0), ink);
+        sketch.fill_triangle(at(-40.0), at(-30.0), at(0.0), ink);
+        sketch.fill_triangle(at(130.0), at(140.0), at(150.0), ink);
+        sketch.plot(5, 100, 0.5, ink, 1);
+        let dealt: Vec<Vec<u32>> = sketch.by_band.clone();
+        assert_eq!(dealt, [vec![0], vec![1], vec![1], vec![2]]);
+        assert_eq!(sketch.marks.len(), 3, "the marks off the view are not kept");
+    }
 
     #[test]
     fn a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread() {

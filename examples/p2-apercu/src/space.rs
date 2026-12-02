@@ -263,6 +263,11 @@ fn coverage(off: f32, width: f32) -> f32 {
 }
 
 impl FloorGrid {
+    /// The rows it lies over, the first and the one past the end, in pixels.
+    pub(crate) fn rows(&self) -> (f32, f32) {
+        (self.rows.0 as f32, self.rows.1 as f32)
+    }
+
     /// How much of the floor across x and across z the pixel at `at` spans, in metres: how far
     /// its point moves on the floor, each way, from one pixel to the next (the length of the
     /// change across and down).
@@ -1480,7 +1485,9 @@ impl Draw for Target<'_> {
     }
 }
 
-/// One drawing of an image of the view, kept to be drawn band by band.
+/// One drawing of an image of the view, kept to be drawn band by band. The floor, one an image and
+/// a hundred bytes, is kept beside the marks ([`crate::bands::Sketch`]): its mark says only where
+/// it lies in their order, so that every mark stays as small as a triangle.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mark {
     Line {
@@ -1488,7 +1495,7 @@ pub(crate) enum Mark {
         color: Pixel,
         size: i64,
     },
-    Floor(FloorGrid),
+    Floor,
     Triangle([ScreenPoint; 3], Pixel),
     Dot {
         at: (i64, i64),
@@ -1499,8 +1506,9 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
-    /// The rows it can reach, the first and the last, in pixels: wide of them, never short.
-    pub(crate) fn rows(&self) -> (f32, f32) {
+    /// The rows it can reach, the first and the last, in pixels: wide of them, never short; none
+    /// for the floor, whose rows are its grid's ([`FloorGrid::rows`]).
+    pub(crate) fn rows(&self) -> Option<(f32, f32)> {
         let line = |(from, to): (ScreenPoint, ScreenPoint), size: i64| {
             // A line is at most its thickness times the square root of two thick down a column,
             // and reaches half its thickness past its ends.
@@ -1508,18 +1516,24 @@ impl Mark {
             (from.y.min(to.y) - reach, from.y.max(to.y) + reach)
         };
         match self {
-            Self::Line { ends, size, .. } => line(*ends, *size),
-            Self::Floor(grid) => (grid.rows.0 as f32, grid.rows.1 as f32),
-            Self::Triangle([a, b, c], _) => (a.y.min(b.y).min(c.y) - 1.0, a.y.max(b.y).max(c.y)),
-            Self::Dot { at, size, .. } => ((at.1 - size) as f32, (at.1 + size) as f32),
+            Self::Line { ends, size, .. } => Some(line(*ends, *size)),
+            Self::Floor => None,
+            Self::Triangle([a, b, c], _) => {
+                Some((a.y.min(b.y).min(c.y) - 1.0, a.y.max(b.y).max(c.y)))
+            }
+            Self::Dot { at, size, .. } => Some(((at.1 - size) as f32, (at.1 + size) as f32)),
         }
     }
 
-    /// Draws it into `target`.
-    pub(crate) fn draw(&self, target: &mut Target<'_>) {
+    /// Draws it into `target`, the floor of the image being `floor`.
+    pub(crate) fn draw(&self, target: &mut Target<'_>, floor: Option<&FloorGrid>) {
         match *self {
             Self::Line { ends, color, size } => target.line(ends.0, ends.1, color, size),
-            Self::Floor(grid) => target.floor(&grid),
+            Self::Floor => {
+                if let Some(floor) = floor {
+                    target.floor(floor);
+                }
+            }
             Self::Triangle([a, b, c], color) => target.fill_triangle(a, b, c, color),
             Self::Dot {
                 at,
@@ -1528,33 +1542,6 @@ impl Mark {
                 size,
             } => target.plot(at.0, at.1, depth, color, size),
         }
-    }
-}
-
-impl Draw for Vec<Mark> {
-    fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
-        self.push(Mark::Line {
-            ends: (from, to),
-            color,
-            size,
-        });
-    }
-
-    fn floor(&mut self, grid: &FloorGrid) {
-        self.push(Mark::Floor(*grid));
-    }
-
-    fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel) {
-        self.push(Mark::Triangle([a, b, c], color));
-    }
-
-    fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
-        self.push(Mark::Dot {
-            at: (x, y),
-            depth,
-            color,
-            size,
-        });
     }
 }
 
@@ -2062,8 +2049,8 @@ impl Space {
             return Ok(());
         }
         let scene = Scene::new(shot.camera, viewport, shot.towards_light);
-        sketch(self.bands.marks(), &scene, (scale, swarm, shot))?;
-        self.bands.draw(viewport, canvas)
+        sketch(self.bands.sketch(viewport), &scene, (scale, swarm, shot))?;
+        self.bands.draw(canvas)
     }
 
     /// Lays the last image of the view drawn into `canvas` again, where it was drawn: an image for
