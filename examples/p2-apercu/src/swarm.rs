@@ -422,6 +422,11 @@ pub(crate) struct Swarm {
     /// The edits made to what the view shows (a place, a colour, a visibility, an entity made or
     /// removed), counted: the view is drawn again only when it changed.
     changes: u64,
+    /// The direction of the sun last sought, and the count of the edits it was sought at.
+    sun: Option<(u64, Option<Vec3>)>,
+    /// For the tests: the walks that sought the sun.
+    #[cfg(test)]
+    sun_walks: u32,
 }
 
 impl Swarm {
@@ -533,6 +538,9 @@ impl Swarm {
                 anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
                 steps: 0,
                 changes: 0,
+                sun: None,
+                #[cfg(test)]
+                sun_walks: 0,
             },
             handles,
         ))
@@ -806,6 +814,8 @@ impl Swarm {
         let entity = create(&mut self.world, values)
             .map_err(|error| format!("an entity made: {error:?}"))?;
         self.entities += 1;
+        // One with a speed is a box of the swarm: it moves at each step.
+        self.swarm += u64::from(values.velocity.per_step != Vec3::ZERO);
         self.changed(true);
         Ok(entity)
     }
@@ -819,13 +829,26 @@ impl Swarm {
             .destroy_now(entity)
             .map_err(|error| format!("an entity removed: {error:?}"))?;
         self.entities = self.entities.saturating_sub(1);
+        self.swarm = self
+            .swarm
+            .saturating_sub(u64::from(values.velocity.per_step != Vec3::ZERO));
         self.changed(true);
         Ok(Some(values))
     }
 
     /// The direction the light of the sun comes from (towards it, from the origin), if the
-    /// scene has a sun: the walk stops at the first sun shown.
+    /// scene has a sun: the walk stops at the first sun shown. Sought again only after an edit of
+    /// what the view shows (a sun has no speed: a step never moves it), never at each image.
     pub(crate) fn towards_sun(&mut self) -> Option<Vec3> {
+        if let Some((at, towards)) = self.sun
+            && at == self.changes
+        {
+            return towards;
+        }
+        #[cfg(test)]
+        {
+            self.sun_walks += 1;
+        }
         let mut found = None;
         let _ = self.visit_from(0, |_, seen| {
             let sun = seen.kind == EntityKind::Sun && seen.shown;
@@ -834,7 +857,9 @@ impl Swarm {
             }
             !sun
         });
-        found.filter(|at| at.length() > 0.0).map(Vec3::normalize)
+        let towards = found.filter(|at| at.length() > 0.0).map(Vec3::normalize);
+        self.sun = Some((self.changes, towards));
+        towards
     }
 }
 
@@ -962,6 +987,63 @@ mod tests {
         assert_eq!(swarm.remove(made)?, None);
         assert_eq!(swarm.entities(), SCENE.len() as u64);
         assert!(swarm.towards_sun().is_some(), "the scene has a sun");
+        Ok(())
+    }
+
+    /// A box of the swarm removed, or one with a speed made, changes the count of those that
+    /// move: once none is left, the world no longer moves (nor is the view drawn at each image).
+    #[test]
+    fn the_boxes_that_move_are_counted_as_they_are_made_and_removed() -> Result<(), String> {
+        let mut swarm = Swarm::new(2, Some(120))?;
+        assert_eq!(swarm.swarm(), 2);
+        let mut moving = Vec::new();
+        swarm.visit(|entity, seen| {
+            if seen.moves {
+                moving.push(entity);
+            }
+        })?;
+        assert_eq!(moving.len(), 2);
+        let mut taken = Vec::new();
+        for entity in moving {
+            taken.push(swarm.remove(entity)?.ok_or("alive")?);
+        }
+        assert_eq!(swarm.swarm(), 0);
+        assert!(!swarm.moving(), "no box left that moves");
+        // Made again (an undo): moving again; a box made still does not count.
+        swarm.create(&taken[0])?;
+        assert_eq!(swarm.swarm(), 1);
+        assert!(swarm.moving());
+        swarm.create(&EntityValues::newborn(3))?;
+        assert_eq!(swarm.swarm(), 1);
+        Ok(())
+    }
+
+    /// The sun is sought once, then again only after an edit of what the view shows: never at
+    /// each image, even when the scene has none.
+    #[test]
+    fn the_sun_is_sought_again_only_after_an_edit() -> Result<(), String> {
+        let mut swarm = Swarm::new(0, Some(120))?;
+        let sun = swarm.towards_sun();
+        assert!(sun.is_some());
+        for _ in 0..10 {
+            assert_eq!(swarm.towards_sun(), sun);
+        }
+        assert_eq!(swarm.sun_walks, 1, "sought once");
+        // The sun hidden: sought again, none; then no walk more while nothing changes.
+        let mut suns = Vec::new();
+        swarm.visit(|entity, seen| {
+            if seen.kind == EntityKind::Sun {
+                suns.push(entity);
+            }
+        })?;
+        for entity in suns {
+            assert!(swarm.show(entity, false));
+        }
+        assert_eq!(swarm.towards_sun(), None);
+        for _ in 0..10 {
+            assert_eq!(swarm.towards_sun(), None);
+        }
+        assert_eq!(swarm.sun_walks, 2, "sought again after the edit alone");
         Ok(())
     }
 
