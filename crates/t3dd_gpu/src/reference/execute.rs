@@ -445,6 +445,9 @@ pub(super) struct ReferenceExecution {
     background_cases: u32,
     held_queues: Box<[AtomicBool]>,
     held_tokens: Box<[AtomicBool]>,
+    /// For the tests: per native queue, whether `submit` refuses its next submission.
+    #[cfg(test)]
+    refused_next: Box<[AtomicBool]>,
     /// The cases of the kept forms, `gpu.kept.max_tapes`.
     kept: Box<[Mutex<KeptCase>]>,
     /// The free cases of the kept forms.
@@ -582,6 +585,8 @@ impl ReferenceExecution {
             background_cases,
             held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             kept: (0..kept_tapes)
                 .map(|_| {
                     Mutex::new(KeptCase {
@@ -1026,6 +1031,15 @@ impl ReferenceDevice {
     pub fn hold_token(&self, queue: NativeQueue, held: bool) {
         if let Some(flag) = self.execution.held_tokens.get(widen(queue.0)) {
             flag.store(held, Ordering::SeqCst);
+        }
+    }
+
+    /// For the tests: the next submission on `queue` whose token is free is refused by
+    /// `gpu.native_refused`, its batches discarded, as a realization refuses a submission.
+    #[cfg(test)]
+    pub(crate) fn refuse_next_submission(&self, queue: NativeQueue) {
+        if let Some(flag) = self.execution.refused_next.get(widen(queue.0)) {
+            flag.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1931,6 +1945,17 @@ impl SubmitBackend for ReferenceDevice {
             })?;
         if held.load(Ordering::SeqCst) {
             return Err(GpuError::QueueBusy);
+        }
+        #[cfg(test)]
+        if execution
+            .refused_next
+            .get(widen(queue.0))
+            .is_some_and(|refused| refused.swap(false, Ordering::SeqCst))
+        {
+            let _ = self.discard(batches);
+            return Err(GpuError::NativeRefused {
+                object: "a submission",
+            });
         }
         // Every batch and every wait checked before anything executes: a submission is never
         // executed by halves.

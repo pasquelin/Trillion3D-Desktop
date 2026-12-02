@@ -3754,4 +3754,39 @@ mod objects_served {
         running.stop();
         Ok(())
     }
+
+    #[test]
+    fn a_refused_image_deposit_asks_the_service() -> Outcome {
+        use crate::encode::tests::{Images, buffer, lend_ranked, refused_images, words};
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let mut images = Images::new(&device, 2);
+        // The token held: the image deposits its batches, and its drainer asks the service.
+        realization.hold_token(main, true);
+        device.claim_image_cases(0)?;
+        lend_ranked(&device, 2, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 0, "deposited, not refused");
+        assert!(running.asked());
+        // The token given back: the service point drains the deposit, which the realization
+        // refuses.
+        realization.hold_token(main, false);
+        realization.refuse_next_submission(main);
+        assert_eq!(running.lot(), 1);
+        assert_eq!(refused_images(&device), 1, "refused at its drain");
+        assert_eq!(words(&device, each), [0, 0], "nothing of the image ran");
+        // Refused, what its case held is to give back: the service is asked, as for a deposit
+        // submitted.
+        assert!(running.asked(), "the refused deposit asks the service");
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        drop(images);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
 }
