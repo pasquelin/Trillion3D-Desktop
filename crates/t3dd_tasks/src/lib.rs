@@ -81,12 +81,13 @@ pub use local::WorkerLocal;
 pub use opener::{OwnedReport, TaskOpener};
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
-    ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
-    Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
-    ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport, ReserveRule, RunWait,
-    Scheduler, SchedulerConfig, SchedulerStatus, SettingNumber, SpinCalibration, StopReport,
-    TaskContext, TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy,
-    WorkerCounts, codes, probe_age_rule_ms,
+    ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, CallingThread,
+    Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint,
+    NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
+    ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerStatus, SettingNumber,
+    SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
+    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
+    probe_age_rule_ms,
 };
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]

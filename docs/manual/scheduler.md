@@ -101,6 +101,11 @@ inside a task, a wait — or attaching the thread — is refused at once with th
 worker thread is never attached: from code the scheduler calls on a worker outside a task
 (your sink of the performance hint), attaching it is refused at once with
 `task.wait_on_worker`. Neither refusal waits: the thread gets the error and goes on.
+To know whether the current thread is working for an image, call `calling_thread`: it answers
+a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
+frame bands running on any other thread, or another thread (dedicated threads, your own
+threads, the main thread outside such a task); it only reads, on any thread, and no task
+pays anything for it.
 
 ## When a system panics
 
