@@ -667,13 +667,11 @@ impl Frontier {
         let source = crate::diagnostics::caught_panic_source(&mut self.counted);
         let taken_up = source == crate::diagnostics::PanicSource::Application
             && !shared.graphs.tunables.panic_stop.load(Ordering::Relaxed);
+        let message = t3dd_base::panic_text(payload.as_ref());
         // Counted in `worker_panics` and told by `task.worker_panicked`, each panic.
-        shared.signals.worker_panicked(
-            place,
-            family,
-            source,
-            t3dd_base::panic_text(payload.as_ref()),
-        );
+        shared
+            .signals
+            .worker_panicked(place, family, source, message);
         let now = shared.clock.now();
         let interval = shared.signals.report_interval();
         let tells = !taken_up
@@ -682,7 +680,6 @@ impl Frontier {
                 .is_none_or(|told| now.saturating_since(told).0 >= interval.0);
         if tells {
             self.told_at = Some(now);
-            let message = t3dd_base::panic_text(payload.as_ref());
             match (taken_up, source) {
                 (true, _) => t3dd_journal::journal!(
                     error,
@@ -1792,14 +1789,21 @@ pub(super) mod tests {
         }
     }
 
-    /// Poses a fault of the engine on the next turn of a worker of `scheduler`, then wakes one
-    /// by a task posted for it.
-    fn pose_engine_fault(scheduler: &Scheduler) -> Result<(), TaskError> {
-        ENGINE_FAULT.store(
-            core::ptr::from_ref(&*scheduler.shared).addr(),
-            Ordering::Release,
+    /// Once the one worker of frame of `scheduler` sleeps, poses a fault of the engine on its
+    /// next turn, wakes it by a task posted for it, and waits until it left: the fault was not
+    /// taken up.
+    fn engine_fault_ends_the_worker(scheduler: &Scheduler) -> Result<(), TaskError> {
+        let shared = &scheduler.shared;
+        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
+            .count()
+            == 1));
+        ENGINE_FAULT.store(core::ptr::from_ref(&**shared).addr(), Ordering::Release);
+        scheduler.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame)?;
+        assert!(
+            until(|| scheduler.status().live_workers == 0),
+            "the panic of the engine was taken up"
         );
-        scheduler.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame)
+        Ok(())
     }
 
     /// One worker of frame, none of service, the test thread attached as `Main` to wait.
@@ -1826,15 +1830,8 @@ pub(super) mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (scheduler, me) = one_frame_worker()?;
-        let shared = std::sync::Arc::clone(&scheduler.shared);
-        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
-            .count()
-            == 1));
-        pose_engine_fault(&scheduler)?;
-        assert!(
-            until(|| scheduler.status().live_workers == 0),
-            "the worker stayed"
-        );
+        engine_fault_ends_the_worker(&scheduler)?;
+        let shared = &scheduler.shared;
         assert!(
             (0..shared.worker_places).all(|place| shared.slots[place].occupant() == Occupant::Free),
             "a place of worker is still held"
@@ -1876,15 +1873,7 @@ pub(super) mod tests {
             me.wait_task(handle),
             Ok(crate::participant::WaitReport::Done)
         );
-        let shared = std::sync::Arc::clone(&scheduler.shared);
-        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
-            .count()
-            == 1));
-        pose_engine_fault(&scheduler)?;
-        assert!(
-            until(|| scheduler.status().live_workers == 0),
-            "the panic of the engine was taken up"
-        );
+        engine_fault_ends_the_worker(&scheduler)?;
         assert_eq!(scheduler.status().worker_panics_engine, 1);
         Ok(())
     }
@@ -1902,19 +1891,6 @@ pub(super) mod tests {
         ) -> Result<crate::graph::ExclusiveOutcome, crate::graph::TaskFault> {
             let _call = super::ApplicationCall { returned: false };
             panic!("a node of the test panics through a guard");
-        }
-    }
-
-    /// The input of a run that reads nothing.
-    struct NoInput;
-
-    impl crate::graph::RunInput for NoInput {
-        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
-            self
-        }
-
-        fn step_mark(&self) -> u64 {
-            0
         }
     }
 
@@ -1965,7 +1941,7 @@ pub(super) mod tests {
                 slot,
                 Band::Frame,
                 crate::graph::VersionBase(0),
-                Box::new(NoInput),
+                Box::new(crate::graph::NoInput),
                 port,
             )
             .map_err(|_| TaskError::Stopping)?;
@@ -1976,15 +1952,7 @@ pub(super) mod tests {
             )),
             "the run never ended"
         );
-        let shared = std::sync::Arc::clone(&scheduler.shared);
-        assert!(until(|| shared.sleep.sleepers[Family::Frame.index()]
-            .count()
-            == 1));
-        pose_engine_fault(&scheduler)?;
-        assert!(
-            until(|| scheduler.status().live_workers == 0),
-            "the panic of the engine was taken up"
-        );
+        engine_fault_ends_the_worker(&scheduler)?;
         assert_eq!(scheduler.status().worker_panics_engine, 1);
         Ok(())
     }

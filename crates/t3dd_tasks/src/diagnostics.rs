@@ -268,9 +268,9 @@ impl TaskSignals {
     /// The panics every frontier caught, by source.
     pub(crate) fn all_worker_panics(&self) -> [u64; PanicSource::ALL.len()] {
         let mut sum = [0; PanicSource::ALL.len()];
-        for place in 0..self.worker_panics.len() {
-            for (total, count) in sum.iter_mut().zip(self.worker_panics(place)) {
-                *total += count;
+        for counts in self.worker_panics.iter() {
+            for (total, count) in sum.iter_mut().zip(counts) {
+                *total += count.load(Ordering::Relaxed);
             }
         }
         sum

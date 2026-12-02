@@ -42,6 +42,11 @@ fn workers(frame: u32, service: u32) -> SchedulerConfig {
     config
 }
 
+/// What `cell` noted so far.
+fn read_noted<T: Copy>(cell: &Mutex<Option<T>>) -> Option<T> {
+    cell.lock().ok().and_then(|value| *value)
+}
+
 /// The bodies a provider started, and those that ended.
 #[derive(Clone, Default)]
 struct Bodies {
@@ -210,9 +215,15 @@ fn stop_called_inside_a_task_returns() {
         )?;
         drop(scheduler);
         let _ = release.send(());
-        let read = || left.lock().ok().and_then(|left| *left);
-        assert!(until(|| read().is_some()), "the stop never returned");
-        assert!(read().is_some_and(|left| left >= 1), "{:?}", read());
+        assert!(
+            until(|| read_noted(&left).is_some()),
+            "the stop never returned"
+        );
+        assert!(
+            read_noted(&left).is_some_and(|left| left >= 1),
+            "{:?}",
+            read_noted(&left)
+        );
         assert!(bodies.all_ended(), "a thread of the scheduler never ended");
         Ok::<(), TaskError>(())
     })
@@ -252,10 +263,7 @@ impl PerfHintSink for DroppingSink {
 fn last_scheduler_dropped_in_the_sink_of_the_hint_returns() {
     within(|| {
         let _alone = alone();
-        let mut config = workers(1, 1);
-        config.perf_hint = true;
-        config.initial_frame_period = Some(NanoDuration(16_666_667));
-        let (scheduler, bodies) = counted(&config)?;
+        let (scheduler, bodies) = counted(&with_hint(1, 1))?;
         let (release, released) = mpsc::channel::<()>();
         let taken = Arc::new(AtomicBool::new(false));
         let passed = Arc::new(AtomicBool::new(false));
@@ -425,8 +433,7 @@ impl CompletionPort for SelfReadingPort {
 
 impl Drop for SelfReadingPort {
     fn drop(&mut self) {
-        let id = self.id.lock().ok().and_then(|id| *id);
-        if let (Some(scheduler), Some(id)) = (self.scheduler.upgrade(), id) {
+        if let (Some(scheduler), Some(id)) = (self.scheduler.upgrade(), read_noted(&self.id)) {
             let answer = scheduler.unregister_port(id);
             if let Ok(mut noted) = self.answer.lock() {
                 *noted = Some(answer);
@@ -454,8 +461,7 @@ fn unregister_port_drops_the_port_outside_its_cell() {
             *id = Some(port);
         }
         assert_eq!(scheduler.unregister_port(port), Ok(()));
-        let answer = answer.lock().ok().and_then(|answer| *answer);
-        assert_eq!(answer, Some(Err(GraphError::UnknownPort)));
+        assert_eq!(read_noted(&answer), Some(Err(GraphError::UnknownPort)));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -486,9 +492,11 @@ fn a_start_without_wait_says_it_once() {
                 }
             }),
         )?;
-        let read = || started.lock().ok().and_then(|started| *started);
-        assert!(until(|| read().is_some()), "the start never returned");
-        assert_eq!(read(), Some(Ok(2)));
+        assert!(
+            until(|| read_noted(&started).is_some()),
+            "the start never returned"
+        );
+        assert_eq!(read_noted(&started), Some(Ok(2)));
         assert_eq!(start_lines(), before + 1);
         drop(first);
         assert!(bodies.all_ended(), "a thread of the scheduler never ended");
@@ -809,13 +817,10 @@ fn a_worker_survives_a_panicking_task_and_keeps_its_place() {
         let after = Arc::new(Mutex::new(None));
         let handle = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), noting(&after))?;
         assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
-        let read = |noted: &Arc<Mutex<Option<ParticipantIndex>>>| {
-            noted.lock().ok().and_then(|noted| *noted)
-        };
-        assert!(read(&before).is_some());
+        assert!(read_noted(&before).is_some());
         assert_eq!(
-            read(&after),
-            read(&before),
+            read_noted(&after),
+            read_noted(&before),
             "another participant ran the task"
         );
         assert!(bodies.none_ended(), "the worker ended");
@@ -844,14 +849,25 @@ fn stop_after_a_caught_panic_returns() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A sink of the performance hint whose first target panics; the targets after it are counted.
-struct PanickingSink {
+/// A sink of the performance hint whose first target panics; each target after it runs `then`.
+struct PanicsOnceSink {
     opened: Arc<AtomicBool>,
-    targets: Arc<AtomicU32>,
     panicked: bool,
+    then: Box<dyn FnMut() + Send>,
 }
 
-impl PerfHintSink for PanickingSink {
+impl PanicsOnceSink {
+    /// A sink not opened yet, `opened` set when it opens.
+    fn new(opened: &Arc<AtomicBool>, then: impl FnMut() + Send + 'static) -> Box<Self> {
+        Box::new(Self {
+            opened: Arc::clone(opened),
+            panicked: false,
+            then: Box::new(then),
+        })
+    }
+}
+
+impl PerfHintSink for PanicsOnceSink {
     fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
         self.opened.store(true, Ordering::Release);
         PerfHintState::Active
@@ -864,19 +880,33 @@ impl PerfHintSink for PanickingSink {
             self.panicked = true;
             panic!("the sink of the test panics");
         }
-        self.targets.fetch_add(1, Ordering::AcqRel);
+        (self.then)();
     }
 
     fn close(&mut self) {}
 }
 
-/// The settings of the tests of the performance hint: `frame` workers of frame, one of service,
-/// the hint on, a period known.
-fn with_hint(frame: u32) -> SchedulerConfig {
-    let mut config = workers(frame, 1);
+/// The period of a frame the tests of the performance hint start from.
+const FRAME_PERIOD: NanoDuration = NanoDuration(16_666_667);
+
+/// The settings of the tests of the performance hint: `frame` workers of frame and `service` of
+/// service, the hint on, a period known.
+fn with_hint(frame: u32, service: u32) -> SchedulerConfig {
+    let mut config = workers(frame, service);
     config.perf_hint = true;
-    config.initial_frame_period = Some(NanoDuration(16_666_667));
+    config.initial_frame_period = Some(FRAME_PERIOD);
     config
+}
+
+/// Asks the sink of `scheduler` a new target at each look, until `done` says so: whether it did,
+/// within the bound of a wait of the tests.
+fn new_targets_until(scheduler: &Scheduler, mut done: impl FnMut() -> bool) -> bool {
+    let mut period = FRAME_PERIOD.0;
+    until(|| {
+        period += 1;
+        scheduler.set_target_frame_period(NanoDuration(period));
+        done()
+    })
 }
 
 /// CR2: the sink of the performance hint panics once on the worker of service; its session goes
@@ -884,25 +914,19 @@ fn with_hint(frame: u32) -> SchedulerConfig {
 #[test]
 fn a_panicking_sink_of_the_hint_is_served_again() {
     within(|| {
-        let (scheduler, bodies) = counted(&with_hint(1))?;
+        let (scheduler, bodies) = counted(&with_hint(1, 1))?;
         let opened = Arc::new(AtomicBool::new(false));
         let targets = Arc::new(AtomicU32::new(0));
-        scheduler.set_perf_hint(Box::new(PanickingSink {
-            opened: Arc::clone(&opened),
-            targets: Arc::clone(&targets),
-            panicked: false,
+        let counted_targets = Arc::clone(&targets);
+        scheduler.set_perf_hint(PanicsOnceSink::new(&opened, move || {
+            counted_targets.fetch_add(1, Ordering::AcqRel);
         }));
         assert!(
             until(|| opened.load(Ordering::Acquire)),
             "the sink never opened"
         );
-        let mut period = 16_666_667;
         assert!(
-            until(|| {
-                period += 1;
-                scheduler.set_target_frame_period(NanoDuration(period));
-                targets.load(Ordering::Acquire) > 0
-            }),
+            new_targets_until(&scheduler, || targets.load(Ordering::Acquire) > 0),
             "the sink was never served again"
         );
         assert!(bodies.none_ended(), "the worker of service ended");
@@ -929,33 +953,6 @@ fn note_attach_refusal(scheduler: &Weak<Scheduler>, answer: &Answer) {
     }
 }
 
-/// A sink whose first target panics, and whose next target asks a wait.
-struct AskingSink {
-    scheduler: Weak<Scheduler>,
-    opened: Arc<AtomicBool>,
-    answer: Answer,
-    panicked: bool,
-}
-
-impl PerfHintSink for AskingSink {
-    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
-        self.opened.store(true, Ordering::Release);
-        PerfHintState::Active
-    }
-
-    fn report_actual(&mut self, _work_ns: u64) {}
-
-    fn set_target(&mut self, _target_ns: u64) {
-        if !self.panicked {
-            self.panicked = true;
-            panic!("the sink of the test panics");
-        }
-        note_attach_refusal(&self.scheduler, &self.answer);
-    }
-
-    fn close(&mut self) {}
-}
-
 /// CR2 (h): after a panic of the sink on the worker of service, a wait the sink asks at a later
 /// rest is refused as a worker's (`task.wait_on_worker`), and a wait a task of that worker asks
 /// as a task's (`task.wait_inside_task`): the mark of the worker was put back.
@@ -965,27 +962,19 @@ fn a_panicking_sink_restores_its_mark() {
         // The sink and the task hold the scheduler a moment: the last handle may fall on the
         // worker, a stop without a wait.
         let _alone = alone();
-        let (scheduler, _bodies) = counted(&with_hint(0))?;
+        let (scheduler, _bodies) = counted(&with_hint(0, 1))?;
         let opened = Arc::new(AtomicBool::new(false));
         let from_sink: Answer = Arc::new(Mutex::new(None));
-        scheduler.set_perf_hint(Box::new(AskingSink {
-            scheduler: Arc::downgrade(&scheduler),
-            opened: Arc::clone(&opened),
-            answer: Arc::clone(&from_sink),
-            panicked: false,
+        let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_sink));
+        scheduler.set_perf_hint(PanicsOnceSink::new(&opened, move || {
+            note_attach_refusal(&weak, &noted);
         }));
         assert!(
             until(|| opened.load(Ordering::Acquire)),
             "the sink never opened"
         );
-        let read = |answer: &Answer| answer.lock().ok().and_then(|answer| *answer);
-        let mut period = 16_666_667;
-        assert!(until(|| {
-            period += 1;
-            scheduler.set_target_frame_period(NanoDuration(period));
-            read(&from_sink).is_some()
-        }));
-        assert_eq!(read(&from_sink), Some(TaskError::WaitOnWorker));
+        assert!(new_targets_until(&scheduler, || read_noted(&from_sink).is_some()));
+        assert_eq!(read_noted(&from_sink), Some(TaskError::WaitOnWorker));
         let from_task: Answer = Arc::new(Mutex::new(None));
         let (weak, noted) = (Arc::downgrade(&scheduler), Arc::clone(&from_task));
         scheduler.spawn_boxed(
@@ -993,8 +982,8 @@ fn a_panicking_sink_restores_its_mark() {
             TaskTraits::default(),
             Box::new(move |_| note_attach_refusal(&weak, &noted)),
         )?;
-        assert!(until(|| read(&from_task).is_some()));
-        assert_eq!(read(&from_task), Some(TaskError::WaitInsideTask));
+        assert!(until(|| read_noted(&from_task).is_some()));
+        assert_eq!(read_noted(&from_task), Some(TaskError::WaitInsideTask));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -1036,28 +1025,21 @@ impl PerfHintSink for AttachingSink {
 #[test]
 fn the_sink_of_the_hint_on_an_attached_keeper_may_not_wait() {
     within(|| {
-        let mut config = workers(0, 0);
-        config.perf_hint = true;
-        config.initial_frame_period = Some(NanoDuration(16_666_667));
-        let (scheduler, mut me) = threadless(&config)?;
+        let (scheduler, mut me) = threadless(&with_hint(0, 0))?;
         let scheduler = Arc::new(scheduler);
         let answer: AttachAnswer = Arc::new(Mutex::new(None));
         scheduler.set_perf_hint(Box::new(AttachingSink {
             scheduler: Arc::downgrade(&scheduler),
             answer: Arc::clone(&answer),
         }));
-        let read = || answer.lock().ok().and_then(|answer| *answer);
-        let mut period = 16_666_667;
         assert!(
-            until(|| {
-                period += 1;
-                scheduler.set_target_frame_period(NanoDuration(period));
+            new_targets_until(&scheduler, || {
                 let _ = me.pump(NanoDuration(u64::MAX));
-                read().is_some()
+                read_noted(&answer).is_some()
             }),
             "the sink was never served"
         );
-        assert_eq!(read(), Some(Err(TaskError::WaitInsideTask)));
+        assert_eq!(read_noted(&answer), Some(Err(TaskError::WaitInsideTask)));
         drop(me);
         Ok::<(), TaskError>(())
     })
@@ -1426,8 +1408,10 @@ fn pump_inside_a_task_is_refused_at_once() {
         first.spawn_fixed_to(a_id, &PUMPS_B, TaskPayload::default(), Band::Frame)?;
         second.spawn_fixed_to(b_id, &BOUND_TO_B, TaskPayload::default(), Band::Frame)?;
         assert!(a.pump(NanoDuration(u64::MAX))?.ran >= 1);
-        let answer = PUMP_INSIDE.lock().ok().and_then(|answer| *answer);
-        assert_eq!(answer, Some(Err(TaskError::WaitInsideTask)));
+        assert_eq!(
+            read_noted(&PUMP_INSIDE),
+            Some(Err(TaskError::WaitInsideTask))
+        );
         assert!(
             !BOUND_TO_B_RAN.load(Ordering::Acquire),
             "the task of B ran inside the task of A"
