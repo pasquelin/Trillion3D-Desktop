@@ -14,7 +14,7 @@
 //! away, it gives them back; it knows its words, the cost of its encoding, without an
 //! estimate. A recorder dropped before `finish` gives its chunks back too.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::device::GpuDevice;
@@ -586,6 +586,7 @@ impl<'d> PassRecorder<'d> {
             header: self.header,
             kind: self.kind,
             writes_readback: self.writes_readback,
+            encoded: AtomicBool::new(false),
         })
     }
 }
@@ -682,9 +683,30 @@ pub struct CommandTape {
     header: PassHeader,
     kind: PassKind,
     writes_readback: bool,
+    /// Taken by the encoding of a tape that writes a case of reading back: such a tape is
+    /// encoded once, so that a case given back to its ring is never written by an old tape.
+    encoded: AtomicBool,
 }
 
 impl CommandTape {
+    /// Takes the right to encode it: always for a tape that writes no case of reading back;
+    /// once, by a compare-exchange, for one that does. `false` when it was encoded already.
+    pub(crate) fn take_encoding(&self) -> bool {
+        !self.writes_readback
+            || self
+                .encoded
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+    }
+
+    /// Gives back the right `take_encoding` took, the encoding refused with nothing encoded:
+    /// the encoding taken again encodes it as the first time.
+    pub(crate) fn give_encoding_back(&self) {
+        if self.writes_readback {
+            self.encoded.store(false, Ordering::Release);
+        }
+    }
+
     /// Its words: the cost of its encoding, cuts and pushed data included.
     pub fn words(&self) -> u64 {
         self.words

@@ -493,25 +493,32 @@ impl ImageWork {
                     let mut run = ctx
                         .scratch()
                         .vec_with_capacity(last.saturating_sub(first).saturating_add(1));
+                    let encode = |run: &[&CommandTape], case: &mut ImageBlock| {
+                        let report =
+                            device
+                                .backend_ref()
+                                .encode(run, &handles, part, &mut case.batch);
+                        if report.refused.is_some() {
+                            // Nothing encoded: the retry encodes them as the first time.
+                            run.iter().for_each(|tape| tape.give_encoding_back());
+                        }
+                        add(&mut case.report, &report);
+                    };
                     for tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
                         let tape = tape.command();
                         if queues.native(tape.header().queue) == native && tape.words() > 0 {
-                            run.push(tape);
+                            if tape.take_encoding() {
+                                run.push(tape);
+                            } else {
+                                encoded_again(&mut case.report, tape);
+                            }
                         } else if !run.is_empty() {
-                            let report =
-                                device
-                                    .backend_ref()
-                                    .encode(&run, &handles, part, &mut case.batch);
-                            add(&mut case.report, &report);
+                            encode(&run, case);
                             run.clear();
                         }
                     }
                     if !run.is_empty() {
-                        let report =
-                            device
-                                .backend_ref()
-                                .encode(&run, &handles, part, &mut case.batch);
-                        add(&mut case.report, &report);
+                        encode(&run, case);
                     }
                 });
                 if let Err(error) = written {
@@ -520,6 +527,18 @@ impl ImageWork {
             }
         }
     }
+}
+
+/// Counts in `sum` the commands of `tape`, which writes a case of reading back and was encoded
+/// already: refused before the encoding, at fault, `gpu.usage_mismatch`. Encoded again, it
+/// would write a case its ring may have given to a new ticket.
+fn encoded_again(sum: &mut EncodeReport, tape: &CommandTape) {
+    if let Some(count) = sum.skipped.get_mut(SkipReason::Faulty as usize) {
+        *count = count.saturating_add(tape.commands());
+    }
+    sum.first_skip.get_or_insert(GpuError::UsageMismatch {
+        what: "a tape that reads back, encoded again",
+    });
 }
 
 /// Adds what an encoding did to `sum`: the counts added, the first skip and the first refusal
@@ -658,9 +677,11 @@ impl GpuDevice {
 pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::submit::{BatchKind, BatchList, NativeBatch};
     use crate::handle_table::Resolved;
     use crate::memory::kinds::{BufferDesc, BufferUsage};
     use crate::model::handles::BufferId;
+    use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
     use crate::retire::tests::{buffer_desc, device, reference};
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
@@ -986,6 +1007,178 @@ pub(crate) mod tests {
         assert_eq!(device.destroy(DeviceObject::Buffer(each)), Ok(()));
         let released: u32 = (0..3).map(|_| device.serve_objects().released).sum();
         assert_eq!(released, 1, "the buffer given back");
+    }
+
+    /// A tape of a pass of copies on the main queue, what `record` writes.
+    fn copy_pass(
+        device: &GpuDevice,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        record(&mut pass);
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// A tape that reads the word of `buffer` back into `ring`, and its ticket.
+    fn read_word(
+        device: &GpuDevice,
+        ring: &ReadbackRing,
+        buffer: BufferId,
+    ) -> (CommandTape, ReadTicket) {
+        let mut ticket = None;
+        let tape = copy_pass(device, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(buffer),
+                offset: 0,
+                bytes: 4,
+            };
+            ticket = pass.read_back(ring, ReadSource::Buffer(whole)).ok();
+        });
+        (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+    }
+
+    /// Lends `tapes` to `device` for its next image.
+    fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
+        let mut lent = device.new_image_tapes();
+        for tape in tapes {
+            assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
+        }
+        assert!(device.lend_image_tapes(lent).is_ok());
+    }
+
+    /// Takes the tapes of the last image back, recorded ones in their order.
+    fn taken_back(device: &GpuDevice) -> Vec<CommandTape> {
+        let mut tapes = device
+            .take_back_image_tapes()
+            .unwrap_or_else(|| panic!("the tapes given back"));
+        tapes
+            .drain()
+            .filter_map(|tape| match tape {
+                ImageTape::Recorded(tape) => Some(tape),
+                ImageTape::Kept(_) => None,
+            })
+            .collect()
+    }
+
+    /// The word the reading of `ticket` gives, its copy done.
+    fn word_read(device: &GpuDevice, ring: &ReadbackRing, ticket: ReadTicket) -> Option<u32> {
+        let mut word = None;
+        let outcome = ring.try_take(device, ticket, &mut |bytes| {
+            word = bytes
+                .as_chunks::<4>()
+                .0
+                .first()
+                .map(|w| u32::from_le_bytes(*w));
+        });
+        assert_eq!(outcome, Ok(ReadOutcome::Ready));
+        word
+    }
+
+    #[test]
+    fn a_tape_that_reads_back_is_encoded_once() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let (old, new) = (buffer(&device, 1), buffer(&device, 1));
+        let mut images = Images::new(&device, 2);
+        let ring = device
+            .create_readback_ring(1, 4)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        let seed = copy_pass(&device, |pass| {
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(old),
+                    offset: 0,
+                    bytes: 4,
+                },
+                1,
+            );
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(new),
+                    offset: 0,
+                    bytes: 4,
+                },
+                2,
+            );
+        });
+        lend(&device, vec![seed]);
+        images.run();
+        drop(taken_back(&device));
+        // A read whose image is refused after its encoding: its batch discarded.
+        let (read, ticket) = read_word(&device, &ring, old);
+        lend(&device, vec![read]);
+        let held = device.image.tapes.try_borrow();
+        assert!(held.is_ok());
+        images.run();
+        drop(held);
+        // Given to the encoding again: refused by the layer, counted; its case stays its ticket's.
+        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let before = faulty();
+        lend(&device, taken_back(&device));
+        images.run();
+        assert_eq!(
+            faulty(),
+            before + 1,
+            "the second encoding refused and counted"
+        );
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| ()),
+            Ok(ReadOutcome::Unwritten)
+        );
+        // The case taken by a new read; the old tape given again before it never writes it.
+        let mut tapes = taken_back(&device);
+        let (fresh, ticket) = read_word(&device, &ring, new);
+        tapes.push(fresh);
+        lend(&device, tapes);
+        images.run();
+        drop(taken_back(&device));
+        assert_eq!(
+            word_read(&device, &ring, ticket),
+            Some(2),
+            "the new ticket reads its own bytes"
+        );
+    }
+
+    #[test]
+    fn a_read_refused_for_room_is_encoded_on_its_retry() {
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.max_per_queue = 1;
+        let device = Arc::new(device(&options));
+        let source = buffer(&device, 1);
+        let mut images = Images::new(&device, 1);
+        let ring = device
+            .create_readback_ring(1, 4)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        // Every case of the images of the main queue held: the encoding is refused for room.
+        let main = device.objects.queues.native(QueueRole::Main);
+        let mut held = BatchList::with_capacity(64);
+        loop {
+            let mut batch = NativeBatch::empty(BatchKind::Image, main);
+            let report = device
+                .backend_ref()
+                .encode(&[], &device.handles(), 0, &mut batch);
+            if report.refused.is_some() {
+                break;
+            }
+            assert!(held.push(batch).is_ok());
+        }
+        let (read, ticket) = read_word(&device, &ring, source);
+        lend(&device, vec![read]);
+        images.run();
+        assert_eq!(refused_images(&device), 1, "refused for room");
+        assert!(device.backend_ref().discard(&mut held).is_ok());
+        // Taken again once the room is back: encoded as the first time.
+        lend(&device, taken_back(&device));
+        images.run();
+        drop(taken_back(&device));
+        assert_eq!(word_read(&device, &ring, ticket), Some(0));
     }
 
     /// A tape of an empty pass of copies on `role`.
