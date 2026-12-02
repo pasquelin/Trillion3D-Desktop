@@ -131,12 +131,15 @@ pub struct PassRecorder<'d> {
     header: PassHeader,
     kind: PassKind,
     writes_readback: bool,
+    names_upload_ring: bool,
 }
 
 /// The words of a command being written into a chunk.
 struct ChunkSink<'p> {
     words: &'p [AtomicU32],
     at: u32,
+    /// Whether the command names the buffer of the upload ring.
+    names_upload_ring: bool,
 }
 
 impl WordSink for ChunkSink<'_> {
@@ -147,6 +150,16 @@ impl WordSink for ChunkSink<'_> {
             cell.store(word, Ordering::Relaxed);
         }
         self.at += 1;
+    }
+
+    /// Writes a handle, and notes the upload ring: the one point every handle of a buffer goes
+    /// through, a range of `upload` and a `BufferRef::Upload` written by hand alike.
+    #[inline]
+    fn handle(&mut self, handle: HandleWord) {
+        self.names_upload_ring |= handle == HandleWord::UPLOAD;
+        let [first, second] = handle.words();
+        self.word(first);
+        self.word(second);
     }
 }
 
@@ -176,6 +189,7 @@ impl<'d> PassRecorder<'d> {
             header: *header,
             kind,
             writes_readback: false,
+            names_upload_ring: false,
         }
     }
 
@@ -199,6 +213,7 @@ impl<'d> PassRecorder<'d> {
         let mut sink = ChunkSink {
             words: writing.words,
             at: writing.at,
+            names_upload_ring: false,
         };
         if writing.at + 1 + words > room {
             let Some(next) = pool.take() else {
@@ -215,11 +230,13 @@ impl<'d> PassRecorder<'d> {
             sink = ChunkSink {
                 words: writing.words,
                 at: 0,
+                names_upload_ring: false,
             };
         }
         sink.word(header(opcode, words));
         write(&mut sink);
         writing.at = sink.at;
+        self.names_upload_ring |= sink.names_upload_ring;
         self.words += u64::from(1 + words);
         self.commands += 1;
     }
@@ -577,15 +594,19 @@ impl<'d> PassRecorder<'d> {
         };
         Ok(CommandTape {
             pool: Arc::clone(self.pool),
-            first: writing.first,
-            last: writing.current,
-            end: writing.at,
-            words: self.words,
-            commands: self.commands,
-            dropped: self.dropped,
-            header: self.header,
-            kind: self.kind,
-            writes_readback: self.writes_readback,
+            shape: TapeShape {
+                first: writing.first,
+                last: writing.current,
+                end: writing.at,
+                words: self.words,
+                commands: self.commands,
+                dropped: self.dropped,
+                header: self.header,
+                kind: self.kind,
+                writes_readback: self.writes_readback,
+                names_upload_ring: self.names_upload_ring,
+            },
+            owns_chunks: true,
             encoded: AtomicBool::new(false),
         })
     }
@@ -669,30 +690,82 @@ pub struct TapeChunks {
     pub grown: u32,
 }
 
-/// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back.
+/// What a finished tape is, apart from its reservoir: plain data, which a part of the kept table
+/// holds for a kept tape (§3.10, "Keep"), so that whoever ends the part gives its chunks back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TapeShape {
+    /// Its first chunk.
+    pub(crate) first: u32,
+    /// Its last chunk.
+    pub(crate) last: u32,
+    /// The end of its words in its last chunk.
+    pub(crate) end: u32,
+    /// Its words.
+    pub(crate) words: u64,
+    /// Its commands.
+    pub(crate) commands: u32,
+    /// The commands its recorder refused.
+    pub(crate) dropped: u32,
+    /// Its pass.
+    pub(crate) header: PassHeader,
+    /// The kind of its pass.
+    pub(crate) kind: PassKind,
+    /// Whether it writes a case of a ring of reading back.
+    pub(crate) writes_readback: bool,
+    /// Whether it names the buffer of the upload ring.
+    pub(crate) names_upload_ring: bool,
+}
+
+/// A finished tape: its chunks, its words and its pass. Thrown away, it gives its chunks back,
+/// unless a part of the kept table holds them.
 #[derive(Debug)]
 pub struct CommandTape {
     pool: Arc<ChunkPool>,
-    first: u32,
-    last: u32,
-    /// The end of its words in its last chunk.
-    end: u32,
-    words: u64,
-    commands: u32,
-    dropped: u32,
-    header: PassHeader,
-    kind: PassKind,
-    writes_readback: bool,
+    shape: TapeShape,
+    /// Whether its drop gives its chunks back: false for a kept tape whose part holds them, and
+    /// for the tape the service point reads a part through.
+    owns_chunks: bool,
     /// Taken by the encoding of a tape that writes a case of reading back: such a tape is
     /// encoded once, so that a case given back to its ring is never written by an old tape.
     encoded: AtomicBool,
 }
 
 impl CommandTape {
+    /// The tape of `shape` on `pool`, which gives nothing back when it drops: what the service
+    /// point encodes the form of a part through, its chunks held by the part.
+    pub(crate) fn unowned(pool: Arc<ChunkPool>, shape: TapeShape) -> Self {
+        Self {
+            pool,
+            shape,
+            owns_chunks: false,
+            encoded: AtomicBool::new(false),
+        }
+    }
+
+    /// What it is, apart from its reservoir.
+    pub(crate) fn shape(&self) -> TapeShape {
+        self.shape
+    }
+
+    /// Its reservoir.
+    pub(crate) fn pool(&self) -> &Arc<ChunkPool> {
+        &self.pool
+    }
+
+    /// Its chunks are held by a part of the kept table from now: its drop gives nothing back.
+    pub(crate) fn give_up_chunks(&mut self) {
+        self.owns_chunks = false;
+    }
+
+    /// Whether it names the buffer of the upload ring.
+    pub(crate) fn names_upload_ring(&self) -> bool {
+        self.shape.names_upload_ring
+    }
+
     /// Takes the right to encode it: always for a tape that writes no case of reading back;
     /// once, by a compare-exchange, for one that does. `false` when it was encoded already.
     pub(crate) fn take_encoding(&self) -> bool {
-        !self.writes_readback
+        !self.shape.writes_readback
             || self
                 .encoded
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -702,39 +775,39 @@ impl CommandTape {
     /// Gives back the right `take_encoding` took, the encoding refused with nothing encoded:
     /// the encoding taken again encodes it as the first time.
     pub(crate) fn give_encoding_back(&self) {
-        if self.writes_readback {
+        if self.shape.writes_readback {
             self.encoded.store(false, Ordering::Release);
         }
     }
 
     /// Its words: the cost of its encoding, cuts and pushed data included.
     pub fn words(&self) -> u64 {
-        self.words
+        self.shape.words
     }
 
     /// Its commands.
     pub fn commands(&self) -> u32 {
-        self.commands
+        self.shape.commands
     }
 
     /// The commands the recorder refused, each over the bounds of a chunk.
     pub fn dropped(&self) -> u32 {
-        self.dropped
+        self.shape.dropped
     }
 
     /// Its pass.
     pub fn header(&self) -> &PassHeader {
-        &self.header
+        &self.shape.header
     }
 
     /// The kind of its pass.
     pub fn kind(&self) -> PassKind {
-        self.kind
+        self.shape.kind
     }
 
     /// Whether it writes a slot of a readback ring.
     pub fn writes_readback(&self) -> bool {
-        self.writes_readback
+        self.shape.writes_readback
     }
 
     /// Whether it was recorded on the reservoir of `device`.
@@ -746,8 +819,8 @@ impl CommandTape {
     pub fn read(&self) -> TapeReader<'_> {
         TapeReader {
             tape: self,
-            chunk: Some(self.first),
-            words: self.pool.chunk(self.first),
+            chunk: Some(self.shape.first),
+            words: self.pool.chunk(self.shape.first),
             at: 0,
         }
     }
@@ -755,7 +828,9 @@ impl CommandTape {
 
 impl Drop for CommandTape {
     fn drop(&mut self) {
-        self.pool.give_tape(self.first);
+        if self.owns_chunks {
+            self.pool.give_back(self.shape);
+        }
     }
 }
 
@@ -777,7 +852,7 @@ impl<'t> Iterator for TapeReader<'t> {
         let room = pool.chunk_words() - LINK_WORDS;
         loop {
             let chunk = self.chunk?;
-            if chunk == self.tape.last && self.at >= self.tape.end {
+            if chunk == self.tape.shape.last && self.at >= self.tape.shape.end {
                 self.chunk = None;
                 return None;
             }

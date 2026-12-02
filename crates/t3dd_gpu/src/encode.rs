@@ -428,6 +428,17 @@ impl ImageWork {
         let Some(tapes) = self.lent() else {
             return 0;
         };
+        // The kept tapes whose native form is to ask: one load each, a request for those never
+        // asked or whose want may have passed, then the service of the module asked once.
+        let mut asked = false;
+        for tape in &tapes.tapes {
+            if let ImageTape::Kept(kept) = tape {
+                asked |= kept.ask_form(device);
+            }
+        }
+        if asked {
+            device.ask_kept_service();
+        }
         let workers = participants.clamp(1, self.max_per_queue.max(1));
         // Relaxed: a value of a setting, read alone.
         let floor = self.min_block_words.load(Ordering::Relaxed);
@@ -1068,6 +1079,42 @@ pub(crate) mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_kept_tape_gets_its_form_at_the_service_point() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let target = buffer(&device, 1);
+        let fill = copy_pass(&device, |pass| {
+            let whole = BufferRange {
+                buffer: BufferRef::Buffer(target),
+                offset: 0,
+                bytes: 4,
+            };
+            pass.fill_buffer(whole, 1);
+        });
+        let kept = fill.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        let mut images = Images::new(&device, 1);
+        // Image 1: no form yet; the plan asks it.
+        images.run();
+        let mut tapes = device
+            .take_back_image_tapes()
+            .unwrap_or_else(|| panic!("the tapes given back"));
+        assert_eq!(words(&device, target), [1], "the tape encoded in the image");
+        let has_form = |tapes: &ImageTapes| {
+            tapes.tapes.iter().any(|tape| match tape {
+                ImageTape::Kept(kept) => kept.form_guard().is_some(),
+                ImageTape::Recorded(_) => false,
+            })
+        };
+        assert!(!has_form(&tapes), "no form made in the image");
+        // The service point makes it.
+        device.serve_kept_forms();
+        assert!(has_form(&tapes), "the form made at the service point");
+        drop(tapes.drain());
+    }
+
     /// The word the reading of `ticket` gives, its copy done.
     fn word_read(device: &GpuDevice, ring: &ReadbackRing, ticket: ReadTicket) -> Option<u32> {
         let mut word = None;
@@ -1265,6 +1312,20 @@ pub(crate) mod tests {
             }
         }
         assert!(seen.iter().all(|seen| *seen));
+    }
+
+    #[test]
+    fn a_wait_on_its_own_role_notes_nothing() {
+        let device = device(&DeviceOptions::default());
+        let mut tapes = device.new_image_tapes();
+        tapes.wait(
+            QueueRole::Main,
+            TimelinePoint {
+                role: QueueRole::Main,
+                value: 9,
+            },
+        );
+        assert_eq!(tapes.waits, [0; WAIT_PAIRS], "no place changed");
     }
 
     #[test]

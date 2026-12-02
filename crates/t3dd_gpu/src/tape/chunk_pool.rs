@@ -20,6 +20,7 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Arc, OnceLock};
 
 use t3dd_collections::BoundedQueue;
@@ -28,7 +29,8 @@ use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::retire::widen;
 use crate::settings::tape::{TapeOptions, TapeSizes};
-use crate::tape::kept::KeptRetreat;
+use crate::tape::kept::{KeptParts, KeptRetreat};
+use crate::tape::recorder::TapeShape;
 
 /// Fixed (format): the link word of a chunk that ends its tape.
 pub(crate) const NO_LINK: u32 = 0;
@@ -44,6 +46,8 @@ pub(crate) struct Tapes {
     pub(crate) push_words: u32,
     /// The kept forms in retreat.
     pub(crate) retreat: Arc<KeptRetreat>,
+    /// `gpu.kept.service_budget_us`: the time a service point takes to make kept forms.
+    pub(crate) kept_service_budget: Duration,
 }
 
 impl Tapes {
@@ -55,10 +59,14 @@ impl Tapes {
     /// `gpu.setting_out_of_range` for a value of `options` outside its range.
     pub(crate) fn new(options: &TapeOptions, images_in_flight: u32) -> Result<Self, GpuError> {
         let sizes = options.sizes()?;
+        let kept_tapes = options.kept_tapes()?;
         Ok(Self {
-            pool: Arc::new(ChunkPool::new(&sizes)),
+            pool: Arc::new(ChunkPool::new(&sizes, kept_tapes)),
             push_words: sizes.push_words,
-            retreat: Arc::new(KeptRetreat::new(options.kept_tapes()?, images_in_flight)),
+            retreat: Arc::new(KeptRetreat::new(kept_tapes, images_in_flight)),
+            kept_service_budget: Duration::from_micros(u64::from(
+                options.kept_service_budget_us()?,
+            )),
         })
     }
 }
@@ -87,12 +95,15 @@ pub(crate) struct ChunkPool {
     refused_seen: AtomicU64,
     /// The segments set, the one of the opening included.
     segments: AtomicU32,
+    /// The table of the parts of the kept tapes, reserved with the reservoir: a kept tape
+    /// already holds the reservoir, so it reaches its part without anything more.
+    pub(crate) kept: KeptParts,
 }
 
 impl ChunkPool {
     /// The reservoir of `sizes`: every chunk of the first segment free, the queue and the
-    /// places of the growth reserved.
-    pub(crate) fn new(sizes: &TapeSizes) -> Self {
+    /// places of the growth reserved; and the table of `kept_tapes` parts of kept tapes.
+    pub(crate) fn new(sizes: &TapeSizes, kept_tapes: u32) -> Self {
         let bound = widen(sizes.chunks).saturating_mul(widen(sizes.growth_factor.max(1)));
         let free = BoundedQueue::new(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
         for chunk in 0..sizes.chunks {
@@ -110,6 +121,7 @@ impl ChunkPool {
             refused: AtomicU64::new(0),
             refused_seen: AtomicU64::new(0),
             segments: AtomicU32::new(1),
+            kept: KeptParts::new(kept_tapes),
         }
     }
 
@@ -156,6 +168,12 @@ impl ChunkPool {
     pub(crate) fn give(&self, chunk: u32) {
         // The queue holds every chunk: none is refused.
         let _ = self.free.push(chunk);
+    }
+
+    /// Gives back the chunks of the tape of `shape`: the routine of the drop of a tape, and of
+    /// whoever ends the last hold on a part of the kept table.
+    pub(crate) fn give_back(&self, shape: TapeShape) {
+        self.give_tape(shape.first);
     }
 
     /// Gives back the chunks of the tape that starts at `first`, following their links.
@@ -262,12 +280,15 @@ mod tests {
     use super::*;
 
     fn pool(chunks: u32, growth_factor: u32) -> ChunkPool {
-        ChunkPool::new(&TapeSizes {
-            chunk_words: 8,
-            chunks,
-            growth_factor,
-            push_words: 32,
-        })
+        ChunkPool::new(
+            &TapeSizes {
+                chunk_words: 8,
+                chunks,
+                growth_factor,
+                push_words: 32,
+            },
+            0,
+        )
     }
 
     #[test]

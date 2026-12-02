@@ -3405,4 +3405,44 @@ mod objects_served {
         running.stop();
         Ok(())
     }
+
+    #[test]
+    fn a_dropped_form_asks_the_service() -> Outcome {
+        use crate::tape::format::{BufferRange, BufferRef};
+        use crate::tape::recorder::{PassHeader, PassRegion};
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(16), None)?;
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+        };
+        let mut pass = device.begin_copy(&header)?;
+        let whole = BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 16,
+        };
+        pass.fill_buffer(whole, 1);
+        let kept = pass.finish()?.keep()?;
+        // Asked as the plan of an image asks it: the service point of the module makes it.
+        assert!(kept.ask_form(&device));
+        device.ask_kept_service();
+        assert_eq!(running.lot(), 1);
+        assert!(
+            kept.form_guard().is_some(),
+            "the form made at the service point"
+        );
+        assert!(!running.asked());
+        // Let go: its form enters the retreat and asks the service, which gives it back.
+        drop(kept);
+        assert_eq!(device.kept_forms_in_retreat(), 1);
+        assert!(running.asked(), "the form let go asks the service");
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.kept_forms_in_retreat(), 0, "the form given back");
+        drop(device);
+        running.stop();
+        Ok(())
+    }
 }

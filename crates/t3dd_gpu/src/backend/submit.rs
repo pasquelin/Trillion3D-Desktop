@@ -338,13 +338,15 @@ pub trait SubmitBackend: Send + Sync {
         out: &mut NativeBatch,
     ) -> EncodeReport;
 
-    /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, on a background
-    /// task outside the image: the only way to make a `KeptBatch`.
+    /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, at the service point
+    /// of the module, outside the image: the only way to make a `KeptBatch`. A form is faithful
+    /// to its tape or does not exist: no command of it is skipped.
     ///
     /// # Errors
     ///
     /// `gpu.pool_exhausted` when the kept reservoir is empty (the tape is then encoded at each
-    /// image); `gpu.path_blocked` where the realization does not carry kept forms.
+    /// image); `gpu.path_blocked` where the realization does not carry kept forms; the refusal
+    /// of the first command its encoding would skip, for any reason, its case given back.
     fn encode_kept(
         &self,
         tape: &CommandTape,

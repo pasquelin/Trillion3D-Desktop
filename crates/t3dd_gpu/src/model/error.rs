@@ -189,6 +189,13 @@ pub mod codes {
         /// image; the refusal names the reservoir and the settings that size it.
         pub POOL_EXHAUSTED = "gpu.pool_exhausted"
     );
+    t3dd_base::error_code!(
+        /// A tape that reads the upload ring is never kept: each submission again would read
+        /// bytes the ring gave to another image since. The tape is given back, nothing kept.
+        /// What to do: send the lasting bytes once into a buffer of your own and keep the tape
+        /// that reads that buffer.
+        pub KEPT_TAPE_NAMES_UPLOAD_RING = "gpu.kept_tape_names_upload_ring"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -222,6 +229,7 @@ pub mod codes {
         &READBACK_ABANDONED,
         &KEPT_TAPE_WRITES_READBACK,
         &POOL_EXHAUSTED,
+        &KEPT_TAPE_NAMES_UPLOAD_RING,
     ];
 }
 
@@ -386,6 +394,8 @@ pub enum GpuError {
         /// Its places.
         size: u32,
     },
+    /// `gpu.kept_tape_names_upload_ring`: a tape that reads the upload ring, never kept.
+    KeptTapeNamesUploadRing,
 }
 
 impl HasErrorCode for GpuError {
@@ -421,6 +431,7 @@ impl HasErrorCode for GpuError {
             Self::ReadbackAbandoned => codes::READBACK_ABANDONED,
             Self::KeptTapeWritesReadback => codes::KEPT_TAPE_WRITES_READBACK,
             Self::PoolExhausted { .. } => codes::POOL_EXHAUSTED,
+            Self::KeptTapeNamesUploadRing => codes::KEPT_TAPE_NAMES_UPLOAD_RING,
         }
     }
 }
@@ -553,6 +564,10 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
             ),
+            Self::KeptTapeNamesUploadRing => write!(
+                f,
+                "{code}: a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
+            ),
         }
     }
 }
@@ -636,6 +651,7 @@ mod tests {
                 reservoir: "image_case",
                 size: 3,
             },
+            GpuError::KeptTapeNamesUploadRing,
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

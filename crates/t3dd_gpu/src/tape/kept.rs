@@ -2,42 +2,318 @@
 //! a pass that did not change, and its native form, submitted again image after image.
 //!
 //! **A kept tape** holds the chunks it was written in, and none more: keeping takes nothing
-//! from the reservoir. Its pushed data are words of its own chunks, so they depend on no ring
-//! of an image. A tape that writes a case of reading back is never kept
-//! (`gpu.kept_tape_writes_readback`, §3.13): each submission again would write the case
-//! without anyone asking it.
+//! from the reservoir. Its pushed data are words of its own chunks, lasting by construction. A
+//! tape that writes a case of reading back is never kept (`gpu.kept_tape_writes_readback`,
+//! §3.13), nor one that reads the upload ring (`gpu.kept_tape_names_upload_ring`): each
+//! submission again would write the case without anyone asking it, or read bytes the ring gave
+//! to another image since.
+//!
+//! **Its part.** Keeping takes, by one atomic operation, a part of the kept table, reserved with
+//! the reservoir of chunks at the opening (`gpu.kept.max_tapes` parts): the shape of the tape
+//! (plain data), a word of its holders, the state of its form and the cell of its form. None
+//! free, the tape is kept without a part, never gets a form and is encoded at each image. The
+//! tape gives up its chunks to the part; whoever ends the last hold (the tape that drops, the
+//! service point that ends a request) gives the chunks back by the shape, lets the form go and
+//! frees the part. Nothing is allocated after the opening.
 //!
 //! **Its native form** (`KeptBatch`) is made by the realization (`SubmitBackend::encode_kept`),
-//! off the image. Its end is that of an object: when its tape goes, or when it names an object
-//! retired since (`KeptStale::Stale`), the form enters the queue of the forms in retreat,
-//! reserved at the opening for `gpu.kept.max_tapes` × `gpu.images_in_flight_capacity` forms.
-//! The service point retires each (`ObjectBackend::retire`) and releases it
-//! (`ObjectBackend::release`) once the card passed its last submission; a form the card has not
-//! passed yet stays in the queue. A form never goes through the queue of the retirements of the
-//! objects.
+//! at the service point of the module, off the image: the plan of an image asks it, the service
+//! point makes the forms asked within `gpu.kept.service_budget_us`. A form is faithful to its
+//! tape or does not exist: refused for a fault of the tape, it is never asked again; for want of
+//! room, it is asked again once a service point gave a form back; for want of residence, after a
+//! back-off that doubles at each refusal in a row. Its end is that of an object: when its part
+//! ends, or when it names an object retired since (`KeptStale::Stale`), the form enters the
+//! queue of the forms in retreat, reserved at the opening for `gpu.kept.max_tapes` ×
+//! `gpu.images_in_flight_capacity` forms, and asks the service of the module. The service point
+//! retires each (`ObjectBackend::retire`) and releases it (`ObjectBackend::release`) once the
+//! card passed its last submission; a form the card has not passed yet stays in the queue. A
+//! form never goes through the queue of the retirements of the objects.
 
 use core::num::NonZeroUsize;
-#[cfg(test)]
-use std::sync::Arc;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
+#[cfg(test)]
+use atomic_refcell::AtomicRef;
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::HasErrorCode;
 use t3dd_collections::BoundedQueue;
+use t3dd_journal::journal;
+use t3dd_module::ServiceRequester;
 
 use crate::backend::objects::{NativeSlot, Released};
-#[cfg(test)]
 use crate::backend::submit::KeptBatch;
 use crate::device::GpuDevice;
-use crate::model::error::GpuError;
+use crate::model::error::{GpuError, codes};
+use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
-use crate::tape::recorder::CommandTape;
+use crate::tape::chunk_pool::ChunkPool;
+use crate::tape::recorder::{CommandTape, TapeShape};
 
-/// A tape kept from one image to the next, and its native form once made. Thrown away, it
-/// gives its chunks back, and its form enters the queue of the forms in retreat of its device.
+/// Fixed (structure): the mark of the kept tape in the word of the holders of its part.
+const HELD_BY_TAPE: u32 = 1;
+/// Fixed (structure): the mark of a request of its form in the word of the holders.
+const HELD_BY_ASK: u32 = 1 << 1;
+
+/// Fixed (format): the bits of the kind of a state of a form, the lowest of its word.
+const KIND_MASK: u64 = 0xFF;
+/// Fixed (format): where the refusals in a row for want of residence start in the word.
+const REFUSALS_SHIFT: u32 = 8;
+/// Fixed (format): the bits of the refusals in a row, the most a word holds.
+const REFUSALS_MASK: u64 = 0xFF;
+/// Fixed (format): where the value of a word of retry, read at the refusal, starts.
+const SEEN_SHIFT: u32 = 32;
+/// Fixed (format): the kind of a form never asked.
+const KIND_UNASKED: u64 = 0;
+/// Fixed (format): the kind of a form asked.
+const KIND_ASKED: u64 = 1;
+/// Fixed (format): the kind of a form made.
+const KIND_MADE: u64 = 2;
+/// Fixed (format): the kind of a form refused for a fault of its tape.
+const KIND_FAULTY: u64 = 3;
+/// Fixed (format): the kind of a form refused for want of room.
+const KIND_WANTS_ROOM: u64 = 4;
+/// Fixed (format): the kind of a form refused for want of residence.
+const KIND_WANTS_RESIDENCE: u64 = 5;
+
+/// The state of the form of a part, in one atomic word.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FormState {
+    /// No form, never asked.
+    Unasked,
+    /// Asked, waiting for the service point; `refusals` its refusals in a row for want of
+    /// residence before this request.
+    Asked { refusals: u32 },
+    /// Made: its cell holds it.
+    Made,
+    /// Refused for a fault of the tape: never asked again.
+    Faulty,
+    /// Refused for want of room; `seen` the word of retry of room read at the refusal.
+    WantsRoom { seen: u32 },
+    /// Refused for want of residence; `seen` the word of retry of residence read at the
+    /// refusal, `refusals` its refusals in a row.
+    WantsResidence { seen: u32, refusals: u32 },
+}
+
+impl FormState {
+    /// Its word.
+    fn pack(self) -> u64 {
+        let (kind, refusals, seen) = match self {
+            Self::Unasked => (KIND_UNASKED, 0, 0),
+            Self::Asked { refusals } => (KIND_ASKED, refusals, 0),
+            Self::Made => (KIND_MADE, 0, 0),
+            Self::Faulty => (KIND_FAULTY, 0, 0),
+            Self::WantsRoom { seen } => (KIND_WANTS_ROOM, 0, seen),
+            Self::WantsResidence { seen, refusals } => (KIND_WANTS_RESIDENCE, refusals, seen),
+        };
+        kind | (u64::from(refusals) & REFUSALS_MASK) << REFUSALS_SHIFT
+            | u64::from(seen) << SEEN_SHIFT
+    }
+
+    /// The state of `word`.
+    fn unpack(word: u64) -> Self {
+        let refusals = u32::try_from(word >> REFUSALS_SHIFT & REFUSALS_MASK).unwrap_or(0);
+        let seen = u32::try_from(word >> SEEN_SHIFT).unwrap_or(0);
+        match word & KIND_MASK {
+            KIND_ASKED => Self::Asked { refusals },
+            KIND_MADE => Self::Made,
+            KIND_FAULTY => Self::Faulty,
+            KIND_WANTS_ROOM => Self::WantsRoom { seen },
+            KIND_WANTS_RESIDENCE => Self::WantsResidence { seen, refusals },
+            _ => Self::Unasked,
+        }
+    }
+}
+
+/// The most refusals in a row a state holds.
+fn refusals_capped(refusals: u32) -> u32 {
+    refusals.min(u32::try_from(REFUSALS_MASK).unwrap_or(u32::MAX))
+}
+
+/// A part of the kept table: what a kept tape and the requests of its form share.
+#[derive(Debug)]
+pub(crate) struct KeptPart {
+    /// The holders: the mark of the tape, the mark of a request.
+    holders: AtomicU32,
+    /// The state of its form (`FormState`).
+    state: AtomicU64,
+    /// The shape of its tape, written by `keep`, taken by whoever ends the part.
+    shape: AtomicRefCell<Option<TapeShape>>,
+    /// Its form once made.
+    form: AtomicRefCell<Option<KeptForm>>,
+}
+
+impl KeptPart {
+    /// A free part.
+    fn new() -> Self {
+        Self {
+            holders: AtomicU32::new(0),
+            state: AtomicU64::new(FormState::Unasked.pack()),
+            shape: AtomicRefCell::new(None),
+            form: AtomicRefCell::new(None),
+        }
+    }
+}
+
+/// The kept table of a device: its parts, the queue of their free indices and the queue of the
+/// forms asked, all reserved at the opening, and the two words of retry.
+#[derive(Debug)]
+pub(crate) struct KeptParts {
+    parts: Box<[KeptPart]>,
+    free: BoundedQueue<u32>,
+    asked: BoundedQueue<u32>,
+    /// Moved by a service point that gave a form back: a form refused for want of room is
+    /// asked again.
+    room: AtomicU32,
+    /// Moved by each service point while a form waits for residence.
+    residence: AtomicU32,
+    /// The forms waiting for residence now.
+    residence_waiting: AtomicU32,
+    /// The forms a realization refused for its kept reservoir empty, since the opening.
+    pools_empty: AtomicU64,
+}
+
+impl KeptParts {
+    /// The table of `count` parts, every place reserved now.
+    pub(crate) fn new(count: u32) -> Self {
+        let places = NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
+        let free = BoundedQueue::new(places);
+        for index in 0..count {
+            // The queue holds every part: none is refused.
+            let _ = free.push(index);
+        }
+        Self {
+            parts: (0..count).map(|_| KeptPart::new()).collect(),
+            free,
+            asked: BoundedQueue::new(places),
+            room: AtomicU32::new(0),
+            residence: AtomicU32::new(0),
+            residence_waiting: AtomicU32::new(0),
+            pools_empty: AtomicU64::new(0),
+        }
+    }
+
+    /// The part `index`.
+    fn part(&self, index: u32) -> Option<&KeptPart> {
+        self.parts.get(widen(index))
+    }
+
+    /// Takes a free part for a tape of `shape`, held by the tape: one pop; `None` when none is
+    /// free.
+    fn take(&self, shape: TapeShape) -> Option<u32> {
+        let index = self.free.pop()?;
+        let part = self.part(index)?;
+        let Ok(mut held) = part.shape.try_borrow_mut() else {
+            // A free part is borrowed by nobody: a fault of the layer, the part kept free.
+            let _ = self.free.push(index);
+            return None;
+        };
+        *held = Some(shape);
+        drop(held);
+        part.state
+            .store(FormState::Unasked.pack(), Ordering::Relaxed);
+        // Release: the shape before the hold any later holder reads.
+        part.holders.store(HELD_BY_TAPE, Ordering::Release);
+        Some(index)
+    }
+
+    /// Whether a form in `state` is to ask: never asked, or refused for a want that the word of
+    /// its retry says may have passed.
+    fn wants_asking(&self, state: FormState) -> bool {
+        match state {
+            FormState::Unasked => true,
+            FormState::WantsRoom { seen } => self.room.load(Ordering::Acquire) != seen,
+            FormState::WantsResidence { seen, refusals } => {
+                // 2^(n − 1) advances after the n-th refusal in a row.
+                let wait = 1_u32
+                    .checked_shl(refusals.saturating_sub(1))
+                    .unwrap_or(u32::MAX);
+                self.residence.load(Ordering::Acquire).wrapping_sub(seen) >= wait
+            }
+            FormState::Asked { .. } | FormState::Made | FormState::Faulty => false,
+        }
+    }
+
+    /// Asks the form of the part `index` when it is to ask: a compare-exchange to asked, the
+    /// mark of the request, its index pushed in the queue of the forms asked. `true` when a
+    /// request entered.
+    fn ask(&self, index: u32) -> bool {
+        let Some(part) = self.part(index) else {
+            return false;
+        };
+        let word = part.state.load(Ordering::Acquire);
+        let state = FormState::unpack(word);
+        if !self.wants_asking(state) {
+            return false;
+        }
+        let refusals = match state {
+            FormState::WantsResidence { refusals, .. } => refusals,
+            _ => 0,
+        };
+        let asked = FormState::Asked { refusals }.pack();
+        if part
+            .state
+            .compare_exchange(word, asked, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        part.holders.fetch_or(HELD_BY_ASK, Ordering::AcqRel);
+        if self.asked.push(index).is_err() {
+            // The queue full: the request undone, asked again by the next plan.
+            part.holders.fetch_and(!HELD_BY_ASK, Ordering::AcqRel);
+            part.state.store(word, Ordering::Release);
+            return false;
+        }
+        if matches!(state, FormState::WantsResidence { .. }) {
+            self.residence_waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        true
+    }
+}
+
+impl ChunkPool {
+    /// Ends the hold `mark` on the part `index`; the last hold ended, gives back the chunks of
+    /// its tape by its shape, lets its form go (it enters the retreat) and frees the part.
+    fn let_go(&self, index: u32, mark: u32) {
+        let parts = &self.kept;
+        let Some(part) = parts.part(index) else {
+            return;
+        };
+        if part.holders.fetch_sub(mark, Ordering::AcqRel) != mark {
+            return;
+        }
+        let shape = part
+            .shape
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut shape| shape.take());
+        if let Some(shape) = shape {
+            self.give_back(shape);
+        }
+        let form = part
+            .form
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut form| form.take());
+        drop(form);
+        let ended = part.state.swap(FormState::Unasked.pack(), Ordering::AcqRel);
+        if matches!(FormState::unpack(ended), FormState::WantsResidence { .. }) {
+            parts.residence_waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        // The queue holds every part: none is refused.
+        let _ = parts.free.push(index);
+    }
+}
+
+/// A tape kept from one image to the next, and its part of the kept table, if it took one.
+/// Thrown away, it ends its hold on its part: the last holder gives its chunks back and lets its
+/// form go.
 #[derive(Debug)]
 pub struct KeptTape {
     tape: CommandTape,
-    // What makes a form outside the tests is the submission of the layer, which comes with it.
-    #[cfg(test)]
-    form: Option<KeptForm>,
+    part: Option<u32>,
 }
 
 impl KeptTape {
@@ -47,43 +323,70 @@ impl KeptTape {
         &self.tape
     }
 
-    /// Its native form, if it has one.
+    /// Asks its native form, at the plan of an image of `device`, when it has a part and its
+    /// form is to ask. `true` when a request entered: the plan then asks the service of the
+    /// module once.
+    pub(crate) fn ask_form(&self, device: &GpuDevice) -> bool {
+        let Some(index) = self.part else {
+            return false;
+        };
+        self.tape.is_of(device) && self.tape.pool().kept.ask(index)
+    }
+
+    /// Its native form, read under the guard of a borrow, if it has one.
     // Its caller outside the tests is the submission of the layer, which comes with it.
     #[cfg(test)]
-    pub(crate) fn form(&self) -> Option<&KeptBatch> {
-        self.form.as_ref().map(|form| &form.batch)
+    pub(crate) fn form_guard(&self) -> Option<AtomicRef<'_, KeptBatch>> {
+        let part = self.tape.pool().kept.part(self.part?)?;
+        let form = part.form.try_borrow().ok()?;
+        AtomicRef::filter_map(form, |form| form.as_ref().map(|form| &form.batch))
+    }
+}
+
+impl Drop for KeptTape {
+    fn drop(&mut self) {
+        if let Some(index) = self.part {
+            self.tape.pool().let_go(index, HELD_BY_TAPE);
+        }
     }
 }
 
 impl CommandTape {
     /// Keeps the tape, to be submitted again while its pass does not change: nothing is taken
-    /// from the reservoir, the tape holds its own chunks.
+    /// from the reservoir, the tape holds its own chunks; a tape with words takes a part of the
+    /// kept table by one atomic operation, and none free, it is kept without a form.
     ///
     /// # Errors
     ///
-    /// `gpu.kept_tape_writes_readback` for a tape that writes a case of reading back; the tape
-    /// is thrown away, its chunks given back.
-    pub fn keep(self) -> Result<KeptTape, GpuError> {
+    /// `gpu.kept_tape_writes_readback` for a tape that writes a case of reading back;
+    /// `gpu.kept_tape_names_upload_ring` for one that names the upload ring. The tape is thrown
+    /// away, its chunks given back, no part taken.
+    pub fn keep(mut self) -> Result<KeptTape, GpuError> {
         if self.writes_readback() {
             return Err(GpuError::KeptTapeWritesReadback);
         }
-        Ok(KeptTape {
-            tape: self,
-            #[cfg(test)]
-            form: None,
-        })
+        if self.names_upload_ring() {
+            return Err(GpuError::KeptTapeNamesUploadRing);
+        }
+        let part = if self.words() == 0 {
+            None
+        } else {
+            self.pool().kept.take(self.shape())
+        };
+        if part.is_some() {
+            self.give_up_chunks();
+        }
+        Ok(KeptTape { tape: self, part })
     }
 }
 
 /// A native form and the queue it enters when it ends.
-#[cfg(test)]
 #[derive(Debug)]
 struct KeptForm {
     batch: KeptBatch,
     retreat: Arc<KeptRetreat>,
 }
 
-#[cfg(test)]
 impl Drop for KeptForm {
     fn drop(&mut self) {
         self.retreat.put(self.batch.slot());
@@ -91,10 +394,13 @@ impl Drop for KeptForm {
 }
 
 /// The queue of the forms in retreat of a device: shared by its kept forms, so that a form
-/// that ends enters it from any thread, one push.
+/// that ends enters it from any thread, one push, and asks the service of the module.
 #[derive(Debug)]
 pub(crate) struct KeptRetreat {
     forms: BoundedQueue<NativeSlot>,
+    /// What asks the service of the module, set once by its preparation; none for a device
+    /// opened outside a module, whose owner serves it.
+    requester: OnceLock<ServiceRequester>,
 }
 
 impl KeptRetreat {
@@ -105,63 +411,48 @@ impl KeptRetreat {
         let places = widen(kept_tapes).saturating_mul(widen(images_in_flight.max(1)));
         Self {
             forms: BoundedQueue::new(NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN)),
+            requester: OnceLock::new(),
         }
     }
 
-    /// Puts the form `slot` in retreat.
+    /// Puts the form `slot` in retreat, then asks the service: after the push, never before.
     fn put(&self, slot: NativeSlot) {
         // A place per form the realization may hold, and a form enters once: none is refused.
         let _ = self.forms.push(slot);
+        self.ask_service();
+    }
+
+    /// Asks the service of the module, when it has a requester.
+    fn ask_service(&self) {
+        if let Some(requester) = self.requester.get() {
+            requester.request();
+        }
     }
 }
 
 impl GpuDevice {
-    /// Makes the native form of `kept` on its queue, off the image, when it has none.
-    ///
-    /// # Errors
-    ///
-    /// `gpu.wrong_device` for a tape of another device; what the realization refused (a kept
-    /// reservoir empty, a realization that carries no kept form): the tape is then encoded at
-    /// each image.
-    // Its caller outside the tests is the submission of the layer, which comes with it.
-    #[cfg(test)]
-    pub(crate) fn make_kept_form(&self, kept: &mut KeptTape) -> Result<(), GpuError> {
-        if !kept.tape.is_of(self) {
-            return Err(GpuError::WrongDevice {
-                object: "kept tape",
-            });
-        }
-        if kept.form.is_some() {
-            return Ok(());
-        }
-        let queue = self.objects.queues.native(kept.tape.header().queue);
-        let batch = self
-            .backend_ref()
-            .encode_kept(&kept.tape, &self.handles(), queue)?;
-        kept.form = Some(KeptForm {
-            batch,
-            retreat: Arc::clone(&self.tapes.retreat),
-        });
-        Ok(())
+    /// Gives the kept forms what asks the service of the module: once, by the preparation of
+    /// the module, before the device is shared; a second call changes nothing.
+    pub(crate) fn set_kept_service_requester(&self, requester: ServiceRequester) {
+        // Set once: a second requester is the same service, left out.
+        let _ = self.tapes.retreat.requester.set(requester);
     }
 
-    /// Puts the native form of `kept` in retreat, its last submission behind it, and asks the
-    /// service point that gives it back.
-    // Its caller outside the tests is the submission of the layer, which comes with it.
-    #[cfg(test)]
-    pub(crate) fn retreat_kept_form(&self, kept: &mut KeptTape) {
-        if kept.form.take().is_some() {
-            self.objects.ask_service();
-        }
+    /// Asks the service of the module for the kept forms: after a plan that asked forms.
+    pub(crate) fn ask_kept_service(&self) {
+        self.tapes.retreat.ask_service();
     }
 
-    /// Gives back the kept forms in retreat, at the service point: each retired, then released
-    /// once the card passed its last submission; a form the card has not passed stays in the
-    /// queue for a later service point. Nothing is visited while the queue is empty: one load.
-    /// No allocation.
+    /// The service point of the kept forms, off the image: gives back the forms in retreat
+    /// (each retired, then released once the card passed its last submission; one the card has
+    /// not passed stays in the queue) and, one given back, moves the word of retry of room; then
+    /// makes the forms asked within `gpu.kept.service_budget_us`, one at least; then moves the
+    /// word of retry of residence while a form waits for it. Nothing is visited while both
+    /// queues are empty: two loads. No allocation.
     pub(crate) fn serve_kept_forms(&self) {
         let forms = &self.tapes.retreat.forms;
         let backend = self.backend_ref();
+        let mut given_back = false;
         for _ in 0..forms.len() {
             let Some(slot) = forms.pop() else {
                 break;
@@ -172,10 +463,133 @@ impl GpuDevice {
                 // Not a live form of the realization: nothing is left to give back.
                 Err(_) => continue,
             }
-            if !matches!(backend.release(slot), Ok(Released::Gone)) {
-                self.tapes.retreat.put(slot);
+            if matches!(backend.release(slot), Ok(Released::Gone)) {
+                given_back = true;
+            } else {
+                // Still behind the card: back in the queue, for a later service point.
+                let _ = forms.push(slot);
             }
         }
+        let parts = &self.tapes.pool.kept;
+        if given_back {
+            parts.room.fetch_add(1, Ordering::AcqRel);
+        }
+        self.make_asked_forms();
+        if parts.residence_waiting.load(Ordering::Acquire) > 0 {
+            parts.residence.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Makes the forms asked while the time since the first stays under
+    /// `gpu.kept.service_budget_us`, one at least; asks the service again when some are left.
+    fn make_asked_forms(&self) {
+        let asked = &self.tapes.pool.kept.asked;
+        if asked.is_empty() {
+            return;
+        }
+        let start = Instant::now();
+        while let Some(index) = asked.pop() {
+            self.make_form(index);
+            if start.elapsed() >= self.tapes.kept_service_budget {
+                break;
+            }
+        }
+        if !asked.is_empty() {
+            self.ask_kept_service();
+        }
+    }
+
+    /// Makes the form of the part `index` from the shape of its tape, through a tape that owns
+    /// nothing, then ends the hold of the request.
+    fn make_form(&self, index: u32) {
+        let pool = &self.tapes.pool;
+        let Some(part) = pool.kept.part(index) else {
+            return;
+        };
+        let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
+        if let Some(shape) = shape {
+            let asked = FormState::unpack(part.state.load(Ordering::Acquire));
+            let tape = CommandTape::unowned(Arc::clone(pool), shape);
+            let queue = self.objects.queues.native(shape.header.queue);
+            match self
+                .backend_ref()
+                .encode_kept(&tape, &self.handles(), queue)
+            {
+                Ok(batch) => self.set_form(part, batch),
+                Err(error) => self.refuse_form(part, asked, &error, shape),
+            }
+        }
+        pool.let_go(index, HELD_BY_ASK);
+    }
+
+    /// Puts `batch` in the cell of `part`, then publishes it made.
+    fn set_form(&self, part: &KeptPart, batch: KeptBatch) {
+        let form = KeptForm {
+            batch,
+            retreat: Arc::clone(&self.tapes.retreat),
+        };
+        let Ok(mut cell) = part.form.try_borrow_mut() else {
+            // A form asked is borrowed by nobody: a fault of the layer; the form let go into
+            // the retreat, asked again by the next plan.
+            drop(form);
+            part.state
+                .store(FormState::Unasked.pack(), Ordering::Release);
+            return;
+        };
+        *cell = Some(form);
+        drop(cell);
+        // Release: the form in its cell before the state that says it made.
+        part.state.store(FormState::Made.pack(), Ordering::Release);
+    }
+
+    /// Notes the refusal `error` of the form of `part`, asked in `asked`, by its class: a want
+    /// of residence, a want of room, or a fault of the tape; and says it.
+    fn refuse_form(&self, part: &KeptPart, asked: FormState, error: &GpuError, shape: TapeShape) {
+        let parts = &self.tapes.pool.kept;
+        let code = error.code();
+        let state = if code == codes::NOT_RESIDENT_YET {
+            let before = match asked {
+                FormState::Asked { refusals } => refusals,
+                _ => 0,
+            };
+            parts.residence_waiting.fetch_add(1, Ordering::AcqRel);
+            FormState::WantsResidence {
+                seen: parts.residence.load(Ordering::Acquire),
+                refusals: refusals_capped(before.saturating_add(1)),
+            }
+        } else if code == codes::TABLE_FULL || code == codes::POOL_EXHAUSTED {
+            FormState::WantsRoom {
+                seen: parts.room.load(Ordering::Acquire),
+            }
+        } else {
+            FormState::Faulty
+        };
+        let empty = if code == codes::POOL_EXHAUSTED {
+            parts.pools_empty.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            parts.pools_empty.load(Ordering::Relaxed)
+        };
+        part.state.store(state.pack(), Ordering::Release);
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "the native form of the kept tape of pass {} refused by {}: the tape is encoded at each image meanwhile ({} kept reservoirs found empty since the opening)",
+            shape.header.pass,
+            code,
+            empty
+        );
+    }
+
+    /// For the tests: the kept forms in retreat now.
+    #[cfg(test)]
+    pub(crate) fn kept_forms_in_retreat(&self) -> usize {
+        self.tapes.retreat.forms.len()
+    }
+
+    /// For the tests: the parts of the kept table free now.
+    #[cfg(test)]
+    pub(crate) fn free_kept_parts(&self) -> usize {
+        self.tapes.pool.kept.free.len()
     }
 }
 
@@ -184,11 +598,13 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::submit::SubmitBackend;
+    use crate::memory::kinds::DeviceObject;
+    use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
     use crate::readback::ReadSource;
     use crate::retire::tests::{buffer_desc, device, reference};
     use crate::settings::tape::{CHUNK_BYTES_LOWEST, WORD_BYTES};
-    use crate::tape::format::{BufferRange, BufferRef};
+    use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
     use crate::tape::recorder::{PassHeader, PassRegion};
 
     /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
@@ -198,11 +614,15 @@ mod tests {
         region: PassRegion::image(0),
     };
 
-    /// The whole of a buffer of `bytes` bytes made on `device`.
-    fn whole_buffer(device: &GpuDevice, bytes: u64) -> BufferRange {
-        let buffer = device
+    /// A buffer of `bytes` bytes made on `device`.
+    fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
+        device
             .create_buffer(&buffer_desc(bytes), None)
-            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    }
+
+    /// The whole of `buffer`, of `bytes` bytes.
+    fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
         BufferRange {
             buffer: BufferRef::Buffer(buffer),
             offset: 0,
@@ -210,15 +630,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_kept_tape_holds_only_its_own_chunks() {
-        let mut options = DeviceOptions::default();
-        options.tapes.tape.chunk_bytes = CHUNK_BYTES_LOWEST;
-        let device = device(&options);
-        let range = whole_buffer(&device, 64);
-        let before = device.tape_chunks().free;
-        // Fills over more than one chunk of the smallest size.
-        let fills = CHUNK_BYTES_LOWEST / WORD_BYTES;
+    /// A tape of `fills` fills of `range`, kept.
+    fn kept_fills(device: &GpuDevice, range: BufferRange, fills: u32) -> KeptTape {
         let mut recorder = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
@@ -228,15 +641,35 @@ mod tests {
         let tape = recorder
             .finish()
             .unwrap_or_else(|error| panic!("a tape: {error}"));
+        tape.keep().unwrap_or_else(|error| panic!("kept: {error}"))
+    }
+
+    /// The state of the form of `kept`.
+    fn state_of(kept: &KeptTape) -> FormState {
+        let part = kept
+            .part
+            .and_then(|index| kept.tape.pool().kept.part(index))
+            .unwrap_or_else(|| panic!("a part"));
+        FormState::unpack(part.state.load(Ordering::Acquire))
+    }
+
+    #[test]
+    fn a_kept_tape_holds_only_its_own_chunks() {
+        let mut options = DeviceOptions::default();
+        options.tapes.tape.chunk_bytes = CHUNK_BYTES_LOWEST;
+        let device = device(&options);
+        let range = whole(buffer(&device, 64), 64);
+        let before = device.tape_chunks().free;
+        // Fills over more than one chunk of the smallest size.
+        let kept = kept_fills(&device, range, CHUNK_BYTES_LOWEST / WORD_BYTES);
         let written = device.tape_chunks().free;
         assert!(written + 1 < before, "the tape spans several chunks");
-        let mut kept = tape.keep().unwrap_or_else(|error| panic!("kept: {error}"));
-        assert_eq!(device.tape_chunks().free, written, "keeping takes no chunk");
-        assert!(device.make_kept_form(&mut kept).is_ok());
-        let form = kept.form().unwrap_or_else(|| panic!("a native form"));
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
         let main = device.objects.queues.native(QueueRole::Main);
         for _ in 0..3 {
-            let submitted = reference(&device).resubmit_kept(main, form, &[]);
+            let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
+            let submitted = reference(&device).resubmit_kept(main, &form, &[]);
             assert!(submitted.is_ok(), "{submitted:?}");
             assert_eq!(
                 device.tape_chunks().free,
@@ -249,9 +682,33 @@ mod tests {
     }
 
     #[test]
+    fn keep_takes_no_allocation() {
+        let device = device(&DeviceOptions::default());
+        let range = whole(buffer(&device, 16), 16);
+        let parts = device.free_kept_parts();
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        recorder.fill_buffer(range, 1);
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let counted = allocation_counter::measure(|| {
+            let kept = tape.keep();
+            assert!(kept.as_ref().is_ok_and(|kept| kept.part.is_some()));
+            drop(kept);
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "keeping and letting go allocate nothing"
+        );
+        assert_eq!(device.free_kept_parts(), parts, "the part is free again");
+    }
+
+    #[test]
     fn kept_tape_writing_readback_is_refused() {
         let device = device(&DeviceOptions::default());
-        let range = whole_buffer(&device, 16);
+        let range = whole(buffer(&device, 16), 16);
         let ring = device
             .create_readback_ring(2, 16)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
@@ -264,8 +721,10 @@ mod tests {
             .finish()
             .unwrap_or_else(|error| panic!("a tape: {error}"));
         let before = device.tape_chunks().free;
+        let parts = device.free_kept_parts();
         assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeWritesReadback));
         assert!(device.tape_chunks().free > before, "its chunks come back");
+        assert_eq!(device.free_kept_parts(), parts, "no part taken");
         // Nor does the realization keep one.
         let mut recorder = device
             .begin_copy(&HEADER)
@@ -278,5 +737,193 @@ mod tests {
         let main = device.objects.queues.native(QueueRole::Main);
         let made = reference(&device).encode_kept(&tape, &device.handles(), main);
         assert_eq!(made.err(), Some(GpuError::KeptTapeWritesReadback));
+    }
+
+    #[test]
+    fn kept_tape_naming_the_upload_ring_is_refused() {
+        let device = device(&DeviceOptions::default());
+        let target = buffer(&device, 16);
+        assert!(device.begin_upload_region(0).is_ok());
+        let parts = device.free_kept_parts();
+        // A copy from an upload.
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let sent = recorder
+            .upload(16, &mut |_| {})
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        recorder.copy_buffer(&BufferCopy {
+            from: sent,
+            to: target,
+            to_offset: 0,
+        });
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let before = device.tape_chunks().free;
+        assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeNamesUploadRing));
+        assert!(device.tape_chunks().free > before, "its chunks come back");
+        // A copy whose source names the ring by hand.
+        let mut recorder = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        recorder.copy_buffer(&BufferCopy {
+            from: BufferRange {
+                buffer: BufferRef::Upload,
+                offset: 0,
+                bytes: 16,
+            },
+            to: target,
+            to_offset: 0,
+        });
+        let tape = recorder
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let before = device.tape_chunks().free;
+        assert_eq!(tape.keep().err(), Some(GpuError::KeptTapeNamesUploadRing));
+        assert!(device.tape_chunks().free > before, "its chunks come back");
+        assert_eq!(device.free_kept_parts(), parts, "no part taken");
+    }
+
+    #[test]
+    fn a_kept_tape_dropped_while_asked_gives_everything_back() {
+        let device = device(&DeviceOptions::default());
+        let range = whole(buffer(&device, 16), 16);
+        let before = device.tape_chunks().free;
+        let parts = device.free_kept_parts();
+        let kept = kept_fills(&device, range, 3);
+        let held = device.tape_chunks().free;
+        assert!(kept.ask_form(&device));
+        drop(kept);
+        assert_eq!(
+            device.tape_chunks().free,
+            held,
+            "the request holds the chunks: none comes back at the drop of the tape"
+        );
+        assert_eq!(
+            device.free_kept_parts(),
+            parts - 1,
+            "the request holds the part"
+        );
+        // The form made from its own words, then let go with the part.
+        device.serve_kept_forms();
+        assert_eq!(
+            device.tape_chunks().free,
+            before,
+            "its chunks come back once"
+        );
+        assert_eq!(device.free_kept_parts(), parts, "the part is free");
+        assert_eq!(device.tapes.retreat.forms.len(), 1, "the form in retreat");
+        // Never submitted: the next service point gives it back.
+        device.serve_kept_forms();
+        assert!(device.tapes.retreat.forms.is_empty());
+    }
+
+    #[test]
+    fn a_kept_form_with_a_skipped_command_is_refused() {
+        let mut options = DeviceOptions::default();
+        options.tapes.kept.max_tapes = 1;
+        let device = device(&options);
+        let source = buffer(&device, 16);
+        let range = whole(source, 16);
+        let kept = kept_fills(&device, range, 1);
+        assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(
+            kept.form_guard().is_none(),
+            "no form with a command skipped"
+        );
+        assert_eq!(state_of(&kept), FormState::Faulty);
+        assert!(
+            !kept.ask_form(&device),
+            "a fault of the tape is never asked again"
+        );
+        drop(kept);
+        // No case of the realization taken: its only case makes the next form.
+        let other = kept_fills(&device, whole(buffer(&device, 16), 16), 1);
+        assert!(other.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(other.form_guard().is_some());
+    }
+
+    #[test]
+    fn a_form_refused_for_want_comes_back_when_a_form_is_given_back() {
+        let mut options = DeviceOptions::default();
+        options.tapes.kept.max_tapes = 2;
+        let device = device(&options);
+        let reference = reference(&device);
+        let main = device.objects.queues.native(QueueRole::Main);
+        let range = whole(buffer(&device, 16), 16);
+        // Two forms resubmitted on a queue held, then let go: their cases wait in retreat.
+        reference.hold_queue(main, true);
+        let mut last = 0;
+        for _ in 0..2 {
+            let kept = kept_fills(&device, range, 1);
+            assert!(kept.ask_form(&device));
+            device.serve_kept_forms();
+            let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
+            last = reference
+                .resubmit_kept(main, &form, &[])
+                .unwrap_or_else(|stale| panic!("{stale:?}"));
+        }
+        let kept = kept_fills(&device, range, 1);
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_none());
+        assert!(matches!(state_of(&kept), FormState::WantsRoom { .. }));
+        assert!(!kept.ask_form(&device), "nothing given back yet");
+        // The queue passes their last value: a service point gives them back, the plan after
+        // asks again, the form is made.
+        reference.hold_queue(main, false);
+        reference.simulate_progress(main, last);
+        device.serve_kept_forms();
+        assert!(
+            kept.ask_form(&device),
+            "a form given back moves the word of room"
+        );
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some());
+        // For want of residence, refused at each try: tried again after 1, 2 then 4 service
+        // points. The reference never refuses for residence: its refusal is noted here as the
+        // service point notes it.
+        let waiting = kept_fills(&device, range, 1);
+        let pool = &device.tapes.pool;
+        let mut tried = Vec::new();
+        for point in 0..8 {
+            if waiting.ask_form(&device) {
+                tried.push(point);
+                let index = pool.kept.asked.pop().unwrap_or_else(|| panic!("asked"));
+                let part = pool.kept.part(index).unwrap_or_else(|| panic!("a part"));
+                let asked = FormState::unpack(part.state.load(Ordering::Acquire));
+                let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
+                let shape = shape.unwrap_or_else(|| panic!("a shape"));
+                device.refuse_form(part, asked, &GpuError::NotResidentYet, shape);
+                pool.let_go(index, HELD_BY_ASK);
+            }
+            device.serve_kept_forms();
+        }
+        assert_eq!(tried, [0, 1, 3, 7]);
+    }
+
+    #[test]
+    fn the_kept_service_budget_bounds_a_service_point() {
+        let mut options = DeviceOptions::default();
+        options.tapes.kept.service_budget_us = 1;
+        let device = device(&options);
+        let range = whole(buffer(&device, 16), 16);
+        // Tapes long enough that encoding one takes more than the budget.
+        let kept: Vec<KeptTape> = (0..5).map(|_| kept_fills(&device, range, 256)).collect();
+        for tape in &kept {
+            assert!(tape.ask_form(&device));
+        }
+        for point in 1..=5 {
+            device.serve_kept_forms();
+            let made = kept
+                .iter()
+                .filter(|tape| tape.form_guard().is_some())
+                .count();
+            assert_eq!(made, point, "one form per service point");
+        }
     }
 }

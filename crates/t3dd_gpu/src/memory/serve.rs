@@ -59,6 +59,7 @@ impl ObjectService {
         let pressure_changed = context.emitter(PRESSURE_CHANGED.name)?;
         let trimmed = context.emitter(TRIMMED.name)?;
         device.set_service_requester(context.opener().service_requester());
+        device.set_kept_service_requester(context.opener().service_requester());
         Ok(Self {
             facts: context.facts_out().clone(),
             pressure_changed,

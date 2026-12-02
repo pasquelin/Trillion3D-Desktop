@@ -1767,14 +1767,19 @@ impl SubmitBackend for ReferenceDevice {
         };
         held.words.clear();
         let mut head = CHAIN_END;
-        // What it skips is left out of the form, as from a batch: the layer reads the tape.
-        self.encode_tape(
-            tape,
-            handles,
-            &mut held.words,
-            &mut head,
-            &mut EncodeReport::default(),
-        );
+        let mut report = EncodeReport::default();
+        self.encode_tape(tape, handles, &mut held.words, &mut head, &mut report);
+        // A form is faithful to its tape or does not exist: a command skipped refuses it, by
+        // the refusal of the first, its case given back.
+        if report.skipped.iter().any(|count| *count > 0) {
+            held.words.clear();
+            drop(held);
+            // The queue holds every case of a kept form: none is refused.
+            let _ = execution.kept_free.push(case);
+            return Err(report.first_skip.unwrap_or(GpuError::UsageMismatch {
+                what: "a kept form with a command skipped",
+            }));
+        }
         held.state = KeptState::Live;
         held.queue = queue;
         held.last = 0;

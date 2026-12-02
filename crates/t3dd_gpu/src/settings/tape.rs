@@ -8,7 +8,8 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use core::sync::atomic::Ordering;
 
-use t3dd_base::{BuildSetting, build_setting};
+use t3dd_base::{BuildSetting, NS_PER_US, build_setting};
+use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FactView, SettingRef, SettingSetValue, SettingValue, Settings};
 
@@ -64,6 +65,17 @@ pub(crate) const MIN_BLOCK_HIGHEST: u32 = 16_777_216;
 pub(crate) const KEPT_TAPES_LOWEST: u32 = 0;
 /// Setting bound (gpu.kept.max_tapes): the most tapes kept.
 pub(crate) const KEPT_TAPES_HIGHEST: u32 = 65_536;
+/// Setting bound (gpu.kept.service_budget_us): a microsecond, one form per service point.
+pub(crate) const KEPT_SERVICE_BUDGET_US_LOWEST: u32 = 1;
+/// Setting bound (gpu.kept.service_budget_us): a second.
+pub(crate) const KEPT_SERVICE_BUDGET_US_HIGHEST: u32 = 1_000_000;
+/// Setting default (gpu.kept.service_budget_us): the period of one step at the rate of a new
+/// game, 120 steps a second, rounded down, taken by the rule while no set declares
+/// `frame.sim.rate_hz`: the rule reads that setting once it is declared.
+pub const STEP_US_UNTIL_RATE: u32 = 8_333;
+/// Fixed (structure): the kept forms take at most a half of a lot of service of the main track,
+/// the rule of `gpu.kept.service_budget_us` (§9): this divides the lot.
+const KEPT_SHARE_OF_SERVICE: u128 = 2;
 /// Setting bound (gpu.pools.spare): one spare reserve a family at least.
 pub(crate) const POOL_SPARE_LOWEST: u32 = 1;
 /// Setting bound (gpu.pools.spare): the most spare reserves of a family.
@@ -103,6 +115,10 @@ const TAPES: &str = "gpu.tape.tapes_per_image";
 const IMAGES: &str = "gpu.images_in_flight_capacity";
 /// The tapes kept.
 const KEPT_TAPES: &str = "gpu.kept.max_tapes";
+/// The rate of the steps of a track.
+const RATE_SETTING: &str = "frame.sim.rate_hz";
+/// The fraction of the step a lot of service takes.
+const SERVICE_FRACTION: &str = "frame.service.budget_fraction";
 /// The frame workers of the scheduler.
 const FRAME_WORKERS: &str = "task.frame_workers";
 /// The service workers of the scheduler.
@@ -342,6 +358,47 @@ pub struct GpuKeptSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks holds one chunk per tape kept"))]
     pub max_tapes: u32,
+
+    /// The time a service point of the module takes, at most, to make the native forms of the
+    /// kept tapes asked: past it, the forms left wait for the next service point; one form at
+    /// least per service point.
+    #[reflect(range(KEPT_SERVICE_BUDGET_US_LOWEST..=KEPT_SERVICE_BUDGET_US_HIGHEST), unit = "us")]
+    #[setting(default = derived(kept_service_budget_rule,
+                                reads = ["frame.sim.rate_hz", "frame.service.budget_fraction"]),
+              origin = "reasoning: the kept forms take at most half the time the steps of the main track wait for a lot of service; to_measure: P3, bench/scene-immobile-gpu",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "read once by the device at its opening"))]
+    pub service_budget_us: u32,
+}
+
+/// `gpu.kept.service_budget_us`: half the budget of a lot of service of the main track, the
+/// period of a step divided by `frame.service.budget_fraction`, then by two, within the bounds.
+/// While no set declares `frame.sim.rate_hz`, the step of a new game; while the view does not
+/// read the fraction, its default.
+fn kept_service_budget_rule(view: &FactView<'_>) -> SettingValue {
+    let step_ns = match view.setting(RATE_SETTING) {
+        Some(SettingValue::Rate(rate)) => rate.instant_ns(1),
+        _ => u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US),
+    };
+    let fraction = setting_or(
+        view,
+        SERVICE_FRACTION,
+        FrameServiceSettings::default().budget_fraction,
+    );
+    SettingValue::Unsigned(u64::from(kept_service_budget(step_ns, fraction)))
+}
+
+/// The rule of `gpu.kept.service_budget_us` on the period of a step, in nanoseconds, and the
+/// fraction of a lot of service.
+pub(crate) fn kept_service_budget(step_ns: u128, fraction: u32) -> u32 {
+    let budget_us =
+        step_ns / u128::from(NS_PER_US) / u128::from(fraction.max(1)) / KEPT_SHARE_OF_SERVICE;
+    u32::try_from(budget_us)
+        .unwrap_or(KEPT_SERVICE_BUDGET_US_HIGHEST)
+        .clamp(
+            KEPT_SERVICE_BUDGET_US_LOWEST,
+            KEPT_SERVICE_BUDGET_US_HIGHEST,
+        )
 }
 
 /// `count` brought within `range`.
@@ -644,6 +701,20 @@ impl TapeOptions {
         )
     }
 
+    /// The time a service point takes to make kept forms, `gpu.kept.service_budget_us`,
+    /// checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn kept_service_budget_us(&self) -> Result<u32, GpuError> {
+        within(
+            GpuKeptSettings::SERVICE_BUDGET_US,
+            GpuKeptSettings::SERVICE_BUDGET_US_RANGE,
+            self.kept.service_budget_us,
+        )
+    }
+
     /// The counts of the reservoirs of reserves, each checked against its range, then
     /// `gpu.pools.max_per_queue` against the starting sizes of the two reservoirs of a family,
     /// `spare` + `background`: what the preparation of the module reads, and a realization with
@@ -740,6 +811,23 @@ mod tests {
             &["cpu.levels", "memory.page_bytes"],
         ));
         chunk_bytes_of(ceiling, COMMANDS_HIGHEST, TAPES_LOWEST)
+    }
+
+    #[test]
+    fn the_kept_service_budget_is_half_a_lot_of_service() {
+        // 120 steps a second and a quarter of a step: about 1 040 µs.
+        let step_ns = u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US);
+        assert_eq!(kept_service_budget(step_ns, 4), 1_041);
+        // A view that reads nothing takes the step of a new game and the default fraction.
+        let facts = FactSet::new();
+        let view = FactView::of_facts(&facts, &[RATE_SETTING, SERVICE_FRACTION]);
+        assert_eq!(
+            kept_service_budget_rule(&view),
+            SettingValue::Unsigned(1_041)
+        );
+        assert_eq!(GpuKeptSettings::default().service_budget_us, 1_041);
+        // Within the bounds.
+        assert_eq!(kept_service_budget(0, 4), KEPT_SERVICE_BUDGET_US_LOWEST);
     }
 
     #[test]

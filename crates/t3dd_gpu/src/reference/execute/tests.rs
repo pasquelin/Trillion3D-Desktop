@@ -761,17 +761,24 @@ fn kept_copy(device: &GpuDevice, source: BufferId, target: BufferId) -> KeptTape
             to_offset: 0,
         });
     });
-    let mut kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
-    let made = device.make_kept_form(&mut kept);
-    assert!(made.is_ok(), "{made:?}");
+    let kept = copy.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+    assert!(kept.ask_form(device), "its form is asked");
+    device.serve_kept_forms();
+    assert!(
+        kept.form_guard().is_some(),
+        "its form is made at the service point"
+    );
     kept
 }
 
 /// Resubmits the form of `kept` on the main queue.
 fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
-    let form = kept.form().unwrap_or_else(|| panic!("a native form"));
-    reference(device).resubmit_kept(MAIN, form, &[])
+    let form = kept.form_guard().unwrap_or_else(|| panic!("a native form"));
+    reference(device).resubmit_kept(MAIN, &form, &[])
 }
+
+/// Fixed (test): the buffers made at most until a rank given back is made again.
+const RANKS_TRIED: usize = 4_096;
 
 #[test]
 fn kept_tape_after_destroy_is_not_resubmitted() {
@@ -812,6 +819,33 @@ fn kept_tape_after_destroy_is_not_resubmitted() {
         &content(&device, target),
         2_u32.to_le_bytes()
     ));
+    // The rank of the source given back, then made again: a form that names its new occupant
+    // is received, never stale.
+    drop(kept);
+    for _ in 0..2 {
+        let _ = device.serve_objects();
+        device.serve_kept_forms();
+    }
+    assert_eq!(
+        device.resource(DeviceObject::Buffer(source)),
+        None,
+        "given back"
+    );
+    // Buffers made until one takes the rank of the source again.
+    let mut made = Vec::new();
+    let again = loop {
+        let again = buffer(&device, 16);
+        if again.raw().index() == source.raw().index() {
+            break again;
+        }
+        assert!(
+            made.len() < RANKS_TRIED,
+            "the rank of the source made again"
+        );
+        made.push(again);
+    };
+    let kept = kept_copy(&device, again, target);
+    assert!(resubmitted(&device, &kept).is_ok());
 }
 
 #[test]
@@ -822,14 +856,14 @@ fn a_stale_kept_form_goes_through_retirement() {
     let reference = reference(&device);
     let source = buffer(&device, 16);
     let target = buffer(&device, 16);
-    let mut kept = kept_copy(&device, source, target);
+    let kept = kept_copy(&device, source, target);
     reference.hold_queue(MAIN, true);
     let last = resubmitted(&device, &kept).unwrap_or_else(|stale| panic!("{stale:?}"));
     assert!(reference.objects.completed(MAIN) < last);
     assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
     assert_eq!(resubmitted(&device, &kept), Err(KeptStale::Stale));
-    device.retreat_kept_form(&mut kept);
-    assert!(kept.form().is_none());
+    // The tape let go: the last hold on its part lets its form go into the retreat.
+    drop(kept);
     // Another form finds no case while the one in retreat waits for its last value.
     let other = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 1));
     let main = device.objects.queues.native(QueueRole::Main);
