@@ -846,6 +846,65 @@ pub(crate) static DIAGNOSTIC_FIELDS: [SampleField; 2] = [
     ),
 ];
 
+/// A switch of a field of example, `on` by default.
+const fn switch_field(name: Label, on: bool) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Switch,
+        false,
+        crate::widgets::FormValue::On(on),
+    )
+}
+
+/// A number of a field of example: `step`, `decimals`, from `min` up with no end.
+const fn from_least(step: f64, decimals: usize, min: f64) -> crate::widgets::FormKind {
+    bounded(step, decimals, (min, f64::INFINITY))
+}
+
+/// The world of the scene, as the web editor's details lay it: the gravity (m/s², the Earth's by
+/// default), the height under which a player falling starts again (m).
+pub(crate) static WORLD_FIELDS: [SampleField; 2] = [
+    number_field(Label::FieldGravity, from_least(0.1, 2, 0.0), 9.81),
+    number_field(
+        Label::FieldKillZ,
+        bounded(1.0, 0, (f64::NEG_INFINITY, f64::INFINITY)),
+        -30.0,
+    ),
+];
+
+/// The grading of the image of the scene: the exposure follows the light by default, its own
+/// figure kept for when it does not.
+pub(crate) static GRADING_FIELDS: [SampleField; 2] = [
+    switch_field(Label::PostExposureAuto, true),
+    number_field(Label::PostExposure, from_least(0.05, 2, 0.01), 1.0),
+];
+
+/// The vignette of the image of the scene: how strongly its edges darken, the engine's own.
+pub(crate) static VIGNETTE_FIELDS: [SampleField; 1] = [number_field(
+    Label::PostVignette,
+    from_least(0.05, 2, 0.0),
+    0.4,
+)];
+
+/// The sharpening of the image of the scene, from 0 to 10, none by default.
+pub(crate) static SHARPEN_FIELDS: [SampleField; 1] = [number_field(
+    Label::PostAmount,
+    bounded(0.1, 1, (0.0, 10.0)),
+    0.0,
+)];
+
+/// The bloom of the image of the scene: its intensity, its threshold (every point glows at -1),
+/// its radius, the engine's own.
+pub(crate) static BLOOM_FIELDS: [SampleField; 3] = [
+    number_field(Label::PostIntensity, from_least(0.05, 3, 0.0), 0.675),
+    number_field(Label::PostThreshold, from_least(0.05, 2, -1.0), -1.0),
+    number_field(Label::PostRadius, from_least(0.1, 1, 0.0), 4.0),
+];
+
+/// The depth of field of the image of the scene: off by default (its distance and its aperture
+/// show once it is on).
+pub(crate) static FOCUS_FIELDS: [SampleField; 1] = [switch_field(Label::PostEnabled, false)];
+
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
 const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
     crate::widgets::FormKind::Number(

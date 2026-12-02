@@ -32,12 +32,12 @@ use crate::widgets::{
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u16; crate::session::PANEL_COUNT],
+    folded: [u32; crate::session::PANEL_COUNT],
 }
 
-/// The sections of the properties with no entity chosen that are folded at the opening: those
-/// after the scene and the background.
-const DETAILS_FOLDED: u16 = 0b111_1100;
+/// The sections of the properties with no entity chosen that are folded at the opening, as the
+/// web editor's: the five parts of the sky and the HLOD.
+const DETAILS_FOLDED: u32 = 0b1111_1100;
 
 /// The first section of the panel of the game mode that is a group of the character: after the
 /// project and this scene.
@@ -45,7 +45,7 @@ const GAME_GROUPS_FIRST: u8 = 2;
 
 /// The sections of the panel of the game mode folded at the opening: the groups of the character
 /// a game is not tuned by first.
-const GAME_MODE_FOLDED: u16 = {
+const GAME_MODE_FOLDED: u32 = {
     let mut folded = 0;
     let mut group = 0;
     while group < CHARACTER_GROUPS.len() {
@@ -80,7 +80,7 @@ impl Folds {
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
     /// open, none shown included (the button of a panel of sections is never greyed).
-    fn shown(&self, panel: PanelId, shown: u16) -> FoldShown {
+    fn shown(&self, panel: PanelId, shown: u32) -> FoldShown {
         if self.folded[panel.index()] & shown == shown {
             FoldShown::Folded
         } else {
@@ -89,7 +89,7 @@ impl Folds {
     }
 
     /// Folds the sections `shown` of `panel` while one is open, else opens them all.
-    fn fold_all(&mut self, panel: PanelId, shown: u16) {
+    fn fold_all(&mut self, panel: PanelId, shown: u32) {
         let bits = &mut self.folded[panel.index()];
         if *bits & shown == shown {
             *bits &= !shown;
@@ -100,13 +100,13 @@ impl Folds {
 }
 
 /// The first `count` sections from `first`, a bit each.
-const fn sections(first: u8, count: usize) -> u16 {
-    (((1_u32 << count) - 1) << first) as u16
+const fn sections(first: u8, count: usize) -> u32 {
+    (((1_u64 << count) - 1) << first) as u32
 }
 
 /// The sections `panel` shows, a bit each, `chosen` when an entity is chosen: those the button of
 /// its head folds and opens; none for a panel with no sections.
-fn sections_of(panel: PanelId, chosen: bool) -> u16 {
+fn sections_of(panel: PanelId, chosen: bool) -> u32 {
     match panel {
         PanelId::Quality => sections(0, QUALITY_SECTIONS.len()),
         PanelId::Generation => sections(0, GENERATION_SECTIONS.len()),
@@ -693,6 +693,8 @@ const LIST_SCENE_INTERFACE: u8 = 15;
 /// its settings are written, the mode of its resolution.
 const LIST_QUALITY_SCOPE: u8 = 16;
 const LIST_QUALITY_MODE: u8 = 17;
+/// The place of the list of the curve of display of the grading of the scene.
+const LIST_TONE_MAPPING: u8 = 18;
 
 /// The names of the fields of a colour of the details, by their places in
 /// [`crate::ui::Inputs::colours`]: the colour of the actor chosen, the colour of the background of
@@ -701,7 +703,7 @@ pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBa
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
-pub(crate) const LISTS: usize = 18;
+pub(crate) const LISTS: usize = 19;
 
 /// The most choices a list of a panel offers.
 pub(crate) const LIST_CHOICES_MOST: usize = 8;
@@ -787,6 +789,9 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeTurbo,
 ];
 
+/// The curves of display of the grading of a scene, the engine's own first.
+const TONE_MAPPINGS: [Label; 2] = [Label::PostFilmic, Label::PostToneNone];
+
 /// The views a game is played in.
 const GAME_VIEWS: [Label; 5] = [
     Label::GmFirstPerson,
@@ -854,6 +859,7 @@ pub(crate) fn kept_choices(
         LIST_SCENE_INTERFACE => (Some(Label::GmFromProject), &[Label::NoneChosen]),
         LIST_QUALITY_SCOPE => (None, &QUALITY_SCOPES),
         LIST_QUALITY_MODE => (None, &RESOLUTION_MODES),
+        LIST_TONE_MAPPING => (None, &TONE_MAPPINGS),
         _ => (None, &BACKGROUNDS),
     };
     let mut count = 0;
@@ -971,12 +977,28 @@ const FORM_CHARACTER_FIRST: u8 = 1;
 const FORM_RESOLUTION: u8 = 8;
 const FORM_DIAGNOSTIC: u8 = 9;
 
+/// The places of the forms of the details of the scene, after those of the quality: its world,
+/// then the grading, the vignette, the sharpening, the bloom and the depth of field of its image.
+const FORM_WORLD: u8 = 10;
+const FORM_GRADING: u8 = 11;
+const FORM_VIGNETTE: u8 = 12;
+const FORM_SHARPEN: u8 = 13;
+const FORM_BLOOM: u8 = 14;
+const FORM_FOCUS: u8 = 15;
+
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
+    use crate::sample_data as data;
     match place {
         FORM_GENERATION => &GENERATION_FIELDS,
-        FORM_RESOLUTION => &crate::sample_data::RESOLUTION_FIELDS,
-        FORM_DIAGNOSTIC => &crate::sample_data::DIAGNOSTIC_FIELDS,
+        FORM_RESOLUTION => &data::RESOLUTION_FIELDS,
+        FORM_DIAGNOSTIC => &data::DIAGNOSTIC_FIELDS,
+        FORM_WORLD => &data::WORLD_FIELDS,
+        FORM_GRADING => &data::GRADING_FIELDS,
+        FORM_VIGNETTE => &data::VIGNETTE_FIELDS,
+        FORM_SHARPEN => &data::SHARPEN_FIELDS,
+        FORM_BLOOM => &data::BLOOM_FIELDS,
+        FORM_FOCUS => &data::FOCUS_FIELDS,
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
@@ -991,6 +1013,12 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
         FORM_GENERATION => (PanelId::Generation, Label::GenParameters, true),
         FORM_RESOLUTION => (PanelId::Quality, Label::QualityResolution, true),
         FORM_DIAGNOSTIC => (PanelId::Quality, Label::QualityDebug, true),
+        FORM_WORLD..=FORM_FOCUS => {
+            let (title, ..) = SCENE_SECTIONS
+                .iter()
+                .find(|(.., form, _)| *form == Some(place))?;
+            (PanelId::Properties, *title, true)
+        }
         _ => {
             let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
             let (title, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
@@ -1007,7 +1035,7 @@ type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 /// applied only when changing it has an effect in the preview today. A line of a list, a file or
 /// a colour here is drawn greyed at its place and played by nothing, its tooltip saying so first,
 /// then what the setting does; the others are greyed by their own control.
-const UNBUILT_LINES: [UnbuiltLine; 18] = [
+const UNBUILT_LINES: [UnbuiltLine; 19] = [
     (
         PanelId::Properties,
         Label::SectionScene,
@@ -1094,6 +1122,12 @@ const UNBUILT_LINES: [UnbuiltLine; 18] = [
         PanelId::GameMode,
         Label::GmThisScene,
         Label::GmInterface,
+        None,
+    ),
+    (
+        PanelId::Properties,
+        Label::PostGrading,
+        Label::PostToneMapping,
         None,
     ),
 ];
@@ -2011,22 +2045,57 @@ impl DetailTexts {
     }
 }
 
-/// The sections of the properties with no entity chosen, and those of an entity.
-const SCENE_SECTIONS: [(Label, Option<bool>); 7] = [
-    (Label::SectionScene, None),
-    (Label::SectionBackground, None),
-    (Label::SectionAtmosphere, Some(true)),
-    (Label::SectionSun, Some(false)),
-    (Label::SectionSkyLight, Some(true)),
-    (Label::SectionFog, Some(false)),
-    (Label::SectionClouds, Some(false)),
+/// A section of the properties with no entity chosen: its title, its switch if it has one, the
+/// place of the form of example of its lines if it has one, the sentence that says what it does.
+type SceneSection = (Label, Option<bool>, Option<u8>, Option<Label>);
+
+/// The sections of the properties with no entity chosen, in the order of the web editor's, each
+/// with its switch if it has one, and the form of example of its lines if it has one: the scene,
+/// its background, the five parts of the sky, the HLOD, the world, then the image (its grading,
+/// its vignette, its sharpening, its bloom, its depth of field), with the sentence that says what
+/// the section does, when it has one.
+const SCENE_SECTIONS: [SceneSection; 14] = [
+    (Label::SectionScene, None, None, None),
+    (Label::SectionBackground, None, None, None),
+    (Label::SectionAtmosphere, Some(true), None, None),
+    (Label::SectionSun, Some(false), None, None),
+    (Label::SectionSkyLight, Some(true), None, None),
+    (Label::SectionFog, Some(false), None, None),
+    (Label::SectionClouds, Some(false), None, None),
+    (Label::SectionHlod, None, None, None),
+    (Label::SectionWorld, None, Some(FORM_WORLD), None),
+    (Label::PostGrading, None, Some(FORM_GRADING), None),
+    (
+        Label::PostVignette,
+        None,
+        Some(FORM_VIGNETTE),
+        Some(Label::PostVignetteAbout),
+    ),
+    (
+        Label::PostSharpen,
+        None,
+        Some(FORM_SHARPEN),
+        Some(Label::PostSharpenAbout),
+    ),
+    (
+        Label::PostBloom,
+        None,
+        Some(FORM_BLOOM),
+        Some(Label::PostBloomAbout),
+    ),
+    (
+        Label::PostDepthOfField,
+        None,
+        Some(FORM_FOCUS),
+        Some(Label::PostDepthOfFieldAbout),
+    ),
 ];
 
 /// The sections of the properties of an entity, in order, as the web editor's: the transform
 /// first, its name heading it; no line of its kind nor of its visibility (the eye of the outliner
 /// says it).
 /// The place of the first of them among the sections of the properties, after those of the scene.
-const ENTITY_FIRST: u8 = 8;
+const ENTITY_FIRST: u8 = 16;
 
 const ENTITY_SECTIONS: [Label; 3] = [
     Label::SectionTransform,
@@ -2095,12 +2164,31 @@ pub(crate) fn details(
         }
         // The background holds a file, the sky.
         lines.columns = true;
-        for (section, (title, switch)) in (0..).zip(SCENE_SECTIONS) {
+        for (section, (title, switch, form, about)) in (0..).zip(SCENE_SECTIONS) {
             let open = folds.open(PanelId::Properties, section);
             if !lines.head(paint, (section, title, ""), open, switch) {
                 return;
             }
             if !open {
+                continue;
+            }
+            // Open while off, a part says what to turn on; what it does, when it says so.
+            let ended = match (switch, about) {
+                (Some(false), _) => lines.note(paint, Label::SectionOffHelp),
+                (_, Some(about)) => lines.note(paint, about),
+                _ => true,
+            };
+            if !ended {
+                return;
+            }
+            if let Some(form) = form {
+                if !lines.form(paint, form) {
+                    return;
+                }
+                // The curve of display of the grading follows its form.
+                if title == Label::PostGrading {
+                    lines.choice(paint, Label::PostToneMapping, LIST_TONE_MAPPING);
+                }
                 continue;
             }
             match section {
@@ -2124,6 +2212,8 @@ pub(crate) fn details(
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
                     lines.colour(paint, theme::VIEWPORT, 1);
                 }
+                // A part of the sky switched on, the HLOD: their lines are not drawn yet.
+                _ if switch != Some(false) && !lines.note(paint, Label::NotYet) => return,
                 _ => {}
             }
         }
@@ -4121,8 +4211,10 @@ mod tests {
         let mut folds = Folds::OPENING;
         let panel = PanelId::Properties;
         let shown = sections_of(panel, false);
-        for section in 0..2 {
-            folds.toggle(Fold { panel, section });
+        for section in (0..).take(SCENE_SECTIONS.len()) {
+            if folds.open(panel, section) {
+                folds.toggle(Fold { panel, section });
+            }
         }
         assert_eq!(folds.shown(panel, shown), FoldShown::Folded);
         folds.fold_all(panel, shown);
@@ -4487,6 +4579,49 @@ mod tests {
         }
         let resolution = crate::sample_data::RESOLUTION_FIELDS.len();
         assert_eq!(lines.len(), 2 + resolution, "{lines:?}");
+    }
+
+    /// The details of the scene lay their sections in the order of the web editor's, the world and
+    /// the effects of the image after the sky and the HLOD, each with its lines and their
+    /// defaults, greyed, not developed yet; a part of the sky open while off says what to do.
+    #[test]
+    fn the_details_of_the_scene_follow_the_web_editor_s_sections_to_the_image() {
+        let mut bench = FoldBench::new();
+        let panel = PanelId::Properties;
+        // The scene, its background and three effects folded, the part of the sun (off) opened.
+        for section in [0, 1, 3, 10, 11, 12] {
+            bench.folds.toggle(Fold { panel, section });
+        }
+        bench.paint(panel);
+        let mut last = i64::MIN;
+        for section in (0..).take(SCENE_SECTIONS.len()) {
+            let Some(head) = bench.ui.rect_of(Hit::Fold(Fold { panel, section })) else {
+                panic!("section {section} drawn");
+            };
+            assert!(head.y > last, "section {section} in its order");
+            last = head.y;
+        }
+        let world = &bench.inputs.forms[usize::from(FORM_WORLD)];
+        assert_eq!(world.value(0), Some(FormValue::Number(9.81)));
+        assert_eq!(world.value(1), Some(FormValue::Number(-30.0)));
+        let tone = Hit::List(LIST_TONE_MAPPING);
+        let Some(curve) = bench.ui.rect_of(tone) else {
+            panic!("the curve of display drawn");
+        };
+        assert!(matches!(
+            bench.ui.at(curve.middle()),
+            Some(Hit::Unbuilt(..))
+        ));
+        // The forms of the scene are all listed as not developed yet.
+        let listed: Vec<_> = unbuilt_fields(Language::English).collect();
+        let world = Label::SectionWorld.text(Language::English);
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|(_, section, _)| *section == world)
+                .count(),
+            2
+        );
     }
 
     #[test]
