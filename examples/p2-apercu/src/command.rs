@@ -216,6 +216,33 @@ pub struct SettingNameArgs {
     pub name: String,
 }
 
+/// A field the preview shows but cannot apply yet (`unbuilt`).
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_field", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltField {
+    /// Its panel.
+    #[reflect(trusted)]
+    pub panel: String,
+    /// Its section, in English.
+    #[reflect(trusted)]
+    pub section: String,
+    /// Its name, in English.
+    #[reflect(trusted)]
+    pub field: String,
+}
+
+/// Every field the preview shows but cannot apply yet, and their count.
+#[t3dd_command::command_result]
+#[reflect(name = "preview.unbuilt_list", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnbuiltList {
+    /// How many.
+    pub count: u32,
+    /// Each, by panel and section.
+    pub fields: Vec<UnbuiltField>,
+}
+
 /// The codes the commands of the preview refuse with.
 pub(crate) mod codes {
     t3dd_base::error_code!(
@@ -279,7 +306,7 @@ pub mod preview {
     use super::{
         BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
         MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
-        SettingNameArgs, ShowArgs, SwitchArgs, WindowArgs, codes,
+        SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
     };
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -378,6 +405,27 @@ pub mod preview {
     #[plan]
     fn pause_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         nothing(args)
+    }
+
+    /// List the fields not developed yet.
+    ///
+    /// Every field the preview shows but cannot apply yet (`unbuilt`), by panel and section, and
+    /// their count.
+    #[command(name = "preview.unbuilt.list", effect = observe, phase = immediate,
+              example(args = "{}"))]
+    fn unbuilt_list(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+        let fields: Vec<UnbuiltField> =
+            crate::panels::unbuilt_fields(crate::labels::Language::English)
+                .map(|(panel, section, field)| UnbuiltField {
+                    panel: format!("{panel:?}"),
+                    section: section.to_owned(),
+                    field: field.to_owned(),
+                })
+                .collect();
+        Ok(UnbuiltList {
+            count: u32::try_from(fields.len()).unwrap_or(u32::MAX),
+            fields,
+        })
     }
 
     /// Start the world again.

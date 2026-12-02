@@ -639,6 +639,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
         kind: FormKind::Number(NumberSpec::new(0.1, 1)),
         required: false,
         default: FormValue::Number(1.0),
+        unbuilt: false,
     }];
     let form = Form::new(&fields, &[], &look);
     let area = Rect::new(0, 0, 400, 200);

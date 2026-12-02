@@ -1446,26 +1446,53 @@ const FIELDS: [FormField<'static>; 4] = [
         kind: FormKind::Switch,
         required: false,
         default: FormValue::On(true),
+        unbuilt: false,
     },
     FormField {
         name: "Intensité",
         kind: FormKind::Number(NumberSpec::new(0.1, 1).within(0.0, 10.0)),
         required: false,
         default: FormValue::Number(1.0),
+        unbuilt: false,
     },
     FormField {
         name: "Graine",
         kind: FormKind::Number(NumberSpec::new(1.0, 0)),
         required: false,
         default: FormValue::Number(0.0),
+        unbuilt: false,
     },
     FormField {
         name: "Nom",
         kind: FormKind::Text(32),
         required: true,
         default: FormValue::Text(""),
+        unbuilt: false,
     },
 ];
+
+/// A field the preview cannot apply yet is greyed and played by nothing: a click on its number
+/// and a key typed leave its value as it was.
+#[test]
+fn a_field_not_developed_yet_is_played_by_nothing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let mut fields = FIELDS;
+    fields[1].unbuilt = true;
+    let mut form = Form::new(&fields, &[], &look);
+    let number = center(form_line(&look, 1).control);
+    assert_eq!(
+        form.cursor_at(&look, rect, (&fields, number)),
+        Cursor::NotAllowed
+    );
+    for event in click(number).into_iter().chain([Event::Text("7")]) {
+        assert_eq!(
+            form.event_form(event, (&text, &look), rect, &fields),
+            FormIntent::None
+        );
+    }
+    assert_eq!(form.value(1), Some(FormValue::Number(1.0)));
+}
 
 /// The control of the line `index` of a form 400 wide at the scale 1, and its line.
 fn form_line(look: &Look, index: i64) -> PropertyLine {

@@ -233,7 +233,7 @@ mod tests {
             let item = item(*entry);
             assert_eq!(ask(line).is_some(), !item.disabled, "line {line}");
             if item.disabled {
-                assert_eq!(item.tip, "pas encore dans le moteur", "line {line}");
+                assert_eq!(item.tip, "Pas encore développé", "line {line}");
             }
         }
         assert_eq!(

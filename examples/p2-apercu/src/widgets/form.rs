@@ -48,6 +48,9 @@ pub(crate) struct FormField<'a> {
     pub(crate) required: bool,
     /// Its default.
     pub(crate) default: FormValue<'a>,
+    /// Whether the preview cannot apply it yet (`unbuilt`): shown at its place, greyed, played
+    /// by nothing; its tooltip says so.
+    pub(crate) unbuilt: bool,
 }
 
 /// What a form means.
@@ -249,6 +252,9 @@ impl Form {
             return Cursor::Default;
         };
         let line = Self::line(look, &rows, index);
+        if field.unbuilt && point.0 >= line.control.x as f32 {
+            return Cursor::NotAllowed;
+        }
         if line.action(look, 1).contains(point) {
             return Cursor::hand(self.value(index) == Some(field.default_value()));
         }
@@ -339,7 +345,7 @@ impl Form {
         (text, look): (&Text, &Look),
         (rows, fields): (&Rows, &[FormField<'_>]),
     ) -> FormIntent {
-        let Some(field) = fields.get(index) else {
+        let Some(field) = fields.get(index).filter(|field| !field.unbuilt) else {
             return FormIntent::None;
         };
         let line = Self::line(look, rows, index);
@@ -451,6 +457,17 @@ impl Form {
                     field.draw(canvas, text, look, rect, "");
                 }
                 _ => {}
+            }
+            if field.unbuilt {
+                // Greyed as what cannot be played, its control and its end: its name stays read.
+                let end = line.actions.right();
+                let span = Rect::new(
+                    line.control.x,
+                    line.control.y,
+                    end - line.control.x,
+                    line.control.h,
+                );
+                paint::grey(canvas, look, span, look.panel);
             }
         }
         canvas.restore(before);

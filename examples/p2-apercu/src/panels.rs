@@ -983,6 +983,65 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     }
 }
 
+/// The panel and the section the form of place `place` lies in, and whether the preview cannot
+/// apply its fields yet (`unbuilt`): none of the forms of example acts on the preview today.
+fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
+    Some(match place {
+        FORM_GENERATION => (PanelId::Generation, Label::GenParameters, true),
+        FORM_RESOLUTION => (PanelId::Quality, Label::QualityResolution, true),
+        FORM_DIAGNOSTIC => (PanelId::Quality, Label::QualityDebug, true),
+        _ => {
+            let group = place.checked_sub(FORM_CHARACTER_FIRST)?;
+            let (title, _, _) = CHARACTER_GROUPS.get(usize::from(group))?;
+            (PanelId::GameMode, *title, true)
+        }
+    })
+}
+
+/// The lines drawn outside a form that the preview cannot apply yet (`unbuilt`): their panel,
+/// their section, their name. Drawn greyed at their place, their tooltip saying so.
+const UNBUILT_LINES: [(PanelId, Label, Label); 6] = [
+    (PanelId::Properties, Label::SectionScene, Label::FieldFile),
+    (
+        PanelId::Properties,
+        Label::SectionTransform,
+        Label::FieldRotation,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionTransform,
+        Label::FieldScale,
+    ),
+    (
+        PanelId::Properties,
+        Label::SectionMotion,
+        Label::FieldVelocity,
+    ),
+    (
+        PanelId::Quality,
+        Label::RowQualityPreset,
+        Label::QualityBenchmark,
+    ),
+    (PanelId::GameMode, Label::GmProject, Label::GmSave),
+];
+
+/// Every field the preview shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
+/// section, its name; the lines of the forms first, then the others.
+pub(crate) fn unbuilt_fields(
+    language: Language,
+) -> impl Iterator<Item = (PanelId, &'static str, &'static str)> {
+    let forms = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX)).flat_map(move |place| {
+        let section = form_section(place).filter(|(_, _, unbuilt)| *unbuilt);
+        form_rows(place).iter().filter_map(move |(name, ..)| {
+            section.map(|(panel, title, _)| (panel, title.text(language), name.text(language)))
+        })
+    });
+    let lines = UNBUILT_LINES
+        .iter()
+        .map(move |(panel, section, name)| (*panel, section.text(language), name.text(language)));
+    forms.chain(lines)
+}
+
 /// The fields of the form of example of place `place`, named in `language`, and their count: no
 /// list is built for them.
 pub(crate) fn form_fields(
@@ -997,12 +1056,14 @@ pub(crate) fn form_fields(
                 kind: FormKind::Switch,
                 required: false,
                 default: FormValue::On(false),
+                unbuilt: false,
             },
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
                 kind: *kind,
                 required: *required,
                 default: *default,
+                unbuilt: form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt),
             },
         )
     });
@@ -1018,7 +1079,12 @@ fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
 /// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
 /// block are not drawn); the block takes the pointer and the keys.
 fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
-    paint.note(block, Hit::Form(place));
+    // A form the preview cannot apply yet (`unbuilt`) takes nothing: its tooltip says so.
+    if form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
+        paint.note_inert(block);
+    } else {
+        paint.note(block, Hit::Form(place));
+    }
     let (fields, count) = form_fields(place, paint.language);
     let look = paint.inputs.look;
     if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
@@ -4230,6 +4296,26 @@ mod tests {
                 assert!(drawn, "{panel:?}: a hole where a glyph goes");
             }
         }
+    }
+
+    /// Every field not developed yet is listed by its panel and its section, and a form of them
+    /// shown in its panel takes nothing.
+    #[test]
+    fn every_field_not_developed_yet_is_listed_and_takes_nothing() {
+        let listed: Vec<_> = unbuilt_fields(Language::French).collect();
+        let forms: usize = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX))
+            .map(|place| form_rows(place).len())
+            .sum();
+        assert_eq!(listed.len(), forms + UNBUILT_LINES.len());
+        let resolution = Label::QualityResolution.text(Language::French);
+        assert!(
+            listed
+                .iter()
+                .any(|(panel, section, _)| *panel == PanelId::Quality && *section == resolution)
+        );
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Quality);
+        assert_eq!(bench.ui.rect_of(Hit::Form(FORM_RESOLUTION)), None);
     }
 
     #[test]

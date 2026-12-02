@@ -9111,7 +9111,7 @@ mod tests {
             panic!("a bubble over « Couper »");
         };
         assert_eq!(tip.name, "Couper");
-        assert_eq!(tip.explains, "pas encore dans le moteur");
+        assert_eq!(tip.explains, "Pas encore développé");
         assert_eq!(placement, widgets::Placement::Right);
         assert!(!in_settings);
         // The line where it lies in the main window: the menu's place, plus the line's.
