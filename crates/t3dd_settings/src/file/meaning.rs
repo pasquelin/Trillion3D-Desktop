@@ -134,14 +134,14 @@ impl<'i> ValueReader<'i> {
 
     /// The refusal of the value just read at `slot` for the setting per key `key`, declared by
     /// `decl` in `set` and holding `kind`, when it lies out of the bounds of its list, at
-    /// `span` (read under the cap `max_list_items`); `None` within them. Only the value read is
-    /// checked, against the bounds the list gives each of its items: a key refused before never
-    /// refuses this one, and reading N keys costs N checks.
+    /// `span`; `None` within them. Only the value read is checked, against the bounds the list
+    /// gives each of its items: a key refused before never refuses this one, and reading N keys
+    /// costs N checks.
     fn keyed_bounds(
         &mut self,
         (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
         (slot, kind): (usize, Option<SettingKind>),
-        (span, max_list_items): (TextSpan, u32),
+        span: TextSpan,
         item: &'static TypeDesc,
     ) -> Option<ValueError> {
         let field = self.field_desc(key)?;
@@ -160,7 +160,7 @@ impl<'i> ValueReader<'i> {
             },
             item,
             kind,
-            max_list_items,
+            None,
         ))
     }
 
@@ -239,10 +239,11 @@ impl<'i> ValueReader<'i> {
             };
         let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern)
             .with_list_cap(max_list_items);
+        let cap = Some(max_list_items);
         let span = syntax.span;
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
             if let Err(error) = reader.push(event, at) {
-                errors.push(value_error(&error, root_desc, kind, max_list_items));
+                errors.push(value_error(&error, root_desc, kind, cap));
             }
         };
         let mut desc = root_desc;
@@ -265,9 +266,9 @@ impl<'i> ValueReader<'i> {
             feed(ValueEvent::TableEnd, span);
         }
         drop(feed);
-        drain(&mut reader, errors, root_desc, kind, max_list_items);
+        drain(&mut reader, errors, root_desc, kind, cap);
         if let Err(error) = reader.finish() {
-            let mut error = value_error(&error, root_desc, kind, max_list_items);
+            let mut error = value_error(&error, root_desc, kind, cap);
             // A value left incomplete has no place of its own: the place of the value.
             if error.span == TextSpan::NONE {
                 error.span = span;
@@ -295,12 +296,8 @@ impl<'i> ValueReader<'i> {
         // alone: the value read is checked against them, and put back to its default when
         // refused, so that nothing of it stays in the set of the reading.
         if let Some(at) = slot
-            && let Some(error) = self.keyed_bounds(
-                (set, key, decl),
-                (as_index(at), kind),
-                (span, max_list_items),
-                root_desc,
-            )
+            && let Some(error) =
+                self.keyed_bounds((set, key, decl), (as_index(at), kind), span, root_desc)
         {
             errors.push(error);
             self.start_from_default(set, field, slot);
@@ -368,20 +365,20 @@ fn drain(
     errors: &mut Vec<ValueError>,
     root: &'static TypeDesc,
     kind: Option<SettingKind>,
-    max_list_items: u32,
+    cap: Option<u32>,
 ) {
     while let Some(error) = reader.next_error() {
-        errors.push(value_error(&error, root, kind, max_list_items));
+        errors.push(value_error(&error, root, kind, cap));
     }
 }
 
-/// An error of the reader, in the codes of the domain `setting`. A list refused at
-/// `max_list_items` names the setting that caps it.
+/// An error of the reader, in the codes of the domain `setting`. A list refused at the cap
+/// `cap` of every list (`setting.max_list_items`) names the setting that caps it.
 fn value_error(
     error: &ReadError,
     root: &'static TypeDesc,
     kind: Option<SettingKind>,
-    max_list_items: u32,
+    cap: Option<u32>,
 ) -> ValueError {
     let choice = kind.is_some_and(|kind| {
         matches!(
@@ -410,11 +407,12 @@ fn value_error(
     // A list past the cap of every list says which setting to raise, as a command refusing
     // it does.
     if code == codes::LIST_TOO_LONG
-        && matches!(error.admitted, Admitted::Length(length) if length.max == max_list_items)
+        && let Some(cap) = cap
+        && matches!(error.admitted, Admitted::Length(length) if length.max == cap)
     {
         let _ = write!(
             message,
-            "; a list past {max_list_items} items (setting.max_list_items)"
+            "; a list past {cap} items (setting.max_list_items)"
         );
     }
     // A text that is no key says the form of a key (amendment 19, point 45 (b)).

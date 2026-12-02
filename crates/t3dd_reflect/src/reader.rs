@@ -318,20 +318,18 @@ impl Slot {
         matches!(self.desc.kind, TypeKind::Opaque) && self.desc.value_kind.is_scalar()
     }
 
-    /// Whether the value is written once, when read whole: a scalar, or a world position
-    /// at the end of its list. It is made from the value read, and needs no starting value.
-    fn reads_whole(&self) -> bool {
-        self.is_scalar()
-            || matches!(
-                (self.desc.kind, self.desc.value_kind),
-                (TypeKind::Opaque, ValueKind::WorldPosition)
-            )
-    }
-
-    /// Whether `event` names a variant of this enumeration by a text: the value is then
-    /// read whole too, made from the rank of the variant (`ChosenVariant`).
-    fn names_variant(&self, event: ValueEvent<'_>) -> bool {
-        matches!(self.desc.kind, TypeKind::Enum) && matches!(event, ValueEvent::Text(_))
+    /// Whether the value that `event` begins is written once, when read whole: a scalar, a
+    /// world position at the end of its list, or a variant of an enumeration named by a text
+    /// (made from its rank, `ChosenVariant`). It is made from the value read, and needs no
+    /// starting value.
+    fn reads_whole(&self, event: ValueEvent<'_>) -> bool {
+        match self.desc.kind {
+            TypeKind::Opaque => {
+                self.is_scalar() || matches!(self.desc.value_kind, ValueKind::WorldPosition)
+            }
+            TypeKind::Enum => matches!(event, ValueEvent::Text(_)),
+            TypeKind::Struct | TypeKind::Tuple => false,
+        }
     }
 
     fn ranges(&self) -> Ranges {
@@ -441,7 +439,8 @@ struct Marks {
 /// short, an event out of place).
 enum Undo {
     Nothing,
-    /// An optional value filled for the frame: emptied again.
+    /// An optional value filled for the frame, or a list that grows and held nothing before
+    /// it: emptied again.
     Empty {
         path: FieldPath,
         peel: u32,
@@ -1285,7 +1284,7 @@ impl<'a> ReflectReader<'a> {
                     }
                     let inside = slot.inside(desc.item().ok_or(mismatch)?);
                     let empty = self.target(slot.peel).map_err(bare)?.item_count() == 0;
-                    if empty && (inside.reads_whole() || inside.names_variant(event)) {
+                    if empty && inside.reads_whole(event) {
                         // Made from the value read by the `set_from` of the optional value,
                         // only once accepted.
                         slot = inside;
@@ -1370,17 +1369,28 @@ impl<'a> ReflectReader<'a> {
                 let item = item.ok_or(mismatch)?;
                 let fixed = fixed.map(|count| usize::try_from(count).unwrap_or(usize::MAX));
                 // An array, or a list whose length is bounded (by its field, or by the cap of
-                // the reader), may be refused whole: a copy of it puts it back. Any other list
+                // the reader), may be refused whole: a copy of it puts it back; a list that
+                // grows and holds nothing yet is emptied again, without a copy. Any other list
                 // costs no copy.
                 if (fixed.is_some() || slot.length().is_some() || self.list_cap.is_some())
                     && matches!(undo, Undo::Nothing)
-                    && let Some(copy) = self.copy_at_path(slot.desc, slot.peel)
                 {
-                    *undo = Undo::Restore {
-                        path: self.path,
-                        peel: slot.peel,
-                        copy,
-                    };
+                    let holds_nothing = fixed.is_none()
+                        && self
+                            .target(slot.peel)
+                            .is_ok_and(|list| list.item_count() == 0);
+                    if holds_nothing {
+                        *undo = Undo::Empty {
+                            path: self.path,
+                            peel: slot.peel,
+                        };
+                    } else if let Some(copy) = self.copy_at_path(slot.desc, slot.peel) {
+                        *undo = Undo::Restore {
+                            path: self.path,
+                            peel: slot.peel,
+                            copy,
+                        };
+                    }
                 }
                 if fixed.is_none() {
                     self.write(slot.peel, |target| target.resize_items(0))
@@ -2037,7 +2047,7 @@ impl<'a> ReflectReader<'a> {
         // An item read whole (a scalar, a world position, a variant named by a text) is made
         // from the value read and added once accepted; any other is made from its starting
         // value, and removed again when refused.
-        let made = if slot.reads_whole() || slot.names_variant(event) {
+        let made = if slot.reads_whole(event) {
             slot.append = Some(self.path);
             slot.peel = peel;
             false
