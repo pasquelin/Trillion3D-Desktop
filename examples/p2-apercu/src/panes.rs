@@ -99,7 +99,7 @@ pub(crate) struct Pane {
     /// Where the pointer is over it, in pixels, if it is.
     pub(crate) cursor: Option<(f64, f64)>,
     /// The shape of the pointer it was last given.
-    pointer: crate::widgets::Cursor,
+    pointer: widgets::Cursor,
 }
 
 impl std::fmt::Debug for Pane {
@@ -114,7 +114,7 @@ impl std::fmt::Debug for Pane {
 impl Pane {
     /// Gives its window the pointer `shape` (what its control under the pointer says), when it
     /// changed.
-    pub(crate) fn follow_pointer(&mut self, shape: crate::widgets::Cursor) {
+    pub(crate) fn follow_pointer(&mut self, shape: widgets::Cursor) {
         if shape != self.pointer {
             self.pointer = shape;
             self.window.set_cursor(system_pointer(shape));
@@ -208,7 +208,7 @@ impl Pane {
             canvas: Canvas::with_capacity(pixels),
             stale: true,
             cursor: None,
-            pointer: crate::widgets::Cursor::Default,
+            pointer: widgets::Cursor::Default,
         })
     }
 
@@ -273,7 +273,7 @@ impl Pane {
 }
 
 /// The pointer of the system that shows `shape`: the one mapping of every window.
-pub(crate) fn system_pointer(shape: crate::widgets::Cursor) -> winit::window::CursorIcon {
+pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIcon {
     use crate::widgets::Cursor;
     use winit::window::CursorIcon;
     match shape {

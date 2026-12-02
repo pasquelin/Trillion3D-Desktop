@@ -239,7 +239,7 @@ impl Documents {
         &self,
         look: &Look,
         at: ((i64, i64), (f32, f32)),
-    ) -> crate::widgets::Cursor {
+    ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
         self.strip
             .surface_cursor(look, (&tabs[..count], self.chosen), at)
@@ -406,7 +406,7 @@ fn home(paint: &mut Paint<'_>, rect: Rect) {
 
 /// The tiles of the recent documents, in `language`: each the glyph and the tint of its kind, its
 /// name, and the name of its kind.
-fn recent_tiles(language: crate::labels::Language) -> [TileSpec<'static>; DOCUMENT_COUNT] {
+fn recent_tiles(language: Language) -> [TileSpec<'static>; DOCUMENT_COUNT] {
     std::array::from_fn(|document| {
         let (kind, name) = DOCUMENTS[document];
         let kind = &NEW_KINDS[kind];
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_recent_document_wears_the_glyph_and_the_tint_of_its_kind_as_the_web_editor_inks_them() {
-        let french = crate::labels::Language::French;
+        let french = Language::French;
         let tiles = recent_tiles(french);
         let seen = tiles
             .iter()

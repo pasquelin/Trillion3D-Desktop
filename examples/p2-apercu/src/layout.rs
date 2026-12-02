@@ -202,9 +202,9 @@ pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT], readout: Read
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "{FILE_HEAD}");
+    let flag = |on: bool| u8::from(on);
     for panel in layout.order {
         let zone = PanelZone::NAMES[layout.zone(panel).index()];
-        let flag = |on: bool| u8::from(on);
         let _ = writeln!(
             out,
             "panel {} {zone} {} {}",

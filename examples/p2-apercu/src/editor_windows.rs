@@ -14,8 +14,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 use crate::asks::Question;
-use crate::canvas::Canvas;
-use crate::canvas::Pixel;
+use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
@@ -28,12 +27,11 @@ use crate::sample_data::{
 use crate::session::WindowKind;
 use crate::text::Text;
 use crate::theme;
-use crate::widgets::WindowHead;
 use crate::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key, Look,
     NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
-    TileLay, TileSpec, Tiles, Toggle,
+    TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
 /// The room of the words of a search and of a name, in bytes.

@@ -423,6 +423,8 @@ mod tests {
 
     use super::{Focus, Frame, Owner, move_to, show_over};
 
+    use crate::widgets::Rect;
+
     #[test]
     fn the_lists_and_menus_of_the_controls_of_a_panel_hang_from_its_window_and_no_other() {
         let of_panels = [
@@ -446,7 +448,6 @@ mod tests {
         ];
         assert!(!elsewhere.into_iter().any(Owner::in_panel));
     }
-    use crate::widgets::Rect;
 
     /// A window of a system that keeps the bottom edge of a window it sizes, as the Mac does: its
     /// top left and its size on the screen, in pixels.
