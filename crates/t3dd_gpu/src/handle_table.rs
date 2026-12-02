@@ -57,6 +57,8 @@ impl HandleTable<'_> {
     pub fn resolve(&self, word: HandleWord) -> Resolved {
         let Some(generation) = NonZeroU32::new(word.generation) else {
             return match word.kind {
+                // The current buffer of the ring: one load of its word, which a change of the
+                // ring at the service point stores.
                 HandleKind::Upload => Resolved::Live(self.objects.upload.native()),
                 _ => Resolved::Stale,
             };

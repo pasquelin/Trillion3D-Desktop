@@ -7,8 +7,15 @@
 //! layer keeps what is common: the state of each region for its image, its seal (the value its
 //! image was submitted at), the refusal of a rewrite after the submission
 //! (`gpu.region_submitted`) and the count of the refusals. A region opens again only once the
-//! GPU reached its seal; a full region refuses (`gpu.upload_full`) and never grows while the
-//! device runs.
+//! GPU reached its seal; a full region refuses (`gpu.upload_full`), and counts what it refused.
+//!
+//! The ring changes only at the service point (§3.8): it grows there to the size that would
+//! have held what a sealed region refused, at most the upper bound of
+//! `gpu.upload.bytes_per_image`, and goes back to the size of that setting when
+//! `gpu.memory.trim` asked it. The layer makes the new buffer, the realization switches to it
+//! once no slice of the current ring lives, and the old buffer is retired by the realization,
+//! then given back at a service point once every queue passed it. The current buffer and the
+//! size of a region are atomic words: the table of handles reads the first, one load.
 //!
 //! The caller never holds a slice: it gives the function that writes it, and the realization
 //! lends the slice to that function for the time of the call. An upload takes its exact bytes,
@@ -19,10 +26,15 @@
 //! subtraction at the end; never anything per byte, no message, no copy, no allocation, no
 //! lock on the path of an image.
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
+use t3dd_collections::BoundedQueue;
+
 use crate::backend::DeviceBackend;
-use crate::backend::objects::{CreateRequest, NativeSlot, NativeWait, RegionOutcome, ResourceDesc};
+use crate::backend::objects::{
+    CreateRequest, NativeSlot, NativeWait, RegionOutcome, Released, ResourceDesc,
+};
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::memory::upload_bytes::UploadBytes;
@@ -30,14 +42,19 @@ use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
-use crate::settings::memory::ObjectSizes;
+use crate::settings::memory::{ObjectSizes, UPLOAD_BACKGROUND_HIGHEST, UPLOAD_BYTES_HIGHEST};
 
-/// Fixed (structure): a region not open yet.
+/// Fixed (structure): a region not open yet, or never opened in the current buffer.
 const IDLE: u8 = 0;
 /// Fixed (structure): a region open to the recorders of its image.
 pub(crate) const OPEN: u8 = 1;
 /// Fixed (structure): a region whose image was submitted.
 const SEALED: u8 = 2;
+/// Fixed (structure): a background region the realization opened, in the queue of the ready
+/// ones.
+const READY: u8 = 3;
+/// Fixed (structure): the word of a buffer waiting for its return: none.
+const NO_BUFFER: u64 = u64::MAX;
 /// Fixed (structure): the state a pass without a region expects; no region is ever in it.
 pub(crate) const NO_REGION: u8 = u8::MAX;
 
@@ -56,21 +73,90 @@ struct Region {
     state: AtomicU8,
     /// The value of the main queue its last image was submitted at.
     after: AtomicU64,
+    /// The bytes refused for want of room since its opening: raised on the path of a refusal
+    /// only.
+    refused_bytes: AtomicU64,
+    /// The slices refused for want of room since its opening.
+    refused_slices: AtomicU64,
+}
+
+impl Region {
+    /// A region never opened, nothing refused.
+    fn idle() -> Self {
+        Self {
+            state: AtomicU8::new(IDLE),
+            after: AtomicU64::new(0),
+            refused_bytes: AtomicU64::new(0),
+            refused_slices: AtomicU64::new(0),
+        }
+    }
+
+    /// Its refusals forgotten: at its opening, and when the ring changes.
+    fn forget_refusals(&self) {
+        // Relaxed: counts read at the service point, by the thread that writes them here.
+        self.refused_bytes.store(0, Ordering::Relaxed);
+        self.refused_slices.store(0, Ordering::Relaxed);
+    }
+}
+
+/// A buffer the ring left, retired by the realization, given back at a service point once
+/// every queue passed it.
+struct Leaving {
+    /// Its native slot (`slot_word`), `NO_BUFFER` for none.
+    slot: AtomicU64,
+    /// What the budget gives back with it: its footprint, 0 for a buffer the ring never took.
+    bytes: AtomicU64,
 }
 
 /// The upload ring of a device.
 pub struct UploadRing {
-    native: NativeSlot,
-    region_bytes: u64,
+    /// The current buffer: its rank and its generation (`slot_word`); the device is `device`.
+    native: AtomicU64,
+    device: u32,
+    region_bytes: AtomicU64,
     /// What the engine took for it: the footprint the API gives for its buffer.
-    taken: u64,
+    taken: AtomicU64,
+    /// The buffer of the opening: what a new buffer copies, but its length.
+    desc: BufferDesc,
+    /// The bytes of a region the setting gave at the opening, which a trim goes back to.
+    set_bytes: u64,
     /// The regions of the images, the first of `regions`; the background regions follow.
     images: u32,
     regions: Box<[Region]>,
+    /// The background regions the realization opened, ready to be leased.
+    ready: BoundedQueue<u32>,
+    /// The buffer the ring left last, until its return; one at a time.
+    leaving: Leaving,
     /// The slices refused for want of room.
     refused: AtomicU64,
     /// The most bytes a region took in one turn since the opening, read before it reopens.
     high: AtomicU64,
+    /// The times the ring changed its buffer since the opening.
+    switched: AtomicU64,
+    /// The service points where a change waited for a background region leased.
+    switch_waiting: AtomicU64,
+}
+
+/// The word of `slot` in the ring: its rank and its generation.
+fn slot_word(slot: NativeSlot) -> u64 {
+    (u64::from(slot.rank()) << 32) | u64::from(slot.generation())
+}
+
+/// The bytes of a region that would have held what a sealed region took and refused in its
+/// turn: what it took, what it refused, and the padding each refused slice may need, rounded
+/// up to a multiple of `align`, at most `bound`. A function without state.
+pub(crate) fn wanted_region_bytes(
+    taken: u64,
+    refused_bytes: u64,
+    refused_slices: u64,
+    align: u64,
+    bound: u64,
+) -> u64 {
+    let align = align.max(1);
+    let wanted = taken
+        .saturating_add(refused_bytes)
+        .saturating_add(refused_slices.saturating_mul(align - 1));
+    wanted.div_ceil(align).saturating_mul(align).min(bound)
 }
 
 impl UploadRing {
@@ -100,25 +186,93 @@ impl UploadRing {
             at: None,
             upload_ring: true,
         })?;
+        let background = widen(sizes.upload_background_regions);
         Ok(Self {
-            native,
-            region_bytes: sizes.upload_bytes_per_image,
-            taken,
+            native: AtomicU64::new(slot_word(native)),
+            device: native.device(),
+            region_bytes: AtomicU64::new(sizes.upload_bytes_per_image),
+            taken: AtomicU64::new(taken),
+            desc,
+            set_bytes: sizes.upload_bytes_per_image,
             images: sizes.images_in_flight,
-            regions: (0..regions)
-                .map(|_| Region {
-                    state: AtomicU8::new(IDLE),
-                    after: AtomicU64::new(0),
-                })
-                .collect(),
+            regions: (0..regions).map(|_| Region::idle()).collect(),
+            ready: BoundedQueue::new(NonZeroUsize::new(background).unwrap_or(NonZeroUsize::MIN)),
+            leaving: Leaving {
+                slot: AtomicU64::new(NO_BUFFER),
+                bytes: AtomicU64::new(0),
+            },
             refused: AtomicU64::new(0),
             high: AtomicU64::new(0),
+            switched: AtomicU64::new(0),
+            switch_waiting: AtomicU64::new(0),
         })
     }
 
-    /// The buffer of the ring, for the realization that copies from it.
+    /// The buffer of the ring now, for the realization that copies from it: one load of its
+    /// word.
+    #[inline]
     pub fn native(&self) -> NativeSlot {
-        self.native
+        // Acquire: the word stored after the switch of the realization (release) shows it.
+        self.slot_of(self.native.load(Ordering::Acquire))
+    }
+
+    /// The native slot of `word`, on the device of the ring.
+    fn slot_of(&self, word: u64) -> NativeSlot {
+        NativeSlot::new(
+            u32::try_from(word >> 32).unwrap_or(u32::MAX),
+            u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+            self.device,
+        )
+    }
+
+    /// Opens, in the current buffer, each background region not open there yet, and puts it in
+    /// the queue of the ready ones; one the realization did not open waits for the next
+    /// service point. At the service point, by one thread.
+    fn open_background(&self, backend: &dyn DeviceBackend) {
+        for (index, held) in self.regions.iter().enumerate().skip(widen(self.images)) {
+            let Ok(region) = u32::try_from(index) else {
+                break;
+            };
+            // Acquire: the state stored last by this same thread, or at the opening.
+            if held.state.load(Ordering::Acquire) != IDLE
+                || backend.open_upload_region(region, None) != Ok(RegionOutcome::Opened)
+            {
+                continue;
+            }
+            held.forget_refusals();
+            // Release: a lease that takes it from the queue finds it open in the realization.
+            held.state.store(READY, Ordering::Release);
+            // The queue holds every background region: it never refuses.
+            let _ = self.ready.push(region);
+        }
+    }
+
+    /// The bytes of a region that would have held what each sealed region took and refused
+    /// in its turn; 0 when none refused. `None` while an image region is open: the ring does
+    /// not change under it. What each sealed region that refused took is read for
+    /// [`UploadRing::high_bytes`] too. At the service point, by one thread.
+    fn wanted_bytes(&self, backend: &dyn DeviceBackend, align: u64) -> Option<u64> {
+        let mut wanted = 0;
+        for (index, held) in self.regions.iter().enumerate() {
+            // Acquire: a seal read shows the refusals counted before it.
+            match held.state.load(Ordering::Acquire) {
+                OPEN => return None,
+                SEALED if held.refused_slices.load(Ordering::Relaxed) != 0 => {
+                    let region = u32::try_from(index).ok()?;
+                    let taken = backend.upload_taken(region).ok()?;
+                    self.high.fetch_max(taken, Ordering::Relaxed);
+                    wanted = wanted.max(wanted_region_bytes(
+                        taken,
+                        held.refused_bytes.load(Ordering::Relaxed),
+                        held.refused_slices.load(Ordering::Relaxed),
+                        align,
+                        UPLOAD_BYTES_HIGHEST,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Some(wanted)
     }
 
     /// Its regions, one per image in flight.
@@ -133,14 +287,37 @@ impl UploadRing {
             .saturating_sub(self.images)
     }
 
-    /// The bytes of a region.
+    /// The bytes of a region of the current buffer.
     pub fn region_bytes(&self) -> u64 {
-        self.region_bytes
+        // Relaxed: a size said; a slice reads its own in the realization.
+        self.region_bytes.load(Ordering::Relaxed)
     }
 
-    /// What the engine took for the ring: the footprint of its buffer.
+    /// What the engine took for the ring: the footprint of its current buffer.
     pub(crate) fn taken(&self) -> u64 {
-        self.taken
+        // Relaxed: written at the service point, read at the opening and by the commands.
+        self.taken.load(Ordering::Relaxed)
+    }
+
+    /// The times the ring changed its buffer since the opening: grown, or given back by a
+    /// trim.
+    pub fn switched(&self) -> u64 {
+        self.switched.load(Ordering::Relaxed)
+    }
+
+    /// The service points where a change of the buffer waited for a background region
+    /// leased: `upload.switch_waiting` of `gpu.memory.status`.
+    pub fn switch_waiting(&self) -> u64 {
+        self.switch_waiting.load(Ordering::Relaxed)
+    }
+
+    /// The bytes a trim gives back: those of the current buffer past the size the setting
+    /// gave its regions; 0 when the ring did not grow.
+    pub fn trimmable_bytes(&self) -> u64 {
+        let regions = u64::try_from(self.regions.len()).unwrap_or(u64::MAX);
+        self.region_bytes()
+            .saturating_sub(self.set_bytes)
+            .saturating_mul(regions)
     }
 
     /// The slices refused for want of room since the opening.
@@ -196,8 +373,9 @@ impl UploadRing {
         if held.state.load(Ordering::Acquire) != OPEN {
             return Err(GpuError::RegionSubmitted);
         }
-        let base = u64::from(region) * self.region_bytes;
-        let end = base + self.region_bytes;
+        let region_bytes = self.region_bytes();
+        let base = u64::from(region) * region_bytes;
+        let end = base + region_bytes;
         let inside = offset >= base && offset.checked_add(bytes).is_some_and(|last| last <= end);
         if inside {
             Ok(())
@@ -251,6 +429,7 @@ impl GpuDevice {
         };
         let outcome = backend.open_upload_region(region, after)?;
         if outcome == RegionOutcome::Opened {
+            held.forget_refusals();
             // Release: a slice that reads the region open (acquire) finds it open in the
             // realization too.
             held.state.store(OPEN, Ordering::Release);
@@ -314,13 +493,166 @@ impl GpuDevice {
         match self.backend_ref().upload_write(region, bytes, write) {
             Ok(offset) => Ok(UploadChunk { offset, bytes }),
             Err(GpuError::UploadFull { left, .. }) => {
+                // Relaxed: counts read at the service point, after the seal of the region.
                 ring.refused.fetch_add(1, Ordering::Relaxed);
+                held.refused_bytes.fetch_add(bytes, Ordering::Relaxed);
+                held.refused_slices.fetch_add(1, Ordering::Relaxed);
                 Err(GpuError::UploadFull { asked: bytes, left })
             }
             Err(error) => Err(error),
         }
     }
+
+    /// The service point of the upload ring, after the objects were served, by one thread:
+    /// the buffer the ring left given back once every queue passed it; the background regions
+    /// not open in the current buffer opened, into the queue of the ready ones; then the
+    /// change of the buffer, while no image region is open and no buffer waits for its return:
+    /// to the size of the setting when `shrink` (a trim asked it), else to the size a sealed
+    /// region that refused slices wanted, when it is larger. Returns whether a shrink stays
+    /// asked: the ring still larger than the size of the setting. Off the frame; a change
+    /// makes a buffer and retires one, and allocates nothing in this layer.
+    pub(crate) fn serve_upload_ring(&self, shrink: bool) -> bool {
+        let ring = &self.objects.upload;
+        let backend = self.backend_ref();
+        let none_leaving = self.give_back_left_buffer();
+        ring.open_background(backend);
+        let current = ring.region_bytes();
+        let shrinking = shrink && current > ring.set_bytes;
+        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+        let Some(wanted) = none_leaving
+            .then(|| ring.wanted_bytes(backend, align))
+            .flatten()
+        else {
+            return shrinking;
+        };
+        let target = if shrinking {
+            ring.set_bytes
+        } else if wanted > current {
+            wanted
+        } else {
+            return false;
+        };
+        let switched = self.switch_upload_buffer(target);
+        shrinking && !switched
+    }
+
+    /// Gives back the buffer the ring left, once the realization says every queue passed it,
+    /// with the bytes the budget took for it. Returns whether no buffer waits any more.
+    fn give_back_left_buffer(&self) -> bool {
+        let leaving = &self.objects.upload.leaving;
+        // Relaxed: written and read by the service point alone.
+        let word = leaving.slot.load(Ordering::Relaxed);
+        if word == NO_BUFFER {
+            return true;
+        }
+        match self
+            .backend_ref()
+            .release(self.objects.upload.slot_of(word))
+        {
+            Ok(Released::Gone) => {
+                self.objects
+                    .budget
+                    .give(leaving.bytes.load(Ordering::Relaxed));
+                leaving.slot.store(NO_BUFFER, Ordering::Relaxed);
+                true
+            }
+            // A buffer said nulled breaks the contract of the realization: it waits, never
+            // given back on that word.
+            Ok(Released::Nulled) | Err(_) => false,
+        }
+    }
+
+    /// Retires `slot`, a buffer the ring leaves, and keeps it until its return with the bytes
+    /// the budget gives back then. Refused by the realization, it is kept until the device
+    /// closes, never given back under a queue that may still read it.
+    fn leave_upload_buffer(&self, slot: NativeSlot, bytes: u64) {
+        if self.backend_ref().retire(slot).is_err() {
+            return;
+        }
+        let leaving = &self.objects.upload.leaving;
+        // Relaxed: written and read by the service point alone.
+        leaving.bytes.store(bytes, Ordering::Relaxed);
+        leaving.slot.store(slot_word(slot), Ordering::Relaxed);
+    }
+
+    /// Changes the buffer of the ring to one of regions of `bytes`, once every background
+    /// region is ready (none leased): they are taken out of their queue for the change, so
+    /// that none is leased under it. The realization switches once no slice of the current
+    /// buffer lives; then the old buffer leaves, the regions are never opened in the new one,
+    /// their refusals forgotten, and the background regions open there. Not switched, the new
+    /// buffer leaves and the regions are put back. Returns whether the ring changed.
+    fn switch_upload_buffer(&self, bytes: u64) -> bool {
+        let objects = &self.objects;
+        let ring = &objects.upload;
+        let backend = self.backend_ref();
+        let background = ring.regions.len().saturating_sub(widen(ring.images));
+        let mut taken_out = [0_u32; BACKGROUND_MOST];
+        let mut count = 0;
+        while count < background.min(BACKGROUND_MOST) {
+            let Some(region) = ring.ready.pop() else {
+                break;
+            };
+            taken_out[count] = region;
+            count += 1;
+        }
+        let put_back = |regions: &[u32]| {
+            for region in regions {
+                // The queue holds every background region: it never refuses.
+                let _ = ring.ready.push(*region);
+            }
+        };
+        if count < background {
+            put_back(&taken_out[..count]);
+            ring.switch_waiting.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        let regions = u64::try_from(ring.regions.len()).unwrap_or(u64::MAX);
+        let desc = BufferDesc {
+            bytes: bytes.saturating_mul(regions),
+            ..ring.desc
+        };
+        let made = backend
+            .footprint(ResourceDesc::Buffer(&desc))
+            .and_then(|footprint| {
+                backend
+                    .create(&CreateRequest::Buffer {
+                        desc: &desc,
+                        at: None,
+                        upload_ring: true,
+                    })
+                    .map(|slot| (slot, footprint.bytes))
+            });
+        let Ok((new, footprint)) = made else {
+            put_back(&taken_out[..count]);
+            return false;
+        };
+        if backend.switch_upload_ring(new) != Ok(RegionOutcome::Opened) {
+            // Never taken by the budget: nothing to give back with it.
+            self.leave_upload_buffer(new, 0);
+            put_back(&taken_out[..count]);
+            return false;
+        }
+        self.leave_upload_buffer(ring.native(), ring.taken());
+        objects.budget.take(footprint);
+        ring.taken.store(footprint, Ordering::Relaxed);
+        ring.region_bytes.store(bytes, Ordering::Relaxed);
+        // Release: a resolution that reads the word (acquire) names the new buffer.
+        ring.native.store(slot_word(new), Ordering::Release);
+        for held in &ring.regions {
+            held.forget_refusals();
+            held.after.store(0, Ordering::Relaxed);
+            // Release: published after the size and the buffer above.
+            held.state.store(IDLE, Ordering::Release);
+        }
+        ring.switched.fetch_add(1, Ordering::Relaxed);
+        ring.open_background(backend);
+        true
+    }
 }
+
+/// Fixed (structure): the most background regions a change of the buffer takes out of their
+/// queue at once, the upper bound of `gpu.upload.background_regions`.
+const BACKGROUND_MOST: usize = UPLOAD_BACKGROUND_HIGHEST as usize;
 
 impl core::fmt::Debug for UploadRing {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -328,5 +660,30 @@ impl core::fmt::Debug for UploadRing {
             .field("region_bytes", &self.region_bytes)
             .field("regions", &self.regions.len())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grown_size_stays_under_its_bound() {
+        // What the region took, what it refused, and the padding of each refused slice,
+        // rounded up to the alignment: 100 + 50 + 2 × 63 = 276, so 5 steps of 64.
+        assert_eq!(
+            wanted_region_bytes(100, 50, 2, 64, UPLOAD_BYTES_HIGHEST),
+            320
+        );
+        // A refusal larger than the upper bound gives the bound, not more.
+        let past = UPLOAD_BYTES_HIGHEST + 1;
+        assert_eq!(
+            wanted_region_bytes(1, past, 1, 256, UPLOAD_BYTES_HIGHEST),
+            UPLOAD_BYTES_HIGHEST
+        );
+        assert_eq!(
+            wanted_region_bytes(u64::MAX, u64::MAX, u64::MAX, 256, UPLOAD_BYTES_HIGHEST),
+            UPLOAD_BYTES_HIGHEST
+        );
     }
 }

@@ -60,6 +60,8 @@ impl ObjectService {
         let trimmed = context.emitter(TRIMMED.name)?;
         device.set_service_requester(context.opener().service_requester());
         device.set_kept_service_requester(context.opener().service_requester());
+        // The first service point opens the background regions of the upload ring.
+        device.objects.ask_service();
         Ok(Self {
             facts: context.facts_out().clone(),
             pressure_changed,
@@ -84,6 +86,7 @@ impl ObjectService {
         if report.waiting != 0 && report.released.saturating_add(report.nulled) == 0 {
             device.arm_service_on_submitted();
         }
+        device.serve_upload_ring(false);
         device.reread_every_queue();
         device.serve_kept_forms();
         if let Some(budget) = report.budget.budget_bytes {

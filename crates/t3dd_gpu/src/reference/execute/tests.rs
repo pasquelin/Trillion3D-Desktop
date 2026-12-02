@@ -1024,3 +1024,79 @@ fn every_word_is(bytes: &[u8], word: [u8; 4]) -> bool {
     let (words, rest) = bytes.as_chunks::<4>();
     rest.is_empty() && !words.is_empty() && words.iter().all(|each| *each == word)
 }
+
+#[test]
+fn full_upload_grows_at_the_service_point() {
+    use crate::backend::objects::RegionOutcome;
+    use crate::memory::upload_ring::wanted_region_bytes;
+    use crate::queue::timeline::TimelinePoint;
+    use crate::settings::memory::UPLOAD_BYTES_HIGHEST;
+
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let ring = device.upload_ring();
+    let region = ring.region_bytes();
+    let half = region / 2;
+    let opening = ring.native();
+    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+    let asked = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+    // An image takes half a region, then an upload of a whole region is refused.
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let mut refused = None;
+    tape(&device, |pass| {
+        assert!(pass.upload(asked(half), &mut |_| {}).is_ok());
+        refused = Some(pass.upload(asked(region), &mut |_| {}));
+    });
+    assert!(matches!(refused, Some(Err(GpuError::UploadFull { .. }))));
+    let sealed = reference.simulate_submission(MAIN);
+    let point = TimelinePoint {
+        role: QueueRole::Main,
+        value: sealed,
+    };
+    assert_eq!(ring.seal(0, point), Ok(()));
+    reference.simulate_progress(MAIN, sealed);
+    // Work in flight on the main queue when the ring changes: the old buffer waits for it.
+    let in_flight = reference.simulate_submission(MAIN);
+    device.serve_objects();
+    device.serve_upload_ring(false);
+    let wanted = wanted_region_bytes(half, region, 1, align, UPLOAD_BYTES_HIGHEST);
+    assert!(wanted > region);
+    assert_eq!(
+        ring.region_bytes(),
+        wanted,
+        "the regions take the size wanted"
+    );
+    assert_ne!(ring.native(), opening);
+    assert_eq!(ring.switched(), 1);
+    // The old buffer is retired, not given back while a queue may still read it.
+    assert!(reference.read_content(opening, &mut |_| {}));
+    device.serve_upload_ring(false);
+    assert!(reference.read_content(opening, &mut |_| {}));
+    // Every queue passed it: the next service point gives it back.
+    reference.simulate_progress(MAIN, in_flight);
+    device.serve_upload_ring(false);
+    assert!(!reference.read_content(opening, &mut |_| {}));
+    // The upload of a whole region goes through at the next image, read from the new buffer.
+    assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+    let target = buffer(&device, region);
+    let written: Vec<u8> = (0..region)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let copy = tape(&device, |pass| {
+        let from = pass
+            .upload(written.len(), &mut |bytes| {
+                assert!(bytes.write(0, &written).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload of a whole region: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: target,
+            to_offset: 0,
+        });
+    });
+    assert_eq!(run(&device, &[&copy]).commands, 1);
+    assert!(
+        content(&device, target) == written,
+        "the copy read the new buffer"
+    );
+}

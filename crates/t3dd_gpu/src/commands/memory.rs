@@ -627,6 +627,8 @@ pub(crate) struct UploadResult {
     pub(crate) refused: u32,
     /// The most bytes a region took in one turn since the opening, read at the service point.
     pub(crate) high_bytes: u64,
+    /// The service points where a change of the ring waited for a background region leased.
+    pub(crate) switch_waiting: u64,
 }
 
 /// The bytes of one group of the resources held.
@@ -923,6 +925,7 @@ pub(crate) fn memory_status_of(
             region_bytes: ring.region_bytes(),
             refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
             high_bytes: ring.high_bytes(),
+            switch_waiting: ring.switch_waiting(),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,
