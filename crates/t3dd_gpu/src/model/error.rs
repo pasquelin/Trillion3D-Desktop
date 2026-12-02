@@ -144,6 +144,16 @@ pub mod codes {
         /// next opening.
         pub TAPE_FULL = "gpu.tape_full"
     );
+    t3dd_base::error_code!(
+        /// The submission token of the queue is held: nothing was submitted, the batches are
+        /// left as they were. What to do: submit them again once the token is given back.
+        pub QUEUE_BUSY = "gpu.queue_busy"
+    );
+    t3dd_base::error_code!(
+        /// A batch, a kept form or a ring of another device. What to do: give it to the device
+        /// that made it.
+        pub WRONG_DEVICE = "gpu.wrong_device"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -169,6 +179,8 @@ pub mod codes {
         &ACCOUNT_REFUSED,
         &SETTING_OUT_OF_RANGE,
         &TAPE_FULL,
+        &QUEUE_BUSY,
+        &WRONG_DEVICE,
     ];
 }
 
@@ -306,6 +318,13 @@ pub enum GpuError {
         /// The chunks of the reservoir, set by `gpu.tape.chunks`.
         chunks: u32,
     },
+    /// `gpu.queue_busy`: the submission token of the queue is held; nothing was submitted.
+    QueueBusy,
+    /// `gpu.wrong_device`: an object of another device.
+    WrongDevice {
+        /// What was given.
+        object: &'static str,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -333,6 +352,8 @@ impl HasErrorCode for GpuError {
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
             Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
             Self::TapeFull { .. } => codes::TAPE_FULL,
+            Self::QueueBusy => codes::QUEUE_BUSY,
+            Self::WrongDevice { .. } => codes::WRONG_DEVICE,
         }
     }
 }
@@ -434,6 +455,14 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by gpu.tape.chunks"
             ),
+            Self::QueueBusy => write!(
+                f,
+                "{code}: the submission token of the queue is held, nothing submitted; submit again once it is given back"
+            ),
+            Self::WrongDevice { object } => write!(
+                f,
+                "{code}: the {object} is of another device; give it to the device that made it"
+            ),
         }
     }
 }
@@ -506,6 +535,8 @@ mod tests {
                 dropped: 3,
                 chunks: 16,
             },
+            GpuError::QueueBusy,
+            GpuError::WrongDevice { object: "batch" },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

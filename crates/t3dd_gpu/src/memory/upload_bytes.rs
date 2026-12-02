@@ -163,6 +163,26 @@ mod tests {
         assert!(bytes.write(1, &[1; 4]).is_err());
         assert!(bytes.fill(4, 1, 1).is_err());
         assert_eq!(bytes.write(0, &[1; 4]), Ok(()));
+        // A slice of the ring of the reference: refused past its end, the ring read again
+        // holds no byte of it.
+        let device = crate::retire::tests::device(&crate::backend::DeviceOptions::default());
+        assert!(device.begin_upload_region(0).is_ok());
+        let reference = crate::retire::tests::reference(&device);
+        let mut refusals = Vec::new();
+        let chunk = device.take_upload_chunk(0, 8, &mut |bytes| {
+            refusals.push(bytes.write(5, &[3; 4]));
+            refusals.push(bytes.fill(6, 4, 3));
+        });
+        let offset = chunk.map_or_else(|error| panic!("a slice: {error}"), |chunk| chunk.offset);
+        assert!(
+            refusals
+                .iter()
+                .all(|refusal| matches!(refusal, Err(GpuError::OutOfBounds { .. })))
+        );
+        let mut ring = Vec::new();
+        let read = reference.read_upload_ring(offset, 8, &mut |bytes| ring = bytes.to_vec());
+        assert_eq!(read, Ok(()));
+        assert_eq!(ring, [0; 8]);
     }
 
     #[test]

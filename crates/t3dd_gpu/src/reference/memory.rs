@@ -257,6 +257,29 @@ impl ReferenceRing {
         Ok(base + start)
     }
 
+    /// Lends `bytes` of the ring from `offset` to `read`, under the lock of its bytes: what
+    /// the execution copies from.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a range outside the ring; `read` is not called.
+    pub(super) fn read(
+        &self,
+        offset: u64,
+        bytes: u64,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), GpuError> {
+        let outside = GpuError::OutOfBounds {
+            what: "a range of the upload ring",
+        };
+        let end = offset.checked_add(bytes).ok_or(outside)?;
+        let span = usize::try_from(offset).map_err(|_| outside)?
+            ..usize::try_from(end).map_err(|_| outside)?;
+        let held = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        read(held.get(span).ok_or(outside)?);
+        Ok(())
+    }
+
     /// Notes `slot`, a buffer of `bytes` made with the mark of the upload ring.
     fn note_marked(&self, slot: NativeSlot, bytes: u64) {
         *self.marked.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot, bytes));
@@ -354,6 +377,7 @@ impl ObjectBackend for ReferenceDevice {
         {
             self.ring.note_marked(slot, desc.bytes);
         }
+        self.execution.note_shape(slot, request);
         Ok(slot)
     }
 

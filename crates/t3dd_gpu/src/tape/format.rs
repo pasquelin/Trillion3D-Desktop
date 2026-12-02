@@ -551,15 +551,28 @@ pub(crate) trait WordSink {
 
     /// Writes a range of a buffer.
     fn range(&mut self, range: &BufferRange) {
-        self.handle(range.buffer.handle());
-        self.wide(range.offset);
-        self.wide(range.bytes);
+        self.span(range.buffer.handle(), range.offset, range.bytes);
+    }
+
+    /// Writes a range of the buffer `buffer` names: its handle, its offset and its bytes.
+    fn span(&mut self, buffer: HandleWord, offset: u64, bytes: u64) {
+        self.handle(buffer);
+        self.wide(offset);
+        self.wide(bytes);
     }
 
     /// Writes a place in a texture.
     fn region(&mut self, region: &TextureRegion) {
-        self.handle(HandleWord::of(HandleKind::Texture, region.texture.raw()));
-        for word in [region.mip, region.layer, region.x, region.y] {
+        self.place(
+            HandleWord::of(HandleKind::Texture, region.texture.raw()),
+            [region.mip, region.layer, region.x, region.y],
+        );
+    }
+
+    /// Writes the place `[mip, layer, x, y]` of the texture `texture` names.
+    fn place(&mut self, texture: HandleWord, place: [u32; PLACE_FIELDS]) {
+        self.handle(texture);
+        for word in place {
             self.word(word);
         }
     }
@@ -572,7 +585,24 @@ pub(crate) trait WordSink {
 
     /// Writes an attachment.
     fn attachment(&mut self, target: &TextureRegion, load: LoadAction, store: StoreAction) {
-        self.region(target);
+        self.attachment_at(
+            HandleWord::of(HandleKind::Texture, target.texture.raw()),
+            [target.mip, target.layer, target.x, target.y],
+            load,
+            store == StoreAction::Store,
+        );
+    }
+
+    /// Writes an attachment at the place `place` of the texture `texture` names, stored or
+    /// not.
+    fn attachment_at(
+        &mut self,
+        texture: HandleWord,
+        place: [u32; PLACE_FIELDS],
+        load: LoadAction,
+        stored: bool,
+    ) {
+        self.place(texture, place);
         self.word(load_kind(load));
         let clear = match load {
             LoadAction::Clear(colour) => colour,
@@ -581,9 +611,10 @@ pub(crate) trait WordSink {
         for channel in clear {
             self.word(channel.to_bits());
         }
-        let kind = match store {
-            StoreAction::Store => StoreKind::Store,
-            StoreAction::DontCare => StoreKind::DontCare,
+        let kind = if stored {
+            StoreKind::Store
+        } else {
+            StoreKind::DontCare
         };
         self.word(kind as u32);
     }

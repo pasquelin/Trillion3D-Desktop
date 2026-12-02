@@ -104,6 +104,15 @@ impl NativeBatch {
         Ok(())
     }
 
+    /// Its case, the generation of the case and its device, left in it, or `None` when it is
+    /// empty: what the realization checks before it executes anything.
+    pub const fn named(&self) -> Option<(u32, NonZeroU32, u32)> {
+        match self.generation {
+            Some(generation) => Some((self.case, generation, self.device)),
+            None => None,
+        }
+    }
+
     /// Empties it: its case, the generation of the case and its device, or `None` when it was
     /// empty.
     pub fn take(&mut self) -> Option<(u32, NonZeroU32, u32)> {

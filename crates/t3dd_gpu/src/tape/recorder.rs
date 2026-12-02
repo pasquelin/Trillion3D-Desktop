@@ -1082,8 +1082,13 @@ mod tests {
 
     #[test]
     fn a_transient_target_is_refused_outside_its_pass() {
+        use crate::backend::objects::NativeQueue;
+        use crate::backend::submit::{
+            BatchKind, BatchList, NativeBatch, SkipReason, SubmitBackend,
+        };
         use crate::memory::kinds::{MemoryKind, TextureDesc, TextureUsage};
         use crate::retire::tests::texture_desc;
+        use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
         let device = device_of(CHUNKS_LOWEST);
         let held = || device.objects.textures.held_count();
         let before = held();
@@ -1126,6 +1131,48 @@ mod tests {
         assert_eq!(
             transient.names().collect::<Vec<_>>(),
             ["render_target", "transient"]
+        );
+        // A pass that stores it: skipped and counted at its encoding, nothing recorded.
+        let colors = [ColorAttachment {
+            target: TextureRegion {
+                texture: made,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            load: LoadAction::DontCare,
+            store: StoreAction::Store,
+        }];
+        let pass = RenderPassDesc {
+            colors: &colors,
+            depth: None,
+            resumes: false,
+            suspends: false,
+        };
+        let tape = device
+            .begin_render(&pass, &HEADER)
+            .and_then(PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a pass that stores its target: {error}"));
+        let mut batch = NativeBatch::empty(BatchKind::Image, NativeQueue(0));
+        let report = crate::retire::tests::reference(&device).encode(
+            &[&tape],
+            &device.handles(),
+            0,
+            &mut batch,
+        );
+        assert_eq!(report.refused, None);
+        assert_eq!(report.commands, 0);
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1);
+        assert!(matches!(
+            report.first_skip,
+            Some(GpuError::UsageMismatch { .. })
+        ));
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert_eq!(
+            crate::retire::tests::reference(&device).discard(&mut list),
+            Ok(())
         );
         assert!(device.destroy(DeviceObject::Texture(made)).is_ok());
     }

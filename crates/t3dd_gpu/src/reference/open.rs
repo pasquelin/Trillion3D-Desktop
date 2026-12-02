@@ -7,6 +7,7 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
+use crate::queue::QueueMap;
 use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
 use crate::reference::retire::ReferenceObjects;
@@ -60,10 +61,15 @@ pub(super) fn open(
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
     find_adapter(adapters, adapter)?;
     let (objects, ring) = objects_of(capabilities, &options.objects)?;
+    let execution = ReferenceExecution::new(
+        QueueMap::of(capabilities).native_count(),
+        &options.objects.sizes(capabilities.profile())?,
+        options.tapes.max_per_queue()?,
+    );
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,
-        execution: ReferenceExecution::new(),
+        execution,
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),
