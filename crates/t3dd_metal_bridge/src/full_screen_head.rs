@@ -17,11 +17,12 @@
 //!   the pointer is over the group.
 //!
 //! **All or nothing**: every read comes before the first write; once written, the frames and the
-//! hit tests are read back, and a call off the target undoes what it wrote (the buttons it made
-//! removed, the ones it moved put back, the bar it hid given back). Every message is a safe method
-//! of `objc2-app-kit`, on the main thread (the caller holds the marker); the view is taken from the
-//! handle by the one conversion the surface uses, and no other `unsafe` is here. No target and no
-//! action of a button is ever written: they are those the factory gives.
+//! hit tests are read back, and a call off the target undoes what it wrote to hold (the buttons it
+//! made removed, the ones it moved put back, the bar it hid given back; [`HeadAnswer::Unheld`] says
+//! the two writes that stay). Every message is a safe method of `objc2-app-kit`, on the main thread
+//! (the caller holds the marker); the view is taken from the handle by the one conversion the
+//! surface uses, and no other `unsafe` is here. No target and no action of a button is ever
+//! written: they are those the factory gives.
 //!
 //! Under UIKit, a view answers [`HeadAnswer::NotFullScreen`], touching nothing.
 
@@ -84,7 +85,7 @@ pub enum BarState {
     InWindow,
 }
 
-/// Why a call holds nothing: whatever it wrote is undone.
+/// Why a call did not hold the head on the row (see [`HeadAnswer::Unheld`] for what is undone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnheldWhy {
     /// The factory of AppKit gave no button.
@@ -114,7 +115,12 @@ pub enum HeadAnswer {
     NotFullScreen,
     /// No buttons to hold: no title bar, the buttons hidden, a view without a window.
     NoButtons,
-    /// Nothing left written by this call: everything it wrote is undone.
+    /// The head not held on the row. `FactoryRefused` and `NoSystemGap` come before any write.
+    /// `OffTarget` undoes what the call wrote to hold: the buttons it made removed (the head then
+    /// holds none), the buttons it moved put back where they were read, the bar it hid given its
+    /// values back. Two writes stay: the buttons of the head put above the other views again, and
+    /// a bar the head held, replaced by AppKit, given its values back. A head that held buttons
+    /// keeps them, to be given back by its owner.
     Unheld {
         /// Why.
         why: UnheldWhy,
@@ -198,8 +204,9 @@ pub fn read_menu_band(
 /// bar, by the guard; then, if `head` holds no buttons, the factory three times (a refusal:
 /// [`Unheld`], nothing written); the buttons put into the content view above everything, minimize
 /// greyed, each placed on the row only if off it, put above again if it does not take the hit test
-/// at its centre; the bar hidden; and, once written, everything read back: off the target, all the
-/// call wrote is undone ([`Unheld`]).
+/// at its centre; the bar hidden; and, once written, everything read back: off the target, the
+/// buttons made are removed, those moved put back and the bar hidden given back ([`Unheld`], which
+/// says the two writes that stay).
 ///
 /// Refused, before anything is written: a row not finite, negative, of no height, whose bottom is
 /// not finite, or lower than a button of the window, or a tolerance not finite, of zero or less
@@ -579,7 +586,7 @@ fn hold_on<S: HeadSide>(
         side.hide_bar();
         wrote = true;
     }
-    // Step 10, once written: read back; off the target, all the call wrote is undone.
+    // Step 10, once written: read back; off the target, what the call wrote to hold is undone.
     let group = if wrote {
         let back = buttons.each_ref().map(|button| side.frame(button));
         let holds = back
