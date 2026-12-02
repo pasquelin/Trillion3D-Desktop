@@ -157,16 +157,24 @@ pub struct FullScreenHead {
 }
 
 /// The detached title bar a call hid: the window AppKit shows it in and its content view, by weak
-/// references, with their values before they were hidden.
+/// references, with their values before the head hid them.
 #[cfg(target_os = "macos")]
 #[derive(Debug)]
 struct HiddenBar {
     window: Weak<NSWindow>,
     content: Weak<NSView>,
-    /// Whether the content view was hidden before.
-    was_hidden: bool,
-    /// Whether the window ignored the mouse before.
-    ignored_mouse: bool,
+    /// Their values before the head hid them, given back at the exit.
+    before: BarValues,
+}
+
+/// The two values of a detached bar a call writes.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BarValues {
+    /// The content view is hidden.
+    hidden: bool,
+    /// The window ignores the mouse.
+    ignores_mouse: bool,
 }
 
 /// Reads what the band of the menu bar of `window` is made of; writes nothing.
@@ -358,11 +366,11 @@ impl Drop for FullScreenHead {
 fn give_bar_back(bar: HiddenBar) -> bool {
     let content = bar.content.load();
     if let Some(content) = &content {
-        content.setHidden(bar.was_hidden);
+        content.setHidden(bar.before.hidden);
     }
     let window = bar.window.load();
     if let Some(window) = &window {
-        window.setIgnoresMouseEvents(bar.ignored_mouse);
+        window.setIgnoresMouseEvents(bar.before.ignores_mouse);
     }
     content.is_some() || window.is_some()
 }
@@ -373,12 +381,16 @@ fn give_bar_back(bar: HiddenBar) -> bool {
 enum HeldBar {
     /// The head holds no bar.
     None,
-    /// The head holds the bar found; `hidden`: its content view hidden and the window ignoring the
-    /// mouse, as read.
-    Same { hidden: bool },
+    /// The head holds the bar found: its window and its content view.
+    Same,
     /// The head holds another bar (AppKit rebuilt it, or gave it another content view), alive or
-    /// not.
-    Other,
+    /// not: whether the bar found keeps its window, or its content view, and the values the head
+    /// kept from before it hid them.
+    Other {
+        same_window: bool,
+        same_content: bool,
+        before: BarValues,
+    },
 }
 
 /// The detached bar, as the guard found it.
@@ -386,8 +398,8 @@ enum HeldBar {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarFound {
     /// Our window in full screen, the window of our close button not ours, its content view
-    /// holding close: a bar to hide.
-    Guarded,
+    /// holding close: a bar to hide, its two values as read.
+    Guarded { read: BarValues },
     /// The guard does not hold: nothing is written on the bar.
     NotFound,
     /// Our close button is in our own window.
@@ -429,7 +441,7 @@ trait HeadSide {
     type Button;
     /// The frames of close, minimize and zoom of the window, in their common parent.
     fn originals(&self) -> [Rect; BUTTONS];
-    /// The detached bar, by the guard.
+    /// The detached bar, by the guard, with its two values as read.
     fn bar_found(&self) -> BarFound;
     /// How the bar found stands to the one the head holds.
     fn bar_held(&self) -> HeldBar;
@@ -456,10 +468,38 @@ trait HeadSide {
     fn remove(&mut self, button: &Self::Button);
     /// Hides the bar found and makes it ignore the mouse.
     fn hide_bar(&mut self);
-    /// Gives the bar found the two values read before this call wrote.
-    fn unhide_bar(&mut self);
-    /// The head takes the bar found as hidden, with the values read before this call.
-    fn keep_bar(&mut self);
+    /// Gives the bar found `before`, its two values from before this call wrote.
+    fn unhide_bar(&mut self, before: BarValues);
+    /// The head takes the bar found as hidden, with `before`, its values from before the head hid
+    /// it.
+    fn keep_bar(&mut self, before: BarValues);
+}
+
+/// The values from before of the bar found: those read, except for a part it shares with another
+/// bar the head holds (AppKit kept the window, or the content view): the value the head kept of
+/// that part, the one read there being the head's own. With the same bar held, the values read: a
+/// call undoes only what it wrote.
+#[cfg(target_os = "macos")]
+fn before_of(read: BarValues, held: HeldBar) -> BarValues {
+    match held {
+        HeldBar::Other {
+            same_window,
+            same_content,
+            before,
+        } => BarValues {
+            hidden: if same_content {
+                before.hidden
+            } else {
+                read.hidden
+            },
+            ignores_mouse: if same_window {
+                before.ignores_mouse
+            } else {
+                read.ignores_mouse
+            },
+        },
+        HeldBar::None | HeldBar::Same => read,
+    }
 }
 
 /// How far each button is from close, along the row, from the starting side.
@@ -523,11 +563,10 @@ fn hold_on<S: HeadSide>(
         return (Ok(Core::Unheld(UnheldWhy::NoSystemGap)), None);
     }
     // Steps 5 and 6: the bar, and the one the head holds.
-    let found = side.bar_found();
-    let bar = match found {
-        BarFound::Guarded => BarState::Hidden,
-        BarFound::NotFound => BarState::NotFound,
-        BarFound::InWindow => BarState::InWindow,
+    let (bar, read) = match side.bar_found() {
+        BarFound::Guarded { read } => (BarState::Hidden, Some(read)),
+        BarFound::NotFound => (BarState::NotFound, None),
+        BarFound::InWindow => (BarState::InWindow, None),
     };
     let held_bar = side.bar_held();
     let width = side.window_width();
@@ -544,13 +583,16 @@ fn hold_on<S: HeadSide>(
     let frames = buttons.each_ref().map(|button| side.frame(button));
     let targets = targets_of(&offsets, start, &frames, row, width);
     let grey = fresh && side.enabled(&buttons[MINIMIZE]);
-    let guarded = found == BarFound::Guarded;
-    let hide = guarded && held_bar != (HeldBar::Same { hidden: true });
-    let new_bar = guarded && !matches!(held_bar, HeldBar::Same { .. });
+    // The bar found to hide (all but the bar held, already hidden), with its values from before;
+    // the bar to keep once the call holds (all but the bar held).
+    let to_hide = read
+        .filter(|read| held_bar != HeldBar::Same || !(read.hidden && read.ignores_mouse))
+        .map(|read| before_of(read, held_bar));
+    let to_keep = to_hide.filter(|_| held_bar != HeldBar::Same);
 
     // The writes.
     let mut wrote = false;
-    if guarded && held_bar == HeldBar::Other {
+    if read.is_some() && matches!(held_bar, HeldBar::Other { .. }) {
         wrote |= side.give_back_held_bar();
     }
     if fresh {
@@ -582,7 +624,7 @@ fn hold_on<S: HeadSide>(
         }
     }
     // Step 9: the bar hidden.
-    if hide {
+    if to_hide.is_some() {
         side.hide_bar();
         wrote = true;
     }
@@ -598,8 +640,8 @@ fn hold_on<S: HeadSide>(
                 .zip(&targets)
                 .all(|(button, target)| side.hits(button, target));
         if !holds {
-            if hide {
-                side.unhide_bar();
+            if let Some(before) = to_hide {
+                side.unhide_bar(before);
             }
             if fresh {
                 for button in buttons {
@@ -614,8 +656,8 @@ fn hold_on<S: HeadSide>(
             }
             return (Ok(Core::Unheld(UnheldWhy::OffTarget)), None);
         }
-        if new_bar {
-            side.keep_bar();
+        if let Some(before) = to_keep {
+            side.keep_bar(before);
         }
         group_of(&back)
     } else {
@@ -653,13 +695,12 @@ fn hold_on_window(
     core.map(HeadAnswer::from)
 }
 
-/// The detached bar the guard found: its window and content view, with their two values as read.
+/// The detached bar the guard found: its window and content view (their two values as read are in
+/// [`BarFound::Guarded`]).
 #[cfg(target_os = "macos")]
 struct FoundBar {
     window: Retained<NSWindow>,
     content: Retained<NSView>,
-    was_hidden: bool,
-    ignored_mouse: bool,
 }
 
 /// Our window in full screen, found: the size of its frame (read once), its content view, its
@@ -703,10 +744,13 @@ impl AppKitHead {
             }
             Some(bar) => match bar.contentView() {
                 Some(bar_content) if close.isDescendantOf(&bar_content) => (
-                    BarFound::Guarded,
+                    BarFound::Guarded {
+                        read: BarValues {
+                            hidden: bar_content.isHidden(),
+                            ignores_mouse: bar.ignoresMouseEvents(),
+                        },
+                    },
                     Some(FoundBar {
-                        was_hidden: bar_content.isHidden(),
-                        ignored_mouse: bar.ignoresMouseEvents(),
                         window: bar,
                         content: bar_content,
                     }),
@@ -745,14 +789,18 @@ fn still_gives<T: Message>(weak: &Weak<T>, object: &Retained<T>) -> bool {
 }
 
 /// How the bar found stands to the one the head holds, from whether the head's references still
-/// give its window and its content view: the same bar only if they give both; `hidden` as read on
-/// the bar found.
+/// give its window and its content view: the same bar only if they give both; otherwise another,
+/// with the part it shares and `before`, the values the head kept.
 #[cfg(target_os = "macos")]
-fn held_bar_of(same_window: bool, same_content: bool, hidden: bool) -> HeldBar {
+fn held_bar_of(same_window: bool, same_content: bool, before: BarValues) -> HeldBar {
     if same_window && same_content {
-        HeldBar::Same { hidden }
+        HeldBar::Same
     } else {
-        HeldBar::Other
+        HeldBar::Other {
+            same_window,
+            same_content,
+            before,
+        }
     }
 }
 
@@ -790,7 +838,7 @@ impl HeadSide for AppKitHead {
         held_bar_of(
             still_gives(&held.window, &found.window),
             still_gives(&held.content, &found.content),
-            found.was_hidden && found.ignored_mouse,
+            held.before,
         )
     }
 
@@ -857,20 +905,19 @@ impl HeadSide for AppKitHead {
         }
     }
 
-    fn unhide_bar(&mut self) {
+    fn unhide_bar(&mut self, before: BarValues) {
         if let Some(found) = &self.found {
-            found.content.setHidden(found.was_hidden);
-            found.window.setIgnoresMouseEvents(found.ignored_mouse);
+            found.content.setHidden(before.hidden);
+            found.window.setIgnoresMouseEvents(before.ignores_mouse);
         }
     }
 
-    fn keep_bar(&mut self) {
+    fn keep_bar(&mut self, before: BarValues) {
         if let Some(found) = &self.found {
             self.held_bar = Some(HiddenBar {
                 window: Weak::new(&found.window),
                 content: Weak::new(&found.content),
-                was_hidden: found.was_hidden,
-                ignored_mouse: found.ignored_mouse,
+                before,
             });
         }
     }
@@ -904,6 +951,26 @@ mod tests {
     /// The width of the parent of the buttons of the window, in the bar the system detached.
     const PARENT_WIDTH: f64 = 1512.0;
 
+    /// A bar shown, taking the mouse.
+    const SHOWN: BarValues = BarValues {
+        hidden: false,
+        ignores_mouse: false,
+    };
+
+    /// A bar hidden, ignoring the mouse: as a call leaves it.
+    const HIDDEN: BarValues = BarValues {
+        hidden: true,
+        ignores_mouse: true,
+    };
+
+    /// The bar the head holds, rebuilt by AppKit (window and content view new), shown before the
+    /// head hid it.
+    const REBUILT: HeldBar = HeldBar::Other {
+        same_window: false,
+        same_content: false,
+        before: SHOWN,
+    };
+
     /// The buttons of the window laid out by the system, from `side`.
     fn originals(side: Side) -> [Rect; BUTTONS] {
         SYSTEM_ACROSS.map(|across| Rect {
@@ -927,12 +994,13 @@ mod tests {
         Removed(usize),
         HeldBarGivenBack,
         BarHidden,
-        BarUnhidden,
-        BarKept,
+        BarUnhidden(BarValues),
+        BarKept(BarValues),
     }
 
     /// Our window in full screen as the core sees it: buttons that may refuse to move or to take
-    /// the hit test, a factory that may refuse, a detached bar found or not.
+    /// the hit test, a factory that may refuse, a detached bar found or not, whose values read
+    /// follow what the core writes on it.
     struct Double {
         originals: [Rect; BUTTONS],
         found: BarFound,
@@ -950,7 +1018,7 @@ mod tests {
         fn new(side: Side) -> Self {
             Double {
                 originals: originals(side),
-                found: BarFound::Guarded,
+                found: BarFound::Guarded { read: SHOWN },
                 held: HeldBar::None,
                 factory_refuses: false,
                 buttons_stay: false,
@@ -958,6 +1026,13 @@ mod tests {
                 made_enabled: true,
                 frames: Vec::new(),
                 steps: Vec::new(),
+            }
+        }
+
+        /// The values the next call reads on the bar found, if there is one.
+        fn set_read(&mut self, values: BarValues) {
+            if let BarFound::Guarded { read } = &mut self.found {
+                *read = values;
             }
         }
     }
@@ -1036,14 +1111,16 @@ mod tests {
 
         fn hide_bar(&mut self) {
             self.steps.push(Step::BarHidden);
+            self.set_read(HIDDEN);
         }
 
-        fn unhide_bar(&mut self) {
-            self.steps.push(Step::BarUnhidden);
+        fn unhide_bar(&mut self, before: BarValues) {
+            self.steps.push(Step::BarUnhidden(before));
+            self.set_read(before);
         }
 
-        fn keep_bar(&mut self) {
-            self.steps.push(Step::BarKept);
+        fn keep_bar(&mut self, before: BarValues) {
+            self.steps.push(Step::BarKept(before));
         }
     }
 
@@ -1094,7 +1171,7 @@ mod tests {
             assert_eq!(group, group_of(&placed), "{side:?}: the group read back");
             assert!(double.steps.contains(&Step::Disabled(buttons[MINIMIZE])));
             assert!(double.steps.contains(&Step::BarHidden));
-            assert!(double.steps.contains(&Step::BarKept));
+            assert!(double.steps.contains(&Step::BarKept(SHOWN)));
         }
     }
 
@@ -1136,8 +1213,13 @@ mod tests {
                 double.steps
             );
         }
-        assert!(double.steps.contains(&Step::BarUnhidden));
-        assert!(!double.steps.contains(&Step::BarKept));
+        assert!(double.steps.contains(&Step::BarUnhidden(SHOWN)));
+        assert!(
+            !double
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::BarKept(_)))
+        );
     }
 
     /// Held buttons moved by a call and read back off the target are put back where they were
@@ -1158,7 +1240,8 @@ mod tests {
         }
         let before = buttons.map(|button| double.frames[button]);
         double.hit_refused = true;
-        double.held = HeldBar::Other;
+        double.held = REBUILT;
+        double.set_read(SHOWN);
         double.steps.clear();
         let (core, again) = hold_on(&mut double, &ROW, Some(&buttons));
         assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
@@ -1171,7 +1254,7 @@ mod tests {
                 .any(|step| matches!(step, Step::Removed(_))),
             "a held button removed by the call"
         );
-        assert!(double.steps.contains(&Step::BarUnhidden));
+        assert!(double.steps.contains(&Step::BarUnhidden(SHOWN)));
     }
 
     /// The factory refuses: `Unheld { FactoryRefused }`, nothing written. Red if anything is.
@@ -1202,7 +1285,7 @@ mod tests {
     fn second_call_writes_nothing() {
         let mut double = Double::new(Side::Left);
         let (_, buttons) = hold_on(&mut double, &ROW, None);
-        double.held = HeldBar::Same { hidden: true };
+        double.held = HeldBar::Same;
         double.steps.clear();
         let (core, again) = hold_on(&mut double, &ROW, buttons.as_ref());
         let (_, bar, wrote) = held(core);
@@ -1218,34 +1301,117 @@ mod tests {
     fn rebuilt_bar_gives_the_old_one_back_first() {
         let mut double = Double::new(Side::Left);
         let (_, buttons) = hold_on(&mut double, &ROW, None);
-        double.held = HeldBar::Other;
+        double.held = REBUILT;
+        double.set_read(SHOWN);
         double.steps.clear();
         let (core, _) = hold_on(&mut double, &ROW, buttons.as_ref());
         let (_, _, wrote) = held(core);
         assert!(wrote);
         assert_eq!(
             double.steps,
-            [Step::HeldBarGivenBack, Step::BarHidden, Step::BarKept]
+            [
+                Step::HeldBarGivenBack,
+                Step::BarHidden,
+                Step::BarKept(SHOWN)
+            ]
         );
     }
 
-    /// The bar the head holds is the bar found only if its window and its content view are both
-    /// the ones found: the same window with another content view is another bar, given back
-    /// before the new one is hidden and kept. Red if the content view is not compared (the new
-    /// view would stay hidden at the exit, the old one given back in its place).
+    /// A bar AppKit replaced in part keeps, for the part the head held already, the value the head
+    /// kept from before, and takes the value read only for the new part (the one read on the part
+    /// held is the head's own): the same window with another content view, then the same content
+    /// view in another window; once kept, and given back when the call is off the target. The
+    /// fault it catches: the value read on the part held kept as the one from before, a window of
+    /// the bar left ignoring the mouse, or its content view left hidden, at the exit. Red if the
+    /// value kept or given back is the one read on the part held, or the one kept on the new part.
+    #[test]
+    fn replaced_bar_keeps_the_values_of_the_part_held() {
+        // The window kept, a new content view, hidden by AppKit: hidden from the new view, the
+        // mouse from the head.
+        let new_content = (
+            HeldBar::Other {
+                same_window: true,
+                same_content: false,
+                before: SHOWN,
+            },
+            HIDDEN,
+            BarValues {
+                hidden: true,
+                ignores_mouse: false,
+            },
+        );
+        // The content view kept, in a new window that ignores the mouse: hidden from the head,
+        // the mouse from the new window.
+        let new_window = (
+            HeldBar::Other {
+                same_window: false,
+                same_content: true,
+                before: SHOWN,
+            },
+            HIDDEN,
+            BarValues {
+                hidden: false,
+                ignores_mouse: true,
+            },
+        );
+        for (replaced, read, before) in [new_content, new_window] {
+            for off_target in [false, true] {
+                let mut double = Double::new(Side::Left);
+                let (_, buttons) = hold_on(&mut double, &ROW, None);
+                double.held = replaced;
+                double.set_read(read);
+                double.hit_refused = off_target;
+                double.steps.clear();
+                let (core, _) = hold_on(&mut double, &ROW, buttons.as_ref());
+                let last = if off_target {
+                    assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
+                    Step::BarUnhidden(before)
+                } else {
+                    let _ = held(core);
+                    Step::BarKept(before)
+                };
+                let on_bars: Vec<Step> = double
+                    .steps
+                    .iter()
+                    .copied()
+                    .filter(|step| {
+                        matches!(
+                            step,
+                            Step::HeldBarGivenBack
+                                | Step::BarHidden
+                                | Step::BarUnhidden(_)
+                                | Step::BarKept(_)
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    on_bars,
+                    [Step::HeldBarGivenBack, Step::BarHidden, last],
+                    "{replaced:?}, read {read:?}, off the target: {off_target}"
+                );
+            }
+        }
+    }
+
+    /// The rule of the bar held (the function alone, not its wiring into the bar AppKit has,
+    /// which the test of the head dropped, in shown windows, checks through a bar whose content
+    /// view is replaced): the bar the head holds is the bar found only if its window and its
+    /// content view are both the ones found; otherwise another bar, which says the part it shares
+    /// and carries the values the head kept. Red if the content view or the window is not
+    /// compared, or if a part shared or the values kept are lost.
     #[test]
     fn held_bar_same_only_with_the_same_content_view() {
-        assert_eq!(
-            held_bar_of(true, true, true),
-            HeldBar::Same { hidden: true }
-        );
-        assert_eq!(
-            held_bar_of(true, true, false),
-            HeldBar::Same { hidden: false }
-        );
-        assert_eq!(held_bar_of(true, false, true), HeldBar::Other);
-        assert_eq!(held_bar_of(false, true, true), HeldBar::Other);
-        assert_eq!(held_bar_of(false, false, true), HeldBar::Other);
+        assert_eq!(held_bar_of(true, true, SHOWN), HeldBar::Same);
+        for (same_window, same_content) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(
+                held_bar_of(same_window, same_content, SHOWN),
+                HeldBar::Other {
+                    same_window,
+                    same_content,
+                    before: SHOWN,
+                }
+            );
+        }
     }
 
     /// The guard does not hold (no bar, or our close button in our window): the buttons are held,
@@ -1266,7 +1432,7 @@ mod tests {
             assert!(
                 !double.steps.iter().any(|step| matches!(
                     step,
-                    Step::BarHidden | Step::BarKept | Step::HeldBarGivenBack
+                    Step::BarHidden | Step::BarKept(_) | Step::HeldBarGivenBack
                 )),
                 "{found:?}: {:?}",
                 double.steps
@@ -1311,11 +1477,11 @@ mod tests {
         assert_eq!(core, Ok(Core::Unheld(UnheldWhy::OffTarget)));
         assert!(made.is_none(), "buttons off the target gave out a set");
         double.hit_refused = false;
-        double.held = HeldBar::Other;
+        double.held = REBUILT;
         let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         let _ = held(core);
         assert!(made.is_none(), "a rebuilt bar gave out a set");
-        double.held = HeldBar::Same { hidden: true };
+        double.held = HeldBar::Same;
         let (core, made) = hold_on(&mut double, &ROW, Some(&head));
         let _ = held(core);
         assert!(made.is_none(), "a second call gave out a set");
