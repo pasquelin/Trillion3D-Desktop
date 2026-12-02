@@ -696,16 +696,31 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
             "no person asked"
         );
     }
-    // With `admin`, both play.
+    // With `admin`, both play: each round writes the marked value itself, the player's file
+    // holding none before it.
     for run in [&direct, &nested] {
+        assert_eq!(
+            held_in(&mut host, SCOPES, "user")?,
+            None,
+            "nothing written yet"
+        );
         let started = host.run("script.run", run);
         assert_eq!(started.error_code(), None, "{started:?}");
         host.settle();
         let played = host.answer(started.invocation);
         assert_eq!(report(&played)?.status, "done", "{played:?}");
         assert_eq!(value(&mut host, COUNT)?, "9");
-        assert!(value(&mut host, SCOPES)?.contains("admin"));
+        let written = held_in(&mut host, SCOPES, "user")?.unwrap_or_default();
+        assert!(
+            written.contains("admin"),
+            "the marked value written: {written}"
+        );
         let cleared = host.run("setting.clear", &json!({"names": [COUNT]}).to_string());
+        assert_eq!(cleared.error_code(), None, "{cleared:?}");
+        let cleared = host.run(
+            "setting.user.clear",
+            &json!({"names": [SCOPES]}).to_string(),
+        );
         assert_eq!(cleared.error_code(), None, "{cleared:?}");
         host.settle();
     }
