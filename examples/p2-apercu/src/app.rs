@@ -8136,6 +8136,16 @@ impl ApplicationHandler<Wake> for App {
                         running.call(Action::Panel(*panel, true), Source::Menu);
                     }
                 }
+                // `--camera`: the camera placed at the opening, by the commands that restore and
+                // move it.
+                if let (Some((eye, yaw, tilt)), Some(running)) =
+                    (self.options.camera, self.running.as_mut())
+                {
+                    let eye = Vec3::new(eye[0], eye[1], eye[2]);
+                    let (across, up, closer) = space::Camera::moves_to(eye, (yaw, tilt));
+                    running.call(Action::CameraBack, Source::Menu);
+                    running.call(Action::Camera(across, up, closer), Source::Menu);
+                }
                 // `--window`: a window of the editor open at the opening.
                 if let (Some(kind), Some(running)) = (self.options.window, self.running.as_mut()) {
                     running.call(Action::Window(kind, true), Source::Menu);
