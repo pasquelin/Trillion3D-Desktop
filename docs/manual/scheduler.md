@@ -107,6 +107,12 @@ a task never runs other tasks inside it. Your sink of the performance hint, when
 thread serves it (no worker of service), is a task too: a wait it asks is refused the same
 way.
 
+To know whether the current thread is working for an image, call `calling_thread`: it answers
+a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
+frame bands running on any other thread, or another thread (dedicated threads, your own
+threads, the main thread outside such a task); it only reads, on any thread, and no task
+pays anything for it.
+
 Stopping or starting a scheduler from inside a task, or on one of its workers, never waits
 either. A stop asked there returns at once: it writes the stop, wakes every worker and drops
 what the stop drops, but waits for no worker — its report counts the workers still in place,

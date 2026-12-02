@@ -1,14 +1,16 @@
 //! What the tests of lot L2 share: the bound of time within which a test moves forward, the
 //! wait for a condition under that bound, machines given rather than read, and the
-//! settings of a test with the probe off.
+//! settings of a test with the probe off (`machine`).
+
+mod machine;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, mpsc};
 
-use t3dd_tasks::SchedulerConfig;
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+// Whole: each program takes only the machines it needs.
+pub use machine::*;
 
 /// The bound of time of one step of a test — a wait that came, a cycle done: past it without
 /// a step, the test fails instead of hanging.
@@ -66,29 +68,4 @@ pub fn until(done: impl FnMut() -> bool) -> bool {
         progressed();
     }
     came
-}
-
-/// A machine given rather than read: one level per `(label, cores)`.
-pub fn levels(levels: &[(&str, u16)]) -> CpuTopology {
-    let levels = levels
-        .iter()
-        .map(|&(label, cores)| LevelDescription::cores(label, cores))
-        .collect();
-    let description = TopologyDescription::of_levels(levels, 128, 16_384);
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
-
-/// A machine of `cores` cores of one level, given rather than read.
-pub fn one_level(cores: u16) -> CpuTopology {
-    levels(&[("Performance", cores)])
-}
-
-/// The settings of a test: the probe off (its own tests turn it on).
-pub fn quiet_config() -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config
 }

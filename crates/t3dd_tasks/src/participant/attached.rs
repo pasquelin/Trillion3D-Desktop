@@ -157,7 +157,7 @@ pub(crate) fn attach(
     })?;
     // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
     // own; refused after, or detached, it gets them back (`Drop`).
-    let spins_name = super::caller::note_attachment(spins);
+    let spins_name = super::caller::note_attachment(spins, role == AttachedRole::Conductor);
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
         None => {
