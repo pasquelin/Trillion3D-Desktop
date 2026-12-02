@@ -2018,6 +2018,11 @@ impl Running {
             Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
             Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
             Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
+            Route::Panel(panel) => self
+                .detached
+                .iter()
+                .find(|one| one.panel == panel)
+                .map(|one| &one.pane.window),
             Route::Surface(_) | Route::Bubble | Route::Unknown => None,
         }
     }
@@ -2027,7 +2032,15 @@ impl Running {
     /// focus, or a press holds the pointer, as the controls of a desktop do; a window not in front
     /// takes a click first.
     fn hover_plays(&self) -> bool {
-        self.window.has_focus()
+        // An event of the window of a panel of its own: that window's focus counts.
+        let focused = match self.apart {
+            Some(panel) => self
+                .detached
+                .iter()
+                .any(|one| one.panel == panel && one.pane.window.has_focus()),
+            None => self.window.has_focus(),
+        };
+        focused
             || surfaces_hold_focus(self.surface.has_focus(), self.sub_surface.has_focus())
             || self.drag.is_some()
             || self.button_down
