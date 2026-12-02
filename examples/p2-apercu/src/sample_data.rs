@@ -735,8 +735,8 @@ pub(crate) const NEW_TILES_MOST: usize = 12;
 
 /// The count of the fields of a file of the panels: the sky of the scene, then the starting scene,
 /// the avatar, the interface and the map of keys of the game mode, the scene the editor opens, the
-/// sequence the game starts with, the avatar and the map of keys of this scene.
-pub(crate) const ASSET_FIELDS: usize = 9;
+/// sequence the game starts with, the avatar, the map of keys and the interface of this scene.
+pub(crate) const ASSET_FIELDS: usize = 10;
 
 /// The files of example each field of a file offers, by its place (the engine lists no file of a
 /// kind yet): as the files of the project would be named.
@@ -750,6 +750,7 @@ pub(crate) static ASSET_FILES: [&[&str]; ASSET_FIELDS] = [
     &["Sequences/Opening.seq.json"],
     &["Avatars/Walker.avatar.json"],
     &["Controls/Default.input.json"],
+    &["Interfaces/Hud.gui.json", "Interfaces/Pause.gui.json"],
 ];
 
 /// A model of generation of example: its name and the service it runs on.
@@ -1067,22 +1068,36 @@ const fn number_field(name: Label, kind: crate::widgets::FormKind, default: f64)
     )
 }
 
-/// The speeds of a body, in metres a second.
-const SPEED: crate::widgets::FormKind = bounded(0.1, 1, (0.0, 20.0));
+/// A number of the character that is never under zero, of `step` and `decimals`: a speed, a
+/// braking, a height, a length of time, a count.
+const fn positive(step: f64, decimals: usize) -> crate::widgets::FormKind {
+    from_least(step, decimals, 0.0)
+}
 
-/// The groups of the settings of the character of example the panel of the game mode folds: the
-/// title of each, what it holds (the sentence under its open head), whether it is open at the
-/// opening (what a game is tuned by first), its fields as a schema of the engine would declare
-/// them.
-pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = [
+/// The room of the sensitivity of the look, which the engine leaves empty by default (a
+/// half-turn for the height of the view, whatever its size): an empty box, as the web editor's.
+const LOOK_SPEED_BYTES: usize = 16;
+
+/// The groups of the settings of the character the panel of the game mode folds, as the web editor
+/// lays the engine's fields of the character: the title of each, what it holds (the sentence under
+/// its open head), whether it is open at the opening (what a game is tuned by first), its fields
+/// with the engine's defaults (as its sentences give them). The walking ends on how fast the body
+/// turns, as the web editor's row under it.
+pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = [
     (
         Label::GmWalking,
         Label::GmWalkingHelp,
         true,
         &[
-            number_field(Label::GmWalkSpeed, SPEED, 6.0),
-            number_field(Label::GmAcceleration, bounded(0.5, 1, (0.0, 100.0)), 20.0),
-            number_field(Label::GmMaxSlope, bounded(1.0, 0, (0.0, 90.0)), 45.0),
+            number_field(Label::GmWalkSpeed, positive(0.1, 2), 6.0),
+            number_field(Label::GmAcceleration, positive(0.1, 2), 20.48),
+            number_field(Label::GmFootFriction, positive(0.1, 2), 8.0),
+            number_field(Label::GmGroundBraking, positive(0.1, 2), 20.48),
+            number_field(Label::GmBrakeMultiplier, positive(0.1, 2), 2.0),
+            number_field(Label::GmStickLeastSpeed, positive(0.1, 2), 0.0),
+            number_field(Label::GmStepHeight, positive(0.01, 2), 0.45),
+            number_field(Label::GmMaxSlope, positive(1.0, 3), 44.765),
+            number_field(Label::GmTurnSpeed, positive(30.0, 0), 0.0),
         ],
     ),
     (
@@ -1090,29 +1105,50 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = 
         Label::GmJumpingHelp,
         true,
         &[
-            number_field(Label::GmJumpSpeed, SPEED, 4.2),
-            number_field(Label::GmJumps, bounded(1.0, 0, (1.0, 5.0)), 1.0),
-            number_field(Label::GmAirControl, bounded(0.05, 2, (0.0, 1.0)), 0.35),
+            number_field(Label::GmJumpSpeed, positive(0.1, 2), 4.2),
+            number_field(Label::GmJumps, from_least(1.0, 0, 1.0), 1.0),
+            number_field(Label::GmJumpHoldTime, positive(0.01, 2), 0.0),
+            switch_field(Label::GmHeldJumpGravity, true),
+            switch_field(Label::GmKeepJumpSpeed, true),
+            number_field(Label::GmSteerInAir, SHARE, 0.05),
+            number_field(Label::GmAirBoost, positive(0.1, 2), 2.0),
+            number_field(Label::GmAirBoostBelow, positive(0.01, 2), 0.25),
+            number_field(Label::GmGravityShare, positive(0.1, 2), 1.0),
+            number_field(Label::GmAirBraking, positive(0.1, 2), 0.0),
+            number_field(Label::GmAirSideFriction, positive(0.1, 2), 0.0),
+            number_field(Label::GmFallSpeedMost, positive(1.0, 0), 40.0),
         ],
     ),
     (
         Label::GmBody,
         Label::GmBodyHelp,
         false,
-        &[number_field(
-            Label::GmEyeHeight,
-            bounded(0.01, 2, (0.2, 3.0)),
-            1.6,
-        )],
+        &[number_field(Label::GmEyeHeight, positive(0.01, 2), 1.52)],
+    ),
+    (
+        Label::GmWeight,
+        Label::GmWeightHelp,
+        false,
+        &[
+            number_field(Label::GmMass, positive(1.0, 0), 100.0),
+            number_field(Label::GmPushStrength, positive(1.0, 0), 250.0),
+        ],
     ),
     (
         Label::GmView,
         Label::GmViewHelp,
         true,
         &[
-            number_field(Label::GmLookSpeed, bounded(0.05, 2, (0.05, 5.0)), 1.0),
-            number_field(Label::GmLookDown, bounded(1.0, 0, (-90.0, 0.0)), -89.0),
-            number_field(Label::GmLookUp, bounded(1.0, 0, (0.0, 90.0)), 89.0),
+            (
+                Label::GmLookSpeed,
+                crate::widgets::FormKind::Text(LOOK_SPEED_BYTES, 1),
+                false,
+                crate::widgets::FormValue::Text(""),
+            ),
+            number_field(Label::GmLookDown, free(1.0, 0), -89.0),
+            number_field(Label::GmLookUp, free(1.0, 0), 89.0),
+            number_field(Label::GmHeadBob, positive(0.001, 3), 0.035),
+            number_field(Label::GmLandingDip, positive(0.01, 2), 0.06),
         ],
     ),
     (
@@ -1120,13 +1156,10 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = 
         Label::GmCrouchingHelp,
         false,
         &[
-            (
-                Label::GmCanCrouch,
-                crate::widgets::FormKind::Switch,
-                false,
-                crate::widgets::FormValue::On(true),
-            ),
-            number_field(Label::GmCrouchHeight, bounded(0.01, 2, (0.2, 3.0)), 0.9),
+            switch_field(Label::GmCanCrouch, false),
+            number_field(Label::GmCrouchHeight, positive(0.01, 2), 0.8),
+            number_field(Label::GmCrouchSpeed, positive(0.1, 2), 3.0),
+            switch_field(Label::GmCrouchFromFeet, false),
         ],
     ),
     (
@@ -1134,19 +1167,53 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 7] = 
         Label::GmSwimmingHelp,
         false,
         &[
-            number_field(Label::GmSwimSpeed, SPEED, 3.0),
-            number_field(Label::GmFlySpeed, SPEED, 6.0),
+            switch_field(Label::GmCanSwim, true),
+            number_field(Label::GmSwimSpeed, positive(0.1, 2), 3.0),
+            number_field(Label::GmSwimBraking, positive(0.1, 2), 0.0),
+            number_field(Label::GmBuoyancy, positive(0.1, 2), 1.0),
+            number_field(Label::GmFluidFriction, positive(0.1, 2), 0.3),
+            switch_field(Label::GmFlying, false),
+            number_field(Label::GmFlySpeed, positive(0.1, 2), 6.0),
+            number_field(Label::GmFlyBraking, positive(0.1, 2), 0.0),
         ],
     ),
     (
         Label::GmSimulation,
         Label::GmSimulationHelp,
         false,
-        &[number_field(
-            Label::GmSubsteps,
-            bounded(1.0, 0, (1.0, 16.0)),
-            8.0,
-        )],
+        &[
+            number_field(Label::GmBrakingStep, positive(0.001, 4), 1.0 / 33.0),
+            number_field(Label::GmLongestStep, positive(0.01, 2), 0.05),
+            number_field(Label::GmSubsteps, from_least(1.0, 0, 1.0), 8.0),
+            number_field(Label::GmApexTries, positive(1.0, 0), 2.0),
+        ],
+    ),
+];
+
+/// How the sequence the game starts with plays, as the web editor lays the settings of a sequence
+/// played: whether it loops, its rate (the game's clock at 1), whether it holds its last frame.
+pub(crate) static PLAYBACK_FIELDS: [SampleField; 3] = [
+    switch_field(Label::SeqLoop, false),
+    number_field(Label::SeqPlayRate, from_least(0.1, 1, 0.1), 1.0),
+    switch_field(Label::SeqHoldLast, false),
+];
+
+/// The room of the key that skips a sequence, as its code names it.
+const SKIP_KEY_BYTES: usize = 32;
+
+/// What the sequence the game starts with does to the game while it plays, as the web editor lays
+/// it: the controls locked, the avatar and the interface hidden, whether it goes on through a change
+/// of scene, the key that skips it (none by default).
+pub(crate) static WHILE_PLAYING_FIELDS: [SampleField; 5] = [
+    switch_field(Label::SeqLockControls, false),
+    switch_field(Label::SeqHidePlayer, false),
+    switch_field(Label::SeqHideHud, false),
+    switch_field(Label::SeqCarryOver, false),
+    (
+        Label::SeqSkipKey,
+        crate::widgets::FormKind::Text(SKIP_KEY_BYTES, 1),
+        false,
+        crate::widgets::FormValue::Text(""),
     ),
 ];
 
