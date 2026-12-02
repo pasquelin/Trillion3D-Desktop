@@ -7,53 +7,18 @@
 //! classes under confirmation); a person, with `admin` and `approve` (the source of the host).
 
 use serde_json::{Value, json};
-use t3dd_base::ModuleName;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsChanged,
-    CommandSettingsValues, Effect, Envelope, EventSorter, Grants, InvocationId, Plan, Registry,
-    RegistryBuilder, Status, TopicId, codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
+    Envelope, EventSorter, Grants, InvocationId, Plan, Registry, RegistryBuilder, Status, TopicId,
+    codes,
 };
-use t3dd_reflect::Reflect;
 use t3dd_settings::commands::forms::{Description, GetResult};
 use t3dd_settings::commands::{
-    FileSettings, SETTING_CHANGED, SETTING_COMMANDS, SettingChangedEvent, SettingsCatalog,
-    settings_manual,
+    SETTING_CHANGED, SETTING_COMMANDS, SettingChangedEvent, SettingsCatalog, settings_manual,
 };
-use t3dd_settings::{FactView, Lookup, RegistrySettings, SettingList, SettingValue, Settings};
+use t3dd_settings::{Lookup, RegistrySettings, SettingValue};
 
-use crate::host::{Host, Outcome, Start, host_facts, value};
-
-/// The module of the settings marked `admin` of these tests.
-pub const GATE_MODULE: ModuleName = ModuleName("gate");
-
-/// Settings marked `admin`, as a module declares them: a list of scopes the player's file and
-/// the session give, under a former name too; and a folder of the project the engine trusts,
-/// its default a rule on the folder of configuration of the machine.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "gate.settings", version = 1, default)]
-#[settings(domain = "gate", group = none)]
-pub struct GateSettings {
-    /// The scopes a connection of the tests is granted.
-    #[reflect(length(0..=8))]
-    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
-              sources = "user, session", writer = author, renamed_from = ["gate.grants"],
-              admin)]
-    pub scopes: SettingList<String>,
-
-    /// A folder the engine of the tests reads back and believes.
-    #[reflect(length(0..=256))]
-    #[setting(default = derived(trusted_folder, reads = ["os.user_config_dir"]),
-              origin = "fact: os.user_config_dir", sources = "project, session",
-              writer = author, admin)]
-    pub folder: String,
-}
-
-/// The folder of the tests under the folder of configuration; none without one.
-fn trusted_folder(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Text(Box::from(
-        view.text("os.user_config_dir").map_or("", |_| "gate"),
-    ))
-}
+use crate::host::{GATE_MODULE, GateSettings, Host, Outcome, Start, host_facts, value};
 
 /// A setting marked `admin` that the player's file holds.
 const SCOPES: &str = "gate.scopes";
@@ -148,12 +113,28 @@ fn asked(
     })
 }
 
+/// The value and the position of each of `names`, in their order, as one `setting.get` reads
+/// them back.
+fn states(host: &mut Host, names: &[&str]) -> Result<Vec<(String, String)>, Failure> {
+    let envelope = host.run("setting.get", &json!({ "names": names }).to_string());
+    let read = envelope.result_as::<GetResult>().ok_or("the states")?;
+    names
+        .iter()
+        .map(|name| {
+            read.states
+                .iter()
+                .find(|state| state.name == *name)
+                .map(|state| (state.value.clone(), state.position.clone()))
+                .ok_or_else(|| format!("the state of {name}: {read:?}").into())
+        })
+        .collect()
+}
+
 /// The value and the position of `name`, as `setting.get` reads them back.
 fn state(host: &mut Host, name: &str) -> Result<(String, String), Failure> {
-    let envelope = host.run("setting.get", &json!({"names": [name]}).to_string());
-    let states = envelope.result_as::<GetResult>().ok_or("a state")?;
-    let state = states.states.first().ok_or("one state")?;
-    Ok((state.value.clone(), state.position.clone()))
+    states(host, &[name])?
+        .pop()
+        .ok_or_else(|| format!("the state of {name}").into())
 }
 
 /// What reads the events `setting.changed`, subscribed before the calls of a test.
@@ -232,6 +213,33 @@ fn marked_writes() -> Vec<(&'static str, String, &'static str)> {
             FOLDER,
         ),
         (
+            "setting.project.clear",
+            json!({"names": [FOLDER]}).to_string(),
+            FOLDER,
+        ),
+        // No setting marked here takes the platform source: a person is asked before the call
+        // is refused for it.
+        (
+            "setting.platform.set",
+            json!({"platform": "small", "name": FOLDER, "value": "\"elsewhere\""}).to_string(),
+            FOLDER,
+        ),
+        (
+            "setting.platform.clear",
+            json!({"platform": "small", "names": [FOLDER]}).to_string(),
+            FOLDER,
+        ),
+        (
+            "setting.platform.clear",
+            json!({"platform": "small", "limits": [FOLDER]}).to_string(),
+            FOLDER,
+        ),
+        (
+            "setting.platform.clear",
+            json!({"platform": "small", "all": true}).to_string(),
+            FOLDER,
+        ),
+        (
             "setting.fact.simulate",
             json!({"facts": [{"name": FOLDER_FACT, "value": "/elsewhere"}]}).to_string(),
             FOLDER,
@@ -248,7 +256,7 @@ fn marked_writes() -> Vec<(&'static str, String, &'static str)> {
 fn a_marked_write_waits_for_a_person_even_when_its_class_is_granted() -> Outcome {
     let mut host = host();
     let mut changes = Changes::watch(&host)?;
-    let before = [state(&mut host, SCOPES)?, state(&mut host, FOLDER)?];
+    let before = states(&mut host, &[SCOPES, FOLDER])?;
     for mut caller in [agent(), mcp()] {
         for (name, args, named) in marked_writes() {
             let asked = asked(&mut host, &mut caller, name, &args)?;
@@ -266,7 +274,7 @@ fn a_marked_write_waits_for_a_person_even_when_its_class_is_granted() -> Outcome
         }
     }
     host.settle();
-    let after = [state(&mut host, SCOPES)?, state(&mut host, FOLDER)?];
+    let after = states(&mut host, &[SCOPES, FOLDER])?;
     assert_eq!(before, after, "nothing changed");
     assert_eq!(changes.of(&mut host, SCOPES)?, 0);
     assert_eq!(changes.of(&mut host, FOLDER)?, 0);
@@ -301,7 +309,7 @@ fn a_person_approves_a_marked_write_on_the_moment() -> Outcome {
         &json!({"token": first.token}).to_string(),
     );
     assert_eq!(approved.error_code(), None, "{approved:?}");
-    let _ = host.commands.service_waits(&mut caller);
+    host.service_waits(&mut caller);
     host.settle();
     let written = host.answer(first.invocation);
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -326,17 +334,6 @@ fn no_setting_lifts_the_marked_confirmation() -> Outcome {
     Ok(())
 }
 
-/// Gives the registry of commands of `host` the settings of the commands of the tests with
-/// `change` made: the way a host applies them live.
-fn command_settings(host: &Host, change: impl FnOnce(&mut CommandSettingsValues)) {
-    let before = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut after = before.clone();
-    change(&mut after);
-    let _ = host
-        .commands
-        .apply_settings(&after, &CommandSettingsChanged::between(&before, &after));
-}
-
 /// How many of `waiting` were told that no person confirmed them in time.
 fn expired(host: &Host, waiting: &[InvocationId]) -> usize {
     host.answers
@@ -355,7 +352,7 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
     let mut changes = Changes::watch(&host)?;
     let mut caller = agent();
     let before = state(&mut host, SCOPES)?;
-    command_settings(&host, |settings| settings.confirmation_ttl_ms = least);
+    host.apply_command_settings(|settings| settings.confirmation_ttl_ms = least)?;
     let waiting = asked(&mut host, &mut caller, "setting.set", &set("[\"admin\"]"))?.invocation;
     // The time the call has follows the setting: at most its least, read at once.
     let ttl = core::time::Duration::from_millis(u64::from(least));
@@ -390,10 +387,10 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
         asked(&mut host, &mut caller, "setting.set", &set("[\"admin\"]"))?.invocation,
         asked(&mut host, &mut caller, "setting.set", &set("[\"edit\"]"))?.invocation,
     ];
-    command_settings(&host, |settings| {
+    host.apply_command_settings(|settings| {
         settings.confirmation_max_pending =
             t3dd_command::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST;
-    });
+    })?;
     host.lot();
     assert_eq!(expired(&host, &waiting), 1, "{:?}", host.answers);
     host.settle();
@@ -424,8 +421,9 @@ fn planned(
 type DryRun = (&'static str, String, &'static str, bool);
 
 /// The dry run of each of `calls` by the agent, then the same call made for good with `admin`:
-/// the plan names the value of its setting before and after, as `setting.get` reads them, and
-/// every other setting marked `admin` it names is right too.
+/// the plan names the value of its setting before and after, as `setting.get` reads them, every
+/// other setting marked `admin` whose value the call changes too, and every one it names is
+/// right.
 fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
     let mut caller = agent();
     // Every setting marked `admin` these calls may cover: those of the tests, and those of the
@@ -433,14 +431,11 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
     let marked = [SCOPES, FOLDER, "setting.dev_user_dir", "setting.user_file"];
     for (name, args, setting, changes) in calls {
         let plan = planned(host, &mut caller, name, &args)?;
-        let mut before = Vec::new();
-        for covered in marked {
-            before.push(value(host, covered)?);
-        }
+        let before = states(host, &marked)?;
         let done = host.run(name, &args);
         assert_eq!(done.error_code(), None, "{name} {args}: {done:?}");
-        for (covered, before) in marked.into_iter().zip(before) {
-            let after = value(host, covered)?;
+        let after = states(host, &marked)?;
+        for ((covered, (before, _)), (after, _)) in marked.into_iter().zip(before).zip(after) {
             if covered == setting {
                 assert_eq!(
                     before != after,
@@ -453,10 +448,11 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
             } else {
                 format!("{covered}: {before} to {after}")
             };
-            // The setting of the call is named, and every other the plan names is right.
+            // The setting of the call is named, every other the call changes too, and every one
+            // the plan names is right.
             let head = format!("{covered}: ");
             let named = plan.changes.iter().any(|change| change.starts_with(&head));
-            if covered == setting || named {
+            if covered == setting || named || before != after {
                 assert!(
                     plan.changes.contains(&line),
                     "{name} {args}: the plan says {line}: {plan:?}"
@@ -578,8 +574,14 @@ fn an_admin_caller_writes_a_marked_setting() -> Outcome {
         &json!({"name": SCOPES, "value": "[\"edit\"]"}).to_string(),
     );
     assert_eq!(user.status, Status::Done, "{user:?}");
+    // The session masks the player's file: its value cleared, the file's is read back.
+    let cleared = host.run("setting.clear", &json!({"names": [SCOPES]}).to_string());
+    assert_eq!(cleared.error_code(), None, "{cleared:?}");
     host.settle();
-    assert!(changes.of(&mut host, SCOPES)? >= 1);
+    let read = value(&mut host, SCOPES)?;
+    assert!(read.contains("edit") && !read.contains("admin"), "{read}");
+    // Set in the session, then the file's value come back.
+    assert_eq!(changes.of(&mut host, SCOPES)?, 2);
     Ok(())
 }
 
@@ -604,7 +606,7 @@ fn a_confirmed_script_still_sets_an_ordinary_setting() -> Outcome {
         &json!({"token": asked.token}).to_string(),
     );
     assert_eq!(approved.error_code(), None, "{approved:?}");
-    let _ = host.commands.service_waits(&mut caller);
+    host.service_waits(&mut caller);
     host.settle();
     let replayed = host.answer(asked.invocation);
     assert_eq!(replayed.status, Status::Done, "{replayed:?}");
@@ -830,22 +832,4 @@ fn a_former_name_of_a_marked_setting_is_marked() -> Outcome {
         assert!(asked.plan.contains(name), "{}", asked.plan);
     }
     Ok(())
-}
-
-#[test]
-fn the_file_limits_and_the_schema_path_are_marked_admin() {
-    for setting in [
-        FileSettings::FILE_MAX_BYTES,
-        FileSettings::FILE_MAX_DEPTH,
-        FileSettings::SCHEMA_PATH,
-        RegistrySettings::MAX_TEXT_BYTES,
-        RegistrySettings::MAX_LIST_ITEMS,
-    ] {
-        let decl = setting.decl();
-        assert!(
-            decl.is_some_and(|decl| decl.admin),
-            "{:?} is marked admin",
-            decl.map(|decl| decl.name)
-        );
-    }
 }

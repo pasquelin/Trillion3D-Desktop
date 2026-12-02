@@ -276,23 +276,41 @@ pub(crate) fn follow_platform_decl() -> &'static SettingDecl {
 #[cfg(test)]
 mod tests {
     use super::FileSettings;
+    use crate::{RegistrySettings, SettingDecl};
 
-    /// The settings that choose the player's file, its folder, or the facts their defaults
-    /// read: an agent that moved them would make a reduction a person wrote in that file stop
-    /// acting.
-    #[test]
-    fn the_settings_that_move_the_players_file_are_marked_admin() {
-        for setting in [
-            FileSettings::DEV_USER_DIR,
-            FileSettings::USER_FILE,
-            FileSettings::FACTS_OVERRIDE,
-        ] {
-            let decl = setting.decl();
+    /// Each of `decls` is declared, and marked `admin`.
+    fn all_marked_admin<const N: usize>(decls: [Option<&SettingDecl>; N]) {
+        for decl in decls {
             assert!(
                 decl.is_some_and(|decl| decl.admin),
                 "{:?} is marked admin",
                 decl.map(|decl| decl.name)
             );
         }
+    }
+
+    /// The settings that choose the player's file, its folder, or the facts their defaults
+    /// read: an agent that moved them would make a reduction a person wrote in that file stop
+    /// acting.
+    #[test]
+    fn the_settings_that_move_the_players_file_are_marked_admin() {
+        all_marked_admin([
+            FileSettings::DEV_USER_DIR.decl(),
+            FileSettings::USER_FILE.decl(),
+            FileSettings::FACTS_OVERRIDE.decl(),
+        ]);
+    }
+
+    /// The limits under which the files of settings are read, and the schema the author's files
+    /// name: an agent that moved them would make a file a person wrote stop being read.
+    #[test]
+    fn the_file_limits_and_the_schema_path_are_marked_admin() {
+        all_marked_admin([
+            FileSettings::FILE_MAX_BYTES.decl(),
+            FileSettings::FILE_MAX_DEPTH.decl(),
+            FileSettings::SCHEMA_PATH.decl(),
+            RegistrySettings::MAX_TEXT_BYTES.decl(),
+            RegistrySettings::MAX_LIST_ITEMS.decl(),
+        ]);
     }
 }
