@@ -379,6 +379,13 @@ pub(crate) fn read(text: &str) -> Result<Kept, String> {
     {
         return Err("a window of a panel closed".to_owned());
     }
+    // A panel taken off its rail is attached first: none of them is in a window of its own.
+    if PanelId::ALL
+        .into_iter()
+        .any(|panel| layout.window(panel).is_some() && !layout.railed(panel))
+    {
+        return Err("a window of a panel off its rail".to_owned());
+    }
     Ok((layout, open, readout))
 }
 
@@ -503,6 +510,17 @@ mod tests {
             read(&written(&layout, &closed, ReadoutMode::Image)).is_err(),
             "a window of a panel closed"
         );
+        // A panel off its rail is never in a window of its own: its icon and the menu would not
+        // agree.
+        let off_rail: String = text
+            .lines()
+            .map(|line| match line.strip_prefix("panel details ") {
+                Some(rest) => format!("panel details {}\n", rest.replace(" 1 1", " 0 1")),
+                None => format!("{line}\n"),
+            })
+            .collect();
+        assert_ne!(off_rail, text);
+        assert!(read(&off_rail).is_err(), "a window of a panel off its rail");
         let old = text.replacen("layout 2", "layout 1", 1);
         assert!(read(&old).is_err(), "another version");
         let missing: String = text
