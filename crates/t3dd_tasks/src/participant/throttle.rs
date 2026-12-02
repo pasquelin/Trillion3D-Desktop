@@ -523,6 +523,10 @@ impl Throttle {
     /// places of the measure reserved after it. Off the frame: a rest during an image leaves it
     /// to a later one.
     fn settle_length(&self, shared: &Shared) {
+        // One load first: once the length is settled, nothing else is read.
+        if self.length.load(Ordering::Acquire) != LENGTH_ASKED {
+            return;
+        }
         if shared.calibration_roles.load(Ordering::Acquire) != 0
             || shared.frame_in_flight()
             || self

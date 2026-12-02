@@ -1868,11 +1868,9 @@ pub(super) mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (scheduler, me) = one_frame_worker()?;
         let shared = &scheduler.shared;
-        let Some(place) = (0..shared.worker_places)
+        let place = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
-        else {
-            panic!("no worker of frame");
-        };
+            .ok_or(TaskError::Stopping)?;
         assert_ne!(
             shared.graphs.announced_at(place),
             Some(u64::MAX),
