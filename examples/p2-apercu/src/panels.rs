@@ -631,14 +631,28 @@ fn write_mode_words(
     let share = RESOLUTION_SHARES.get(chosen).copied().flatten();
     let scale = scale.map(|scale| scale.round() as i64);
     let share_words = Label::QualityModeShare.text(language);
-    match (share, scale) {
-        (Some(share), Some(scale)) if scale != share => crate::labels::fill(
+    // A scale on the share of a mode is that mode, recorded with no scale of its own, as the web
+    // editor records it; « Custom » only for a scale on no share.
+    let named = scale.and_then(|scale| {
+        RESOLUTION_SHARES
+            .iter()
+            .position(|share| *share == Some(scale))
+    });
+    match (share, scale, named) {
+        (Some(_), Some(scale), None) => crate::labels::fill(
             out,
             share_words,
             &[Label::QualityModeCustom.text(language), &scale.to_string()],
         ),
-        (Some(share), _) => crate::labels::fill(out, share_words, &[mode, &share.to_string()]),
-        (None, _) => out.push_str(mode),
+        (Some(_), Some(scale), Some(at)) => crate::labels::fill(
+            out,
+            share_words,
+            &[words.get(at).copied().unwrap_or(mode), &scale.to_string()],
+        ),
+        (Some(share), None, _) => {
+            crate::labels::fill(out, share_words, &[mode, &share.to_string()]);
+        }
+        (None, ..) => out.push_str(mode),
     }
 }
 
@@ -845,8 +859,10 @@ const RESOLUTION_MODES: [Label; 6] = [
     Label::ModeTurbo,
 ];
 
-/// The share of the view per side, in percent, each mode of [`RESOLUTION_MODES`] draws, in their
-/// order: none for the engine's own, which follows the size of the view.
+/// The share of the view per side, in whole percent, each mode of [`RESOLUTION_MODES`] draws, in
+/// their order: none for the engine's own, which follows the size of the view; then the web
+/// editor's fractions, native 1, then 1/1.5, 1/1.7, 1/2 and 1/3, rounded to the whole percent it
+/// compares a scale in.
 const RESOLUTION_SHARES: [Option<i64>; 6] =
     [None, Some(100), Some(67), Some(59), Some(50), Some(33)];
 
@@ -3954,7 +3970,7 @@ mod tests {
 
     /// The quality says as the web editor's: its groups what following the preset means, the
     /// measure that nothing was measured only under « Auto », the mode its share of the view, and
-    /// « Personnalisée · N % » when the scale is not the mode's share.
+    /// a scale on the share of a mode that mode, « Personnalisée · N % » for a scale on no share.
     #[test]
     fn the_quality_says_its_groups_its_measure_under_auto_only_and_a_scale_of_its_own() {
         let french = Language::French;
@@ -3970,6 +3986,12 @@ mod tests {
         assert_eq!(mode(&chosen, Some(69.0)), "Personnalisée · 69 %");
         chosen[usize::from(LIST_QUALITY_MODE)] = 2;
         assert_eq!(mode(&chosen, Some(67.0)), "Qualité · 67 %");
+        // A scale on the share of another mode is that mode, never « Custom ».
+        assert_eq!(mode(&chosen, Some(50.0)), "Performance · 50 %");
+        assert_eq!(mode(&chosen, Some(33.4)), "Ultra performance · 33 %");
+        // The shares are the web editor's fractions in whole percent.
+        let fractions = [1.0, 1.5, 1.7, 2.0, 3.0].map(|of: f64| Some((100.0 / of).round() as i64));
+        assert_eq!(RESOLUTION_SHARES[1..], fractions);
         // The sentence of the groups lies between their head and their first list.
         let mut bench = FoldBench::new();
         let panel = PanelId::Quality;
