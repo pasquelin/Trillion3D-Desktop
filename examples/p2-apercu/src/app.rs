@@ -712,9 +712,9 @@ struct Running {
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
-    /// The level of what a control opened that lost the focus since the last turn of the loop:
-    /// it closes unless the focus went to the other level (a list to its submenu, or back).
-    surface_focus_lost: Option<widgets::Level>,
+    /// Whether the controls of the main window were told the pointer left them when the window
+    /// lost the focus: a window not in front plays no pass of the pointer.
+    hover_let_go: bool,
     /// The window of the editor that last said it took the focus, while it holds it.
     focused: Option<WindowId>,
     /// The bars of tools over the view, and the bar the pointer was over, if one.
@@ -1973,6 +1973,39 @@ impl Running {
     /// The host of the surface of `level`: the list, or the submenu open from it.
     fn host(&mut self, level: widgets::Level) -> &mut SurfaceHost {
         host_of(level, &mut self.surface, &mut self.sub_surface)
+    }
+
+    /// Gives the focus back to the window that opened the surface of `level`, which a click on
+    /// the surface took from it.
+    fn give_focus_back(&mut self, level: widgets::Level) {
+        if let Some(opener) = self.host(level).opener()
+            && let Some(window) = self.window_of(opener)
+        {
+            window.focus_window();
+        }
+    }
+
+    /// The window of the editor `id` that may open a surface: the main one, the window of
+    /// settings, the picker of a colour, another window of the editor.
+    fn window_of(&self, id: WindowId) -> Option<&Window> {
+        match self.route(id) {
+            Route::Main => Some(&self.window),
+            Route::Settings => self.settings_pane.as_ref().map(|pane| &pane.window),
+            Route::Picker => self.picker.as_ref().map(|picker| &picker.pane.window),
+            Route::Window(index) => self.windows.get(index).map(|window| &window.pane.window),
+            Route::Surface(_) | Route::Bubble | Route::Unknown => None,
+        }
+    }
+
+    /// Whether a pass of the pointer over the main window plays its controls (lights them, opens
+    /// the menu of a button it crosses): only while the window or a surface it opened has the
+    /// focus, or a press holds the pointer, as the controls of a desktop do; a window not in front
+    /// takes a click first.
+    fn hover_plays(&self) -> bool {
+        self.window.has_focus()
+            || surfaces_hold_focus(self.surface.has_focus(), self.sub_surface.has_focus())
+            || self.drag.is_some()
+            || self.button_down
     }
 
     /// Gives `event`, in the pixels of the surface of `level` open, to the control that opened
@@ -4995,13 +5028,13 @@ impl App {
             log_painted: 0,
             parts: [Duration::ZERO; 4],
             parts_count: 0,
-            surface: SurfaceHost::quiet(self.options.unattended()),
-            sub_surface: SurfaceHost::quiet(self.options.unattended()),
+            surface: SurfaceHost::default(),
+            sub_surface: SurfaceHost::default(),
             tooltip: widgets::Tooltip::new(),
-            tip_surface: SurfaceHost::quiet(self.options.unattended()),
+            tip_surface: SurfaceHost::default(),
             quiet: self.options.unattended(),
             focus_lost: false,
-            surface_focus_lost: None,
+            hover_let_go: false,
             focused: None,
             tools: ViewTools::new(),
             over_tools: None,
@@ -6094,16 +6127,10 @@ impl App {
                     }
                 }
             },
-            // A surface that took the focus (a picker, a list or a submenu clicked) closes when it
-            // loses it: to another application, or to the window that opened it, where a press
-            // closes it anyway. Not when it goes from a list to its submenu, or back: each is a
-            // window of its own, and a click on the other takes the focus from it. Read once the
-            // events of the turn are given, the other having taken it by then.
-            WindowEvent::Focused(true) => running.host(level).focused = true,
-            WindowEvent::Focused(false) if running.host(level).focused => {
-                running.host(level).focused = false;
-                running.surface_focus_lost = Some(level);
-            }
+            // A surface never stays the active window: a click on it makes it so, and the focus
+            // goes back at once to the window that opened it, which keeps the look of the active
+            // window and the keys.
+            WindowEvent::Focused(true) => running.give_focus_back(level),
             _ => {}
         }
     }
@@ -7914,7 +7941,21 @@ impl ApplicationHandler<Wake> for App {
                 ..
             } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_moved(Some(input::cursor_in_image(position)));
+                let at = input::cursor_in_image(position);
+                // Over a window not in front, the pointer only goes: its controls are told once
+                // it left them (what lit goes out, a menu it opened in passing closes), and where
+                // it is is kept for the click that brings the window in front.
+                let pass = self.running.as_mut().map_or(Pass::Play, |running| {
+                    pass_of(running.hover_plays(), &mut running.hover_let_go)
+                });
+                if pass == Pass::LetGo {
+                    self.cursor_moved(None);
+                }
+                match (pass, self.running.as_mut()) {
+                    (Pass::Play, _) => self.cursor_moved(Some(at)),
+                    (_, Some(running)) => running.cursor = Some(at),
+                    (_, None) => {}
+                }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
             WindowEvent::MouseInput {
@@ -7994,14 +8035,6 @@ impl ApplicationHandler<Wake> for App {
             && !running.active()
         {
             running.leave();
-        }
-        // What a control opened lost the focus: it closes, unless its list or its submenu has
-        // it now.
-        if let Some(running) = self.running.as_mut()
-            && let Some(level) = running.surface_focus_lost.take()
-            && !surfaces_hold_focus(running.surface.has_focus(), running.sub_surface.has_focus())
-        {
-            running.give_surface(level, widgets::Event::FocusLost);
         }
         // The question asked is shown by the system; its answer is read when it comes.
         if let Some(running) = self.running.as_mut() {
@@ -8242,6 +8275,30 @@ fn wants_image(woken: bool, live: bool, showing: bool) -> bool {
 
 /// Whether what a control opened over the content holds the focus of the application: its list
 /// (`list`), or the submenu of a line of it (`sub`), each in a window of its own.
+/// What a pass of the pointer over the main window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// It plays the controls under it.
+    Play,
+    /// The window is not in front: its controls are told the pointer left them, once.
+    LetGo,
+    /// The window is not in front, its controls already told: only where it is is kept.
+    Keep,
+}
+
+/// What a pass of the pointer does over the main window, whose controls take it if `plays`, and
+/// were told it left them if `let_go` (which follows).
+fn pass_of(plays: bool, let_go: &mut bool) -> Pass {
+    if plays {
+        *let_go = false;
+        Pass::Play
+    } else if std::mem::replace(let_go, true) {
+        Pass::Keep
+    } else {
+        Pass::LetGo
+    }
+}
+
 fn surfaces_hold_focus(list: bool, sub: bool) -> bool {
     list || sub
 }
@@ -9213,14 +9270,26 @@ mod tests {
     /// rounded corners and its shadow showing what lies under; the main window, the settings and
     /// the windows of the editor an opaque one.
     #[test]
+    fn a_pass_of_the_pointer_over_a_window_not_in_front_opens_nothing_and_lets_go_once() {
+        let mut let_go = false;
+        assert_eq!(super::pass_of(true, &mut let_go), super::Pass::Play);
+        // The window goes behind another: what the pointer lit is let go once, then the pointer
+        // only goes, whatever it crosses.
+        assert_eq!(super::pass_of(false, &mut let_go), super::Pass::LetGo);
+        for _ in 0..3 {
+            assert_eq!(super::pass_of(false, &mut let_go), super::Pass::Keep);
+        }
+        // In front again: it plays; behind again: let go again.
+        assert_eq!(super::pass_of(true, &mut let_go), super::Pass::Play);
+        assert_eq!(super::pass_of(false, &mut let_go), super::Pass::LetGo);
+    }
+
+    #[test]
     fn each_floating_window_asks_a_layer_not_opaque_and_every_other_window_an_opaque_one() {
         // The main window, checked as the test is built.
         const { assert!(MAIN_LAYER.opaque) };
-        for (takes_keys, takes_pointer) in [(true, true), (false, true), (false, false)] {
-            let kind = PaneKind::Surface {
-                takes_keys,
-                takes_pointer,
-            };
+        for takes_pointer in [true, false] {
+            let kind = PaneKind::Surface { takes_pointer };
             assert!(!crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
         }
         for least in [None, Some((480.0, 320.0))] {

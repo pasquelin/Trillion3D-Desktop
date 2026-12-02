@@ -49,16 +49,6 @@ impl Side {
     }
 }
 
-/// Where the keys go while a surface is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SurfaceKeys {
-    /// To the surface, which takes the focus: a picker whose values are typed.
-    Takes,
-    /// To the window that opened it, which keeps the focus and gives them to the control: a list
-    /// (its arrows, Enter, Escape), a field that proposes (the text typed stays in the field).
-    Shares,
-}
-
 /// What closes a surface, besides what the control decides (a choice).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Closes {
@@ -99,8 +89,6 @@ pub(crate) struct Surface {
     pub(crate) size: (i64, i64),
     /// The least it takes; between the two, its content scrolls.
     pub(crate) least: (i64, i64),
-    /// Where the keys go.
-    pub(crate) keys: SurfaceKeys,
     /// Whether the pointer goes through it to what is under it (a tooltip).
     pub(crate) pointer_through: bool,
     /// What closes it.
@@ -186,7 +174,6 @@ mod tests {
             gap: 2,
             size,
             least: (size.0, 20),
-            keys: SurfaceKeys::Shares,
             pointer_through: false,
             closes: Closes::ALL,
         }
@@ -241,7 +228,6 @@ mod tests {
             gap: 6,
             size: (100, 40),
             least: (100, 40),
-            keys: SurfaceKeys::Shares,
             pointer_through: true,
             closes: Closes::ALL,
         };

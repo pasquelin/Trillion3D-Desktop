@@ -2009,7 +2009,7 @@ fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
 
 #[test]
 fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_one_ground() {
-    let text = Text::load(std::path::Path::new("/System/Library/Fonts/SFNS.ttf"));
+    let text = text(1.0);
     let mut look = Look::chart(1.0);
     // The bar of the system as the editor read it at its opening.
     look.window_bar = look.title_bar - 3 * look.gap;
@@ -2022,16 +2022,70 @@ fn a_window_other_than_the_main_one_is_headed_by_the_bar_of_the_system_over_the_
     other.draw(&mut canvas, (&text, &look), size.0, "Licences");
     let height = other.height(&look);
     let row = |y: i64| (0..size.0).map(move |x| (x, y));
-    let ground = (0..height).flat_map(row).all(|(x, y)| {
-        canvas.pixel(x, y) == Some(look.chassis) || (!SYSTEM_BUTTONS && x > look.window_start)
-    });
-    assert!(ground, "the head is the ground of the window");
     if SYSTEM_BUTTONS {
         assert_eq!(height, look.window_bar, "as high as the system's bar");
-        // The title is the system's, centred by it: none is drawn under its bar.
-        assert!(row(height).all(|(x, y)| canvas.pixel(x, y) == Some([1, 2, 3, 255])));
     } else {
         assert_eq!(height, look.title_bar);
+    }
+    // A fine rule under the bar, across the whole width; nothing drawn under it.
+    let rule = height - look.edge;
+    assert!(
+        (rule..height)
+            .flat_map(row)
+            .all(|(x, y)| canvas.pixel(x, y) == Some(look.border))
+    );
+    assert!(row(height).all(|(x, y)| canvas.pixel(x, y) == Some([1, 2, 3, 255])));
+    // The title, centred on the width and on the line of the buttons (the middle of the bar).
+    let inked = |canvas: &Canvas| {
+        let inked = |(x, y): &(i64, i64)| canvas.pixel(*x, *y) != Some(look.chassis);
+        (0..rule).flat_map(row).filter(inked).collect::<Vec<_>>()
+    };
+    let ink = inked(&canvas);
+    assert!(!ink.is_empty(), "a title is drawn");
+    let (left, right) = ink
+        .iter()
+        .fold((size.0, 0), |(l, r), (x, _)| (l.min(*x), r.max(*x)));
+    let (top, bottom) = ink
+        .iter()
+        .fold((height, 0), |(t, b), (_, y)| (t.min(*y), b.max(*y)));
+    assert!(
+        !SYSTEM_BUTTONS || left > look.window_title_room,
+        "clear of the buttons: {left}"
+    );
+    if SYSTEM_BUTTONS {
+        assert!(
+            (left + right - size.0).abs() <= 2,
+            "centred on the width: {left}..{right}"
+        );
+    }
+    let middle = text.centred(Style::Title, 0, height) + text.line_height(Style::Title) / 2;
+    assert!(
+        (top + bottom - 2 * middle).abs() <= 3 * look.edge + 2 && top > 0 && bottom < rule,
+        "on the line of the buttons: {top}..{bottom} in {height}"
+    );
+    // A title too long for the room between the buttons is cut, still clear of them at each end.
+    canvas.fill(0, 0, 600, 400, [1, 2, 3, 255]);
+    let words = "Licences ".repeat(10);
+    other.draw(&mut canvas, (&text, &look), size.0, &words);
+    let long = inked(&canvas);
+    assert!(!long.is_empty(), "a part of it kept");
+    let room = look.window_title_room;
+    let between = size.0 - 2 * room;
+    assert!(
+        text.fit_cut(Style::Title, &words, between, crate::text::Cut::End)
+            .is_cut()
+    );
+    assert!(
+        long.iter().all(|(x, _)| *x >= room && *x < size.0 - room),
+        "cut within the room"
+    );
+    // The main window's head draws neither title nor rule: its band is the editor's.
+    if SYSTEM_BUTTONS {
+        canvas.fill(0, 0, 600, 400, [1, 2, 3, 255]);
+        main.draw(&mut canvas, (&text, &look), size.0, "Licences");
+        let main_height = main.height(&look);
+        let mut plain = (0..main_height).flat_map(row);
+        assert!(plain.all(|(x, y)| canvas.pixel(x, y) == Some(look.chassis)));
     }
     // Pulling the head moves the window; under it is the content.
     let away = ((size.0 / 2) as f32, (height / 2) as f32);

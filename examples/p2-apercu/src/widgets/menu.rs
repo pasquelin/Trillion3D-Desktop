@@ -20,7 +20,7 @@
 //! that opened it never chooses.
 
 use super::empty::Align;
-use super::surface::{Closes, Side, Surface, SurfaceKeys};
+use super::surface::{Closes, Side, Surface};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -284,7 +284,6 @@ fn list_surface(look: &Look, (anchor, side, gap): (Rect, Side, i64), size: (i64,
         gap,
         size: (width, size.1),
         least: (width, size.1.min(one_line)),
-        keys: SurfaceKeys::Shares,
         pointer_through: false,
         closes: Closes::ALL,
     }

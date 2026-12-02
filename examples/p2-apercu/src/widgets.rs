@@ -189,7 +189,7 @@ pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use status::{StatusFlyout, StatusLine};
-pub(crate) use surface::{Surface, SurfaceKeys};
+pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::Toggle;
@@ -709,8 +709,8 @@ pub(crate) struct Look {
     pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
-    /// The space before the title of a window, where the head draws it.
-    pub(crate) window_start: i64,
+    /// The room the title of a window other than the main one keeps clear at each end of its bar.
+    pub(crate) window_title_room: i64,
     /// The height of the bar of title the system draws over a window other than the main one,
     /// read from the system when the editor opens: none until then, and where it draws none.
     pub(crate) window_bar: i64,
@@ -966,7 +966,7 @@ impl Look {
             sash_step: px(theme::SASH_STEP),
             spinner_period: 900,
             title_bar: px(theme::TITLE_BAR),
-            window_start: px(theme::INSET),
+            window_title_room: px(theme::WINDOW_TITLE_ROOM),
             window_bar: 0,
             nav: (px(theme::NAV.0), px(theme::NAV.1), px(theme::NAV.2)),
             nav_rule: theme::ELEVATED,

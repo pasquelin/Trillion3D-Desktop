@@ -6,7 +6,7 @@
 
 use super::progress::draw_flyout_task;
 use super::scroll::{Rows, Scroller};
-use super::surface::{Closes, Side, Surface, SurfaceKeys};
+use super::surface::{Closes, Side, Surface};
 use super::{Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::text::{Cut, Style, Text};
@@ -92,7 +92,6 @@ impl StatusFlyout {
             gap: look.menu_gap,
             size: (width, whole.min(look.flyout_height).max(one)),
             least: (width, one),
-            keys: SurfaceKeys::Shares,
             pointer_through: false,
             closes: Closes::ALL,
         })

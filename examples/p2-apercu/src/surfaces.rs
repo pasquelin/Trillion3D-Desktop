@@ -18,7 +18,7 @@ use winit::window::{Window, WindowId};
 use crate::canvas::Canvas;
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
-use crate::widgets::{self, SurfaceKeys};
+use crate::widgets;
 
 /// Whose control a surface is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,14 +84,9 @@ struct Shown {
 pub(crate) struct SurfaceHost {
     pane: Option<(Pane, PaneKind)>,
     shown: Option<Shown>,
-    /// Whether the surface shown took the focus (one that takes the keys).
-    pub(crate) focused: bool,
     /// The size the surface was last drawn at, in pixels: its window's, which the system may
     /// round to its points; its events are read at that size.
     drawn: Option<(i64, i64)>,
-    /// Whether the run closes by itself: a surface that takes the keys then opens without taking
-    /// the hand from the application the person works in.
-    quiet: bool,
     /// The margins its window holds around the surface for its shadow, in pixels (left, top, right,
     /// bottom): none unless its window lets what is under it show (`widgets::Floating`).
     margins: (i64, i64, i64, i64),
@@ -100,10 +95,18 @@ pub(crate) struct SurfaceHost {
 }
 
 /// What places a window kept for a surface: its size, then the place of its top left corner on
-/// the screen, in pixels.
+/// the screen, in pixels; and shows it.
 trait Frame {
     fn size_to(&self, width: u32, height: u32);
     fn top_left_at(&self, x: i32, y: i32);
+    /// Shows it: the system of the Mac makes the window it shows the active one.
+    fn show(&self);
+}
+
+/// The focus of a window of the editor.
+trait Focus {
+    fn focused(&self) -> bool;
+    fn take_focus(&self);
 }
 
 impl Frame for Window {
@@ -113,6 +116,33 @@ impl Frame for Window {
 
     fn top_left_at(&self, x: i32, y: i32) {
         self.set_outer_position(PhysicalPosition::new(x, y));
+    }
+
+    fn show(&self) {
+        self.set_visible(true);
+    }
+}
+
+impl Focus for Window {
+    fn focused(&self) -> bool {
+        self.has_focus()
+    }
+
+    fn take_focus(&self) {
+        self.focus_window();
+    }
+}
+
+/// Shows the kept window `frame` of a surface over `opener` without its taking the focus: the
+/// system makes a window it shows the active one, and the focus goes back at once, in the same
+/// turn of the loop, to the window that opened it if it had it, which so keeps its look of the
+/// active window (its three buttons in colour) and the keys. A window that had not the focus is
+/// given none.
+fn show_over(frame: &impl Frame, opener: &impl Focus) {
+    let had = opener.focused();
+    frame.show();
+    if had {
+        opener.take_focus();
     }
 }
 
@@ -133,14 +163,6 @@ fn move_to(frame: &impl Frame, origin: (i32, i32), placed: widgets::Rect) {
 }
 
 impl SurfaceHost {
-    /// No surface open yet; `quiet` in a run that closes by itself.
-    pub(crate) fn quiet(quiet: bool) -> Self {
-        Self {
-            quiet,
-            ..Self::default()
-        }
-    }
-
     /// Follows what is asked now: `asked`, the owner and the surface its control gives over
     /// `opener` (none: nothing open). Shows the window at its place when it opens or moves, hides
     /// it when nothing is asked. Off the images: the window is made at the first opening.
@@ -179,11 +201,10 @@ impl SurfaceHost {
             return Ok(());
         }
         let kind = PaneKind::Surface {
-            takes_keys: surface.keys == SurfaceKeys::Takes,
             takes_pointer: !surface.pointer_through,
         };
-        // Another sort of window (one that takes the keys, one the pointer goes through) is
-        // made again; the same is moved and sized.
+        // Another sort of window (one the pointer goes through, or not) is made again; the same
+        // is moved and sized.
         if self.pane.as_ref().is_some_and(|(_, made)| *made != kind)
             && let Some((pane, _)) = self.pane.take()
         {
@@ -192,10 +213,7 @@ impl SurfaceHost {
         match self.pane.as_mut() {
             Some((pane, _)) => {
                 move_to(&pane.window, (origin.x, origin.y), window);
-                pane.window.set_visible(true);
-                if surface.keys == SurfaceKeys::Takes && !self.quiet {
-                    pane.window.focus_window();
-                }
+                show_over(&pane.window, opener);
                 pane.stale = true;
             }
             None => {
@@ -217,7 +235,6 @@ impl SurfaceHost {
 
     /// Hides the window: nothing is open.
     pub(crate) fn hide(&mut self) {
-        self.focused = false;
         if self.shown.take().is_some()
             && let Some((pane, _)) = self.pane.as_mut()
         {
@@ -229,6 +246,11 @@ impl SurfaceHost {
     /// Whose control is open, if one is.
     pub(crate) fn owner(&self) -> Option<Owner> {
         self.shown.map(|shown| shown.owner)
+    }
+
+    /// The window the surface shown was opened from, if one is shown.
+    pub(crate) fn opener(&self) -> Option<WindowId> {
+        self.shown.map(|shown| shown.opener)
     }
 
     /// The control the surface shown hangs from, in the pixels of the window `opener`, if it was
@@ -382,7 +404,7 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
 mod tests {
     use std::cell::Cell;
 
-    use super::{Frame, move_to};
+    use super::{Focus, Frame, move_to, show_over};
     use crate::widgets::Rect;
 
     /// A window of a system that keeps the bottom edge of a window it sizes, as the Mac does: its
@@ -390,6 +412,49 @@ mod tests {
     struct BottomKept {
         top_left: Cell<(i32, i32)>,
         size: Cell<(u32, u32)>,
+    }
+
+    /// The windows of a system that makes the window it shows the active one, as the Mac does:
+    /// which has the focus (0: none, 1: the window that opens, 2: the surface).
+    struct Keyed<'k> {
+        at: &'k Cell<u8>,
+        this: u8,
+    }
+
+    impl Frame for Keyed<'_> {
+        fn size_to(&self, _: u32, _: u32) {}
+
+        fn top_left_at(&self, _: i32, _: i32) {}
+
+        fn show(&self) {
+            self.at.set(self.this);
+        }
+    }
+
+    impl Focus for Keyed<'_> {
+        fn focused(&self) -> bool {
+            self.at.get() == self.this
+        }
+
+        fn take_focus(&self) {
+            self.at.set(self.this);
+        }
+    }
+
+    #[test]
+    fn a_surface_shown_never_keeps_the_focus_of_the_window_that_opened_it() {
+        let key = Cell::new(1);
+        let (opener, surface) = (Keyed { at: &key, this: 1 }, Keyed { at: &key, this: 2 });
+        show_over(&surface, &opener);
+        assert_eq!(key.get(), 1, "the window that opened it keeps the focus");
+        // Opened over a window without the focus (another window of the editor, or another
+        // application in front): none is given to it.
+        key.set(0);
+        show_over(&surface, &opener);
+        assert!(
+            !opener.focused(),
+            "no focus given to a window that had not it"
+        );
     }
 
     impl Frame for BottomKept {
@@ -404,6 +469,8 @@ mod tests {
         fn top_left_at(&self, x: i32, y: i32) {
             self.top_left.set((x, y));
         }
+
+        fn show(&self) {}
     }
 
     /// A menu and a submenu each lie in a window that holds the margins of their shadow around
@@ -423,10 +490,7 @@ mod tests {
             menu.open_under(Rect::new(0, 0, 200, 40), None);
             let size = (400, 600);
             // The host of a menu, then the one of a submenu: the same margins, its own window.
-            for mut host in [
-                super::SurfaceHost::quiet(true),
-                super::SurfaceHost::quiet(true),
-            ] {
+            for mut host in [super::SurfaceHost::default(), super::SurfaceHost::default()] {
                 host.margins = look.floating.margins();
                 let (left, top, ..) = host.margins;
                 assert!(left > 0 && top > 0, "a margin for the shadow at {scale}");
