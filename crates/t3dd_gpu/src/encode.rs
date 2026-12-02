@@ -681,10 +681,14 @@ impl ImageWork {
                             && tape.words() > 0
                             && !image_tape.resubmitted(device)
                         {
-                            if tape.take_encoding() {
+                            if tape.header().region.lease().is_some() {
+                                // The region of a lease is the background's alone: in every
+                                // build, the tape is skipped and said.
+                                skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
+                            } else if tape.take_encoding() {
                                 run.push(tape);
                             } else {
-                                encoded_again(&mut case.report, tape);
+                                skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
                             }
                         } else if !run.is_empty() {
                             encode(&run, case);
@@ -703,16 +707,23 @@ impl ImageWork {
     }
 }
 
-/// Counts in `sum` the commands of `tape`, which writes a case of reading back and was encoded
-/// already: refused before the encoding, at fault, `gpu.usage_mismatch`. Encoded again, it
-/// would write a case its ring may have given to a new ticket.
-fn encoded_again(sum: &mut EncodeReport, tape: &CommandTape) {
+/// A tape that writes a case of reading back and was encoded already: encoded again, it would
+/// write a case its ring may have given to a new ticket.
+pub(crate) const ENCODED_AGAIN: GpuError = GpuError::UsageMismatch {
+    what: "a tape that reads back, encoded again",
+};
+
+/// A tape of the image that names the background region of a lease.
+const LEASE_IN_IMAGE: GpuError = GpuError::UsageMismatch {
+    what: "a tape of an image that names a background region",
+};
+
+/// Counts in `sum` the commands of `tape`, refused before the encoding by `refusal`: at fault.
+fn skip_faulty(sum: &mut EncodeReport, tape: &CommandTape, refusal: GpuError) {
     if let Some(count) = sum.skipped.get_mut(SkipReason::Faulty as usize) {
         *count = count.saturating_add(tape.commands());
     }
-    sum.first_skip.get_or_insert(GpuError::UsageMismatch {
-        what: "a tape that reads back, encoded again",
-    });
+    sum.first_skip.get_or_insert(refusal);
 }
 
 /// Adds what an encoding did to `sum`: the counts added, the first skip and the first refusal

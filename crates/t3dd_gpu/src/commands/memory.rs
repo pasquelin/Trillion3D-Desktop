@@ -629,6 +629,10 @@ pub(crate) struct UploadResult {
     pub(crate) high_bytes: u64,
     /// The service points where a change of the ring waited for a background region leased.
     pub(crate) switch_waiting: u64,
+    /// The background regions ready to be leased now.
+    pub(crate) background_ready: u32,
+    /// The leases refused since the opening because no background region was ready.
+    pub(crate) background_refused: u64,
 }
 
 /// The bytes of one group of the resources held.
@@ -706,6 +710,8 @@ pub(crate) struct QueueLine {
     pub(crate) completed: u64,
     /// The highest value submitted on its native queue since the opening; 0 for none.
     pub(crate) submitted: u64,
+    /// The deposits of its native queue not submitted yet, behind a held token.
+    pub(crate) background_pending: u32,
 }
 
 /// What `gpu.queue.list` answers.
@@ -928,6 +934,8 @@ pub(crate) fn memory_status_of(
             refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
+            background_ready: ring.background_ready(),
+            background_refused: ring.background_refused(),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,
@@ -951,6 +959,7 @@ pub(crate) fn queue_list_of(device: &GpuDevice) -> QueueListResult {
                     priority: entry.priority.as_str().to_owned(),
                     completed: entry.completed,
                     submitted: entry.submitted,
+                    background_pending: entry.background_pending,
                 }
             })
             .collect(),

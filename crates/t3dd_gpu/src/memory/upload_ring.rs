@@ -57,6 +57,10 @@ const SEALED: u8 = 2;
 const READY: u8 = 3;
 /// Fixed (structure): a background region a lease holds, until the submission that seals it.
 pub(crate) const LEASED: u8 = 4;
+/// Fixed (structure): a background region whose lease was given to a submission, deposited and
+/// not submitted yet: no upload takes from it, no drop of the lease touches it; whoever submits
+/// the deposit seals it.
+const GIVEN: u8 = 5;
 /// Fixed (structure): the queue of the seal of a region sealed on the main queue only, or never
 /// sealed (at its value zero).
 const ON_MAIN: u32 = u32::MAX;
@@ -744,6 +748,66 @@ impl BackgroundRegion<'_> {
     /// it, an upload into it is refused (`gpu.usage_mismatch`).
     pub fn pass_region(&self) -> PassRegion {
         PassRegion::leased(self.region)
+    }
+
+    /// The index of its region in the ring.
+    pub(crate) fn index(&self) -> u32 {
+        self.region
+    }
+}
+
+impl UploadRing {
+    /// Whether the background region `region` is leased now: a lease neither given to a
+    /// submission nor dropped.
+    pub(crate) fn is_leased(&self, region: u32) -> bool {
+        self.region(region)
+            .is_ok_and(|held| held.state.load(Ordering::Acquire) == LEASED)
+    }
+
+    /// Gives the lease of `region` to a submission: from now on no upload takes from it and
+    /// no drop of the lease touches it. `false` when it is not leased.
+    pub(crate) fn give_lease(&self, region: u32) -> bool {
+        self.region(region).is_ok_and(|held| {
+            held.state
+                .compare_exchange(LEASED, GIVEN, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
+    }
+
+    /// Takes a lease given back to its holder: its submission was refused before anything was
+    /// deposited, and the lease stays leased.
+    pub(crate) fn take_lease_back(&self, region: u32) {
+        if let Ok(held) = self.region(region) {
+            // A lease given and not deposited: no one else changes its state.
+            let _ = held
+                .state
+                .compare_exchange(GIVEN, LEASED, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// Seals the background region `region` given to a submission: at `value` of `queue`
+    /// (`main` is the main queue) once submitted, so that it opens again once the card reached
+    /// it; at its seal before, reached already, when `value` is `None` (the submission refused,
+    /// its batch discarded, nothing read it). By the thread that submits the deposit.
+    pub(crate) fn seal_given(
+        &self,
+        region: u32,
+        sealed: Option<(NativeQueue, u64)>,
+        main: NativeQueue,
+    ) {
+        let Ok(held) = self.region(region) else {
+            return;
+        };
+        if let Some((queue, value)) = sealed {
+            // Relaxed: published by the release store of the state below.
+            held.after.store(value, Ordering::Relaxed);
+            let queue = if queue == main { ON_MAIN } else { queue.0 };
+            held.queue.store(queue, Ordering::Relaxed);
+        }
+        // Release: an opening that reads the seal (acquire) reads the value and the queue.
+        let _ = held
+            .state
+            .compare_exchange(GIVEN, SEALED, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 

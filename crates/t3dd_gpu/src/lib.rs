@@ -138,7 +138,7 @@ pub use settings::tape::{
 pub use settings::watch::{
     GpuDeviceSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings, WatchOptions,
 };
-pub use submit::SubmitTask;
+pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
 pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
 pub use tape::format::{

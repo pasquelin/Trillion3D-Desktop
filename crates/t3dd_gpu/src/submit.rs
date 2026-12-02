@@ -25,26 +25,35 @@
 //! passes a barrier, rereads the image deposits of the main queue, leaves its mark of
 //! resumption and drains it: no image deposit waits for a service point. Nothing here locks,
 //! waits or allocates: every place is reserved at the opening of the device.
+//!
+//! **The submissions outside an image.** `GpuDevice::submit_background` encodes its tapes on
+//! the calling thread, a tool or a background work, never a thread of the image, into one
+//! background batch, then deposits it by value at the tail of the same queue, with its waits,
+//! the background region it seals and its case of ticket, and tries the flag: a background
+//! submission never passes a deposit made before it on its queue. Its batch left during its own
+//! drain, the call gives its point; otherwise its ticket, which `background_state` reads.
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Weak};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
-use t3dd_base::HasErrorCode;
+use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::BoundedQueue;
 use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchList, EncodeReport};
+use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch};
 use crate::device::GpuDevice;
-use crate::encode::{KeptNote, add};
+use crate::encode::{ENCODED_AGAIN, KeptNote, add};
+use crate::memory::upload_ring::BackgroundRegion;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
+use crate::tape::recorder::CommandTape;
 use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
@@ -82,6 +91,72 @@ const PENDING: u64 = u64::MAX;
 
 /// Fixed (structure): the word of a case of image whose submission was refused.
 const REFUSED: u64 = u64::MAX - 1;
+
+/// What `GpuDevice::submit_background` gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BackgroundSubmit {
+    /// Its batch left during its own drain, at this point: the ordinary case.
+    Submitted(TimelinePoint),
+    /// Its batch waits in the background queue behind a held token: its ticket says when it
+    /// leaves.
+    Queued(BackgroundTicket),
+}
+
+/// The ticket of a background submission deposited: its queue, its case, the generation of
+/// the case and its device. Read by `GpuDevice::background_state` until
+/// `gpu.pools.max_per_queue` other deposits on its queue took the case again.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BackgroundTicket {
+    role: QueueRole,
+    queue: u32,
+    case: u32,
+    generation: u32,
+    device: u32,
+}
+
+/// What became of a background submission, as its ticket reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BackgroundState {
+    /// Still deposited, behind a held token.
+    Pending,
+    /// Submitted, at this point.
+    Submitted(TimelinePoint),
+    /// Thrown with the queued batches at the loss of the device.
+    Lost,
+    /// Refused at its submission by this code: its batch discarded.
+    Refused(ErrorCode),
+}
+
+/// A background submission deposited by value: its batch, its waits (one per native queue at
+/// most), the background region it seals and its case of ticket.
+#[derive(Debug)]
+struct BackgroundDeposit {
+    batch: NativeBatch,
+    waits: [NativeWait; QueueRole::COUNT],
+    count: usize,
+    region: Option<u32>,
+    case: u32,
+}
+
+/// One deposit of a queue of deposits.
+#[derive(Debug)]
+enum Deposit {
+    /// The index of a case of image.
+    Image(u32),
+    /// A background submission.
+    Background(BackgroundDeposit),
+}
+
+/// A case of ticket of a native queue: what its last background submission became.
+#[derive(Debug)]
+struct TicketCase {
+    /// `PENDING` while deposited, `REFUSED` once refused, its value once submitted.
+    word: AtomicU64,
+    /// Raised each time the case is taken again.
+    generation: AtomicU32,
+    /// The code of its refusal, written before the word says `REFUSED`.
+    refusal: AtomicRefCell<ErrorCode>,
+}
 
 /// What became of the list of one native queue for an image.
 enum Sent {
@@ -121,10 +196,18 @@ struct ImageCase {
 
 /// The deposits of one native queue.
 struct QueueDeposits {
-    /// The indices of the cases deposited, in their order.
-    deposits: BoundedQueue<u32>,
+    /// The deposits, in their order: the indices of the cases of image, the background
+    /// submissions by value.
+    deposits: BoundedQueue<Deposit>,
     /// The deposit a held token stopped: the first out at the next drain.
-    head: BoundedQueue<u32>,
+    head: BoundedQueue<Deposit>,
+    /// One case of ticket per place of `gpu.pools.max_per_queue`.
+    tickets: Box<[TicketCase]>,
+    /// The indices of the cases of ticket free, taken again in their order.
+    free_tickets: BoundedQueue<u32>,
+    /// The list a background deposit is submitted through, of one place: borrowed by whoever
+    /// holds the flag.
+    list: AtomicRefCell<BatchList>,
     /// The deposits not submitted yet, counted before they enter the queue.
     pending: AtomicU32,
     /// Those of them that are images.
@@ -171,10 +254,23 @@ impl core::fmt::Debug for BackgroundWork {
 impl BackgroundWork {
     /// The deposits of a device of `natives` native queues: per queue, `images` cases of image
     /// (`gpu.images_in_flight_capacity`) with a list of `max_per_queue` places each
-    /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`), and a
-    /// queue of `max_per_queue` + `images` places.
+    /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`),
+    /// `max_per_queue` cases of ticket, and a queue of `max_per_queue` + `images` places.
     pub(crate) fn new(natives: u32, max_per_queue: u32, kept_tapes: u32, images: u32) -> Self {
         let places = |count: u32| NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
+        let free_tickets = || {
+            let free = BoundedQueue::new(places(max_per_queue));
+            for case in 0..max_per_queue {
+                // A place per case: never full.
+                let _ = free.push(case);
+            }
+            free
+        };
+        let ticket = |_| TicketCase {
+            word: AtomicU64::new(0),
+            generation: AtomicU32::new(0),
+            refusal: AtomicRefCell::new(codes::QUEUE_BUSY),
+        };
         let case = || ImageCase {
             load: AtomicRefCell::new(CaseLoad {
                 list: BatchList::with_places(widen(max_per_queue), widen(kept_tapes)),
@@ -194,6 +290,10 @@ impl BackgroundWork {
                     deposits: BoundedQueue::new(places(max_per_queue.saturating_add(images))),
                     // Fixed (structure): one deposit at most is stopped at a time.
                     head: BoundedQueue::new(NonZeroUsize::MIN),
+                    tickets: (0..max_per_queue).map(ticket).collect(),
+                    free_tickets: free_tickets(),
+                    // Fixed (structure): a background deposit holds one batch.
+                    list: AtomicRefCell::new(BatchList::with_places(1, 0)),
                     pending: AtomicU32::new(0),
                     pending_images: AtomicU32::new(0),
                     draining: AtomicBool::new(false),
@@ -289,7 +389,7 @@ impl GpuDevice {
         if let Some(error) = report.refused {
             work.refuse(error.code());
         }
-        say_skipped(&report);
+        say_skipped(&report, "an image");
         work.count_skipped(&report.skipped);
         let tapes = work.lent_mut();
         let Some(tapes) = tapes.filter(|_| !work.is_refused()) else {
@@ -626,7 +726,7 @@ impl GpuDevice {
         // Counted before it enters the queue: a count never under what the queue holds.
         deposits.pending.fetch_add(1, Ordering::SeqCst);
         deposits.pending_images.fetch_add(1, Ordering::SeqCst);
-        if deposits.deposits.push(region).is_err() {
+        if deposits.deposits.push(Deposit::Image(region)).is_err() {
             // Never: the queue has a place per case of image; undone all the same.
             deposits.pending.fetch_sub(1, Ordering::SeqCst);
             deposits.pending_images.fetch_sub(1, Ordering::SeqCst);
@@ -743,10 +843,19 @@ impl GpuDevice {
     /// Submits the deposits of `queue` in their order, the head first, the flag held. `false`
     /// when the token is held: the deposit stays at the head.
     fn empty_deposits(&self, queue: NativeQueue, deposits: &QueueDeposits) -> bool {
-        while let Some(index) = deposits.head.pop().or_else(|| deposits.deposits.pop()) {
-            if !self.submit_deposit(queue, deposits, index) {
+        while let Some(deposit) = deposits.head.pop().or_else(|| deposits.deposits.pop()) {
+            let stopped = match deposit {
+                Deposit::Image(index) => {
+                    (!self.submit_deposit(queue, deposits, index)).then_some(Deposit::Image(index))
+                }
+                Deposit::Background(deposit) => self
+                    .submit_background_deposit(queue, deposits, deposit)
+                    .err()
+                    .map(Deposit::Background),
+            };
+            if let Some(deposit) = stopped {
                 // The flag held, the drainer alone touches the head: its place is free.
-                if deposits.head.push(index).is_err() {
+                if deposits.head.push(deposit).is_err() {
                     journal!(
                         error,
                         GPU_CHANNEL,
@@ -870,6 +979,313 @@ impl GpuDevice {
         Some(count)
     }
 
+    /// Submits the background deposit `deposit` of `queue` through the list of the queue, the
+    /// flag held, then does what its submission asks: the seal of the region it leased, its
+    /// value armed, the word of its case of ticket written last, the case free again, the count
+    /// down, the service asked. Refused by the realization, its batch is discarded, its case
+    /// says why, and its region is sealed at its seal before, nothing having read it. The
+    /// deposit itself back when the token is held: nothing changed.
+    fn submit_background_deposit(
+        &self,
+        queue: NativeQueue,
+        deposits: &QueueDeposits,
+        mut deposit: BackgroundDeposit,
+    ) -> Result<(), BackgroundDeposit> {
+        let Ok(mut list) = deposits.list.try_borrow_mut() else {
+            // Never: whoever holds the flag alone borrows it.
+            return Err(deposit);
+        };
+        if !deposit.batch.is_empty() {
+            let batch = core::mem::replace(
+                &mut deposit.batch,
+                NativeBatch::empty(BatchKind::Background, queue),
+            );
+            if let Err(batch) = list.push(batch) {
+                // Never: the list is drained by each submission.
+                deposit.batch = batch;
+                return Err(deposit);
+            }
+        }
+        let waits = deposit.waits.get(..deposit.count).unwrap_or(&[]);
+        let submitted = self.backend_ref().submit(queue, &mut list, waits);
+        if matches!(submitted, Err(GpuError::QueueBusy)) {
+            // The list left as it was: its batch back into the deposit.
+            if let Some(batch) = list.drain().next() {
+                deposit.batch = batch;
+            }
+            return Err(deposit);
+        }
+        drop(list);
+        let Some(ticket) = deposits.tickets.get(widen(deposit.case)) else {
+            return Ok(());
+        };
+        let ring = self.upload_ring();
+        let main = self.queues().native(QueueRole::Main);
+        let word = match submitted {
+            Ok(value) => {
+                if let Some(region) = deposit.region {
+                    ring.seal_given(region, Some((queue, value)), main);
+                }
+                self.arm_submitted(queue, value);
+                value
+            }
+            Err(error) => {
+                if let Some(region) = deposit.region {
+                    ring.seal_given(region, None, main);
+                }
+                if let Ok(mut refusal) = ticket.refusal.try_borrow_mut() {
+                    *refusal = error.code();
+                }
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "a background submission on queue {} refused by {}: its batch discarded",
+                    queue.0,
+                    error.code()
+                );
+                REFUSED
+            }
+        };
+        // Release: whoever reads the ticket (acquire) finds its value, or its refusal.
+        ticket.word.store(word, Ordering::Release);
+        // A place per case: never full.
+        let _ = deposits.free_tickets.push(deposit.case);
+        deposits.pending.fetch_sub(1, Ordering::SeqCst);
+        self.objects.ask_service();
+        Ok(())
+    }
+
+    /// Submits `tapes` outside an image, on the queue of `role`, after `waits`, with the lease
+    /// `region` when its passes upload: encoded on the calling thread in one background batch,
+    /// deposited at the tail of the background queue of the native queue, then drained when
+    /// the flag is free. Never waits: the token held, the batch stays deposited, and the node
+    /// of the next image or the next service point submits it, in its order. The lease given is
+    /// spent: its region is sealed by the submission, on its queue.
+    ///
+    /// # Errors
+    ///
+    /// Before anything is encoded, nothing deposited and the lease still leased:
+    /// `gpu.background_in_frame` on a thread of the image; `gpu.wrong_device` for a tape of
+    /// another device; `gpu.usage_mismatch` for a tape of another queue than `role`, a tape that
+    /// names a region of image or a background region other than that of `region`, a lease
+    /// spent, or a tape that reads back encoded already; `gpu.wait_not_submitted` for a wait on
+    /// a value not submitted yet; `gpu.queue_busy` when every case of ticket of the queue is
+    /// taken; what the encoding refused (the background reservoir empty, `gpu.pool_exhausted`):
+    /// the caller tries again after the next service point.
+    pub fn submit_background(
+        &self,
+        role: QueueRole,
+        tapes: &[&CommandTape],
+        waits: &[TimelinePoint],
+        region: Option<&mut BackgroundRegion<'_>>,
+    ) -> Result<BackgroundSubmit, GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::BackgroundInFrame { thread });
+        }
+        let lease = region.as_deref().map(BackgroundRegion::index);
+        let ring = self.upload_ring();
+        for tape in tapes {
+            if !tape.is_of(self) {
+                return Err(GpuError::WrongDevice {
+                    object: "command tape",
+                });
+            }
+            let header = tape.header();
+            let named = header.region.lease();
+            if header.queue != role
+                || header.region.is_image()
+                || named.is_some_and(|named| Some(named) != lease)
+            {
+                return Err(GpuError::UsageMismatch {
+                    what: "a background tape of another queue or another region",
+                });
+            }
+        }
+        if lease.is_some_and(|lease| !ring.is_leased(lease)) {
+            return Err(GpuError::UsageMismatch {
+                what: "a lease spent by a submission",
+            });
+        }
+        let queue = self.queues().native(role);
+        let (waits, count) = self.native_waits(queue, waits)?;
+        let deposits = self
+            .background
+            .queue(queue)
+            .ok_or(GpuError::UnknownQueue { queue: queue.0 })?;
+        let taken = tapes.iter().take_while(|tape| tape.take_encoding()).count();
+        if taken < tapes.len() {
+            give_encoding_back(tapes.get(..taken).unwrap_or(&[]));
+            return Err(ENCODED_AGAIN);
+        }
+        let Some(case) = deposits.free_tickets.pop() else {
+            give_encoding_back(tapes);
+            return Err(GpuError::QueueBusy);
+        };
+        let ticket = self.take_ticket(role, queue, deposits, case);
+        let mut batch = NativeBatch::empty(BatchKind::Background, queue);
+        let report = self
+            .backend_ref()
+            .encode(tapes, &self.handles(), 0, &mut batch);
+        if let Some(error) = report.refused {
+            give_encoding_back(tapes);
+            // A place per case: never full.
+            let _ = deposits.free_tickets.push(case);
+            return Err(error);
+        }
+        say_skipped(&report, "a background submission");
+        if let Some(lease) = lease {
+            ring.give_lease(lease);
+        }
+        let deposit = BackgroundDeposit {
+            batch,
+            waits,
+            count,
+            region: lease,
+            case,
+        };
+        // Counted before it enters the queue: a count never under what the queue holds.
+        deposits.pending.fetch_add(1, Ordering::SeqCst);
+        if let Err(deposit) = deposits.deposits.push(Deposit::Background(deposit)) {
+            // Never: a place per case of ticket and per case of image.
+            deposits.pending.fetch_sub(1, Ordering::SeqCst);
+            journal!(
+                error,
+                GPU_CHANNEL,
+                "a background submission on queue {} found no place in its queue: discarded",
+                queue.0
+            );
+            if let (Deposit::Background(deposit), Ok(mut list)) =
+                (deposit, deposits.list.try_borrow_mut())
+                && list.push(deposit.batch).is_ok()
+            {
+                let _ = self.backend_ref().discard(&mut list);
+            }
+            if let Some(lease) = lease {
+                ring.take_lease_back(lease);
+            }
+            let _ = deposits.free_tickets.push(case);
+            return Err(GpuError::QueueBusy);
+        }
+        // The barrier before the flag: whoever gives the flag or the token back passes its own
+        // before rereading, so one of the two sees the other.
+        fence(Ordering::SeqCst);
+        self.drain(queue, deposits);
+        match self.background_state(ticket) {
+            Ok(BackgroundState::Submitted(point)) => Ok(BackgroundSubmit::Submitted(point)),
+            _ => Ok(BackgroundSubmit::Queued(ticket)),
+        }
+    }
+
+    /// The waits of `waits` brought to the highest value per native queue, each checked against
+    /// the values the layer submitted; waits on the value zero, reached always, left out.
+    fn native_waits(
+        &self,
+        queue: NativeQueue,
+        waits: &[TimelinePoint],
+    ) -> Result<([NativeWait; QueueRole::COUNT], usize), GpuError> {
+        let mut native = [NativeWait { queue, value: 0 }; QueueRole::COUNT];
+        let mut count = 0;
+        for point in waits.iter().filter(|point| point.value > 0) {
+            let on = self.queues().native(point.role);
+            let submitted = self.last_submitted(on);
+            if point.value > submitted {
+                return Err(GpuError::WaitNotSubmitted {
+                    value: point.value,
+                    submitted,
+                });
+            }
+            let held = native.get_mut(..count).unwrap_or(&mut []);
+            if let Some(wait) = held.iter_mut().find(|wait| wait.queue == on) {
+                wait.value = wait.value.max(point.value);
+            } else if let Some(wait) = native.get_mut(count) {
+                *wait = NativeWait {
+                    queue: on,
+                    value: point.value,
+                };
+                count += 1;
+            }
+        }
+        Ok((native, count))
+    }
+
+    /// Takes the case of ticket `case` of `queue` again for a new deposit: its generation
+    /// raised, then its word pending.
+    fn take_ticket(
+        &self,
+        role: QueueRole,
+        queue: NativeQueue,
+        deposits: &QueueDeposits,
+        case: u32,
+    ) -> BackgroundTicket {
+        let generation = deposits.tickets.get(widen(case)).map_or(0, |ticket| {
+            let generation = ticket.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            // Release: a reader that reads it pending reads the generation above.
+            ticket.word.store(PENDING, Ordering::Release);
+            generation
+        });
+        BackgroundTicket {
+            role,
+            queue: queue.0,
+            case,
+            generation,
+            device: self.upload_ring().native().device(),
+        }
+    }
+
+    /// What became of the background submission of `ticket`: one atomic load of its word,
+    /// between two of its generation. Never waits.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.wrong_device` for a ticket of another device; `gpu.stale_handle` once its case was
+    /// taken again (a ticket is read before `gpu.pools.max_per_queue` other deposits on its
+    /// queue); `gpu.out_of_bounds` for a ticket outside the cases.
+    pub fn background_state(&self, ticket: BackgroundTicket) -> Result<BackgroundState, GpuError> {
+        if ticket.device != self.upload_ring().native().device() {
+            return Err(GpuError::WrongDevice {
+                object: "background ticket",
+            });
+        }
+        let case = self
+            .background
+            .queue(NativeQueue(ticket.queue))
+            .and_then(|deposits| deposits.tickets.get(widen(ticket.case)))
+            .ok_or(GpuError::OutOfBounds {
+                what: "a background ticket",
+            })?;
+        let stale = GpuError::StaleHandle {
+            object: "background ticket",
+        };
+        if case.generation.load(Ordering::Acquire) != ticket.generation {
+            return Err(stale);
+        }
+        // Acquire: the word is written last, after the refusal and the generation.
+        let state = match case.word.load(Ordering::Acquire) {
+            PENDING => BackgroundState::Pending,
+            REFUSED => match case.refusal.try_borrow() {
+                Ok(code) => BackgroundState::Refused(*code),
+                // Written by a new deposit: the case was taken again.
+                Err(_) => return Err(stale),
+            },
+            value => BackgroundState::Submitted(TimelinePoint {
+                role: ticket.role,
+                value,
+            }),
+        };
+        if case.generation.load(Ordering::Acquire) != ticket.generation {
+            return Err(stale);
+        }
+        Ok(state)
+    }
+
+    /// The deposits of the native queue of `role` not submitted yet: `background_pending` of
+    /// `gpu.queue.list`.
+    pub(crate) fn background_pending(&self, role: QueueRole) -> u32 {
+        self.background
+            .queue(self.queues().native(role))
+            .map_or(0, |deposits| deposits.pending.load(Ordering::Relaxed))
+    }
+
     /// For the tests: the hook of a drainer between its refusal and the giving back of its
     /// flag.
     #[cfg(test)]
@@ -931,9 +1347,16 @@ fn queue_bit(queue: NativeQueue) -> u32 {
     1_u32.checked_shl(queue.0).unwrap_or(0)
 }
 
-/// Says in the journal, channel `gpu`, the commands the image skipped, one line at most, with
-/// the refusal of the first.
-fn say_skipped(report: &EncodeReport) {
+/// Gives back the right to encode `tapes`, nothing encoded.
+fn give_encoding_back(tapes: &[&CommandTape]) {
+    for tape in tapes {
+        tape.give_encoding_back();
+    }
+}
+
+/// Says in the journal, channel `gpu`, the commands `what` (an image, a background submission)
+/// skipped, one line at most, with the refusal of the first.
+fn say_skipped(report: &EncodeReport, what: &str) {
     let skipped: u64 = report.skipped.iter().copied().map(u64::from).sum();
     if skipped == 0 {
         return;
@@ -946,8 +1369,9 @@ fn say_skipped(report: &EncodeReport) {
     journal!(
         warn,
         GPU_CHANNEL,
-        "{} commands of an image skipped at their encoding, the first refused by {} (stale {}, destroyed {}, not resident {}, at fault {}, blocked {})",
+        "{} commands of {} skipped at their encoding, the first refused by {} (stale {}, destroyed {}, not resident {}, at fault {}, blocked {})",
         skipped,
+        what,
         first,
         stale,
         destroyed,
@@ -1658,5 +2082,354 @@ mod tests {
         assert_eq!(device.after_queue_call(QueueRole::Main), Ok(()));
         assert!(submitted_value(&device, 2) > second);
         assert_eq!(refused_images(&device), 0);
+    }
+
+    /// One service point of `device`, in the order of that of the module: the deposits drained,
+    /// the objects served, the upload ring served (its background regions opened), the
+    /// deposits reread, its end.
+    pub(crate) fn service_point(device: &GpuDevice) {
+        device.drain_every_queue();
+        let _ = device.serve_objects();
+        let _ = device.serve_upload_ring(false);
+        device.reread_every_queue();
+        device.end_service_point();
+    }
+
+    /// The background submission of `tapes` on the main queue, without waits nor lease.
+    fn background(device: &GpuDevice, tapes: &[&CommandTape]) -> BackgroundSubmit {
+        device
+            .submit_background(QueueRole::Main, tapes, &[], None)
+            .unwrap_or_else(|error| panic!("a background submission: {error}"))
+    }
+
+    /// A tape of the main queue that fills the two words of `to` with `value`.
+    fn fill_tape(device: &GpuDevice, to: BufferId, value: u32) -> CommandTape {
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(to),
+                offset: 0,
+                bytes: 8,
+            },
+            value,
+        );
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// A tape of the main queue in `region` that uploads the word `value` and copies it into
+    /// the first word of `to`.
+    fn upload_tape(
+        device: &GpuDevice,
+        region: PassRegion,
+        value: u32,
+        to: BufferId,
+    ) -> CommandTape {
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region,
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let sent = pass
+            .upload(4, &mut |bytes| {
+                assert!(bytes.write(0, &value.to_le_bytes()).is_ok());
+            })
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from: sent,
+            to,
+            to_offset: 0,
+        });
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    /// The lease of the background region of `device`, opened by a service point.
+    fn lease(device: &GpuDevice) -> BackgroundRegion<'_> {
+        device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a lease: {error}"))
+    }
+
+    /// What the ticket of a queued submission says.
+    fn state_of(device: &GpuDevice, submit: BackgroundSubmit) -> Result<BackgroundState, GpuError> {
+        match submit {
+            BackgroundSubmit::Queued(ticket) => device.background_state(ticket),
+            BackgroundSubmit::Submitted(point) => panic!("submitted at once at {point:?}"),
+        }
+    }
+
+    #[test]
+    fn a_background_submission_gives_its_point() {
+        use crate::memory::kinds::DeviceObject;
+
+        let (device, _images) = opened();
+        let (from, to) = (buffer(&device, 2), buffer(&device, 2));
+        let (fill, copy) = (fill_tape(&device, from, 3), copy_tape(&device, from, to));
+        let BackgroundSubmit::Submitted(point) = background(&device, &[&fill, &copy]) else {
+            panic!("the batch leaves during its own drain");
+        };
+        assert_eq!(point.role, QueueRole::Main);
+        assert_eq!(point.value, device.last_submitted(main_of(&device)));
+        assert!(device.completed(QueueRole::Main) >= point.value, "reached");
+        assert_eq!(words(&device, to), [3, 3]);
+        // A buffer its tape names, destroyed after: given back within two service points.
+        drop((fill, copy));
+        let before = device.memory_report().buffers;
+        assert_eq!(device.destroy(DeviceObject::Buffer(to)), Ok(()));
+        service_point(&device);
+        service_point(&device);
+        assert_eq!(device.memory_report().buffers, before - 1);
+    }
+
+    #[test]
+    fn a_held_token_queues_without_waiting() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let to = buffer(&device, 2);
+        let fill = fill_tape(&device, to, 4);
+        reference(&device).hold_token(main, true);
+        let queued = background(&device, &[&fill]);
+        assert_eq!(state_of(&device, queued), Ok(BackgroundState::Pending));
+        assert_eq!(device.background_pending(QueueRole::Main), 1);
+        assert_eq!(words(&device, to), [0, 0], "nothing submitted");
+        // The token given back outside the layer: the next service point submits it.
+        reference(&device).hold_token(main, false);
+        service_point(&device);
+        let Ok(BackgroundState::Submitted(point)) = state_of(&device, queued) else {
+            panic!("submitted at the service point");
+        };
+        assert_eq!(point.value, device.last_submitted(main));
+        assert_eq!(words(&device, to), [4, 4]);
+        assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    #[test]
+    fn background_submissions_keep_their_order() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let (between, to) = (buffer(&device, 2), buffer(&device, 2));
+        let (fill, copy) = (
+            fill_tape(&device, between, 5),
+            copy_tape(&device, between, to),
+        );
+        reference(&device).hold_token(main, true);
+        let first = background(&device, &[&fill]);
+        // The token given back without a reread: the next submission finds the first deposited.
+        reference(&device).hold_token(main, false);
+        let BackgroundSubmit::Submitted(second) = background(&device, &[&copy]) else {
+            panic!("the second leaves during its own drain");
+        };
+        let Ok(BackgroundState::Submitted(first)) = state_of(&device, first) else {
+            panic!("the first submitted by the same drain");
+        };
+        assert!(first.value < second.value, "{first:?} then {second:?}");
+        assert_eq!(
+            words(&device, to),
+            [5, 5],
+            "the copy reads what the fill wrote"
+        );
+    }
+
+    #[test]
+    fn the_image_node_drains_the_background_queue() {
+        let (device, mut images) = opened();
+        let main = main_of(&device);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let to = buffer(&device, 2);
+        let fill = fill_tape(&device, to, 6);
+        reference(&device).hold_token(main, true);
+        let queued = background(&device, &[&fill]);
+        reference(&device).hold_token(main, false);
+        // The next image submits the deposit before its own lists.
+        run_image(&device, &mut images, 0, 1, (last, each));
+        let Ok(BackgroundState::Submitted(point)) = state_of(&device, queued) else {
+            panic!("submitted by the node of the image");
+        };
+        assert!(
+            point.value < device.last_submitted(main),
+            "before the image"
+        );
+        assert_eq!(words(&device, to), [6, 6]);
+        assert_eq!(refused_images(&device), 0);
+    }
+
+    #[test]
+    fn a_refused_background_batch_says_why() {
+        let (device, _images) = opened();
+        let to = buffer(&device, 2);
+        let fill = fill_tape(&device, to, 7);
+        reference(&device).refuse_next_submission(main_of(&device));
+        let refused = background(&device, &[&fill]);
+        assert_eq!(
+            state_of(&device, refused),
+            Ok(BackgroundState::Refused(codes::NATIVE_REFUSED))
+        );
+        assert_eq!(words(&device, to), [0, 0], "its batch discarded");
+        assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    #[test]
+    fn a_background_tape_names_only_its_lease() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let (from, to) = (buffer(&device, 2), buffer(&device, 2));
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::image(0),
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from: BufferRange {
+                buffer: BufferRef::Buffer(from),
+                offset: 0,
+                bytes: 8,
+            },
+            to,
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let before = device.last_submitted(main);
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[&tape], &[], None),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(device.last_submitted(main), before, "nothing encoded");
+    }
+
+    #[test]
+    fn an_image_tape_naming_a_lease_is_skipped() {
+        use crate::commands::status::encode_status_of;
+
+        let (device, mut images) = opened();
+        let to = buffer(&device, 1);
+        service_point(&device);
+        let leased = lease(&device);
+        let tape = upload_tape(&device, leased.pass_region(), 7, to);
+        let commands = u64::from(tape.commands());
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        let mut lent = device.new_image_tapes();
+        assert!(lent.push(crate::encode::ImageTape::Recorded(tape)).is_ok());
+        assert!(device.lend_image_tapes(lent).is_ok());
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(words(&device, to), [0], "the tape skipped");
+        assert_eq!(encode_status_of(&device).skipped.faulty, commands);
+        assert_eq!(refused_images(&device), 0);
+    }
+
+    #[test]
+    fn a_background_upload_reaches_the_reference() {
+        use crate::handle_table::Resolved;
+        use crate::memory::kinds::{TextureDesc, TextureUsage};
+        use crate::retire::tests::texture_desc;
+        use crate::tape::format::{
+            BufferTexels, HandleKind, HandleWord, TextureCopy, TextureRegion,
+        };
+
+        let (device, _images) = opened();
+        service_point(&device);
+        let mut leased = lease(&device);
+        let texture = device
+            .create_texture(
+                &TextureDesc {
+                    width: 3,
+                    height: 2,
+                    usage: TextureUsage::COPY_DESTINATION.with(TextureUsage::COPY_SOURCE),
+                    ..texture_desc(1)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        // A pattern of 3 × 2 texels of four bytes, rows of twelve bytes.
+        let pattern: Vec<u8> = (1..=24).collect();
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: leased.pass_region(),
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let range = pass
+            .upload(24, &mut |bytes| assert!(bytes.write(0, &pattern).is_ok()))
+            .unwrap_or_else(|error| panic!("an upload into the lease: {error}"));
+        pass.copy_texture(&TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range,
+                row_bytes: 12,
+            },
+            to: TextureRegion {
+                texture,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            extent: [3, 2],
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+        assert!(matches!(submitted, Ok(BackgroundSubmit::Submitted(_))));
+        let word = HandleWord::of(HandleKind::Texture, texture.raw());
+        let Resolved::Live(slot) = device.handles().resolve(word) else {
+            panic!("a live texture");
+        };
+        let mut read = Vec::new();
+        assert!(reference(&device).read_content(slot, &mut |bytes| read = bytes.to_vec()));
+        assert_eq!(read, pattern, "its 24 bytes");
+        // The lease is spent: a second submission with it is refused.
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[], &[], Some(&mut leased)),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn a_background_region_opens_again_once_its_value_is_reached() {
+        let (device, _images) = opened();
+        let main = main_of(&device);
+        let to = buffer(&device, 1);
+        reference(&device).hold_queue(main, true);
+        service_point(&device);
+        let mut leased = lease(&device);
+        let tape = upload_tape(&device, leased.pass_region(), 8, to);
+        let submitted = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+        let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
+            panic!("submitted: {submitted:?}");
+        };
+        drop(leased);
+        // The value not reached: the region stays sealed.
+        service_point(&device);
+        assert!(matches!(
+            device.begin_background_region(),
+            Err(GpuError::UploadRegionBusy { regions: 1 })
+        ));
+        reference(&device).simulate_progress(main, point.value);
+        service_point(&device);
+        let again = lease(&device);
+        let tape = upload_tape(&device, again.pass_region(), 9, to);
+        assert_eq!(tape.commands(), 1, "the region opened again, from zero");
     }
 }

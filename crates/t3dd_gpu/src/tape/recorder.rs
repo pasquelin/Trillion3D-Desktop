@@ -149,6 +149,20 @@ impl PassRegion {
             expected: NO_REGION,
         }
     }
+
+    /// Whether it is the region of an image.
+    pub(crate) const fn is_image(self) -> bool {
+        self.expected == OPEN
+    }
+
+    /// The background region of a lease it names, if any.
+    pub(crate) const fn lease(self) -> Option<u32> {
+        if self.expected == LEASED {
+            Some(self.index)
+        } else {
+            None
+        }
+    }
 }
 
 /// Fixed (format): the fewest words left at the end of a chunk: its link word.

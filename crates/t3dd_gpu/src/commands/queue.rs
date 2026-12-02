@@ -56,6 +56,9 @@ pub struct QueueEntry {
     /// The highest value the layer submitted on its native queue since the opening; 0 for
     /// none.
     pub submitted: u64,
+    /// The deposits of its native queue not submitted yet: background submissions and lists
+    /// of images behind a held token.
+    pub background_pending: u32,
 }
 
 impl GpuDevice {
@@ -77,6 +80,7 @@ impl GpuDevice {
                 priority,
                 completed: self.completed(role),
                 submitted: self.last_submitted(queues.native(role)),
+                background_pending: self.background_pending(role),
             }
         })
     }
