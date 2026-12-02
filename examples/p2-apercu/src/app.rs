@@ -6269,8 +6269,9 @@ impl App {
         }
     }
 
-    /// A right click in the main window: the tree of the scene under it takes it (the menu of its
-    /// row), and the focus with it; elsewhere it ends the edit of the control that had the focus
+    /// A right click in the main window, or in a window of its own of a panel: the tree of the
+    /// scene under it takes it (the menu of its row), and the focus with it; the icon or the head
+    /// of a panel opens its menu; elsewhere it ends the edit of the control that had the focus
     /// (which keeps what was typed), and plays nothing.
     fn right_button(&mut self) {
         let Some(running) = self.running.as_mut() else {
@@ -6297,11 +6298,9 @@ impl App {
                 running.focus = Some(Hit::Tree);
                 running.give_tree(widgets::Event::Secondary(point, mods));
             }
-            // The icon of a panel on its rail, or its head: the menu of the panel (drawn over the
-            // main window: one in a window of its own is found from its icon, which stays).
-            Some(Hit::Rail(panel) | Hit::Head(panel)) if running.apart.is_none() => {
-                running.open_panel_menu(panel, at);
-            }
+            // The icon of a panel on its rail, or its head: the menu of the panel, from the window
+            // clicked (its head in a window of its own opens it there, at its density).
+            Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
             _ => {}
         }
     }
