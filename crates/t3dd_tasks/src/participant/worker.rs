@@ -558,7 +558,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if let Err(payload) = frontier.caught(shared, place, family, payload) {
             // Not taken up: it leaves by its own way, its count of search, its role of keeper and
             // its place given back — the stop no longer waits for it —, then the panic goes on.
+            // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
+            // last participant behind a replacement leaves no body waiting for the next one.
             gives_back_search_and_time(shared, place, family, &mut turns);
+            shared
+                .graphs
+                .at_rest(shared, place, &mut turns.stage.graphs, true);
             leave(shared, place, start.thread_place);
             drop(turns);
             std::panic::resume_unwind(payload);
