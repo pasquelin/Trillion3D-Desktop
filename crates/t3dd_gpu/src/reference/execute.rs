@@ -56,6 +56,7 @@ use crate::backend::submit::{
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::model::error::GpuError;
+use crate::queue::QueueRole;
 use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
@@ -454,6 +455,50 @@ pub(super) struct ReferenceExecution {
     /// The draws the indirect batches executed, each batch its count read in its buffer at
     /// the execution, never past its most.
     indirect_draws: AtomicU64,
+    /// Per native queue, the waits of its last submission: a reading for the tests.
+    last_waits: Box<[LastWaits]>,
+}
+
+/// The waits of the last submission of a native queue, in a fixed place reserved at the
+/// opening: one per queue role at most, as the layer gives them.
+#[derive(Debug, Default)]
+struct LastWaits {
+    count: AtomicU32,
+    queues: [AtomicU32; QueueRole::COUNT],
+    values: [AtomicU64; QueueRole::COUNT],
+}
+
+impl LastWaits {
+    /// Notes `waits`, the first `QueueRole::COUNT` of them: a few writes, no allocation.
+    fn note(&self, waits: &[NativeWait]) {
+        let mut count = 0_u32;
+        for ((queue, value), wait) in self.queues.iter().zip(&self.values).zip(waits) {
+            queue.store(wait.queue.0, Ordering::Relaxed);
+            value.store(wait.value, Ordering::Relaxed);
+            count += 1;
+        }
+        self.count.store(count, Ordering::Release);
+    }
+
+    /// Writes them into `out`, in their order: their count.
+    fn read(&self, out: &mut [NativeWait]) -> usize {
+        let count = widen(self.count.load(Ordering::Acquire));
+        let mut written = 0;
+        for ((queue, value), out) in self
+            .queues
+            .iter()
+            .zip(&self.values)
+            .take(count)
+            .zip(out.iter_mut())
+        {
+            *out = NativeWait {
+                queue: NativeQueue(queue.load(Ordering::Relaxed)),
+                value: value.load(Ordering::Relaxed),
+            };
+            written += 1;
+        }
+        written
+    }
 }
 
 /// The number of the next execution of a device of the reference backend, in the process.
@@ -552,6 +597,7 @@ impl ReferenceExecution {
             kept_base: ranks,
             skipped_at_submit: AtomicU64::new(0),
             indirect_draws: AtomicU64::new(0),
+            last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
         }
     }
 
@@ -978,6 +1024,15 @@ impl ReferenceDevice {
         if let Some(flag) = self.execution.held_tokens.get(widen(queue.0)) {
             flag.store(held, Ordering::SeqCst);
         }
+    }
+
+    /// The waits of the last submission on `queue`, written into `out` in their order: their
+    /// count, 0 before any submission. A reading for the tests.
+    pub fn last_waits(&self, queue: NativeQueue, out: &mut [NativeWait]) -> usize {
+        self.execution
+            .last_waits
+            .get(widen(queue.0))
+            .map_or(0, |last| last.read(out))
     }
 
     /// The commands `submit` skipped since the opening because an object they name was
@@ -1898,6 +1953,9 @@ impl SubmitBackend for ReferenceDevice {
             // A batch refused keeps the case it names: another batch may hold it.
             let _ = self.discard(batches);
             return Err(error);
+        }
+        if let Some(last) = execution.last_waits.get(widen(queue.0)) {
+            last.note(waits);
         }
         // The value is noted on the cases of reading back before they pass to written.
         let value = self.simulate_submission(queue);
