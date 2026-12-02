@@ -1178,6 +1178,23 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Count the readout image by image (on), or over a window of time.
+    ///
+    /// The way of counting is kept with the layout, for the next launch.
+    #[command(name = "preview.readout.set", effect = control, example(args = r#"{"on": true}"#))]
+    fn readout_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.readout = if args.on {
+            crate::readout::ReadoutMode::Image
+        } else {
+            crate::readout::ReadoutMode::Period
+        };
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn readout_set_plan(args: &SwitchArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Fill the screen with the window, or give it back its size.
     #[command(name = "preview.fullscreen.set", effect = control,
               example(args = r#"{"on": true}"#))]
@@ -1443,6 +1460,8 @@ pub(crate) enum Action {
     FolderBranch(u32, bool),
     /// The files sorted from Z to A, or from A to Z.
     Sort(bool),
+    /// The readout of the header counted image by image, or over a window of time.
+    ReadoutPerImage(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
     /// The window in the full screen of the system, or out of it.
@@ -1578,6 +1597,7 @@ impl Action {
                 Box::new(BranchArgs { branch, on }),
             ),
             Self::Sort(on) => ("preview.sort.set", switch(on)),
+            Self::ReadoutPerImage(on) => ("preview.readout.set", switch(on)),
             Self::Settings(true) => ("preview.settings.open", none()),
             Self::Settings(false) => ("preview.settings.close", none()),
             Self::FullScreen(on) => ("preview.fullscreen.set", switch(on)),
@@ -1634,6 +1654,7 @@ impl Action {
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
+            Self::ReadoutPerImage(_) => Label::ReadoutSwitch,
             Self::Settings(_) => Label::SetTitle,
             Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
@@ -2331,6 +2352,7 @@ mod tests {
             Action::Folder(0),
             Action::FolderBranch(1, false),
             Action::Sort(true),
+            Action::ReadoutPerImage(false),
             Action::Settings(true),
             Action::Settings(false),
             Action::Window(WindowKind::Modules, true),

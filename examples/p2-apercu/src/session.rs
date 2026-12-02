@@ -310,6 +310,9 @@ pub(crate) struct Editor {
     /// The folder chosen in the files, by its row, and whether its list is sorted from Z to A.
     pub(crate) folder: Option<u32>,
     pub(crate) descending: bool,
+    /// How the readout of the header counts: image by image, or over a window of time; kept
+    /// with the layout.
+    pub(crate) readout: crate::readout::ReadoutMode,
     /// Whether the window fills the screen.
     pub(crate) fullscreen: bool,
     /// Whether the window is asked to close.
@@ -368,6 +371,7 @@ impl Editor {
             folders_open: [true; FOLDER_BRANCHES],
             folder: None,
             descending: false,
+            readout: crate::readout::ReadoutMode::Image,
             fullscreen: false,
             closing: false,
             asked_world: None,

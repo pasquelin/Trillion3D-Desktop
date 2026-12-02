@@ -562,15 +562,17 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         chooser.control(),
         (Some(Icon::Folder), state.project),
     );
+    // The readout, a button of the header as the chooser: on its line, as high.
     ReadoutPlace {
         right: chooser.x - between,
-        y: row.y,
-        height: row.height,
+        y: line_y,
+        height: button,
     }
 }
 
-/// Where the readout of the engine ends in the header, at the right of its row: it is written
-/// over each image as it changes ([`draw_readout`]), never painted with the rest of the header.
+/// Where the readout of the engine ends in the header, at the right of its row, on the line of
+/// its buttons: it is written over each image as it changes ([`draw_readout`]), never painted with
+/// the rest of the header.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadoutPlace {
     pub(crate) right: i64,
@@ -578,16 +580,18 @@ pub(crate) struct ReadoutPlace {
     pub(crate) height: i64,
 }
 
-/// Writes the readout of the engine in `ink` at its places of `canvas`, over the header and the
-/// status bar painted without it: `words.header` ending at `header`, `words.status` (muted) ending
-/// at `status`; where the words of the header start. Cost: two lines of text, their glyphs already
-/// drawn once; no allocation.
+/// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
+/// painted without it: in the header, the button of a header (the component) that writes
+/// `words.header` in `ink` after `glyph` (the mark of its way of counting), ending at `header`,
+/// raised as `shown` says (under the pointer, held); `words.status` (muted) ending at `status`.
+/// Where the button lies. Cost: two lines of text and a glyph, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
-    text: &crate::text::Text,
+    (text, look): (&crate::text::Text, &crate::widgets::Look),
     (header, status): (ReadoutPlace, ReadoutPlace),
-    (words, ink): (&crate::readout::Words, crate::canvas::Pixel),
-) -> i64 {
+    (words, ink, glyph): (&crate::readout::Words, Pixel, Icon),
+    shown: crate::ui::Look,
+) -> Rect {
     crate::widgets::Words::write_right(
         canvas,
         text,
@@ -595,13 +599,33 @@ pub(crate) fn draw_readout(
         (Style::Figures, theme::MUTED),
         &words.status,
     );
-    crate::widgets::Words::write_right(
-        canvas,
+    let width = crate::widgets::ToolButton::labelled_width(
         text,
-        (header.right, header.y, header.height),
-        (READOUT_STYLE, ink),
-        &words.header,
-    )
+        look,
+        (READOUT_STYLE, words.header.as_str()),
+    );
+    let rect = Rect::new(header.right - width, header.y, width, header.height);
+    // The pointer over it, as the component reads it: a move to its middle.
+    let mut state = crate::widgets::ButtonState::default();
+    if shown != crate::ui::Look::Resting {
+        let middle = (
+            (rect.x + rect.width / 2) as f32,
+            (rect.y + rect.height / 2) as f32,
+        );
+        let _ = state.event(
+            crate::widgets::Event::Move(middle, crate::widgets::Mods::default()),
+            rect.control(),
+        );
+    }
+    crate::widgets::ToolButton::draw_labelled(
+        canvas,
+        (text, look),
+        (glyph, rect.control()),
+        (READOUT_STYLE, &words.header),
+        &state,
+        (shown == crate::ui::Look::Pressed, Some(ink)),
+    );
+    rect
 }
 
 /// The readout of the engine in the header: 13 points, its digits at one width, as the web
