@@ -129,7 +129,7 @@ const NEW_FILE: &[Line] = &[
 const SHOW: &[Line] = &[
     switch(Label::MenuGameView, false, "Shift+KeyG"),
     switch(Label::MenuImmersive, false, "Ctrl+F11"),
-    switch(Label::MenuMaximize, false, "Shift+Space"),
+    act(Action::ToggleMaximize, Label::MenuMaximize, "Shift+Space"),
     switch(Label::MenuGrid, true, ""),
     switch(Label::RowStats, false, ""),
     switch(Label::ViewIcons, true, ""),
@@ -382,6 +382,7 @@ impl Row {
     pub(crate) fn ticked(self, editor: &Editor) -> Option<bool> {
         match self {
             Self::Panel(panel) => Some(editor.layout.railed(panel)),
+            Self::Act(Action::ToggleMaximize) => Some(editor.maximized()),
             _ => None,
         }
     }

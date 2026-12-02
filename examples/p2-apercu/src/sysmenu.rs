@@ -292,7 +292,7 @@ mod tests {
             "Afficher",
             "  ○ Vue jeu (grey) [Shift+KeyG]",
             "  ○ Vue immersive (grey) [Ctrl+F11]",
-            "  ○ Agrandir la vue (grey) [Shift+Space]",
+            "  ☐ Agrandir la vue [Shift+Space]",
             "  ✓ Grille (grey)",
             "  ○ Statistiques du moteur (grey)",
             "  ✓ Icônes (grey)",
@@ -373,7 +373,13 @@ mod tests {
             Row::Inert => format!("{indent}{words} (grey)"),
             Row::Switch(true) => format!("{indent}✓ {words} (grey)"),
             Row::Switch(false) => format!("{indent}○ {words} (grey)"),
-            Row::Panel(_) => format!("{indent}☐ {words}"),
+            _ if line
+                .row
+                .ticked(&Editor::new(crate::history::DEPTH))
+                .is_some() =>
+            {
+                format!("{indent}☐ {words}")
+            }
             _ => format!("{indent}{words}"),
         };
         if !line.keys.is_empty() {

@@ -814,6 +814,7 @@ impl Running {
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
+        let action = action.now(&self.session.editor);
         let (name, args) = action.request(self.session.swarm.paused());
         self.log.called(source);
         match self.host.call(name, args) {
@@ -7623,7 +7624,8 @@ impl App {
         // The layout kept for the next session, where the person's preferences lie.
         if let Some(path) = self.layout_file() {
             let editor = &running.session.editor;
-            let words = crate::layout::written(&editor.layout, &editor.panels, editor.readout);
+            let open = editor.panels_kept();
+            let words = crate::layout::written(&editor.layout, &open, editor.readout);
             let kept = path
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
