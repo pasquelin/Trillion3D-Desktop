@@ -10,12 +10,12 @@ use crate::session::PanelZone;
 pub(crate) type Aim = (PanelZone, usize);
 
 /// The icon of a panel held: where the press was, whether it has gone far enough to follow the
-/// pointer, and where it would land.
+/// pointer, and where it would land, if anywhere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Held {
     pub(crate) from: (f64, f64),
     pub(crate) carried: bool,
-    pub(crate) aim: Aim,
+    pub(crate) aim: Option<Aim>,
 }
 
 /// What a gesture made of the icon held.
@@ -23,51 +23,51 @@ pub(crate) struct Held {
 pub(crate) enum Step {
     /// Nothing to show: still a click in the making.
     Still,
-    /// The icon follows the pointer, aimed anew: the rails are drawn again.
+    /// The icon follows the pointer, aimed where it was: only the icon moves.
     Follows,
+    /// The icon follows the pointer, aimed at another place or at none: what shows where it
+    /// lands changes.
+    Aims,
     /// Let go short of the start: a click on the icon.
     Click,
     /// Let go carried, aimed at another place: the panel moves there.
     Land(Aim),
-    /// Let go where it was, or Escape: the icon goes back, nothing moves.
+    /// Let go where it was or aimed at nothing, or Escape: the icon goes back, nothing moves.
     Back,
 }
 
 impl Held {
-    /// The icon pressed at `from`, standing at `origin` on its rail.
-    pub(crate) const fn new(from: (f64, f64), origin: Aim) -> Self {
+    /// The icon pressed at `from`.
+    pub(crate) const fn new(from: (f64, f64)) -> Self {
         Self {
             from,
             carried: false,
-            aim: origin,
+            aim: None,
         }
     }
 
     /// The pointer moved to `at`: past `start` pixels from the press the icon is carried, aimed
-    /// at what `aimed` says of that point, or at its own place `origin` off the rails.
-    pub(crate) fn moved(
-        &mut self,
-        at: (f64, f64),
-        start: f64,
-        aimed: Option<Aim>,
-        origin: Aim,
-    ) -> Step {
+    /// at what `aimed` says of that point (nothing off the rails or far from their places).
+    pub(crate) fn moved(&mut self, at: (f64, f64), start: f64, aimed: Option<Aim>) -> Step {
+        let was = (self.carried, self.aim);
         self.carried = self.carried || (at.0 - self.from.0).hypot(at.1 - self.from.1) > start;
         if !self.carried {
             return Step::Still;
         }
-        self.aim = aimed.unwrap_or(origin);
-        Step::Follows
+        self.aim = aimed;
+        if was == (true, aimed) {
+            Step::Follows
+        } else {
+            Step::Aims
+        }
     }
 
     /// The button let go, the icon standing at `origin`: a click, a landing, or nothing.
     pub(crate) fn released(&self, origin: Aim) -> Step {
-        if !self.carried {
-            Step::Click
-        } else if self.aim == origin {
-            Step::Back
-        } else {
-            Step::Land(self.aim)
+        match self.aim {
+            _ if !self.carried => Step::Click,
+            Some(aim) if aim != origin => Step::Land(aim),
+            _ => Step::Back,
         }
     }
 
@@ -92,40 +92,40 @@ mod tests {
 
     #[test]
     fn a_press_moved_within_the_start_stays_a_click_and_past_it_the_icon_follows() {
-        let mut held = Held::new((100.0, 100.0), ORIGIN);
+        let mut held = Held::new((100.0, 100.0));
         // Within the start, whatever lies under the pointer: still a click.
         assert_eq!(
-            held.moved((106.0, 104.0), START, Some(ELSEWHERE), ORIGIN),
+            held.moved((106.0, 104.0), START, Some(ELSEWHERE)),
             Step::Still
         );
-        assert_eq!(held.aim, ORIGIN);
+        assert_eq!(held.aim, None);
         assert_eq!(held.released(ORIGIN), Step::Click);
         // Past it: carried, aimed at the place under the pointer.
         assert_eq!(
-            held.moved((100.0, 108.5), START, Some(ELSEWHERE), ORIGIN),
-            Step::Follows
+            held.moved((100.0, 108.5), START, Some(ELSEWHERE)),
+            Step::Aims
         );
-        assert_eq!(held.aim, ELSEWHERE);
-        // Back within the start, it stays carried: no click any more.
+        assert_eq!(held.aim, Some(ELSEWHERE));
+        // Back within the start, it stays carried, aimed the same: only the icon moves.
         assert_eq!(
-            held.moved((100.0, 100.0), START, Some(ELSEWHERE), ORIGIN),
+            held.moved((100.0, 100.0), START, Some(ELSEWHERE)),
             Step::Follows
         );
         assert_eq!(held.released(ORIGIN), Step::Land(ELSEWHERE));
-        // Off the rails, it aims at its own place: let go there, nothing moves.
-        assert_eq!(
-            held.moved((400.0, 400.0), START, None, ORIGIN),
-            Step::Follows
-        );
-        assert_eq!(held.aim, ORIGIN);
+        // Over its own place: let go there, nothing moves.
+        assert_eq!(held.moved((100.0, 90.0), START, Some(ORIGIN)), Step::Aims);
+        assert_eq!(held.released(ORIGIN), Step::Back);
+        // Far from every place: aimed at nothing; let go there, nothing moves.
+        assert_eq!(held.moved((400.0, 400.0), START, None), Step::Aims);
+        assert_eq!(held.aim, None);
         assert_eq!(held.released(ORIGIN), Step::Back);
     }
 
     #[test]
     fn escape_sends_a_carried_icon_back_and_leaves_a_press_alone() {
-        let mut held = Held::new((10.0, 10.0), ORIGIN);
+        let mut held = Held::new((10.0, 10.0));
         assert_eq!(held.escape(), Step::Still);
-        held.moved((40.0, 10.0), START, Some(ELSEWHERE), ORIGIN);
+        held.moved((40.0, 10.0), START, Some(ELSEWHERE));
         assert_eq!(held.escape(), Step::Back);
     }
 }

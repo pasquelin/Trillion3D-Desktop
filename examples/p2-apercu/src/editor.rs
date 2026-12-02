@@ -12,7 +12,7 @@
 //! The layout is a pure function of the size, the density, the panels open and the sizes of
 //! the zones, which the tests call without a window.
 
-use crate::session::{Editor, PanelZone};
+use crate::session::{Editor, PanelId, PanelZone};
 use crate::space::Viewport;
 use crate::theme::{self, px};
 use crate::ui::Rect;
@@ -139,10 +139,30 @@ impl Zones {
 /// Where the zones go in an image of `width` by `height` pixels at `scale` pixels to the point,
 /// with the panels `editor` has open, at the `sizes` asked; `title_bar` when the header is the
 /// bar of the title of the window (its buttons at its start).
-pub(crate) fn arrange(
+pub(crate) fn arrange(size: (u32, u32), scale: f64, editor: &Editor, sizes: Sizes) -> Zones {
+    let open = |zone| editor.open_in(zone).is_some();
+    arrange_open(size, scale, &open, sizes)
+}
+
+/// Where the panel `panel`, its icon carried and aimed at `zone`, would open in an image of
+/// `size` pixels at `scale`: the rectangle that zone would take, `panel` open in it and gone from
+/// the zone it leaves, the other panels as `editor` has them. None when the zone has no room.
+pub(crate) fn arrival(
+    (size, scale): ((u32, u32), f64),
+    editor: &Editor,
+    panel: PanelId,
+    zone: PanelZone,
+) -> Option<Rect> {
+    let open = |one| one == zone || editor.open_in(one).is_some_and(|other| other != panel);
+    arrange_open(size, scale, &open, editor.layout.sizes).of(zone)
+}
+
+/// Where the zones go in an image of `width` by `height` pixels at `scale` pixels to the point,
+/// the zones `open` says holding a panel open, at the `sizes` asked.
+fn arrange_open(
     (width, height): (u32, u32),
     scale: f64,
-    editor: &Editor,
+    open: &dyn Fn(PanelZone) -> bool,
     sizes: Sizes,
 ) -> Zones {
     let (width, height) = (i64::from(width), i64::from(height));
@@ -165,7 +185,6 @@ pub(crate) fn arrange(
     let least = p(MIN_DOCUMENT_POINTS);
     let column = |points: f64| p(points.max(theme::COLUMN_LEAST));
     // The right column first, then the left one, each when the document keeps its least width.
-    let open = |zone| editor.open_in(zone).is_some();
     let right_open = open(PanelZone::RightTop) || open(PanelZone::RightBottom);
     let right_width = column(sizes.right);
     let right_shown = right_open && room >= right_width + gutter + least;
@@ -290,7 +309,40 @@ pub(crate) fn arrange(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::PanelId;
+
+    #[test]
+    fn the_zone_a_carried_panel_would_open_in_is_the_one_aimed_at_for_each_of_the_six() {
+        let editor = Editor::new(crate::history::DEPTH);
+        let size = ((1440, 900), 1.0);
+        // The palette, open on the left, carried to each zone in turn.
+        for zone in PanelZone::ALL {
+            let veil = arrival(size, &editor, PanelId::Palette, zone);
+            let Some(veil) = veil else {
+                panic!("{zone:?}: no room");
+            };
+            // The place it would take: the zone of the layout with the palette moved there open.
+            let mut moved = Editor::new(crate::history::DEPTH);
+            moved.layout.place(PanelId::Palette, zone, 0);
+            moved.set_open(PanelId::Palette, true);
+            let zones = arrange(size.0, 1.0, &moved, moved.layout.sizes);
+            assert_eq!(Some(veil), zones.of(zone), "{zone:?}");
+            assert_eq!(zones.zone_at(veil.middle()), Some(zone), "{zone:?}");
+        }
+        // To the left column's second half, the column holding nothing else open: it takes the
+        // column whole, as it would.
+        let whole = arrival(size, &editor, PanelId::Palette, PanelZone::LeftBottom);
+        let now = arrange(size.0, 1.0, &editor, editor.layout.sizes);
+        assert_eq!(
+            whole.map(|rect| (rect.y, rect.height)),
+            now.left.map(|rect| (rect.y, rect.height))
+        );
+        // The generation carried under the palette open: the column in two halves, the second.
+        let mut both = Editor::new(crate::history::DEPTH);
+        both.set_open(PanelId::Palette, true);
+        let half = arrival(size, &both, PanelId::Generation, PanelZone::LeftBottom);
+        let column = now.left.unwrap_or_default();
+        assert!(half.is_some_and(|rect| rect.y > column.y && rect.bottom() == column.bottom()));
+    }
 
     #[test]
     fn the_zones_fit_at_every_size_tried_and_the_document_is_the_largest() {

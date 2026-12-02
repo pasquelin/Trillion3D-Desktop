@@ -527,6 +527,10 @@ pub(crate) struct Look {
     /// Where the icon of a rail carried lands: its dashes and their gaps, and its ground, the
     /// accent at this share of 255.
     pub(crate) rail_slot: (i64, u8),
+    /// The share of the ground of an empty place a rail offers, and of the veil over the zone
+    /// where the panel carried would open.
+    pub(crate) rail_empty_share: u8,
+    pub(crate) zone_veil_share: u8,
     /// The space at the start of the head of a panel (before its title) and at its end.
     pub(crate) panel_head_inset: (i64, i64),
     /// A card (a template of a new document): its glyph, the space between two cards and between
@@ -848,6 +852,8 @@ impl Look {
             control_inline: px(theme::CONTROL_INLINE),
             rail_button: (px(theme::RAIL_BUTTON), px(theme::RAIL_ICON)),
             rail_slot: (px(theme::RAIL_SLOT.0), theme::RAIL_SLOT.1),
+            rail_empty_share: theme::RAIL_EMPTY_SHARE,
+            zone_veil_share: theme::ZONE_VEIL_SHARE,
             panel_head_inset: (px(theme::PANEL_HEAD_INSET.0), px(theme::PANEL_HEAD_INSET.1)),
             card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
             panel_head_gap: px(theme::PANEL_HEAD_GAP),

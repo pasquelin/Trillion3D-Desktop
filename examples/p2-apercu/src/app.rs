@@ -749,6 +749,9 @@ struct Running {
     /// Images composed since the opening.
     composed: u64,
     drag: Option<Drag>,
+    /// The zone of the window where the panel of the icon carried would open, veiled while it
+    /// is aimed there.
+    arrival: Option<crate::ui::Rect>,
     pressed_at: Option<(f64, f64)>,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
@@ -1056,12 +1059,19 @@ impl Running {
             return;
         };
         let start = theme::px(theme::RAIL_DRAG_START, self.scale()) as f64;
-        let layout = &self.session.editor.layout;
+        let editor = &self.session.editor;
         let rails = (self.zones.left_rail, self.zones.right_rail);
-        let aimed = shell::rail_aim(layout, (rails, self.scale()), panel, at);
-        let origin = shell::rail_origin(layout, panel);
-        if held.moved(at, start, aimed, origin) == crate::carry::Step::Still {
-            return;
+        let aimed = shell::rail_aim(&editor.layout, (rails, self.scale()), panel, at);
+        match held.moved(at, start, aimed) {
+            crate::carry::Step::Still => return,
+            // Aimed anew: the zone it would open in, worked out once for that place.
+            crate::carry::Step::Aims => {
+                let size = (self.frame.width(), self.frame.height());
+                self.arrival = held.aim.and_then(|(zone, _)| {
+                    editor::arrival((size, self.scale()), editor, panel, zone)
+                });
+            }
+            _ => {}
         }
         // Carried, the release lands it: it plays no click.
         self.ui.pressed = None;
@@ -1073,6 +1083,7 @@ impl Running {
     /// The icon of `panel` held is let go: carried, its panel moves where it is aimed by its
     /// command, unless that is where it stands; short of the start, the click plays.
     fn drop_rail(&mut self, panel: PanelId, held: crate::carry::Held) {
+        self.arrival = None;
         let origin = shell::rail_origin(&self.session.editor.layout, panel);
         match held.released(origin) {
             crate::carry::Step::Land((zone, rank)) => {
@@ -1084,7 +1095,10 @@ impl Running {
                     play(self, hit);
                 }
             }
-            crate::carry::Step::Back | crate::carry::Step::Still | crate::carry::Step::Follows => {}
+            crate::carry::Step::Back
+            | crate::carry::Step::Still
+            | crate::carry::Step::Follows
+            | crate::carry::Step::Aims => {}
         }
         self.layer_stale = true;
         self.woken = true;
@@ -4795,7 +4809,11 @@ impl Running {
                 self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
             }
         }
-        // The icon carried, over everything, at the pointer.
+        // The zone where the panel carried would open, veiled; the icon carried, over
+        // everything, at the pointer.
+        if let (Some(_), Some(zone)) = (carried, self.arrival) {
+            widgets::RailDrag::draw_zone(paint.canvas, &look, zone.control());
+        }
         if let (Some(carried), Some(at)) = (carried, self.cursor) {
             shell::carried_icon(&mut paint, carried.panel, at);
         }
@@ -5001,6 +5019,7 @@ impl App {
             woken: true,
             composed: 0,
             drag: None,
+            arrival: None,
             pressed_at: None,
             making: None,
             rate_hz,
@@ -5350,6 +5369,7 @@ impl App {
             && held.escape() == crate::carry::Step::Back
         {
             running.drag = None;
+            running.arrival = None;
             running.layer_stale = true;
             return;
         }
@@ -5720,8 +5740,7 @@ impl App {
                 // The icon of a rail held: a click, unless the pointer carries it away.
                 if let Some(Hit::Rail(panel)) = under {
                     running.ui.press(at);
-                    let origin = shell::rail_origin(&running.session.editor.layout, panel);
-                    running.drag = Some(Drag::Rail(panel, crate::carry::Held::new(at, origin)));
+                    running.drag = Some(Drag::Rail(panel, crate::carry::Held::new(at)));
                     running.layer_stale = true;
                     return;
                 }
