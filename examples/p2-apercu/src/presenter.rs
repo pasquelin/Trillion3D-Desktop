@@ -7,10 +7,13 @@
 //! output image, which the batch copies into the image of the surface, then presented. Nothing is
 //! allocated and nothing waits, past the first images: a region or a pool still read by the GPU
 //! makes the image skipped, never waited for; the one wait is the surface's, for its next image,
-//! which paces the preview at the rate of the screen.
+//! which paces the preview at the rate of the screen. An image skipped so is kept and presented
+//! again as it is a moment later ([`again_after`]), for every window alike: never composed again
+//! for that.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
+use std::time::Instant;
 
 use raw_window_handle::WindowHandle;
 use t3dd_metal_bridge::{
@@ -48,6 +51,42 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
         color_space: LayerColorSpace::Srgb,
         opaque,
     }
+}
+
+/// The period of the screen assumed until the screen gives its own (60 images a second), in
+/// milliseconds: what the line written at the end says of it.
+const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
+
+/// Fixed (unit): milliseconds in a second, and millihertz in a hertz.
+const MILLI: f32 = 1000.0;
+
+/// The period of the screen of `window`, in milliseconds.
+pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
+    window
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .filter(|millihertz| *millihertz > 0)
+        .map_or(ASSUMED_PERIOD_MS, |millihertz| {
+            MILLI * MILLI / millihertz as f32
+        })
+}
+
+/// When an image presented at `now` and `shown` so is presented again, the screen's period being
+/// `period_ms`: none when the screen took it; else [`crate::theme::PRESENT_AGAIN_PERIODS`] of a
+/// period later, its pixels kept as they are.
+pub(crate) fn again_after(shown: Shown, now: Instant, period_ms: f32) -> Option<Instant> {
+    (shown != Shown::Presented).then(|| {
+        let wait = f64::from(period_ms) * crate::theme::PRESENT_AGAIN_PERIODS / f64::from(MILLI);
+        now + Duration::from_secs_f64(wait.max(0.0))
+    })
+}
+
+/// Whether a window presents again at `now`, as it is, the image the screen did not take rather
+/// than composing one: one waits, due by `again` ([`again_after`]), and nothing the window shows
+/// `changed` since (an event, a world that moves, what it shows to draw again). The one rule of
+/// every window.
+pub(crate) fn presents_kept(again: Option<Instant>, now: Instant, changed: bool) -> bool {
+    !changed && again.is_some_and(|due| now >= due)
 }
 
 /// The bytes of a pixel of the layer's format.
@@ -203,6 +242,8 @@ pub(crate) struct Presenter {
     next: usize,
     batches: Vec<NativeBatch>,
     spent: Vec<SpentBatch>,
+    /// When the last image, which the screen did not take, is presented again ([`again_after`]).
+    again: Option<Instant>,
 }
 
 /// The adapter the preview opens: one at the floor of the engine that drives a screen, the
@@ -293,6 +334,7 @@ impl Presenter {
             next: 0,
             batches: Vec::with_capacity(1),
             spent: Vec::with_capacity(1),
+            again: None,
         })
     }
 
@@ -324,6 +366,8 @@ impl Presenter {
             .resize_layer(extent, main)
             .map_err(|error| refused("the size of the layer", error))?;
         self.surface.recreate();
+        // An image kept of the size before is of no use: the next is composed at the new size.
+        self.again = None;
         let extent = self.surface.extent();
         let device = &gpu.opened.device;
         let output = new_output(device, extent)?;
@@ -337,11 +381,35 @@ impl Presenter {
         gpu.service()
     }
 
-    /// Presents `pixels`, an image of the size of the surface in the layer's format, rows packed.
+    /// Presents `pixels`, an image of the size of the surface in the layer's format, rows packed;
+    /// when the screen does not take them, keeps when they are presented again
+    /// ([`again_after`]), the period of the screen read by `period_ms` then only.
+    ///
+    /// Cost: see [`Self::show`]; the clock read once.
+    pub(crate) fn present(
+        &mut self,
+        gpu: &mut Gpu,
+        pixels: &[u8],
+        period_ms: impl FnOnce() -> f32,
+    ) -> Result<Shown, String> {
+        let shown = self.show(gpu, pixels)?;
+        self.again = match shown {
+            Shown::Presented => None,
+            Shown::InFlight | Shown::NoImage => again_after(shown, Instant::now(), period_ms()),
+        };
+        Ok(shown)
+    }
+
+    /// When the image the screen did not take is presented again, if one waits.
+    pub(crate) fn again_at(&self) -> Option<Instant> {
+        self.again
+    }
+
+    /// Presents `pixels` once.
     ///
     /// Cost: one service point of the device; one copy of the pixels into the upload ring; one
     /// batch of two copies and a presentation. No allocation once the first images are made.
-    pub(crate) fn present(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<Shown, String> {
+    fn show(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<Shown, String> {
         gpu.service()?;
         let queue = gpu.queue;
         let device = &gpu.opened.device;
@@ -526,6 +594,31 @@ mod tests {
         // From 400 by 300 to 4396 by 2298, 84 times the pixels: seven doublings, never more.
         assert!(made <= 7, "{made} rings made");
         assert_eq!(ring_grown(held, held / PIXEL_BYTES, None), None, "kept");
+    }
+
+    /// An image the screen did not take, in any window, is presented again a moment later, its
+    /// pixels kept: not at once (the loop would turn on it), within a period; one taken is not.
+    #[test]
+    fn an_image_the_screen_did_not_take_is_presented_again_later_within_a_period() {
+        let now = Instant::now();
+        let period_ms = 1000.0 / 120.0;
+        let period = Duration::from_secs_f64(f64::from(period_ms) / 1000.0);
+        for shown in [Shown::InFlight, Shown::NoImage] {
+            let Some(due) = again_after(shown, now, period_ms) else {
+                panic!("{shown:?}: not presented again");
+            };
+            assert!(due > now, "{shown:?}: not at once");
+            assert!(due < now + period, "{shown:?}: within a period");
+        }
+        assert_eq!(again_after(Shown::Presented, now, period_ms), None, "shown");
+        // Due, nothing changed: presented again as it is, none composed; not before it is due,
+        // never once something changed (a new image is composed then), nor with none waiting.
+        let again = again_after(Shown::InFlight, now, period_ms);
+        let due = again.unwrap_or(now);
+        assert!(presents_kept(again, due, false));
+        assert!(!presents_kept(again, now, false), "not yet due");
+        assert!(!presents_kept(again, due, true), "something changed");
+        assert!(!presents_kept(None, due, false), "none waits");
     }
 
     /// A ring grown by doubling never holds more than the screen the window is on: a window made

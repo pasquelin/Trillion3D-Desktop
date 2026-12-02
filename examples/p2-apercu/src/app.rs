@@ -42,7 +42,7 @@ use crate::labels::{self, Label, Language};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
-use crate::presenter::{self, Gpu, Presenter, Shown};
+use crate::presenter::{self, Gpu, Presenter, Shown, screen_period_ms};
 use crate::readout::{self, Readout};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -65,10 +65,6 @@ const TITLE: Label = Label::Brand;
 
 /// The layer of the main window: opaque, it fills its window.
 const MAIN_LAYER: t3dd_metal_bridge::LayerDesc = crate::presenter::layer(true);
-
-/// The period of the screen assumed until the screen gives its own (60 images a second), in
-/// milliseconds: what the line written at the end says of it.
-const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
 
 /// The rate the world's steps are numbered at when the screen gives none, in steps a second.
 const ASSUMED_RATE_HZ: u32 = 60;
@@ -625,9 +621,10 @@ struct Running {
     system_menu: SystemMenu,
     /// Whether an image is asked: an event came, a command plays, the window changed.
     woken: bool,
-    /// The image composed that the screen did not take, if one: its pixels stay in `frame`, and it
-    /// is presented again as it is, never composed again for that.
-    unshown: Option<Unshown>,
+    /// What the readout measured of the image last composed: whether it drew the view, if it was
+    /// measured. Read when the screen takes it later, presented again as it is from `frame` (see
+    /// the presenter).
+    kept_counted: Option<bool>,
     /// Images composed since the opening.
     composed: u64,
     drag: Option<Drag>,
@@ -1616,6 +1613,27 @@ impl Running {
         self.settings_pane
             .as_ref()
             .map_or_else(|| self.bounds(), Pane::bounds)
+    }
+
+    /// The images the screen did not take in the windows other than the main one, presented again
+    /// as they are when due at `now`, never composed again for that; when the next is due, if one
+    /// waits.
+    fn present_kept_panes(&mut self, now: Instant) -> Result<Option<Instant>, String> {
+        let panes = self
+            .settings_pane
+            .iter_mut()
+            .chain(self.windows.iter_mut().map(|window| &mut window.pane))
+            .chain(self.detached.iter_mut().map(|one| &mut one.pane))
+            .chain(self.picker.iter_mut().map(|picker| &mut picker.pane))
+            .chain(self.surface.pane_mut())
+            .chain(self.sub_surface.pane_mut())
+            .chain(self.tip_surface.pane_mut());
+        let mut next = None;
+        for pane in panes {
+            let due = pane.present_kept(&mut self.gpu, now)?;
+            next = [next, due].into_iter().flatten().min();
+        }
+        Ok(next)
     }
 
     /// Draws the window of settings into its own window, if it is open and what it shows
@@ -5429,7 +5447,7 @@ impl App {
             zoom: self.options.zoom,
             system_menu,
             woken: true,
-            unshown: None,
+            kept_counted: None,
             composed: 0,
             drag: None,
             arrival: None,
@@ -5487,17 +5505,18 @@ impl App {
         };
         // An image the screen did not take, nothing asking a new one: presented again as it is.
         let live = running.live_reason().is_some() || self.self_test.is_some();
-        if let Some(kept) = running
-            .unshown
-            .filter(|_| running.showing() && presents_kept(woken, live, running.layer_stale))
+        let period_ms = running.period_ms;
+        let changed = woken || live || running.layer_stale;
+        if running.showing()
+            && presenter::presents_kept(running.presenter.again_at(), Instant::now(), changed)
         {
-            let shown = running
-                .presenter
-                .present(&mut running.gpu, running.frame.bytes())?;
+            let shown =
+                running
+                    .presenter
+                    .present(&mut running.gpu, running.frame.bytes(), || period_ms)?;
             let now = Instant::now();
-            running.unshown = Unshown::after(Some(shown), now, running.period_ms, kept.counted);
             if shown == Shown::Presented
-                && let Some(drew_view) = kept.counted
+                && let Some(drew_view) = running.kept_counted
             {
                 running
                     .readout
@@ -5662,7 +5681,7 @@ impl App {
             Some(
                 running
                     .presenter
-                    .present(&mut running.gpu, running.frame.bytes())?,
+                    .present(&mut running.gpu, running.frame.bytes(), || period_ms)?,
             )
         } else {
             None
@@ -5673,13 +5692,9 @@ impl App {
             millis(presented - began)
         ));
         // An image the screen did not take is kept and presented again a moment later, never
-        // composed again for that: the screen never keeps an older state until the next event.
-        running.unshown = Unshown::after(
-            shown,
-            presented,
-            running.period_ms,
-            counted.then_some(draws_view),
-        );
+        // composed again for that (the presenter keeps when): the screen never keeps an older
+        // state until the next event.
+        running.kept_counted = counted.then_some(draws_view);
         for (part, time) in running.parts.iter_mut().zip([
             painted - began,
             copied - painted,
@@ -8684,6 +8699,19 @@ impl ApplicationHandler<Wake> for App {
         {
             eprintln!("p2-apercu: {message}");
         }
+        // The other windows: an image their screen did not take, presented again when due.
+        let kept = self
+            .running
+            .as_mut()
+            .map(|running| running.present_kept_panes(now));
+        let panes_due = match kept {
+            Some(Err(message)) => {
+                self.fail(event_loop, message);
+                return;
+            }
+            Some(Ok(due)) => due,
+            None => None,
+        };
         if let Some(running) = self.running.as_mut() {
             running.tell_floating();
             // A pause after the last image the readout says it rests: one image asked for that
@@ -8718,10 +8746,10 @@ impl ApplicationHandler<Wake> for App {
             .filter(|_| running.composes(testing));
         // An image the screen did not take is presented again when due, not at once.
         let again = running
-            .unshown
-            .map(|kept| kept.due)
+            .presenter
+            .again_at()
             .filter(|_| running.composes(testing));
-        let wake = [wake, running.tip_due(), readout_due, again]
+        let wake = [wake, running.tip_due(), readout_due, again, panes_due]
             .into_iter()
             .flatten()
             .min();
@@ -8912,43 +8940,6 @@ fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
         Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
         _ => return None,
     })
-}
-
-/// An image composed that the screen did not take (the GPU still read the place it goes through,
-/// or the surface gave no image): when it is presented again, its pixels kept; and, if the readout
-/// measured it, whether it drew the view (counted as shown once presented).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Unshown {
-    due: Instant,
-    counted: Option<bool>,
-}
-
-impl Unshown {
-    /// What an image `shown` so at `now` leaves, the screen's period `period_ms`, `counted` what
-    /// the readout measured of it: none when presented, or composed for a window that shows nothing
-    /// (the system gives it no image); else it is presented again
-    /// [`theme::PRESENT_AGAIN_PERIODS`] of a period later.
-    fn after(
-        shown: Option<Shown>,
-        now: Instant,
-        period_ms: f32,
-        counted: Option<bool>,
-    ) -> Option<Self> {
-        matches!(shown, Some(Shown::InFlight | Shown::NoImage)).then(|| {
-            let wait = f64::from(period_ms) * theme::PRESENT_AGAIN_PERIODS / f64::from(MILLI);
-            Self {
-                due: now + Duration::from_secs_f64(wait.max(0.0)),
-                counted,
-            }
-        })
-    }
-}
-
-/// Whether an image asked presents again the one the screen did not take, as it is, rather than
-/// composing one: nothing asks a new one, neither an event (`woken`), nor a world that moves or a
-/// self-test (`live`), nor a layer to paint again (`stale`).
-fn presents_kept(woken: bool, live: bool, stale: bool) -> bool {
-    !(woken || live || stale)
 }
 
 /// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks
@@ -9195,17 +9186,6 @@ fn extent_of(size: PhysicalSize<u32>) -> Option<LayerExtent> {
         width: size.width,
         height: size.height,
     })
-}
-
-/// The period of the screen of `window`, in milliseconds.
-fn screen_period_ms(window: &Window) -> f32 {
-    window
-        .current_monitor()
-        .and_then(|monitor| monitor.refresh_rate_millihertz())
-        .filter(|millihertz| *millihertz > 0)
-        .map_or(ASSUMED_PERIOD_MS, |millihertz| {
-            MILLI * MILLI / millihertz as f32
-        })
 }
 
 fn main_marker() -> Result<MainThreadMarker, String> {
@@ -9918,37 +9898,6 @@ mod tests {
             "a world that moves asks them all"
         );
         assert!(!wants_image(true, true, false), "never for a window hidden");
-    }
-
-    /// An image the screen did not take is kept and presented again a moment later, as it is: a
-    /// click at rest whose one image fell on a region the GPU still read shows all the same, and
-    /// no image is composed again for it, nor at once.
-    #[test]
-    fn an_image_the_screen_did_not_take_is_presented_again_later_never_composed_again() {
-        let now = Instant::now();
-        let period_ms = 1000.0 / 120.0;
-        let period = Duration::from_secs_f64(f64::from(period_ms) / 1000.0);
-        for shown in [Shown::InFlight, Shown::NoImage] {
-            let Some(kept) = Unshown::after(Some(shown), now, period_ms, Some(true)) else {
-                panic!("{shown:?}: not presented again");
-            };
-            assert!(kept.due > now, "{shown:?}: not at once");
-            assert!(kept.due < now + period, "{shown:?}: within a period");
-            assert_eq!(kept.counted, Some(true), "{shown:?}: its count kept");
-        }
-        let presented = Unshown::after(Some(Shown::Presented), now, period_ms, None);
-        assert_eq!(presented, None, "shown");
-        assert_eq!(Unshown::after(None, now, period_ms, None), None, "none");
-        // When due, with nothing else asked, the image kept is presented: none composed.
-        assert!(presents_kept(false, false, false));
-        // An event, a world that moves, a layer to paint: a new image is composed.
-        for (woken, live, stale) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ] {
-            assert!(!presents_kept(woken, live, stale), "{woken} {live} {stale}");
-        }
     }
 
     #[test]

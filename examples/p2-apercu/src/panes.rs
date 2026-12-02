@@ -7,7 +7,11 @@
 //! same components as the main window, into its own canvas, and presented through the same bridge
 //! to Metal. One writing for every sort: [`Pane::open`] with a [`PaneKind`], a place and a size.
 //!
-//! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing.
+//! A pane draws only when what it shows changed ([`Pane::stale`]); at rest it asks nothing. An
+//! image its screen did not take is presented again as it is ([`Pane::present_kept`]), by the
+//! rule of every window (`presenter.rs`).
+
+use std::time::Instant;
 
 use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
@@ -17,7 +21,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
 
 use crate::canvas::{Canvas, pixel_count};
-use crate::presenter::{Gpu, Presenter, Shown};
+use crate::presenter::{Gpu, Presenter, presents_kept, screen_period_ms};
 use crate::widgets;
 
 /// The sort of a window of the system.
@@ -242,13 +246,29 @@ impl Pane {
         Ok(())
     }
 
-    /// Presents what its canvas holds; it is no longer stale once presented.
+    /// Presents what its canvas holds; it is no longer stale, the screen taking it or not: one
+    /// the screen did not take is presented again as it is when due ([`Self::present_kept`]),
+    /// never composed again for that.
     pub(crate) fn present(&mut self, gpu: &mut Gpu) -> Result<(), String> {
-        match self.presenter.present(gpu, self.canvas.bytes())? {
-            Shown::Presented => self.stale = false,
-            Shown::NoImage | Shown::InFlight => {}
-        }
+        let window = &self.window;
+        self.presenter
+            .present(gpu, self.canvas.bytes(), || screen_period_ms(window))?;
+        self.stale = false;
         Ok(())
+    }
+
+    /// The image the screen did not take presented again from its canvas, as it is, when due at
+    /// `now` and nothing it shows changed since ([`crate::presenter::presents_kept`]); when the
+    /// next is due, if one waits.
+    pub(crate) fn present_kept(
+        &mut self,
+        gpu: &mut Gpu,
+        now: Instant,
+    ) -> Result<Option<Instant>, String> {
+        if presents_kept(self.presenter.again_at(), now, self.stale) {
+            self.present(gpu)?;
+        }
+        Ok(self.presenter.again_at().filter(|_| !self.stale))
     }
 }
 
