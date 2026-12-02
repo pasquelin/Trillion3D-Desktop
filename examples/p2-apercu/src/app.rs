@@ -7219,9 +7219,16 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), command::shortcut(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
-        // Its word follows what a click does.
-        Hit::FoldAll(_, true) => (Label::FoldAll, None, None),
-        Hit::FoldAll(_, false) => (Label::UnfoldAll, None, None),
+        // Its word follows what a click does; what folds or opens, as the panel says.
+        Hit::FoldAll(panel, folding) => (
+            if folding {
+                Label::FoldAll
+            } else {
+                Label::UnfoldAll
+            },
+            None,
+            Some(panels::FoldRows::of(panel).hint(folding)),
+        ),
         // A control greyed for now: why.
         Hit::Refused(why) => (why, None, None),
         // A name cut in its column: its whole name.
@@ -8405,6 +8412,63 @@ mod tests {
              qu’elle a des modifications non enregistrées."
         );
         assert!(tip_of(Hit::Scene).is_none(), "its words are its file's");
+    }
+
+    #[test]
+    fn the_button_that_folds_everything_names_what_each_sort_of_panel_folds_in_the_web_s_words() {
+        let said = |hit: Hit, language| {
+            tip_of(hit)
+                .map(|(name, _, help)| (name.text(language), help.map(|help| help.text(language))))
+        };
+        let fr = Language::French;
+        assert_eq!(
+            said(Hit::FoldAll(PanelId::Properties, true), fr),
+            Some((
+                "Tout replier",
+                Some("Replie tous les groupes d’un coup, pour retrouver le début du panneau")
+            ))
+        );
+        assert_eq!(
+            said(Hit::FoldAll(PanelId::Quality, false), fr),
+            Some(("Tout déplier", Some("Rouvre tous les groupes d’un coup")))
+        );
+        assert_eq!(
+            said(Hit::FoldAll(PanelId::Palette, false), fr),
+            Some((
+                "Tout déplier",
+                Some("Rouvre d’un coup toutes les catégories")
+            ))
+        );
+        assert_eq!(
+            said(Hit::FoldAll(PanelId::SceneTree, true), Language::English),
+            Some((
+                "Fold everything",
+                Some(
+                    "Folds at once the groups and the actors that carry others, to see only the \
+                     top of the scene"
+                )
+            ))
+        );
+        let refusal = |panel| {
+            panels::FoldRows::of(panel)
+                .refusal()
+                .map(|why| why.text(fr))
+        };
+        assert_eq!(
+            refusal(PanelId::Palette),
+            Some("Rien à replier : la liste ne montre aucune catégorie.")
+        );
+        assert_eq!(
+            refusal(PanelId::SceneTree),
+            Some(
+                "Rien à replier : seuls un groupe et un acteur qui en porte d’autres se replient."
+            )
+        );
+        assert_eq!(
+            refusal(PanelId::Properties),
+            None,
+            "a panel of sections is never greyed"
+        );
     }
 
     #[test]

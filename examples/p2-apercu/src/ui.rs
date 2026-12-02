@@ -687,21 +687,23 @@ impl Paint<'_> {
             };
             (tool, Hit::Inert(0))
         });
-        let folding = fold.map(|shown| match shown {
-            widgets::FoldShown::Open => (
+        let refusal = crate::panels::FoldRows::of(panel).refusal();
+        let folding = fold.map(|shown| match (shown, refusal) {
+            (widgets::FoldShown::Open, _) => (
                 widgets::Tool::new(Icon::Collapse),
                 Hit::FoldAll(panel, true),
             ),
-            widgets::FoldShown::Folded => {
-                (widgets::Tool::new(Icon::Expand), Hit::FoldAll(panel, false))
-            }
-            widgets::FoldShown::Bare => (
+            (widgets::FoldShown::Bare, Some(why)) => (
                 widgets::Tool {
                     disabled: true,
                     ..widgets::Tool::new(Icon::Collapse)
                 },
-                Hit::Refused(Label::NothingFolds),
+                Hit::Refused(why),
             ),
+            // All folded, or nothing that folds in a panel whose button is never greyed.
+            (widgets::FoldShown::Folded | widgets::FoldShown::Bare, _) => {
+                (widgets::Tool::new(Icon::Expand), Hit::FoldAll(panel, false))
+            }
         });
         let mut tools = [widgets::Tool::new(Icon::Collapse); 2];
         let mut hits = [Hit::Inert(0); 2];

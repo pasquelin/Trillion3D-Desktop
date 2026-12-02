@@ -78,11 +78,10 @@ impl Folds {
         self.folded[fold.panel.index()] ^= 1 << fold.section;
     }
 
-    /// What the sections `shown` (a bit each) of `panel` show as a whole.
+    /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
+    /// open, none shown included (the button of a panel of sections is never greyed).
     fn shown(&self, panel: PanelId, shown: u16) -> FoldShown {
-        if shown == 0 {
-            FoldShown::Bare
-        } else if self.folded[panel.index()] & shown == shown {
+        if self.folded[panel.index()] & shown == shown {
             FoldShown::Folded
         } else {
             FoldShown::Open
@@ -115,6 +114,50 @@ fn sections_of(panel: PanelId, chosen: bool) -> u16 {
         PanelId::Properties if chosen => sections(ENTITY_FIRST, ENTITY_SECTIONS.len()),
         PanelId::Properties => sections(0, SCENE_SECTIONS.len()),
         _ => 0,
+    }
+}
+
+/// What the button of the head of a panel that folds everything folds: what its bubble names, and
+/// why it is greyed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldRows {
+    /// The sections of a panel of properties: never greyed, it opens them when none is open.
+    Groups,
+    /// The categories of the palette.
+    Categories,
+    /// The branches of the tree of the scene.
+    Branches,
+}
+
+impl FoldRows {
+    /// What `panel` folds.
+    pub(crate) fn of(panel: PanelId) -> Self {
+        match panel {
+            PanelId::Palette => Self::Categories,
+            PanelId::SceneTree => Self::Branches,
+            _ => Self::Groups,
+        }
+    }
+
+    /// What its bubble says it does, `folding` (else opening).
+    pub(crate) fn hint(self, folding: bool) -> Label {
+        match (self, folding) {
+            (Self::Groups, true) => Label::FoldAllHint,
+            (Self::Groups, false) => Label::UnfoldAllHint,
+            (Self::Categories, true) => Label::FoldCategoriesHint,
+            (Self::Categories, false) => Label::UnfoldCategoriesHint,
+            (Self::Branches, true) => Label::FoldBranchesHint,
+            (Self::Branches, false) => Label::UnfoldBranchesHint,
+        }
+    }
+
+    /// Why it is greyed when nothing folds; none for the groups, whose button is never greyed.
+    pub(crate) fn refusal(self) -> Option<Label> {
+        match self {
+            Self::Groups => None,
+            Self::Categories => Some(Label::NothingFoldsCategories),
+            Self::Branches => Some(Label::NothingFoldsBranches),
+        }
     }
 }
 
