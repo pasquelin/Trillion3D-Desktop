@@ -60,28 +60,35 @@ impl CallingThread {
 
 /// What the calling thread is to the image (§3.11), the first that holds in this order: a
 /// worker of the frame family; a thread attached as the conductor; a thread that runs a task of
-/// a band of the image; anything else. Reads only: at most one borrow of the mark of a worker
-/// and one atomic read of the band its place runs, then one borrow of the attachments of the
-/// thread and, per attachment, one comparison and at most one atomic read. No write, no lock,
-/// no allocation, no call to the system once the thread touched its marks.
+/// a band of the image; anything else. Reads only: the plain mark of a worker, and for a worker
+/// one borrow of what it is and one atomic read of the band its place runs; for another thread,
+/// the plain count of its attachments, and for a thread that attached, one borrow of its
+/// attachments and, per attachment, one comparison and at most one atomic read. No write, no
+/// lock, no allocation, no call to the system once the thread touched its marks. The marks
+/// with a destructor are read only on a thread that wrote them: a thread that is neither a
+/// worker nor ever attached registers no destructor by reading.
 pub fn calling_thread() -> CallingThread {
-    let worker = WORKER_AT
-        .try_with(|at| {
-            let at = at.try_borrow().ok()?;
-            let at = at.as_ref()?;
-            Some(match at.family {
-                Family::Frame => CallingThread::FrameWorker,
-                Family::Service if runs_band_of_image(&at.shared, at.place) => {
-                    CallingThread::FrameTask
-                }
-                Family::Service => CallingThread::Other,
+    if WORKER.try_with(Cell::get).unwrap_or(WorkerMark::None) != WorkerMark::None {
+        // A worker is never attached (`attach` refuses it): its answer is whole.
+        return WORKER_AT
+            .try_with(|at| {
+                let at = at.try_borrow().ok()?;
+                let at = at.as_ref()?;
+                Some(match at.family {
+                    Family::Frame => CallingThread::FrameWorker,
+                    Family::Service if runs_band_of_image(&at.shared, at.place) => {
+                        CallingThread::FrameTask
+                    }
+                    Family::Service => CallingThread::Other,
+                })
             })
-        })
-        .ok()
-        .flatten();
-    // A worker is never attached (`attach` refuses it): its answer is whole.
-    if let Some(worker) = worker {
-        return worker;
+            .ok()
+            .flatten()
+            .unwrap_or(CallingThread::Other);
+    }
+    if ATTACHMENT_NAMES.try_with(Cell::get).unwrap_or(0) == 0 {
+        // Never attached: its list is empty.
+        return CallingThread::Other;
     }
     ATTACHMENTS
         .try_with(|attachments| {
@@ -337,5 +344,57 @@ pub(crate) fn refuse_wait(asking: Option<u64>) -> Result<(), TaskError> {
         Err(TaskError::WaitInsideTask)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{ATTACHMENTS, Attachment, CallingThread, WORKER_AT, WorkerAt, calling_thread};
+    use crate::participant::{Family, Scheduler, SchedulerConfig, given_machine};
+    use crate::threads::NoThreads;
+
+    /// A thread that is neither a worker nor ever attached never reads its marks that have a
+    /// destructor, so that reading registers none: a worker's cell or a conductor's attachment
+    /// posed on it without its plain mark — a state the scheduler never makes — is not seen.
+    #[test]
+    fn a_thread_neither_worker_nor_attached_reads_no_mark_with_a_destructor() {
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        let scheduler = match Scheduler::start_with(&config, &topology, Box::new(NoThreads)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = Arc::clone(&scheduler.shared);
+        let readings = std::thread::spawn(move || {
+            WORKER_AT.set(Some(WorkerAt {
+                family: Family::Frame,
+                shared,
+                place: 0,
+            }));
+            let beside_a_worker_cell = calling_thread();
+            drop(WORKER_AT.take());
+            ATTACHMENTS.with_borrow_mut(|attachments| {
+                attachments.push(Attachment {
+                    name: 0,
+                    turns_found: 0,
+                    runs_at: None,
+                    conductor: true,
+                });
+            });
+            let beside_an_attachment = calling_thread();
+            ATTACHMENTS.with_borrow_mut(Vec::clear);
+            (beside_a_worker_cell, beside_an_attachment)
+        })
+        .join();
+        assert_eq!(
+            readings.ok(),
+            Some((CallingThread::Other, CallingThread::Other))
+        );
+        drop(scheduler);
     }
 }
