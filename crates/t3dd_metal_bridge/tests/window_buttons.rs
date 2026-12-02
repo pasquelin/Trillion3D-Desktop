@@ -353,6 +353,23 @@ mod apple {
             Ok(())
         }
 
+        /// The window taken to full screen, `inside` run there if it entered, then the window
+        /// taken out of full screen, whatever failed before. The first failure is given back (the
+        /// entry's, then `inside`'s), saying the one of the exit if it failed too.
+        fn through_full_screen<T>(
+            &mut self,
+            made: &Made,
+            inside: impl FnOnce(&mut Self) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let inside = self.full_screen(made, true).and_then(|()| inside(self));
+            let left = self.full_screen(made, false);
+            match (inside, left) {
+                (Ok(value), Ok(())) => Ok(value),
+                (Err(first), Ok(())) | (Ok(_), Err(first)) => Err(first),
+                (Err(first), Err(exit)) => Err(format!("{first} (leaving full screen: {exit})")),
+            }
+        }
+
         /// The placement of `row` on the window, by the function.
         fn place(&self, made: &Made, row: &ButtonRow) -> Result<ButtonsPlacement, String> {
             place_system_buttons(&handle_of(&made.window)?, self.main, row)
@@ -443,7 +460,8 @@ mod apple {
     }
 
     /// The frames the test reads itself: the container of the title bar (when found as the child,
-    /// holding close, of the view close shares with the content view) and the three buttons.
+    /// holding a button, of the view that button shares with the content view; the first of
+    /// close, minimize and zoom still in the frame of the window gives it) and the three buttons.
     #[derive(Debug, Clone, Copy)]
     struct Seen {
         bar: Option<Frame>,
@@ -513,17 +531,17 @@ mod apple {
         Ok([close, minimize, zoom])
     }
 
-    /// The frame of the window: the view its close button shares with the content view.
+    /// The frame of the window: the view a button of its title bar shares with the content view.
     fn frame_view(
         window: &NSWindow,
-        close: &objc2_app_kit::NSButton,
+        button: &objc2_app_kit::NSButton,
     ) -> Result<Retained<NSView>, String> {
         let content = window
             .contentView()
             .ok_or("the window has no content view")?;
-        close
+        button
             .ancestorSharedWithView(&content)
-            .ok_or_else(|| "close and the content share no view".to_owned())
+            .ok_or_else(|| "the button and the content share no view".to_owned())
     }
 
     /// The frames of the title bar of `window`, as the test reads them.
@@ -536,11 +554,12 @@ mod apple {
             height: rect.size.height,
         };
         let buttons = buttons_of(window)?;
-        let bar = frame_view(window, &buttons[0]).ok().and_then(|frame| {
+        let bar = buttons.iter().find_map(|button| {
+            let frame = frame_view(window, button).ok()?;
             frame
                 .subviews()
                 .iter()
-                .find(|child| buttons[0].isDescendantOf(child))
+                .find(|child| button.isDescendantOf(child))
                 .map(|container| top_left(frame.convertRect_toView(container.frame(), None)))
         });
         Ok(Seen {
@@ -718,7 +737,8 @@ mod apple {
     ///
     /// Red if a valid row answers anything but `Unplaced { as_before: true }`, if the low row
     /// answers anything but the refusal (a refusal made after the search of the container answers
-    /// `Unplaced`), or if a frame moved.
+    /// `Unplaced`), or if a frame moved: the container's (found by the test through minimize when
+    /// close is out) and the three buttons'.
     fn button_row_invalid_is_refused_on_a_bar_built_otherwise(session: &mut Session) -> Ran {
         /// How the bar is built otherwise.
         enum Otherwise {
@@ -740,6 +760,10 @@ mod apple {
                 }
             };
             let otherwise = seen(&made.appkit)?;
+            // The container is compared too: found by close, or by minimize once close is out.
+            check(otherwise.bar.is_some(), || {
+                format!("{out} out of the bar: the test finds no container to compare")
+            })?;
             let answer = session.place(&made, &ROW)?;
             check(
                 matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
@@ -795,14 +819,33 @@ mod apple {
     /// of the row right of the group, where the header has its controls, give the content view (or
     /// a view in it), at the middle of the row and in the band the container gained by growing
     /// (from the bottom of the system's bar to the bottom of the row: its middle, and one point
-    /// above the row's bottom): the grown container takes no click of the header. Red if a button
-    /// is not given at its centre, or if one of those points gives another view.
+    /// above the row's bottom): the grown container takes no click of the header. First, the band
+    /// is checked to be one: the system's container ends above the row's bottom, and the placed one
+    /// reaches it. Red if the container did not grow to the row's bottom, if a button is not given
+    /// at its centre, or if one of those points gives another view.
     fn system_buttons_clicks_reach_them_and_the_header_beside(session: &mut Session) -> Ran {
         let PlacedWindow { made, system, .. } = placed_window(session)?;
-        let system_bottom = system
+        let system_bar = system
             .bar
-            .ok_or("the container of the system is not found")?
-            .height;
+            .ok_or("the container of the system is not found")?;
+        let system_bottom = system_bar.top + system_bar.height;
+        let now = seen(&made.appkit)?;
+        let bar = now
+            .bar
+            .ok_or("the container is not found after the placement")?;
+        check(system_bottom < ROW_BOTTOM, || {
+            format!("the system's container ends at {system_bottom}, past the row's bottom")
+        })?;
+        check(
+            bar.top + bar.height >= ROW_BOTTOM - ROW.tolerance_pt,
+            || {
+                format!(
+                    "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
+                     was gained",
+                    bar.top + bar.height
+                )
+            },
+        )?;
         let downs = [
             ROW_CENTRE,
             (system_bottom + ROW_BOTTOM) / 2.0,
@@ -811,7 +854,6 @@ mod apple {
         let buttons = buttons_of(&made.appkit)?;
         let frame = frame_view(&made.appkit, &buttons[0])?;
         let content = made.appkit.contentView().ok_or("no content view")?;
-        let now = seen(&made.appkit)?;
         let size = made.appkit.frame().size;
         let at = |left: f64, down: f64| hit_at(&frame, size.height, left, down);
         for (index, (button, read)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
@@ -1030,12 +1072,12 @@ mod apple {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let PlacedWindow { made, .. } = placed_window(session)?;
-        let entered = session.full_screen(&made, true);
-        let before = seen(&made.appkit);
-        let answer = session.place(&made, &ROW);
-        let after = seen(&made.appkit);
-        session.full_screen(&made, false)?;
-        let (before, answer, after) = (entered.and(before)?, answer?, after?);
+        let (before, answer, after) = session.through_full_screen(&made, |session| {
+            let before = seen(&made.appkit)?;
+            let answer = session.place(&made, &ROW)?;
+            let after = seen(&made.appkit)?;
+            Ok((before, answer, after))
+        })?;
         check(matches!(answer, ButtonsPlacement::SystemPlaced), || {
             format!("in full screen the answer is {answer:?}")
         })?;
@@ -1051,8 +1093,7 @@ mod apple {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
-        session.full_screen(&made, true)?;
-        session.full_screen(&made, false)?;
+        session.through_full_screen(&made, |_| Ok(()))?;
         let kept = at_row(&seen(&made.appkit)?, &system).is_ok();
         println!(
             "    note: out of full screen, before the call: AppKit {}",
@@ -1099,8 +1140,7 @@ mod apple {
             return Ok(Outcome::Passed);
         }
         let PlacedWindow { made, before, .. } = placed_window(session)?;
-        session.full_screen(&made, true)?;
-        session.full_screen(&made, false)?;
+        session.through_full_screen(&made, |_| Ok(()))?;
         let answer = session.restore(&made, &before)?;
         let rebuilt = matches!(answer, ButtonsPlacement::SystemPlaced);
         println!(

@@ -156,7 +156,7 @@ pub enum ButtonsPlacement {
 /// answer is [`Unplaced`].
 ///
 /// Refused, before anything is written: a row not finite, negative, of no height, whose bottom is
-/// not finite, or lower than a button, or a tolerance of zero or less
+/// not finite, or lower than a button, or a tolerance not finite, of zero or less
 /// (`gpu.surface.button_row_invalid`); a handle of another kind than AppKit or UIKit, or a view of
 /// another class (`gpu.surface.window_kind_unsupported`). Never refused for the size of the
 /// window: a row that ends below it, or a margin wider than it, is placed, cut by the window.
@@ -952,6 +952,9 @@ mod tests {
             width: f64,
             height: f64,
             bar: Rect,
+            /// The frame of the container as the search of a call read it: frozen at the start of
+            /// each call ([`Double::search`]), as AppKit's title bar keeps the one `find` read.
+            found: Rect,
             buttons: [Rect; BUTTONS],
             bar_id: u32,
             buttons_stay: bool,
@@ -969,6 +972,7 @@ mod tests {
                     width: WIDTH,
                     height: HEIGHT,
                     bar: SYSTEM_BAR,
+                    found: SYSTEM_BAR,
                     buttons: system_buttons(&SYSTEM_BAR, side),
                     bar_id: 1,
                     buttons_stay: false,
@@ -977,6 +981,13 @@ mod tests {
                     parents_taken: core::cell::Cell::new(0),
                     writes: Vec::new(),
                 }
+            }
+
+            /// The search of the title bar, at the start of a call: the frame of the container is
+            /// read once and frozen for the call.
+            fn search(&mut self) -> &mut Self {
+                self.found = self.bar;
+                self
             }
 
             fn wrote(&mut self, write: Write) {
@@ -1003,7 +1014,7 @@ mod tests {
             }
 
             fn bar_as_found(&self) -> Rect {
-                self.bar
+                self.found
             }
 
             fn bar(&self) -> Rect {
@@ -1079,7 +1090,7 @@ mod tests {
         fn buttons_centred_in_the_row_from_their_starting_side() {
             for side in [Side::Left, Side::Right] {
                 let mut double = Double::new(side);
-                let (group, moved, before) = placed(place_on(&mut double, &ROW));
+                let (group, moved, before) = placed(place_on(double.search(), &ROW));
                 assert!(
                     moved && before.is_some(),
                     "{side:?}: a placement that wrote"
@@ -1132,7 +1143,7 @@ mod tests {
             for row in rows {
                 assert_eq!(check_row(&row), Ok(()), "{row:?} refused");
                 let mut double = Double::new(Side::Left);
-                let (_, moved, _) = placed(place_on(&mut double, &row));
+                let (_, moved, _) = placed(place_on(double.search(), &row));
                 assert!(moved, "{row:?}: the placement wrote nothing");
                 let wanted = (row.top_pt + row.height_pt).min(HEIGHT);
                 assert_near(double.bar.height, wanted, "the container's height");
@@ -1163,7 +1174,7 @@ mod tests {
         #[test]
         fn second_call_writes_nothing() {
             let mut double = Double::new(Side::Left);
-            let _ = placed(place_on(&mut double, &ROW));
+            let _ = placed(place_on(double.search(), &ROW));
             assert_eq!(
                 double.parents_taken.get(),
                 1,
@@ -1171,7 +1182,7 @@ mod tests {
             );
             double.writes.clear();
             double.parents_taken.set(0);
-            let (_, moved, before) = placed(place_on(&mut double, &ROW));
+            let (_, moved, before) = placed(place_on(double.search(), &ROW));
             assert!(!moved, "the second call moved");
             assert!(before.is_none(), "a call that only reads gave a place");
             assert!(double.writes.is_empty(), "the second call wrote");
@@ -1194,24 +1205,24 @@ mod tests {
             double.another_form = true;
             let (bar, buttons) = (double.bar, double.buttons);
             assert!(
-                unplaced(place_on(&mut double, &ROW)),
+                unplaced(place_on(double.search(), &ROW)),
                 "the answer says the buttons are not as before"
             );
             assert!(double.writes.is_empty(), "a placement wrote on it");
             assert_eq!((double.bar, double.buttons), (bar, buttons));
 
             let mut double = Double::new(Side::Left);
-            let (_, _, before) = placed(place_on(&mut double, &ROW));
+            let (_, _, before) = placed(place_on(double.search(), &ROW));
             let Some(before) = before else {
                 panic!("the placement gave no place");
             };
             double.another_form = true;
             double.writes.clear();
-            let (_, moved, _) = placed(place_on(&mut double, &ROW));
+            let (_, moved, _) = placed(place_on(double.search(), &ROW));
             assert!(!moved && double.writes.is_empty(), "a call in place wrote");
             assert!(
                 unplaced(restore_on(
-                    &mut double,
+                    double.search(),
                     &before.bar,
                     &before.place,
                     TOLERANCE
@@ -1242,7 +1253,7 @@ mod tests {
             let mut double = Double::new(Side::Left);
             double.buttons_stay = true;
             let buttons = double.buttons;
-            let as_before = unplaced(place_on(&mut double, &ROW));
+            let as_before = unplaced(place_on(double.search(), &ROW));
             assert!(as_before, "the answer says the buttons are not as before");
             assert_eq!(
                 double.bar, SYSTEM_BAR,
@@ -1268,14 +1279,27 @@ mod tests {
             let mut double = Double::new(Side::Left);
             double.buttons_stay = true;
             let own = Rect {
+                left: 3.0,
+                top: 2.0,
                 width: WIDTH - 100.0,
-                ..SYSTEM_BAR
+                height: SYSTEM_BAR.height + 2.0,
             };
-            double.relaid = Some((4, own, system_buttons(&own, Side::Left)));
-            let as_before = unplaced(place_on(&mut double, &ROW));
+            // The placement writes the container and the three buttons; AppKit lays the bar out
+            // after the fourth write.
+            let placement_writes = 1 + BUTTONS;
+            double.relaid = Some((placement_writes, own, system_buttons(&own, Side::Left)));
+            let as_before = unplaced(place_on(double.search(), &ROW));
             assert!(
                 !as_before,
                 "a bar laid out by AppKit meanwhile said as before"
+            );
+            assert_eq!(
+                double.writes.get(placement_writes),
+                Some(&Write::Bar(Rect {
+                    height: SYSTEM_BAR.height,
+                    ..own
+                })),
+                "the putting back did not write the container read back, at the height read before"
             );
         }
 
@@ -1288,7 +1312,7 @@ mod tests {
         fn system_buttons_restore_keeps_the_current_width() {
             for side in [Side::Left, Side::Right] {
                 let mut double = Double::new(side);
-                let (_, _, before) = placed(place_on(&mut double, &ROW));
+                let (_, _, before) = placed(place_on(double.search(), &ROW));
                 let Some(before) = before else {
                     panic!("{side:?}: the placement gave no place");
                 };
@@ -1306,7 +1330,7 @@ mod tests {
                 });
                 double.writes.clear();
                 let (_, moved, _) = placed(restore_on(
-                    &mut double,
+                    double.search(),
                     &before.bar,
                     &before.place,
                     TOLERANCE,
@@ -1339,14 +1363,14 @@ mod tests {
         #[test]
         fn system_buttons_restore_on_a_rebuilt_bar_writes_nothing() {
             let mut double = Double::new(Side::Left);
-            let (_, _, before) = placed(place_on(&mut double, &ROW));
+            let (_, _, before) = placed(place_on(double.search(), &ROW));
             let Some(before) = before else {
                 panic!("the placement gave no place");
             };
             double.bar_id += 1;
             double.writes.clear();
             assert!(matches!(
-                restore_on(&mut double, &before.bar, &before.place, TOLERANCE),
+                restore_on(double.search(), &before.bar, &before.place, TOLERANCE),
                 Answer::SystemPlaced
             ));
             assert!(
