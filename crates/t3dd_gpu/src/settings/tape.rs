@@ -6,14 +6,28 @@
 
 use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
+use core::sync::atomic::Ordering;
 
 use t3dd_base::{BuildSetting, build_setting};
-use t3dd_reflect::Reflect;
-use t3dd_settings::{FactView, SettingRef, SettingValue, Settings};
+use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::{FactView, SettingRef, SettingSetValue, SettingValue, Settings};
 
+use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::{GpuFlightSettings, PERMILLE, setting_key, within};
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
+
+/// Carries a change of `gpu.encode.min_block_words` to the open `device`: at the service point
+/// of the module, once per change, never per image; the plan of the next image reads it.
+pub(crate) fn carry_tape_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(encode) = value_as::<GpuEncodeSettings>(values) {
+        // Relaxed: a value of a setting, read alone by the plan; it orders nothing.
+        device
+            .image
+            .min_block_words
+            .store(encode.min_block_words, Ordering::Relaxed);
+    }
+}
 
 /// Fixed (format): the bytes of one word of a tape.
 pub(crate) const WORD_BYTES: u32 = u32::BITS / u8::BITS;
@@ -677,8 +691,31 @@ impl TapeOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use t3dd_base::NameKey;
     use t3dd_settings::{CpuLevel, FactSet, FactValue};
+
+    use crate::backend::DeviceOptions;
+    use crate::encode::tests::{Images, blocks_of, buffer, lend_ranked, words};
+    use crate::retire::tests::device;
+
+    #[test]
+    fn a_block_floor_changed_while_running_reaches_the_plan() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
+        let mut images = Images::new(&device, 4);
+        carry_tape_setting(
+            &device,
+            &GpuEncodeSettings {
+                min_block_words: 1 << 20,
+            },
+        );
+        lend_ranked(&device, 8, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(blocks_of(&device), [(0, 7)], "one block under the floor");
+        assert_eq!(words(&device, each), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
 
     /// A machine whose fastest level has `l2` bytes shared by `cores`, `l1d` of first level.
     fn facts(l2: u64, cores: u32, l1d: u64) -> FactSet {

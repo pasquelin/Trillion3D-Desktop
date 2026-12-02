@@ -13,12 +13,23 @@
 //! each queue on the others, lent to the device, then taken back and drained by their owner,
 //! who pushes its kept tapes again at the next image: nothing is allocated per image.
 
-use atomic_refcell::AtomicRefCell;
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+use t3dd_base::{ErrorCode, HasErrorCode};
+use t3dd_journal::journal;
+use t3dd_tasks::{BlockOutput, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
+
+use crate::backend::objects::{NativeQueue, NativeWait};
+use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch};
 use crate::device::GpuDevice;
-use crate::model::error::GpuError;
-use crate::queue::QueueRole;
+use crate::model::error::{GpuError, codes};
+use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
+use crate::queue::{QueueMap, QueueRole};
+use crate::retire::widen;
 use crate::settings::memory::within;
 use crate::settings::tape::{GpuTapeSettings, TapeOptions};
 use crate::tape::kept::KeptTape;
@@ -98,33 +109,463 @@ impl ImageTapes {
     }
 }
 
+impl ImageTape {
+    /// The tape to encode.
+    fn command(&self) -> &CommandTape {
+        match self {
+            Self::Recorded(tape) => tape,
+            Self::Kept(kept) => kept.tape(),
+        }
+    }
+}
+
+impl ImageTapes {
+    /// The waits of the submission of the native queue `queue` in this image, through the map
+    /// of the queues, into `out`: the highest value per other native queue, a wait on `queue`
+    /// itself left out (the order of the queue holds it). The number written.
+    pub(crate) fn native_waits(
+        &self,
+        queues: &QueueMap,
+        queue: NativeQueue,
+        out: &mut [NativeWait; QueueRole::COUNT],
+    ) -> usize {
+        let mut written = 0;
+        for on in QueueRole::ALL {
+            if queues.native(on) != queue {
+                continue;
+            }
+            for of in QueueRole::ALL {
+                let value = wait_place(on, of)
+                    .and_then(|place| self.waits.get(place).copied())
+                    .unwrap_or(0);
+                let native = queues.native(of);
+                if value == 0 || native == queue {
+                    continue;
+                }
+                let held = out.get(..written).unwrap_or(&[]);
+                if let Some(at) = held.iter().position(|wait| wait.queue == native) {
+                    if let Some(wait) = out.get_mut(at) {
+                        wait.value = wait.value.max(value);
+                    }
+                } else if let Some(wait) = out.get_mut(written) {
+                    *wait = NativeWait {
+                        queue: native,
+                        value,
+                    };
+                    written += 1;
+                }
+            }
+        }
+        written
+    }
+}
+
+/// A block of an image (§3.10 points 2 and 3): its batch, the ranks in the image of its first
+/// and of its last tape, and what its encoding did. Written by the part that encodes it, read
+/// in the order of the blocks by the submission.
+#[derive(Debug)]
+pub(crate) struct ImageBlock {
+    batch: NativeBatch,
+    first: u32,
+    last: u32,
+    report: EncodeReport,
+}
+
+impl ImageBlock {
+    /// An empty block on the first native queue.
+    fn empty() -> Self {
+        Self {
+            batch: NativeBatch::empty(BatchKind::Image, NativeQueue(0)),
+            first: 0,
+            last: 0,
+            report: EncodeReport::default(),
+        }
+    }
+
+    /// Takes its batch and its report, leaving an empty batch of the same queue and kind and
+    /// a report of nothing.
+    pub(crate) fn take(&mut self) -> (NativeBatch, EncodeReport) {
+        let empty = NativeBatch::empty(self.batch.kind(), self.batch.queue());
+        (
+            core::mem::replace(&mut self.batch, empty),
+            core::mem::take(&mut self.report),
+        )
+    }
+}
+
 /// What the nodes of an image change on a device: made at its opening, dropped before the
 /// realization.
-#[derive(Debug)]
 pub(crate) struct ImageWork {
     /// The tapes lent for the image in progress.
     tapes: AtomicRefCell<Option<ImageTapes>>,
     /// The places of a list of the tapes of an image.
     tape_places: usize,
+    /// The blocks of the image, `gpu.pools.max_per_queue` + (native queues) cases.
+    pub(crate) blocks: BlockOutput<ImageBlock>,
+    /// Per native queue, the list of the batches the submission hands to the realization.
+    pub(crate) lists: Box<[AtomicRefCell<BatchList>]>,
+    /// Whether the image in progress is refused: nothing of it is submitted.
+    refused: AtomicBool,
+    /// The code of the first refusal of the image in progress, for the journal.
+    refusal: AtomicRefCell<Option<ErrorCode>>,
+    /// The images refused since the opening.
+    refused_images: AtomicU64,
+    /// `gpu.pools.max_per_queue`: the bound of the parts of the encoding.
+    max_per_queue: u32,
+    /// Per native queue, its first block in the round, then the end of the last one: the
+    /// blocks of the queue `q` are `starts[q]` to `starts[q + 1]` − 1.
+    starts: Box<[AtomicU32]>,
+    /// `gpu.encode.min_block_words`, carried at each change.
+    pub(crate) min_block_words: AtomicU32,
+}
+
+impl core::fmt::Debug for ImageWork {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImageWork")
+            .field("tape_places", &self.tape_places)
+            .field("max_per_queue", &self.max_per_queue)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ImageWork {
-    /// The work of a device opened with `options`.
+    /// The work of a device opened with `options`, on `natives` native queues.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value of `options` outside its range.
-    pub(crate) fn new(options: &TapeOptions) -> Result<Self, GpuError> {
+    pub(crate) fn new(options: &TapeOptions, natives: u32) -> Result<Self, GpuError> {
         let per_image = within(
             GpuTapeSettings::TAPES_PER_IMAGE,
             GpuTapeSettings::TAPES_PER_IMAGE_RANGE,
             options.tape.tapes_per_image,
         )?;
         let growth = options.sizes()?.growth_factor;
+        let max_per_queue = options.max_per_queue()?.get();
+        let places = widen(max_per_queue);
         Ok(Self {
             tapes: AtomicRefCell::new(None),
             tape_places: usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX),
+            blocks: BlockOutput::with_capacity(
+                max_per_queue.saturating_add(natives),
+                ImageBlock::empty,
+            ),
+            lists: (0..natives)
+                .map(|_| AtomicRefCell::new(BatchList::with_capacity(places)))
+                .collect(),
+            refused: AtomicBool::new(false),
+            refusal: AtomicRefCell::new(None),
+            refused_images: AtomicU64::new(0),
+            max_per_queue,
+            starts: (0..=natives).map(|_| AtomicU32::new(0)).collect(),
+            min_block_words: AtomicU32::new(options.encode.min_block_words),
         })
+    }
+
+    /// Marks the image in progress refused by `code`: nothing of it is submitted.
+    pub(crate) fn refuse(&self, code: ErrorCode) {
+        // Relaxed: read by the submission after the node, which the graph orders.
+        self.refused.store(true, Ordering::Relaxed);
+        if let Ok(mut first) = self.refusal.try_borrow_mut() {
+            first.get_or_insert(code);
+        }
+    }
+
+    /// Whether the image in progress is refused.
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Counts the image in progress refused and says it in the journal, channel `gpu`.
+    pub(crate) fn say_refused(&self) {
+        let code = self
+            .refusal
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut first| first.take())
+            .unwrap_or(codes::USAGE_MISMATCH);
+        let count = self.refused_images.fetch_add(1, Ordering::Relaxed) + 1;
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "an image refused by {}: none of its batches submitted ({} images refused since the opening)",
+            code,
+            count
+        );
+    }
+
+    /// The tapes lent, borrowed for reading by the plan or by a part; `None` when the cell is
+    /// held (the image refused) or nothing is lent.
+    fn lent(&self) -> Option<AtomicRef<'_, ImageTapes>> {
+        let Ok(tapes) = self.tapes.try_borrow() else {
+            self.refuse(codes::USAGE_MISMATCH);
+            return None;
+        };
+        AtomicRef::filter_map(tapes, Option::as_ref)
+    }
+
+    /// The tapes lent, borrowed for the submission; `None` as for `lent`.
+    pub(crate) fn lent_mut(&self) -> Option<AtomicRefMut<'_, ImageTapes>> {
+        let Ok(tapes) = self.tapes.try_borrow_mut() else {
+            self.refuse(codes::USAGE_MISMATCH);
+            return None;
+        };
+        AtomicRefMut::filter_map(tapes, Option::as_mut)
+    }
+
+    /// Discards every batch of `list`, a fault of the device noted as the refusal of the image.
+    pub(crate) fn discard_list(&self, device: &GpuDevice, list: &mut BatchList) {
+        if list.as_slice().is_empty() {
+            return;
+        }
+        if let Err(error) = device.backend_ref().discard(list) {
+            self.refuse(error.code());
+        }
+    }
+
+    /// Puts `batch` in the list of its queue to be discarded with it; a full list is discarded
+    /// first.
+    fn throw(&self, device: &GpuDevice, batch: NativeBatch) {
+        let Some(cell) = self.lists.get(widen(batch.queue().0)) else {
+            return;
+        };
+        let Ok(mut list) = cell.try_borrow_mut() else {
+            // The batch stays with nobody to end it: the list is held by a fault of
+            // construction, said by the refusal of the image.
+            self.refuse(codes::USAGE_MISMATCH);
+            drop(batch);
+            return;
+        };
+        if let Err(batch) = list.push(batch) {
+            self.discard_list(device, &mut list);
+            if let Err(batch) = list.push(batch) {
+                drop(batch);
+            }
+        }
+    }
+
+    /// The plan of the encoding: throws what a round before left, then shares the tapes in
+    /// blocks queue by queue and starts the round. The most blocks of a queue.
+    fn plan(&self, device: &GpuDevice, participants: u32) -> u32 {
+        // Relaxed: the plan runs before the parts and the submission, ordered by the graph.
+        self.refused.store(false, Ordering::Relaxed);
+        if let Ok(mut first) = self.refusal.try_borrow_mut() {
+            *first = None;
+        }
+        // A batch left filled in a case of the round before (an image refused, or a panic
+        // between `encode` and `submit`): thrown, with what the list of its queue held.
+        let mut thrown = false;
+        for block in 0..self.blocks.cases() {
+            match self.blocks.write(block, |case| case.take().0) {
+                Ok(batch) if !batch.is_empty() => {
+                    thrown = true;
+                    self.throw(device, batch);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.refuse(error.code());
+                    return 0;
+                }
+            }
+        }
+        if thrown {
+            for cell in &self.lists {
+                if let Ok(mut list) = cell.try_borrow_mut() {
+                    self.discard_list(device, &mut list);
+                }
+            }
+        }
+        let Some(tapes) = self.lent() else {
+            return 0;
+        };
+        let workers = participants.clamp(1, self.max_per_queue.max(1));
+        // Relaxed: a value of a setting, read alone.
+        let floor = self.min_block_words.load(Ordering::Relaxed);
+        let target = block_target(&tapes.tapes, workers, floor).unwrap_or(u64::MAX);
+        let queues = device.queues();
+        let natives = u32::try_from(self.lists.len()).unwrap_or(u32::MAX);
+        let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
+        // First pass: the blocks of each queue, summed into the starts.
+        let mut total = 0_u32;
+        let mut most = 0_u32;
+        for queue in 0..natives {
+            let count = share(&tapes.tapes, native_of, queue, target, |_, _| {});
+            if let Some(start) = self.starts.get(widen(queue)) {
+                start.store(total, Ordering::Relaxed);
+            }
+            total = total.saturating_add(count);
+            most = most.max(count);
+        }
+        if let Some(end) = self.starts.get(widen(natives)) {
+            end.store(total, Ordering::Relaxed);
+        }
+        if let Err(error) = self.blocks.begin(total) {
+            self.refuse(error.code());
+            return 0;
+        }
+        // Second pass: each block's tapes and queue written into its case.
+        let mut block = 0_u32;
+        for queue in 0..natives {
+            share(&tapes.tapes, native_of, queue, target, |first, last| {
+                let written = self.blocks.write(block, |case| {
+                    case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
+                    case.first = first;
+                    case.last = last;
+                });
+                if let Err(error) = written {
+                    self.refuse(error.code());
+                }
+                block += 1;
+            });
+        }
+        if self.is_refused() { 0 } else { most }
+    }
+
+    /// Encodes, for each part of `parts`, the block of that rank of each native queue.
+    fn encode_parts(&self, device: &GpuDevice, ctx: &TaskContext<'_>, parts: Range<u32>) {
+        let Some(tapes) = self.lent() else {
+            return;
+        };
+        let handles = device.handles();
+        let queues = device.queues();
+        for part in parts {
+            let ends = self.starts.iter().skip(1);
+            for (queue, (start, end)) in self.starts.iter().zip(ends).enumerate() {
+                // Relaxed: written by the plan, which the scheduler orders before the parts.
+                let block = start.load(Ordering::Relaxed).saturating_add(part);
+                if block >= end.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let native = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+                let written = self.blocks.write(block, |case| {
+                    let first = widen(case.first);
+                    let last = widen(case.last);
+                    let mut run = ctx
+                        .scratch()
+                        .vec_with_capacity(last.saturating_sub(first).saturating_add(1));
+                    for tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
+                        let tape = tape.command();
+                        if queues.native(tape.header().queue) == native && tape.words() > 0 {
+                            run.push(tape);
+                        } else if !run.is_empty() {
+                            let report =
+                                device
+                                    .backend_ref()
+                                    .encode(&run, &handles, part, &mut case.batch);
+                            add(&mut case.report, &report);
+                            run.clear();
+                        }
+                    }
+                    if !run.is_empty() {
+                        let report =
+                            device
+                                .backend_ref()
+                                .encode(&run, &handles, part, &mut case.batch);
+                        add(&mut case.report, &report);
+                    }
+                });
+                if let Err(error) = written {
+                    self.refuse(error.code());
+                }
+            }
+        }
+    }
+}
+
+/// Adds what an encoding did to `sum`: the counts added, the first skip and the first refusal
+/// kept.
+pub(crate) fn add(sum: &mut EncodeReport, report: &EncodeReport) {
+    sum.commands = sum.commands.saturating_add(report.commands);
+    for (count, more) in sum.skipped.iter_mut().zip(report.skipped) {
+        *count = count.saturating_add(more);
+    }
+    if sum.first_skip.is_none() {
+        sum.first_skip = report.first_skip;
+    }
+    if sum.refused.is_none() {
+        sum.refused = report.refused;
+    }
+}
+
+/// The words a block of `tapes` aims at (§3.10 point 2): the words of the image divided by
+/// `workers`, rounded up, never under `floor`; `None` when the image has no word to encode.
+fn block_target(tapes: &[ImageTape], workers: u32, floor: u32) -> Option<u64> {
+    let total: u64 = tapes.iter().map(|tape| tape.command().words()).sum();
+    (total > 0).then(|| {
+        total
+            .div_ceil(u64::from(workers.max(1)))
+            .max(u64::from(floor))
+    })
+}
+
+/// Shares the tapes of the native queue `queue` in blocks (§3.10 point 3): its tapes, in the
+/// order of submission, are added to its current block while it stays under `target`. Calls
+/// `block` with the ranks of the first and of the last tape of each block, in order; returns
+/// its blocks. A tape without a word enters no block. One pass, no allocation.
+fn share(
+    tapes: &[ImageTape],
+    native_of: impl Fn(&CommandTape) -> u32,
+    queue: u32,
+    target: u64,
+    mut block: impl FnMut(u32, u32),
+) -> u32 {
+    let mut count = 0;
+    let mut words = 0_u64;
+    let mut open: Option<(u32, u32)> = None;
+    for (rank, tape) in tapes.iter().enumerate() {
+        let tape = tape.command();
+        if tape.words() == 0 || native_of(tape) != queue {
+            continue;
+        }
+        let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+        let (first, _) = open.unwrap_or((rank, rank));
+        open = Some((first, rank));
+        words = words.saturating_add(tape.words());
+        if words >= target {
+            block(first, rank);
+            count += 1;
+            words = 0;
+            open = None;
+        }
+    }
+    if let Some((first, last)) = open {
+        block(first, last);
+        count += 1;
+    }
+    count
+}
+
+/// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
+/// queue by queue; its part of rank j encodes the block of rank j of each native queue. It
+/// holds its device weakly: the device closed, it does nothing.
+#[derive(Debug)]
+pub struct NativeEncodeTask {
+    device: Weak<GpuDevice>,
+}
+
+impl NativeEncodeTask {
+    /// The encoding node of `device`, off the image.
+    pub fn new(device: &Arc<GpuDevice>) -> Self {
+        Self {
+            device: Arc::downgrade(device),
+        }
+    }
+}
+
+impl FrameTask for NativeEncodeTask {
+    fn plan(&self, input: &PlanInput) -> WorkPlan {
+        let blocks = self
+            .device
+            .upgrade()
+            .map_or(0, |device| device.image.plan(&device, input.participants));
+        WorkPlan { blocks, rows: None }
+    }
+
+    fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
+        if let Some(device) = self.device.upgrade() {
+            device.image.encode_parts(&device, ctx, blocks);
+        }
+        Ok(())
     }
 }
 
@@ -164,11 +605,286 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
-    use crate::retire::tests::device;
+    use crate::handle_table::Resolved;
+    use crate::model::handles::BufferId;
+    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
+    use t3dd_base::ModuleName;
+    use t3dd_tasks::{
+        AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, Count, ExclusiveTask, GraphSlot,
+        GraphSpec, NativeThreads, NodeKind, NodeSpec, RunWait, Scheduler, SchedulerConfig,
+        VersionBase,
+    };
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use crate::submit::SubmitTask;
+
+    /// A scheduler of `frame` workers of frame, whose service never helps the frame, running
+    /// the graph of an image of one device: its encoding, then its submission.
+    pub(crate) struct Images {
+        me: AttachedThread,
+        slot: GraphSlot,
+        // Dropped last: the thread attached and the graph go before it.
+        _scheduler: Scheduler,
+    }
+
+    impl Images {
+        /// The graph of the images of `device`, on `frame` workers of frame.
+        pub(crate) fn new(device: &Arc<GpuDevice>, frame: u32) -> Self {
+            let description = TopologyDescription::of_levels(
+                vec![LevelDescription::cores("Performance", 4)],
+                128,
+                16_384,
+            );
+            let topology = CpuTopology::from_description(&description)
+                .unwrap_or_else(|error| panic!("a topology: {error}"));
+            let config = SchedulerConfig {
+                frame_workers: Count::Set(frame),
+                service_workers: Count::Set(1),
+                max_participants: Count::Set(frame + 2),
+                service_helps_frame: Choice::Off,
+                stack_bytes_frame: 256 << 10,
+                stack_bytes_service: 256 << 10,
+                arena_initial_bytes: Some(64 << 10),
+                ..SchedulerConfig::default()
+            };
+            let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+                .unwrap_or_else(|error| panic!("a scheduler: {error}"));
+            let me = scheduler
+                .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+                .unwrap_or_else(|error| panic!("attached: {error}"));
+            let module = ModuleName("gpu");
+            let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
+            let spec = GraphSpec::new(
+                "image",
+                vec![
+                    NodeSpec::new(
+                        "encode",
+                        module,
+                        NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
+                    ),
+                    NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
+                ],
+            );
+            let slot = scheduler
+                .reserve_graph_slot()
+                .unwrap_or_else(|error| panic!("a slot: {error}"));
+            let compiled = scheduler
+                .compile_graph(spec)
+                .unwrap_or_else(|error| panic!("compiled: {error}"));
+            let Ok(bound) = compiled.bind(&mut ()) else {
+                panic!("the graph of an image is bound");
+            };
+            if let Err(refused) = scheduler.install_graph(slot, bound) {
+                panic!("installed: {}", refused.error);
+            }
+            Self {
+                me,
+                slot,
+                _scheduler: scheduler,
+            }
+        }
+
+        /// Runs the graph of one image, to its end.
+        pub(crate) fn run(&mut self) {
+            let ticket = self
+                .me
+                .run_graph(self.slot, Band::Frame, VersionBase(0))
+                .unwrap_or_else(|error| panic!("a run: {error}"));
+            loop {
+                match self.me.wait(ticket) {
+                    Ok(RunWait::Finished(_)) => break,
+                    Ok(RunWait::NotYet) => {}
+                    Err(error) => panic!("a wait: {error}"),
+                }
+            }
+        }
+    }
+
+    /// A buffer of `words` words of four bytes on `device`.
+    pub(crate) fn buffer(device: &GpuDevice, words: u64) -> BufferId {
+        device
+            .create_buffer(&buffer_desc(words * 4), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    }
+
+    /// The words of `buffer` on `device`.
+    pub(crate) fn words(device: &GpuDevice, buffer: BufferId) -> Vec<u32> {
+        let word = HandleWord::of(HandleKind::Buffer, buffer.raw());
+        let Resolved::Live(slot) = device.handles().resolve(word) else {
+            panic!("a live buffer");
+        };
+        let mut read = Vec::new();
+        assert!(reference(device).read_content(slot, &mut |bytes| {
+            read = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_le_bytes(*word))
+                .collect();
+        }));
+        read
+    }
+
+    /// A tape on `role` of rank `rank`: it fills the whole of `last` with `rank` + 1, then the
+    /// word `rank` of `each` with `rank` + 1.
+    pub(crate) fn ranked_tape(
+        device: &GpuDevice,
+        role: QueueRole,
+        rank: u32,
+        last: BufferId,
+        each: BufferId,
+    ) -> ImageTape {
+        let header = PassHeader {
+            pass: rank + 1,
+            queue: role,
+            region: PassRegion::without(),
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(last),
+                offset: 0,
+                bytes: 4,
+            },
+            rank + 1,
+        );
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(each),
+                offset: u64::from(rank) * 4,
+                bytes: 4,
+            },
+            rank + 1,
+        );
+        ImageTape::Recorded(
+            pass.finish()
+                .unwrap_or_else(|error| panic!("a tape: {error}")),
+        )
+    }
+
+    /// Lends `count` ranked tapes of the main queue to `device`, filling `last` and `each`.
+    pub(crate) fn lend_ranked(device: &GpuDevice, count: u32, last: BufferId, each: BufferId) {
+        let mut tapes = device.new_image_tapes();
+        for rank in 0..count {
+            let tape = ranked_tape(device, QueueRole::Main, rank, last, each);
+            assert!(tapes.push(tape).is_ok());
+        }
+        assert!(device.lend_image_tapes(tapes).is_ok());
+    }
+
+    /// The blocks of the last round, with their first and last tapes.
+    pub(crate) fn blocks_of(device: &GpuDevice) -> Vec<(u32, u32)> {
+        device
+            .image
+            .blocks
+            .read_in_order()
+            .filter_map(|case| case.value().map(|block| (block.first, block.last)))
+            .collect()
+    }
+
+    /// The images refused since the opening.
+    pub(crate) fn refused_images(device: &GpuDevice) -> u64 {
+        device.image.refused_images.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn parts_stay_under_max_per_queue() {
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.max_per_queue = 2;
+        let device = Arc::new(device(&options));
+        let (last, each) = (buffer(&device, 1), buffer(&device, 8));
+        let mut images = Images::new(&device, 4);
+        lend_ranked(&device, 8, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 0, "no refusal of place");
+        assert_eq!(
+            blocks_of(&device),
+            [(0, 3), (4, 7)],
+            "two parts, two batches"
+        );
+        assert_eq!(
+            words(&device, last),
+            [8],
+            "the queue ran its tapes in their order"
+        );
+        assert_eq!(words(&device, each), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn encode_blocks_follow_worker_count() {
+        let mut options = DeviceOptions::default();
+        options.tapes.pools.max_per_queue = 64;
+        let device = device(&options);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 12));
+        lend_ranked(&device, 12, last, each);
+        for (workers, expected) in [
+            (1, &[(0, 11)][..]),
+            (2, &[(0, 5), (6, 11)][..]),
+            (3, &[(0, 3), (4, 7), (8, 11)][..]),
+        ] {
+            let parts = device.image.plan(&device, workers);
+            assert_eq!(parts, workers);
+            assert_eq!(blocks_of(&device), expected, "at {workers} workers");
+        }
+        // At 64 workers, one tape per block, in the order of submission, never past 64 parts.
+        assert_eq!(device.image.plan(&device, 64), 12);
+        let blocks = blocks_of(&device);
+        assert_eq!(blocks.len(), 12);
+        assert!(
+            blocks
+                .iter()
+                .zip(0..)
+                .all(|(block, rank)| *block == (rank, rank))
+        );
+        assert!(device.take_back_image_tapes().is_some());
+    }
+
+    #[test]
+    fn a_borrowed_image_list_refuses_its_image() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let mut images = Images::new(&device, 2);
+        lend_ranked(&device, 2, last, each);
+        let held = device
+            .image
+            .lists
+            .first()
+            .map(AtomicRefCell::try_borrow_mut);
+        assert!(matches!(held, Some(Ok(_))));
+        images.run();
+        drop(held);
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 1, "the fault counted");
+        assert_eq!(words(&device, each), [0, 0], "nothing submitted");
+        let left = device
+            .image
+            .blocks
+            .read_in_order()
+            .filter(|case| case.value().is_some_and(|block| !block.batch.is_empty()))
+            .count();
+        assert!(left > 0, "the batches stayed in their cases");
+        // The next image throws them, then submits its own.
+        lend_ranked(&device, 2, last, each);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 1);
+        assert_eq!(words(&device, each), [1, 2]);
+        assert!(
+            device
+                .image
+                .blocks
+                .read_in_order()
+                .all(|case| case.value().is_some_and(|block| block.batch.is_empty()))
+        );
+    }
 
     /// A tape of an empty pass of copies on `role`.
     fn empty_tape(device: &GpuDevice, role: QueueRole) -> CommandTape {
@@ -185,7 +901,8 @@ mod tests {
 
     #[test]
     fn image_tapes_are_lent_and_given_back() {
-        let device = device(&DeviceOptions::default());
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let mut images = Images::new(&device, 2);
         let mut tapes = device.new_image_tapes();
         let capacity = tapes.tapes.capacity();
         for role in [QueueRole::Main, QueueRole::Copy, QueueRole::Main] {
@@ -207,6 +924,9 @@ mod tests {
             device.lend_image_tapes(second).is_err(),
             "a second loan while one is lent gives its list back"
         );
+        // The image encoded and submitted between the loan and the taking back.
+        images.run();
+        assert_eq!(refused_images(&device), 0);
         let mut back = device
             .take_back_image_tapes()
             .unwrap_or_else(|| panic!("the tapes come back"));

@@ -57,9 +57,6 @@ const _: () = assert!(size_of::<NativeBatch>() == 20);
 
 impl NativeBatch {
     /// An empty batch of `kind`, for `queue`: what the layer makes before `encode`.
-    // Its callers outside the tests are the encoding and the submission of the layer, which
-    // come with them.
-    #[cfg(test)]
     pub(crate) const fn empty(kind: BatchKind, queue: NativeQueue) -> Self {
         Self {
             case: 0,
@@ -132,8 +129,6 @@ pub struct BatchList {
 
 impl BatchList {
     /// A list of `places` places, reserved now: off the frame.
-    // Its callers outside the tests are the submission of the layer, which comes with them.
-    #[cfg(test)]
     pub(crate) fn with_capacity(places: usize) -> Self {
         Self {
             batches: Vec::with_capacity(places),
@@ -145,8 +140,6 @@ impl BatchList {
     /// # Errors
     ///
     /// The batch itself when the list is full: it never grows.
-    // Its callers outside the tests are the submission of the layer, which comes with them.
-    #[cfg(test)]
     pub(crate) fn push(&mut self, batch: NativeBatch) -> Result<(), NativeBatch> {
         if self.batches.len() >= self.batches.capacity() {
             return Err(batch);

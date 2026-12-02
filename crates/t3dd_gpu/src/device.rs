@@ -43,15 +43,17 @@ impl GpuDevice {
         options: &DeviceOptions,
         backend: Box<dyn DeviceBackend>,
     ) -> Result<Self, GpuError> {
+        let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
+        let natives = objects.queues.native_count();
         Ok(Self {
             adapter,
             identity,
-            objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
+            objects,
             tapes: Tapes::new(
                 &options.tapes,
                 options.objects.flight.images_in_flight_capacity,
             )?,
-            image: ImageWork::new(&options.tapes)?,
+            image: ImageWork::new(&options.tapes, natives)?,
             capabilities,
             backend,
         })

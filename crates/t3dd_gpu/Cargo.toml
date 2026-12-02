@@ -16,8 +16,9 @@ design = "docs/design/gpu.md"
 # through the interned names of an adapter and of the extensions a runtime asks;
 # t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares;
 # t3dd_module through the definition of the module `gpu`; t3dd_alloc through the account of
-# the module that asks a resource.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc"]
+# the module that asks a resource; t3dd_tasks through the nodes of an image, which the graph of
+# the scheduler runs.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks"]
 
 [features]
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
@@ -46,7 +47,8 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 # The channel `gpu` of the journal: what the preparation says it chose.
 t3dd_journal = { path = "../t3dd_journal" }
 # The lowest bound of `task.max_participants`, read from its declaration by the rule of
-# `gpu.pools.max_per_queue`; the tests take from it the scheduler the preparations run on.
+# `gpu.pools.max_per_queue`; the nodes of an image and the output ranged by block their parts
+# write; the tests take from it the scheduler the preparations run on.
 t3dd_tasks = { path = "../t3dd_tasks" }
 # The borrows checked at run time, without waiting, of the work of an image on a device: the
 # tapes lent and the lists of batches, which the nodes of an image change through `&self`.

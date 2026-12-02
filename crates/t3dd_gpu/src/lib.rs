@@ -55,6 +55,7 @@ mod readback;
 #[cfg(any(test, feature = "reference-backend"))]
 pub mod reference;
 mod retire;
+mod submit;
 mod settings {
     pub(crate) mod base;
     pub(crate) mod memory;
@@ -87,7 +88,7 @@ pub use commands::memory::{
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
-pub use encode::{ImageTape, ImageTapes};
+pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
@@ -132,6 +133,7 @@ pub use settings::tape::{
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use settings::watch::{GpuReadbackSettings, WatchOptions};
+pub use submit::SubmitTask;
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
 pub use tape::cut::{AccessMask, Layout, StageMask, SubresourceRange, SyncCut, read_cuts};
 pub use tape::format::{

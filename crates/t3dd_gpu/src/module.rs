@@ -43,7 +43,7 @@ use crate::settings::memory::{
 };
 use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
-    TapeOptions,
+    TapeOptions, carry_tape_setting,
 };
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::system::{AdapterChoice, GpuSystem};
@@ -712,6 +712,7 @@ impl RunningModule for Running {
     ) {
         if let Some(live) = &self.live {
             carry_memory_setting(&live.device, values);
+            carry_tape_setting(&live.device, values);
         }
     }
 
