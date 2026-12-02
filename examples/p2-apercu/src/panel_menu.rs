@@ -39,17 +39,22 @@ pub(crate) fn places(
     editor: &Editor,
     panel: PanelId,
 ) -> [MenuEntry<'static>; ZONE_COUNT] {
-    let here = editor
-        .layout
-        .window(panel)
-        .is_none()
-        .then(|| editor.layout.zone(panel));
+    let here = here(editor, panel);
     std::array::from_fn(|index| {
         MenuEntry::Item(MenuItem {
             tick: Some(Some(PanelZone::ALL[index]) == here),
             ..MenuItem::new(PLACES[index].text(language))
         })
     })
+}
+
+/// The place `panel` lies at on its rail, the one « Move To » ticks: none while it is detached.
+fn here(editor: &Editor, panel: PanelId) -> Option<PanelZone> {
+    editor
+        .layout
+        .window(panel)
+        .is_none()
+        .then(|| editor.layout.zone(panel))
 }
 
 /// The lines of the menu of `panel`, « Move To » holding `places`: « Hide » greyed while it is
@@ -105,8 +110,8 @@ pub(crate) fn ask(
     match (line, place) {
         (MOVE_LINE, Some(place)) => {
             let zone = *PanelZone::ALL.get(place)?;
-            // Last among the icons of its new place.
-            Some(Action::PanelMove(panel, zone, u32::MAX))
+            // Its own place, ticked, leaves it where it is; another, last among its icons.
+            (here(editor, panel) != Some(zone)).then_some(Action::PanelMove(panel, zone, u32::MAX))
         }
         (DETACH_LINE, None) if editor.layout.window(panel).is_some() => {
             let (zone, rank) = crate::shell::rail_origin(&editor.layout, panel);
@@ -201,6 +206,8 @@ mod tests {
             Some(Action::PanelRail(PanelId::Quality, false))
         );
         assert_eq!(ask(&editor, MOVE_LINE, None), None, "the submenu alone");
+        // Its own place, the one ticked: it stays where it is, as an application does.
+        assert_eq!(ask(&editor, MOVE_LINE, Some(5)), None, "where it is");
         // In a window of its own: no place ticked; « Attach » moves it back where its icon
         // stands, the second of the right column's second half.
         editor.layout.detach(PanelId::Quality, frame);
