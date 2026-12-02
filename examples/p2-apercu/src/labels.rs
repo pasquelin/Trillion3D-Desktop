@@ -447,8 +447,8 @@ pub(crate) enum Label {
     ReadoutMemory,
     // The readout: its bubble, a sentence a figure (the images a second in each way of counting
     // and what a click does, the time of an image against the budget of an image shown, its
-    // share of it and its parts, the memory); what a click does (its command); the images late (the status
-    // bar).
+    // share of it and its parts, the memory); what a click does (its command); the images late
+    // (the status bar).
     ReadoutRateImage,
     ReadoutRatePeriod,
     ReadoutWorkSays,

@@ -3133,6 +3133,7 @@ mod tests {
 
     /// An edge of ink turned more than this from the main way of a square runs another way.
     const OTHER_WAY: f32 = std::f32::consts::PI / 6.0;
+
     #[test]
     fn a_size_of_cells_shows_only_when_its_cells_read_as_cells_both_ways_never_as_a_hatching() {
         // The maintainer's view: the camera high over the floor, looking down aslant, the near
@@ -3263,23 +3264,32 @@ mod tests {
             .then_some((origin.x + way.x * ahead, origin.z + way.z * ahead))
     }
 
-    /// What a pixel at `x`, `y` of `view` spans on the floor seen by `camera`, in metres: how far
+    /// Where the floor seen by `camera` lies under the pixel at `x`, `y` of `view`, under the one to
+    /// its right and under the one below it; none where the floor is not seen there.
+    fn floor_around(
+        camera: &Camera,
+        view: Viewport,
+        (x, y): (i64, i64),
+    ) -> Option<[(f32, f32); 3]> {
+        let at = |dx: i64, dy: i64| on_floor(camera, view, (x + dx, y + dy));
+        Some([at(0, 0)?, at(1, 0)?, at(0, 1)?])
+    }
+
+    /// What the pixel `at` of `view` spans on the floor seen by `camera`, in metres: how far
     /// its place moves across x and across z from one pixel to the next, across and down; none
     /// where the floor is not seen there.
-    fn pixel_spans(camera: &Camera, view: Viewport, (x, y): (i64, i64)) -> Option<(f32, f32)> {
-        let at = |dx: i64, dy: i64| on_floor(camera, view, (x + dx, y + dy));
-        let (here, right, down) = (at(0, 0)?, at(1, 0)?, at(0, 1)?);
+    fn pixel_spans(camera: &Camera, view: Viewport, at: (i64, i64)) -> Option<(f32, f32)> {
+        let [here, right, down] = floor_around(camera, view, at)?;
         Some((
             (right.0 - here.0).hypot(down.0 - here.0),
             (right.1 - here.1).hypot(down.1 - here.1),
         ))
     }
 
-    /// The angle on the screen at which the lines of the two ways of the floor cross at `x`, `y` of
+    /// The angle on the screen at which the lines of the two ways of the floor cross at `at` of
     /// `view` seen by `camera`, from none to a right angle; none where the floor is not seen.
-    fn crossing_angle(camera: &Camera, view: Viewport, (x, y): (i64, i64)) -> Option<f32> {
-        let at = |dx: i64, dy: i64| on_floor(camera, view, (x + dx, y + dy));
-        let (here, right, down) = (at(0, 0)?, at(1, 0)?, at(0, 1)?);
+    fn crossing_angle(camera: &Camera, view: Viewport, at: (i64, i64)) -> Option<f32> {
+        let [here, right, down] = floor_around(camera, view, at)?;
         // A line runs across the change of its way on the screen: the angle between the changes.
         let turn = |way: usize| {
             let along = |point: (f32, f32)| if way == 0 { point.0 } else { point.1 };
@@ -3318,7 +3328,11 @@ mod tests {
             let (mut checked, mut astray) = (0, Vec::new());
             for y in (view.top..view.bottom()).step_by(3) {
                 for x in (view.left..view.right()).step_by(3) {
-                    // Only where a metre spans 40 pixels and more: a finer grid is plain there.
+                    // Only an inked pixel where a metre spans 40 pixels and more: a finer grid is
+                    // plain there.
+                    if !inked(floor.pixel(x, y), ground.pixel(x, y)) {
+                        continue;
+                    }
                     let (Some((across_x, across_z)), Some(here)) = (
                         pixel_spans(&camera, view, (x, y)),
                         on_floor(&camera, view, (x, y)),
@@ -3326,7 +3340,7 @@ mod tests {
                         continue;
                     };
                     let span = across_x.max(across_z);
-                    if span * 40.0 > 1.0 || !inked(floor.pixel(x, y), ground.pixel(x, y)) {
+                    if span * 40.0 > 1.0 {
                         continue;
                     }
                     checked += 1;

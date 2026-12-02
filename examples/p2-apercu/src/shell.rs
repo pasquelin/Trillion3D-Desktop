@@ -596,13 +596,14 @@ pub(crate) struct ReadoutPlace {
 }
 
 /// A figure of the readout of the header as laid: its words (empty: its room kept, nothing
-/// written), where its number lies in them, the room it takes, and whether the rule of a bar is
-/// drawn before it, parting it from the figure before (the room of the rule is kept before every
-/// figure but the first).
+/// written), where its number lies in them, where its room starts from the start of the figures
+/// and the room it takes, and whether the rule of a bar is drawn before it, parting it from the
+/// figure before (the room of the rule is kept before every figure but the first).
 #[derive(Debug, Clone, Copy, Default)]
 struct ReadoutFigure<'w> {
     words: &'w str,
     number: crate::readout::Number,
+    at: i64,
     room: i64,
     ruled: bool,
 }
@@ -634,6 +635,7 @@ fn readout_figures<'w>(
         laid[index] = ReadoutFigure {
             words: line,
             number,
+            at: width,
             room,
             ruled: parted && !line.is_empty(),
         };
@@ -690,26 +692,16 @@ pub(crate) fn draw_readout(
     );
     // Each figure at the end of its room, inside the button's margins, the rule before it.
     let numbers = [ink, ink, look.text];
-    let mut at = rect.x + room;
-    let mut first = true;
+    let rule = crate::widgets::Rule::parting_length(look);
     for (figure, number_ink) in figures.into_iter().zip(numbers) {
         if figure.room == 0 {
             continue;
         }
-        if !first {
-            let length = crate::widgets::Rule::parting_length(look);
-            if figure.ruled {
-                let place = Rect::new(at, header.y, length, header.height);
-                crate::widgets::Rule::parting(
-                    canvas,
-                    look,
-                    place.control(),
-                    crate::widgets::Lay::Row,
-                );
-            }
-            at += length;
+        let at = rect.x + room + figure.at;
+        if figure.ruled {
+            let place = Rect::new(at - rule, header.y, rule, header.height);
+            crate::widgets::Rule::parting(canvas, look, place.control(), crate::widgets::Lay::Row);
         }
-        first = false;
         let (start, end) = figure.number;
         let parts = [
             (figure.words.get(..start).unwrap_or_default(), look.muted),
@@ -731,7 +723,6 @@ pub(crate) fn draw_readout(
                 (rect.right() - room - x).max(0),
             );
         }
-        at += figure.room;
     }
     rect
 }

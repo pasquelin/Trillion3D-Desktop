@@ -129,6 +129,13 @@ impl Sketch {
         }
     }
 
+    /// Lays `mark` over the rows it reaches; the floor, of no rows of its own, is laid apart.
+    fn lay_mark(&mut self, mark: Mark) {
+        if let Some(rows) = mark.rows() {
+            self.lay(mark, rows);
+        }
+    }
+
     /// The marks the band `band` draws, in their order, and the floor of the image.
     fn of_band(&self, band: usize) -> (impl Iterator<Item = &Mark>, Option<&FloorGrid>) {
         let places = self.by_band.get(band).map_or(&[][..], Vec::as_slice);
@@ -143,14 +150,11 @@ impl Sketch {
 
 impl Draw for Sketch {
     fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
-        let mark = Mark::Line {
+        self.lay_mark(Mark::Line {
             ends: (from, to),
             color,
             size,
-        };
-        if let Some(rows) = mark.rows() {
-            self.lay(mark, rows);
-        }
+        });
     }
 
     fn floor(&mut self, grid: &FloorGrid) {
@@ -160,22 +164,16 @@ impl Draw for Sketch {
     }
 
     fn fill_triangle(&mut self, a: ScreenPoint, b: ScreenPoint, c: ScreenPoint, color: Pixel) {
-        let mark = Mark::Triangle([a, b, c], color);
-        if let Some(rows) = mark.rows() {
-            self.lay(mark, rows);
-        }
+        self.lay_mark(Mark::Triangle([a, b, c], color));
     }
 
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
-        let mark = Mark::Dot {
+        self.lay_mark(Mark::Dot {
             at: (x, y),
             depth,
             color,
             size,
-        };
-        if let Some(rows) = mark.rows() {
-            self.lay(mark, rows);
-        }
+        });
     }
 }
 
@@ -529,8 +527,7 @@ mod tests {
         sketch.fill_triangle(at(-40.0), at(-30.0), at(0.0), ink);
         sketch.fill_triangle(at(130.0), at(140.0), at(150.0), ink);
         sketch.plot(5, 100, 0.5, ink, 1);
-        let dealt: Vec<Vec<u32>> = sketch.by_band.clone();
-        assert_eq!(dealt, [vec![0], vec![1], vec![1], vec![2]]);
+        assert_eq!(sketch.by_band, [vec![0], vec![1], vec![1], vec![2]]);
         assert_eq!(sketch.marks.len(), 3, "the marks off the view are not kept");
     }
 
