@@ -161,6 +161,21 @@ pub(crate) fn run() -> ExitCode {
             println!("{}", args::usage());
             return ExitCode::SUCCESS;
         }
+        Ok(Parsed::Bundle(folder)) => {
+            let made = std::env::current_exe()
+                .map_err(|error| format!("the program: {error}"))
+                .and_then(|program| crate::bundle::make(&folder, &program));
+            return match made {
+                Ok(bundle) => {
+                    println!("p2-apercu: the application is {}", bundle.display());
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("p2-apercu: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Err(message) => {
             eprintln!("p2-apercu: {message}");
             return ExitCode::FAILURE;

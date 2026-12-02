@@ -18,6 +18,8 @@ mod asks;
 #[cfg(target_os = "macos")]
 mod bands;
 #[cfg(target_os = "macos")]
+mod bundle;
+#[cfg(target_os = "macos")]
 mod canvas;
 #[cfg(target_os = "macos")]
 mod command;

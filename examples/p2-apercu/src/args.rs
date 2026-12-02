@@ -66,6 +66,8 @@ Options:
   --width <points>   width of the window at its opening, in points (without it nor --height, the
                      window opens filling the screen, 1440 when made smaller)
   --height <points>  height of the window at its opening, in points (default 900)
+  --app-bundle <folder>  make « Trillion3D Editor.app » in the folder (the program copied into it,
+                     so that the system names it by its name) and stop; open it from there
   --full-screen      open the window in the full screen of the system, as its green button
                      does (with --spin, --seconds or --snapshot: a measure at the size the
                      editor is used at)
@@ -202,6 +204,8 @@ pub(crate) enum Parsed {
     Run(Box<Options>),
     /// Print the help and stop.
     Help,
+    /// Make the bundle of the application in this folder and stop.
+    Bundle(PathBuf),
 }
 
 /// The help text.
@@ -352,6 +356,12 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 options.snapshot = Some(PathBuf::from(path));
+            }
+            "--app-bundle" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                return Ok(Parsed::Bundle(PathBuf::from(path)));
             }
             "--readout-period" => {
                 options.readout_period_ms = positive(&name, arguments.next())?;

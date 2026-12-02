@@ -13,6 +13,18 @@ cargo run --release -p p2-apercu -- --language fr --seconds 5 --snapshot /path/t
 cargo run --release -p p2-apercu -- --self-test
 ```
 
+Run from the terminal, the bar of menus of macOS names the program by the name of its file. To
+see it named « Trillion3D Editor » there (and in the dock), make its bundle in a folder of your
+choice, kept out of git, then open the bundle:
+
+```sh
+cargo run --release -p p2-apercu -- --app-bundle /path/to/folder
+open "/path/to/folder/Trillion3D Editor.app" --args --language fr
+```
+
+The bundle holds a copy of the program and the list of facts the system reads (`src/bundle.rs`);
+nothing is written outside the folder, nothing installed. It has no icon of its own yet.
+
 `--help` lists the arguments.
 
 What floats (a menu, a submenu, a list, a bubble) is drawn in a window that lets what is under it
