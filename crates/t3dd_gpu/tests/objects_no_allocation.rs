@@ -140,6 +140,14 @@ impl ObjectBackend for WrappedDevice {
     ) -> Result<u64, GpuError> {
         self.0.upload_write(region, bytes, write)
     }
+
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
+        self.0.upload_taken(region)
+    }
+
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        self.0.switch_upload_ring(ring)
+    }
 }
 
 /// Rounds of warm-up: one, which opens the number of the block of each kind of memory, its

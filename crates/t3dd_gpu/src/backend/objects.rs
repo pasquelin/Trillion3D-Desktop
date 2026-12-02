@@ -266,4 +266,26 @@ pub trait ObjectBackend: Send + Sync {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError>;
+
+    /// The bytes taken in the current turn of `region`, padding included: one atomic load. At
+    /// the service point.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a region the ring has not.
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError>;
+
+    /// Takes its slices from `ring` from now on: a buffer the layer just made by `create`,
+    /// with the mark of the upload ring, of the regions times the bytes of a region. `Opened`:
+    /// every region of `ring` is closed and never submitted (each opens by
+    /// `open_upload_region(region, None)`); the old ring gives no slice any more and keeps its
+    /// memory until its native object is released. `NotYet`: a slice of the current ring is
+    /// alive, nothing changed. At the service point only, by one thread; the realization stays
+    /// sound whoever calls it.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` for a buffer without the mark of the upload ring;
+    /// `gpu.stale_handle`.
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError>;
 }

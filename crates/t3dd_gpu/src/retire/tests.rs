@@ -486,6 +486,14 @@ impl ObjectBackend for ProbeDevice {
     ) -> Result<u64, GpuError> {
         self.inner.upload_write(region, bytes, write)
     }
+
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
+        self.inner.upload_taken(region)
+    }
+
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        self.inner.switch_upload_ring(ring)
+    }
 }
 
 /// A device of `Probe` opened with `options`, its footprints aligned to `align`, its memory in

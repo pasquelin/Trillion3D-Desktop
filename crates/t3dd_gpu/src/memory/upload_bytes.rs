@@ -123,6 +123,10 @@ impl<'a> UploadBytes<'a> {
 mod tests {
     use super::*;
 
+    /// Fixed (test): how long a switch under a live slice has to answer before the test lets
+    /// the slice end; a switch that answers at once never waits for it.
+    const SWITCH_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200);
+
     #[test]
     fn upload_bytes_refuse_past_their_end() {
         // The memory of the reference backend: set to zero, read back as bytes.
@@ -159,5 +163,88 @@ mod tests {
         assert!(bytes.write(1, &[1; 4]).is_err());
         assert!(bytes.fill(4, 1, 1).is_err());
         assert_eq!(bytes.write(0, &[1; 4]), Ok(()));
+    }
+
+    #[test]
+    fn a_ring_switch_waits_for_its_live_slices() {
+        use std::sync::Barrier;
+
+        use crate::backend::DeviceOptions;
+        use crate::backend::objects::{CreateRequest, RegionOutcome};
+        use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
+        use crate::retire::tests::{buffer_desc, device};
+
+        let device = device(&DeviceOptions::default());
+        let backend = device.backend_ref();
+        let ring = device.upload_ring();
+        let grown = ring.region_bytes() * 2;
+        // As the ring of the opening: memory the processor writes, a source of copies.
+        let desc = BufferDesc {
+            kind: MemoryKind::Upload,
+            usage: BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ),
+            ..buffer_desc(grown * u64::from(ring.regions()))
+        };
+        let made = backend.create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: true,
+        });
+        let new_ring = made.unwrap_or_else(|error| panic!("a buffer of the ring: {error}"));
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let alive = Barrier::new(2);
+        let done = Barrier::new(2);
+        let under_the_slice = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                device.take_upload_chunk(0, 16, &mut |_| {
+                    alive.wait();
+                    done.wait();
+                })
+            });
+            // A slice of the current ring is alive. The switch runs on its own thread: one
+            // that waited for the bytes under the slice would block the test, so the slice
+            // ends after a while, and the answer is checked only then.
+            alive.wait();
+            let (sent, received) = std::sync::mpsc::channel();
+            let switcher = scope.spawn(move || {
+                let _ = sent.send(backend.switch_upload_ring(new_ring));
+            });
+            let early = received.recv_timeout(SWITCH_PATIENCE);
+            done.wait();
+            assert!(writer.join().is_ok_and(|taken| taken.is_ok()));
+            let switched = early.or_else(|_| received.recv());
+            assert!(switcher.join().is_ok());
+            switched.unwrap_or_else(|error| panic!("the switch answers: {error}"))
+        });
+        // Nothing changed under the live slice.
+        assert_eq!(under_the_slice, Ok(RegionOutcome::NotYet));
+        assert_eq!(backend.upload_taken(0), Ok(16));
+        // The slice finished: the ring changes, its regions closed and never submitted.
+        assert_eq!(
+            backend.switch_upload_ring(new_ring),
+            Ok(RegionOutcome::Opened)
+        );
+        assert_eq!(backend.upload_taken(0), Ok(0));
+        assert!(matches!(
+            backend.upload_write(0, 1, &mut |_| {}),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(
+            backend.open_upload_region(0, None),
+            Ok(RegionOutcome::Opened)
+        );
+        // A region of the new ring holds what the old one could not.
+        assert!(backend.upload_write(0, grown, &mut |_| {}).is_ok());
+        // Only a buffer with the mark of the ring is taken.
+        let plain = backend
+            .create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: None,
+                upload_ring: false,
+            })
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        assert!(matches!(
+            backend.switch_upload_ring(plain),
+            Err(GpuError::UsageMismatch { .. })
+        ));
     }
 }

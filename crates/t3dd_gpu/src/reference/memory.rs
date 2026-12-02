@@ -67,13 +67,21 @@ fn ring_generation(word: u64) -> u64 {
 
 /// The upload ring of a device of the reference backend: see the module.
 pub(super) struct ReferenceRing {
-    region_bytes: u64,
+    /// The bytes of a region of the current ring: changed only with the ring, every region
+    /// reopening.
+    region_bytes: AtomicU64,
+    /// The last buffer made with the mark of the upload ring, and its bytes: the only one a
+    /// switch takes.
+    marked: Mutex<Option<(NativeSlot, u64)>>,
     /// The step of the offsets of its slices: `GpuLimits::upload_align_bytes` of its profile.
     align: u64,
     /// Per region: its state, its generation, the count of its live slices.
     words: Box<[AtomicU64]>,
     /// Per region: the bytes taken from its start.
     positions: Box<[AtomicU64]>,
+    /// Per region: its word before a switch moved it to reopening, to put back when another
+    /// region has a live slice.
+    before: Box<[AtomicU64]>,
     /// The bytes of the ring, set to zero at its opening.
     bytes: Mutex<Box<[u8]>>,
 }
@@ -81,7 +89,7 @@ pub(super) struct ReferenceRing {
 impl core::fmt::Debug for ReferenceRing {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ReferenceRing")
-            .field("region_bytes", &self.region_bytes)
+            .field("region_bytes", &self.region_bytes.load(Ordering::Relaxed))
             .field("regions", &self.words.len())
             .finish_non_exhaustive()
     }
@@ -107,12 +115,14 @@ impl ReferenceRing {
             .upload_bytes_per_image
             .saturating_mul(u64::from(sizes.images_in_flight));
         Self {
-            region_bytes: sizes.upload_bytes_per_image,
+            region_bytes: AtomicU64::new(sizes.upload_bytes_per_image),
+            marked: Mutex::new(None),
             align: u64::from(align.max(1)),
             words: (0..regions)
                 .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
                 .collect(),
             positions: (0..regions).map(|_| AtomicU64::new(0)).collect(),
+            before: (0..regions).map(|_| AtomicU64::new(0)).collect(),
             bytes: Mutex::new(
                 vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice(),
             ),
@@ -210,21 +220,19 @@ impl ReferenceRing {
             }
         }
         let live = LiveSlice(word);
-        let base = u64::from(region) * self.region_bytes;
+        // Relaxed: the count, raised with acquire, orders this read after the opening that
+        // published the size (a switch changes it only with every region reopening).
+        let region_bytes = self.region_bytes.load(Ordering::Relaxed);
+        let base = u64::from(region) * region_bytes;
         let mut taken = position.load(Ordering::Relaxed);
         let (start, end) = loop {
             // The offset in the ring's buffer is a multiple of the step, whatever the base of
             // the region.
             let start = (base + taken).next_multiple_of(self.align) - base;
-            let Some(end) = start
-                .checked_add(bytes)
-                .filter(|&end| end <= self.region_bytes)
-            else {
+            let Some(end) = start.checked_add(bytes).filter(|&end| end <= region_bytes) else {
                 return Err(GpuError::UploadFull {
                     asked: bytes,
-                    left: self
-                        .region_bytes
-                        .saturating_sub(start.min(self.region_bytes)),
+                    left: region_bytes.saturating_sub(start.min(region_bytes)),
                 });
             };
             // Relaxed: the count, raised with acquire, already orders this slice after the
@@ -244,6 +252,73 @@ impl ReferenceRing {
         }
         drop(live);
         Ok(base + start)
+    }
+
+    /// Notes `slot`, a buffer of `bytes` made with the mark of the upload ring.
+    fn note_marked(&self, slot: NativeSlot, bytes: u64) {
+        *self.marked.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot, bytes));
+    }
+
+    /// The bytes taken in the current turn of `region`.
+    fn taken(&self, region: u32) -> Result<u64, GpuError> {
+        let (_, position) = self.region(region)?;
+        // Relaxed: a reading of the service point, which orders nothing.
+        Ok(position.load(Ordering::Relaxed))
+    }
+
+    /// Takes the slices from `ring` from now on, when no slice of any region is alive: every
+    /// region passes to reopening (all back as they were when one has a live slice), the bytes
+    /// are replaced under their lock by new ones set to zero, then each region is published
+    /// closed, one generation more.
+    fn switch(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        let marked = *self.marked.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, bytes)) = marked.filter(|(slot, _)| *slot == ring) else {
+            return Err(GpuError::UsageMismatch {
+                what: "a ring switched to a buffer without the mark of the upload ring",
+            });
+        };
+        for (moved, word) in self.words.iter().enumerate() {
+            let current = word.load(Ordering::Acquire);
+            // Acquire on success: the end of every slice of the turn before happens before the
+            // bytes change. A slice taken meanwhile changed the word: the exchange fails.
+            let reopening = current & LIVE_MASK == 0
+                && ring_state(current) != REOPENING
+                && word
+                    .compare_exchange(
+                        current,
+                        ring_word(REOPENING, ring_generation(current)),
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok();
+            if !reopening {
+                // Back as they were: no slice could be taken on a word that says reopening.
+                for (word, before) in self.words.iter().zip(&*self.before).take(moved) {
+                    word.store(before.load(Ordering::Relaxed), Ordering::Release);
+                }
+                return Ok(RegionOutcome::NotYet);
+            }
+            if let Some(before) = self.before.get(moved) {
+                // Relaxed: read back by this thread alone.
+                before.store(current, Ordering::Relaxed);
+            }
+        }
+        let regions = u64::try_from(self.words.len()).unwrap_or(u64::MAX).max(1);
+        *self.bytes.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice();
+        // Relaxed: published by the release store of each word below.
+        self.region_bytes.store(bytes / regions, Ordering::Relaxed);
+        for (word, position) in self.words.iter().zip(&*self.positions) {
+            position.store(0, Ordering::Relaxed);
+            let generation = ring_generation(word.load(Ordering::Relaxed));
+            // Release: a slice that raises the count of a region opened later sees the size
+            // and the positions of the new ring.
+            word.store(
+                ring_word(CLOSED, generation.wrapping_add(1)),
+                Ordering::Release,
+            );
+        }
+        Ok(RegionOutcome::Opened)
     }
 }
 
@@ -267,7 +342,16 @@ pub(super) fn objects_of(
 
 impl ObjectBackend for ReferenceDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
-        self.objects.create(request)
+        let slot = self.objects.create(request)?;
+        if let CreateRequest::Buffer {
+            desc,
+            upload_ring: true,
+            ..
+        } = request
+        {
+            self.ring.note_marked(slot, desc.bytes);
+        }
+        Ok(slot)
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
@@ -316,6 +400,14 @@ impl ObjectBackend for ReferenceDevice {
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.ring.write(region, bytes, write)
+    }
+
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
+        self.ring.taken(region)
+    }
+
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        self.ring.switch(ring)
     }
 }
 
