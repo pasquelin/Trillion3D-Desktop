@@ -1082,6 +1082,106 @@ fn the_reference_carries_every_method() {
     }
 }
 
+#[test]
+fn wrong_device_is_refused() {
+    let one = device(&DeviceOptions::default());
+    let other = device(&DeviceOptions::default());
+    let (source, target) = (buffer(&one, 16), buffer(&one, 16));
+    run(
+        &one,
+        &[&tape(&one, |pass| pass.fill_buffer(whole(source, 16), 7))],
+    );
+    let copy = tape(&one, |pass| {
+        pass.copy_buffer(&BufferCopy {
+            from: whole(source, 16),
+            to: target,
+            to_offset: 0,
+        });
+    });
+    let value = |device: &GpuDevice| reference(device).objects.completed(MAIN);
+    let before = (value(&one), value(&other));
+    // A batch of the one submitted to the other: refused before anything runs, on either.
+    let (batch, report) = encoded(&one, &[&copy], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    assert_eq!(
+        submitted(&other, batch),
+        Err(GpuError::WrongDevice { object: "batch" })
+    );
+    // A kept form of the one presented to the other: refused, by its check and by a
+    // submission.
+    let main = one.objects.queues.native(QueueRole::Main);
+    let form = reference(&one)
+        .encode_kept(&copy, &one.handles(), main)
+        .unwrap_or_else(|error| panic!("a kept form: {error}"));
+    assert_eq!(
+        reference(&other).verify_kept(main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    let mut list = BatchList::with_places(0, 1);
+    assert!(list.push_kept(&form).is_ok());
+    assert_eq!(
+        reference(&other).submit(main, &mut list, &[]),
+        Err(GpuError::WrongDevice {
+            object: "kept form"
+        })
+    );
+    assert_eq!(
+        (value(&one), value(&other)),
+        before,
+        "nothing submitted on either"
+    );
+    assert!(
+        !every_word_is(&content(&one, target), 7_u32.to_le_bytes()),
+        "the copy never ran"
+    );
+    // A native object of the one, retired on the other: refused, nothing marked.
+    let slot = slot_of(&one, HandleWord::of(HandleKind::Buffer, source.raw()));
+    assert!(reference(&other).objects.retire(slot).is_err());
+    assert!(reference(&one).verify_kept(main, &form).is_ok());
+}
+
+#[test]
+fn kept_batch_after_reopen_is_refused() {
+    let before = device(&DeviceOptions::default());
+    let target = buffer(&before, 16);
+    let fill = tape(&before, |pass| pass.fill_buffer(whole(target, 16), 3));
+    let main = before.objects.queues.native(QueueRole::Main);
+    let form = reference(&before)
+        .encode_kept(&fill, &before.handles(), main)
+        .unwrap_or_else(|error| panic!("a kept form: {error}"));
+    // The device closed without giving the form back, then opened again.
+    drop(before);
+    let reopened = device(&DeviceOptions::default());
+    // The same handle on the reopened device, holding other words: what the old form would
+    // overwrite were it run.
+    let again = buffer(&reopened, 16);
+    assert_eq!(again, target);
+    run(
+        &reopened,
+        &[&tape(&reopened, |pass| {
+            pass.fill_buffer(whole(again, 16), 9)
+        })],
+    );
+    let submitted_before = reference(&reopened).objects.completed(MAIN);
+    assert_eq!(
+        reference(&reopened).verify_kept(main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    assert_eq!(
+        resubmit(&reopened, main, &form),
+        Err(KeptStale::WrongDevice)
+    );
+    assert_eq!(
+        reference(&reopened).objects.completed(MAIN),
+        submitted_before,
+        "nothing submitted"
+    );
+    assert!(
+        every_word_is(&content(&reopened, again), 9_u32.to_le_bytes()),
+        "nothing of the old form ran"
+    );
+}
+
 /// Whether `bytes` are whole words, each `word`.
 fn every_word_is(bytes: &[u8], word: [u8; 4]) -> bool {
     let (words, rest) = bytes.as_chunks::<4>();
