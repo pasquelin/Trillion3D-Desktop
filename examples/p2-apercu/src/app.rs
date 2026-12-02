@@ -1532,7 +1532,7 @@ impl Running {
             }
         }
         let catalog = panels::Palette(self.language);
-        let all = Label::CategoryAll.text(self.language);
+        let all = Label::PlaceCategory.text(self.language);
         if let Some(surface) = self.inputs.shelves.surface(setup, (&catalog, all)) {
             return Some((Owner::Shelves, surface, false));
         }
@@ -1987,7 +1987,7 @@ impl Running {
             }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
-                let all = Label::CategoryAll.text(self.language);
+                let all = Label::PlaceCategory.text(self.language);
                 let look = self.inputs.look;
                 let intent = self
                     .inputs
@@ -2130,7 +2130,7 @@ impl Running {
             }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
-                let all = Label::CategoryAll.text(self.language);
+                let all = Label::PlaceCategory.text(self.language);
                 self.inputs
                     .shelves
                     .surface_cursor(&look, (&catalog, all), at)
@@ -2267,7 +2267,7 @@ impl Running {
             }
             Some(Owner::Shelves) => {
                 let catalog = panels::Palette(self.language);
-                let all = Label::CategoryAll.text(self.language);
+                let all = Label::PlaceCategory.text(self.language);
                 let shelves = &self.inputs.shelves;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
@@ -3401,7 +3401,7 @@ impl Running {
             return;
         };
         let catalog = panels::Palette(self.language);
-        let all = Label::CategoryAll.text(self.language);
+        let all = Label::PlaceCategory.text(self.language);
         let intent = self.inputs.shelves.event_listed(
             event,
             (&self.text, &self.inputs.look),

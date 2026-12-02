@@ -1500,7 +1500,7 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
     let placeholder = paint.word(Label::Search);
     let catalog = Palette(paint.language);
-    let all = paint.word(Label::CategoryAll);
+    let all = paint.word(Label::PlaceCategory);
     paint.inputs.shelves.draw_listed(
         paint.canvas,
         (paint.text, &look),

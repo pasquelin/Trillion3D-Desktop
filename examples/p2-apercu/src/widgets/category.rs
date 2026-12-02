@@ -884,8 +884,12 @@ impl Shelves {
         let (field, list, body) = Self::parts(look, rect, all.is_some());
         self.search.draw(canvas, text, look, field, placeholder);
         if let (Some(list), Some(all)) = (list, all) {
-            let label = self.shown.map_or(all, |category| catalog.title(category));
-            self.list.draw(canvas, text, look, list, label);
+            match self.shown {
+                Some(category) => self
+                    .list
+                    .draw(canvas, text, look, list, catalog.title(category)),
+                None => self.list.draw_unchosen(canvas, text, look, list, all),
+            }
         }
         SectionHead::draw_rule(
             canvas,

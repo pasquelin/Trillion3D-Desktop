@@ -363,7 +363,7 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(0);
-    let all = "Toutes";
+    let all = "Catégorie";
     let mut panel = Shelves::new(3, 64);
     let list = Rect::new(
         rect.right() - look.gap - look.category_width,
@@ -372,6 +372,28 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
         look.control,
     );
     let at_list = center(list);
+    // The pixels of the field of the list in `ink`, the panel drawn as it is.
+    let inked = |panel: &mut Shelves, ink| {
+        let mut canvas = canvas(300, 600);
+        panel.draw_listed(&mut canvas, (&text, &look), rect, (&shelf, all), "");
+        (list.x..list.right())
+            .flat_map(|x| (list.y..list.bottom()).map(move |y| (x, y)))
+            .filter(|(x, y)| canvas.pixel(*x, *y) == Some(ink))
+            .count()
+    };
+    // Nothing chosen, the field shows the name of the list in the muted ink, as the web editor's
+    // bar does; its first line is that name.
+    assert!(inked(&mut panel, look.muted) > 0, "the name, muted");
+    assert_eq!(
+        inked(&mut panel, look.text),
+        0,
+        "nothing in the ink of a choice"
+    );
+    assert_eq!(
+        crate::labels::Label::PlaceCategory.text(crate::labels::Language::French),
+        all,
+        "the web editor's word"
+    );
     assert_eq!(
         panel.event_listed(
             Event::Down(at_list, NONE),
@@ -404,6 +426,10 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
     );
     assert_eq!(panel.shown(), Some(1));
     assert!(panel.surface((&text, &look), (&shelf, all)).is_none());
+    assert!(
+        inked(&mut panel, look.text) > 0,
+        "the category chosen, in the ink of the text"
+    );
     // Only the lights: the first line under the head is the first light.
     let first = (150.0, (body + look.control + look.tile_row / 2) as f32);
     assert_eq!(

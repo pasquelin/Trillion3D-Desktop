@@ -185,6 +185,30 @@ impl Select {
         rect: Rect,
         label: &str,
     ) {
+        self.draw_in(canvas, (text, look), rect, (label, look.text));
+    }
+
+    /// Draws the field of a select of a bar at `rect` while nothing is chosen: it shows its own
+    /// `name`, in the muted ink, as its first line does.
+    pub(crate) fn draw_unchosen(
+        &self,
+        canvas: &mut Canvas,
+        text: &Text,
+        look: &Look,
+        rect: Rect,
+        name: &str,
+    ) {
+        self.draw_in(canvas, (text, look), rect, (name, look.muted));
+    }
+
+    /// Draws the field at `rect`, showing `label` in `ink`.
+    fn draw_in(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (label, ink): (&str, crate::canvas::Pixel),
+    ) {
         let disabled = self.disabled;
         paint::field_frame(canvas, look, rect, disabled, None);
         let side = look.glyph_small;
@@ -203,7 +227,7 @@ impl Select {
             canvas,
             (left, text.centred(style, rect.y, rect.h)),
             style,
-            look.faded(look.text, disabled),
+            look.faded(ink, disabled),
             label,
             (chevron_x - look.gap - left).max(0),
             Cut::End,
