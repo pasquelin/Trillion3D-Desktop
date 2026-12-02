@@ -2,10 +2,11 @@
 //! header, after its glyph: the images shown a second (never more than the screen shows), the
 //! time of the work of an image and its share of the time the screen leaves between two images,
 //! in the colour of a warning near it and of a refusal past it, and the memory; a dash for the
-//! images at rest (the editor draws only when something changed). Two ways of counting, switched
-//! by a click on it and kept from one launch to the next: image by image (each figure that of the
-//! last image shown, never an average: the default) or smoothed over a window of time
-//! (`--readout-period`). Its bubble says the way in force and where the time goes. In the status
+//! images at rest (the editor draws only when something changed). The images a second are
+//! counted two ways, switched by a click on it and kept from one launch to the next: image by
+//! image (one over the time since the image shown before, never an average: the default) or over
+//! a window of time (`--readout-period`); the time, its share and the memory are means over that
+//! window either way. Its bubble says the way in force and where the time goes. In the status
 //! bar: the images shown a second against the rate of the screen, and those late. The words are
 //! written again only when a figure as written changes, and nothing is allocated once their room
 //! is made.
@@ -157,11 +158,13 @@ fn rate_shown(images: f64, seconds: f64, period_ms: f32) -> Option<u32> {
 pub(crate) struct Figures {
     /// The way of counting, and its window in milliseconds.
     mode: (ReadoutMode, u32),
-    /// The images shown a second; none at rest, or for an image after a pause.
-    rate: Option<u32>,
+    /// The images shown a second, and the share of the period of the screen in hundredths the
+    /// work of the images it counts took (its colour); none at rest, or for an image after a
+    /// pause.
+    rate: Option<(u32, u32)>,
     /// The time of the work of an image in tenths of a millisecond, and its share of the period
-    /// of the screen in hundredths; none at rest (an image of the interface alone tells nothing
-    /// of the view).
+    /// of the screen in hundredths, means over the window; none at rest (an image of the
+    /// interface alone tells nothing of the view).
     work: Option<(u32, u32)>,
     /// The time of each part of that work, in tenths of a millisecond.
     parts: [u32; 4],
@@ -173,10 +176,12 @@ pub(crate) struct Figures {
     memory: Option<(usize, u64)>,
 }
 
-/// The words the readout writes: in the header, in its bubble, in the status bar.
+/// The words the readout writes: in the header (its images a second, then its other figures,
+/// each in its own colour), in its bubble, in the status bar.
 #[derive(Debug, Default)]
 pub(crate) struct Words {
-    pub(crate) header: String,
+    pub(crate) rate: String,
+    pub(crate) figures: String,
     pub(crate) bubble: String,
     pub(crate) status: String,
 }
@@ -185,7 +190,8 @@ impl Words {
     /// Its room made once for words of `bytes` each.
     pub(crate) fn with_room(bytes: usize) -> Self {
         Self {
-            header: String::with_capacity(bytes),
+            rate: String::with_capacity(bytes),
+            figures: String::with_capacity(bytes),
             bubble: String::with_capacity(bytes),
             status: String::with_capacity(bytes),
         }
@@ -193,32 +199,39 @@ impl Words {
 
     /// Writes `figures` in `language`.
     fn write(&mut self, figures: &Figures, language: Language) {
-        let (header, bubble, status) = (&mut self.header, &mut self.bubble, &mut self.status);
-        header.clear();
-        bubble.clear();
-        status.clear();
+        let Self {
+            rate,
+            figures: others,
+            bubble,
+            status,
+        } = self;
+        for words in [&mut *rate, &mut *others, &mut *bubble, &mut *status] {
+            words.clear();
+        }
         let per_second = Label::PerSecond.text(language);
         match figures.rate {
-            Some(rate) => {
-                let _ = write!(header, "{rate} {per_second}");
+            Some((images, _)) => {
+                let _ = write!(rate, "{images} {per_second}");
             }
             None => {
-                let _ = write!(header, "{AT_REST} {per_second}");
+                let _ = write!(rate, "{AT_REST} {per_second}");
             }
         }
         if let Some((tenths, share)) = figures.work {
-            header.push_str(" · ");
-            write_millis(header, tenths);
-            let _ = write!(header, " · {share}\u{a0}%");
+            others.push_str(" · ");
+            write_millis(others, tenths);
+            let _ = write!(others, " · {share}\u{a0}%");
         }
         if let Some(size) = figures.memory {
-            let _ = write!(header, " · {} ", Label::ReadoutMemory.text(language));
-            write_size(header, size, language);
+            let _ = write!(others, " · {} ", Label::ReadoutMemory.text(language));
+            write_size(others, size, language);
         }
-        // The bubble: the way of counting first, what a click does, then where the time goes.
-        match figures.mode {
-            (ReadoutMode::Image, _) => bubble.push_str(Label::ReadoutPerImage.text(language)),
-            (ReadoutMode::Period, window) => {
+        // The bubble: how the images a second are counted, what a click does, that the other
+        // figures are means over the window, then where the time goes.
+        let window = figures.mode.1;
+        match figures.mode.0 {
+            ReadoutMode::Image => bubble.push_str(Label::ReadoutPerImage.text(language)),
+            ReadoutMode::Period => {
                 let _ = write!(
                     bubble,
                     "{} {window}\u{a0}ms",
@@ -226,7 +239,12 @@ impl Words {
                 );
             }
         }
-        let _ = write!(bubble, " · {}", Label::ReadoutSwitch.text(language));
+        let _ = write!(
+            bubble,
+            " · {} · {} {window}\u{a0}ms",
+            Label::ReadoutSwitch.text(language),
+            Label::ReadoutMeans.text(language)
+        );
         if figures.work.is_some() {
             for (label, part) in PARTS.iter().zip(figures.parts) {
                 let _ = write!(bubble, " · {} ", label.text(language));
@@ -274,8 +292,8 @@ pub(crate) struct Readout {
     last_image: Option<Instant>,
     last_view: Option<Instant>,
     asked: Option<Instant>,
-    /// The last image that drew the view, not yet written: its images a second and its parts.
-    latest: Option<(Option<u32>, Parts)>,
+    /// The last image that drew the view, not yet written: its images a second and its work.
+    latest: Option<(Option<u32>, Duration)>,
     /// Whether the readout says it rests: then nothing wakes the loop for it.
     resting: bool,
     /// When the memory was last read.
@@ -380,18 +398,19 @@ impl Readout {
             for (sum, part) in self.parts.iter_mut().zip(parts) {
                 *sum += part;
             }
-            self.latest = Some((rate, parts));
+            self.latest = Some((rate, parts.iter().sum()));
             self.last_view = Some(at);
         }
     }
 
-    /// Before an image composed at `now`, the screen's period `period_ms`, the figures counted the
-    /// way `mode` says: image by image, those of the last image that drew the view; else, once the
-    /// window under way ended, those of its images. A pause after the last image of the view, the
-    /// figures of the view leave (a dash); a pause after the last image, the status bar empties.
-    /// The memory is read again once a pause (one call into the kernel). The words are written
-    /// into `words` in `language` only if a figure as written changed. Whether the memory was
-    /// read. No allocation once the room of the words is made.
+    /// Before an image composed at `now`, the screen's period `period_ms`: the images a second
+    /// counted the way `mode` says (image by image, those of the last image that drew the view;
+    /// else those of the window under way once it ended); the time of an image, its share and
+    /// the status bar, means of the window once it ended, whatever the mode. A pause after the
+    /// last image of the view, the figures of the view leave (a dash); a pause after the last
+    /// image, the status bar empties. The memory is read again once a pause (one call into the
+    /// kernel). The words are written into `words` in `language` only if a figure as written
+    /// changed. Whether the memory was read. No allocation once the room of the words is made.
     pub(crate) fn follow(
         &mut self,
         words: &mut Words,
@@ -402,7 +421,6 @@ impl Readout {
         if mode != self.mode {
             self.mode = mode;
             self.latest = None;
-            self.end_window();
         }
         let mut figures = self.shown;
         figures.mode = (mode, self.period.as_millis() as u32);
@@ -411,22 +429,27 @@ impl Readout {
             (MILLI / f64::from(period_ms)).round() as u32,
         );
         let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at));
+        // Image by image: the images a second of the last image, in the colour of its own work.
         if mode == ReadoutMode::Image
-            && let Some((rate, parts)) = self.latest.take()
+            && let Some((rate, work)) = self.latest.take()
         {
-            figures.rate = rate;
-            figures.work = Some(work_shown(parts.iter().sum(), period_ms));
-            figures.parts = parts.map(|part| work_shown(part, period_ms).0);
+            figures.rate = rate.map(|rate| (rate, work_shown(work, period_ms).1));
         }
         if let Some(elapsed) = since(self.window).filter(|elapsed| *elapsed >= self.period) {
             let seconds = elapsed.as_secs_f64();
-            if mode == ReadoutMode::Period && self.measured > 0 {
-                let work = self.parts.iter().sum::<Duration>() / self.measured;
-                figures.rate = rate_shown(f64::from(self.viewed), seconds, period_ms);
-                figures.work = Some(work_shown(work, period_ms));
+            if self.measured > 0 {
+                let work = work_shown(
+                    self.parts.iter().sum::<Duration>() / self.measured,
+                    period_ms,
+                );
+                figures.work = Some(work);
                 figures.parts = self
                     .parts
                     .map(|part| work_shown(part / self.measured, period_ms).0);
+                if mode == ReadoutMode::Period {
+                    figures.rate = rate_shown(f64::from(self.viewed), seconds, period_ms)
+                        .map(|rate| (rate, work.1));
+                }
             }
             figures.shown = (self.presented > 0).then(|| {
                 (
@@ -475,21 +498,27 @@ impl Readout {
         self.button
     }
 
-    /// The colour of the readout of the header: that of the text, of a warning once the work of an
-    /// image takes [`theme::READOUT_NEAR_BUDGET`] of the budget of the screen, of a refusal past
-    /// [`theme::READOUT_OVER_BUDGET`]; image by image, the share of the last image alone.
-    pub(crate) fn ink(&self, look: &widgets::Look) -> Pixel {
-        let share = self
-            .shown
-            .work
-            .map_or(0.0, |(_, share)| f64::from(share) / PERCENT);
-        if share > theme::READOUT_OVER_BUDGET {
-            look.danger
-        } else if share >= theme::READOUT_NEAR_BUDGET {
-            look.warning
-        } else {
-            look.text
-        }
+    /// The colours of the readout of the header, of its images a second and of its other figures:
+    /// that of the text, of a warning once the work of an image takes
+    /// [`theme::READOUT_NEAR_BUDGET`] of the budget of the screen, of a refusal past
+    /// [`theme::READOUT_OVER_BUDGET`]; the images a second by the work of the images they count
+    /// (image by image, the last image alone), the others by their mean.
+    pub(crate) fn inks(&self, look: &widgets::Look) -> (Pixel, Pixel) {
+        let shown = self.shown;
+        let tint = |share: Option<(u32, u32)>| tint(look, share.map_or(0, |(_, share)| share));
+        (tint(shown.rate), tint(shown.work))
+    }
+}
+
+/// The colour of a figure whose work takes `share` hundredths of the budget of the screen.
+fn tint(look: &widgets::Look, share: u32) -> Pixel {
+    let share = f64::from(share) / PERCENT;
+    if share > theme::READOUT_OVER_BUDGET {
+        look.danger
+    } else if share >= theme::READOUT_NEAR_BUDGET {
+        look.warning
+    } else {
+        look.text
     }
 }
 
@@ -522,7 +551,12 @@ mod tests {
 
     /// The images a second the header writes first, if a figure.
     fn rate(words: &Words) -> Option<u32> {
-        words.header.split(' ').next()?.parse().ok()
+        words.rate.split(' ').next()?.parse().ok()
+    }
+
+    /// The whole line of the header.
+    fn line(words: &Words) -> String {
+        format!("{}{}", words.rate, words.figures)
     }
 
     #[test]
@@ -538,16 +572,17 @@ mod tests {
             (start, Duration::from_micros(8_333), 30),
             work,
         );
+        let written = line(&words);
         assert!(
-            words
-                .header
-                .starts_with("120 FPS · 2,4\u{a0}ms · 29\u{a0}%"),
-            "{}",
-            words.header
+            written.starts_with("120 FPS · 2,4\u{a0}ms · 29\u{a0}%"),
+            "{written}"
         );
-        assert!(!words.header.contains("possible"), "{}", words.header);
+        assert!(!written.contains("possible"), "{written}");
         assert!(
-            words.bubble.starts_with("Par image"),
+            words.bubble.starts_with(
+                "FPS : calculé à chaque image · un clic pour changer · \
+                 temps, part et mémoire : moyennes sur 200\u{a0}ms"
+            ),
             "the way of counting said first: {}",
             words.bubble
         );
@@ -562,7 +597,7 @@ mod tests {
             (at, Duration::from_millis(4), 10),
             work,
         );
-        assert_eq!(rate(&words), Some(120), "{}", words.header);
+        assert_eq!(rate(&words), Some(120), "{}", words.rate);
         // One image 25 ms after the one before: 40 written at once, not a mean of the moments.
         let at = images(
             (&mut readout, &mut words, mode),
@@ -570,11 +605,11 @@ mod tests {
             work,
         );
         readout.follow(&mut words, at, (SCREEN_MS, mode), Language::French);
-        assert_eq!(rate(&words), Some(40), "{}", words.header);
+        assert_eq!(rate(&words), Some(40), "{}", words.rate);
     }
 
     #[test]
-    fn image_by_image_a_slow_image_among_fast_ones_tints_only_itself() {
+    fn image_by_image_a_slow_image_changes_its_own_rate_and_the_time_only_by_its_mean() {
         let mut readout = Readout::new(Duration::from_millis(200));
         let mut words = Words::with_room(512);
         let mode = ReadoutMode::Image;
@@ -583,23 +618,66 @@ mod tests {
         let gap = Duration::from_micros(8_333);
         let at = images(
             (&mut readout, &mut words, mode),
-            (Instant::now(), gap, 20),
+            (Instant::now(), gap, 30),
             fast,
         );
-        // One image made in 12 ms: past the time the screen leaves, in the colour of a refusal.
-        let at = images(
-            (&mut readout, &mut words, mode),
-            (at, gap, 1),
+        // One image made in 12 ms, shown 14 ms after the one before: its rate, 71, in the
+        // colour of a refusal (its work past the time the screen leaves); the time and its share
+        // stay their mean, in the colour of text.
+        let slow = at + Duration::from_micros(5_667);
+        readout.follow(&mut words, slow, (SCREEN_MS, mode), Language::French);
+        readout.measure(
+            slow,
             [ms(120), ms(0), ms(0), ms(0)],
+            (true, true),
+            SCREEN_MS,
         );
-        readout.follow(&mut words, at, (SCREEN_MS, mode), Language::French);
-        assert_eq!(readout.ink(&look), theme::DANGER, "{}", words.header);
-        assert!(words.header.contains("12,0\u{a0}ms"), "{}", words.header);
-        // The next fast image: its own figures, in the colour of text again.
-        readout.measure(at, fast, (true, true), SCREEN_MS);
-        readout.follow(&mut words, at + gap, (SCREEN_MS, mode), Language::French);
-        assert_eq!(readout.ink(&look), theme::TEXT, "{}", words.header);
-        assert!(words.header.contains(" 2,0\u{a0}ms"), "{}", words.header);
+        readout.follow(&mut words, slow + gap, (SCREEN_MS, mode), Language::French);
+        assert_eq!(rate(&words), Some(71), "{}", words.rate);
+        assert_eq!(readout.inks(&look), (theme::DANGER, theme::TEXT));
+        assert!(!words.figures.contains("12,0"), "{}", words.figures);
+        // The next image, fast: its own rate, in the colour of text again.
+        readout.measure(slow + gap, fast, (true, true), SCREEN_MS);
+        readout.follow(
+            &mut words,
+            slow + gap * 2,
+            (SCREEN_MS, mode),
+            Language::French,
+        );
+        assert_eq!(rate(&words), Some(120), "{}", words.rate);
+        assert_eq!(readout.inks(&look).0, theme::TEXT);
+        // Over the window the slow image counts in the mean alone: never 12 ms written.
+        let mut at = slow + gap * 2;
+        for _ in 0..30 {
+            at = images((&mut readout, &mut words, mode), (at, gap, 1), fast);
+            assert!(!words.figures.contains("12,0"), "{}", words.figures);
+        }
+    }
+
+    #[test]
+    fn a_click_changes_how_the_rate_is_counted_and_nothing_else() {
+        let period = Duration::from_millis(200);
+        let (mut by_image, mut by_window) = (Readout::new(period), Readout::new(period));
+        let (mut image_words, mut window_words) = (Words::with_room(512), Words::with_room(512));
+        let mut at = Instant::now();
+        let mut differ = false;
+        for (index, gap) in [8_u64, 20, 11].iter().cycle().take(120).enumerate() {
+            let work = [ms(20 + index as u64 % 7), ms(3), ms(1), ms(1)];
+            for (readout, words, mode) in [
+                (&mut by_image, &mut image_words, ReadoutMode::Image),
+                (&mut by_window, &mut window_words, ReadoutMode::Period),
+            ] {
+                readout.follow(words, at, (SCREEN_MS, mode), Language::French);
+                readout.measure(at, work, (true, true), SCREEN_MS);
+            }
+            // The time, its share and the memory alike either way (the memory read at the same
+            // moments); the rate alone counted otherwise.
+            let other = |words: &Words| words.figures.split(" · RAM").next().map(str::to_owned);
+            assert_eq!(other(&image_words), other(&window_words));
+            differ |= image_words.rate != window_words.rate;
+            at += Duration::from_millis(*gap);
+        }
+        assert!(differ, "the rate counted two ways");
     }
 
     #[test]
@@ -616,14 +694,14 @@ mod tests {
             readout.measure(at, [work, ms(0), ms(0), ms(0)], (true, true), SCREEN_MS);
             // The figures of the view, once a window of them ended (a dash before).
             if std::mem::take(&mut readout.changed) && rate(&words).is_some() {
-                works.extend(words.header.split(" · ").nth(1).map(str::to_owned));
+                works.extend(words.figures.split(" · ").nth(1).map(str::to_owned));
             }
             at += Duration::from_micros(8_333);
         }
         assert!(!works.is_empty());
         assert!(works.iter().all(|work| work == "2,5\u{a0}ms"), "{works:?}");
         assert!(
-            words.bubble.starts_with("Moyenne sur 200\u{a0}ms"),
+            words.bubble.starts_with("FPS : moyenne sur 200\u{a0}ms"),
             "{}",
             words.bubble
         );
@@ -642,14 +720,14 @@ mod tests {
             let start = Instant::now();
             // At rest from the start: a dash and the memory, nothing to wake for.
             readout.follow(&mut words, start, (SCREEN_MS, mode), Language::French);
-            assert!(words.header.starts_with("– FPS"), "{}", words.header);
+            assert_eq!(words.rate, "– FPS");
             assert_eq!(readout.wake_at(), None);
             let at = images(
                 (&mut readout, &mut words, mode),
                 (start, Duration::from_micros(8_333), 60),
                 [ms(20), ms(0), ms(0), ms(0)],
             );
-            assert!(rate(&words).is_some(), "{mode:?} {}", words.header);
+            assert!(rate(&words).is_some(), "{mode:?} {}", words.rate);
             // One wake, a pause after the last image: a dash, the status bar empty, no more wake.
             let due = readout.wake_at().unwrap_or(at);
             assert_eq!(
@@ -658,12 +736,8 @@ mod tests {
                 "{mode:?}"
             );
             readout.follow(&mut words, due, (SCREEN_MS, mode), Language::French);
-            assert!(
-                words.header.starts_with("– FPS"),
-                "{mode:?} {}",
-                words.header
-            );
-            assert!(!words.header.contains("ms"), "{mode:?} {}", words.header);
+            assert_eq!(words.rate, "– FPS", "{mode:?}");
+            assert!(!words.figures.contains("ms"), "{mode:?} {}", words.figures);
             assert!(words.status.is_empty(), "{mode:?} {}", words.status);
             assert_eq!(readout.wake_at(), None, "{mode:?}");
         }
@@ -682,7 +756,7 @@ mod tests {
             readout.follow(&mut words, at, (SCREEN_MS, mode), Language::French);
             readout.measure(at, [ms(0), ms(5), ms(1), ms(1)], (false, true), SCREEN_MS);
         }
-        assert!(words.header.starts_with("– FPS"), "{}", words.header);
+        assert_eq!(words.rate, "– FPS");
         // A rest of 150 ms, then the camera turned: the loop asked the image 3 ms before it was
         // presented; the rest is not its time (no 7 images a second).
         at += Duration::from_millis(150);
@@ -690,7 +764,7 @@ mod tests {
         at += Duration::from_millis(3);
         readout.measure(at, [ms(20), ms(5), ms(1), ms(1)], (true, true), SCREEN_MS);
         readout.follow(&mut words, at, (SCREEN_MS, mode), Language::French);
-        assert_eq!(rate(&words), Some(120), "{}", words.header);
+        assert_eq!(rate(&words), Some(120), "{}", words.rate);
     }
 
     #[test]
@@ -717,7 +791,7 @@ mod tests {
             }
             assert!(written <= 3, "{mode:?}: {written}");
             // Figures that change: written in their room, never grown nor moved, no allocation.
-            let room = (words.header.as_ptr(), words.header.capacity());
+            let room = (words.figures.as_ptr(), words.figures.capacity());
             let counted = allocation_counter::measure(|| {
                 for index in 0..240_u64 {
                     let work = if index % 3 == 0 { ms(40) } else { ms(25) };
@@ -725,7 +799,7 @@ mod tests {
                 }
             });
             assert_eq!(counted.count_total, 0, "{mode:?}: {counted:?}");
-            assert_eq!((words.header.as_ptr(), words.header.capacity()), room);
+            assert_eq!((words.figures.as_ptr(), words.figures.capacity()), room);
         }
     }
 
