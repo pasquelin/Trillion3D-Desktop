@@ -11,7 +11,7 @@
 
 use raw_window_handle::HasWindowHandle;
 use t3dd_metal_bridge::{LayerExtent, MainThreadMarker};
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId, WindowLevel};
@@ -74,11 +74,13 @@ pub(crate) fn window_bar(event_loop: &ActiveEventLoop) -> f64 {
     })
 }
 
-/// Where a pane opens: centred over a window, or at a point of a window's content, in pixels.
+/// Where a pane opens: centred over a window, at a point of a window's content, in pixels, or at
+/// a point of the screens, in points (its size in points of that window).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Place<'w> {
     Centred(&'w Window),
     At(&'w Window, (i64, i64)),
+    Screen(&'w Window, (f64, f64)),
 }
 
 /// A window of the system and what draws into it.
@@ -125,7 +127,7 @@ impl Pane {
         main: MainThreadMarker,
     ) -> Result<Self, String> {
         let over = match place {
-            Place::Centred(window) | Place::At(window, _) => window,
+            Place::Centred(window) | Place::At(window, _) | Place::Screen(window, _) => window,
         };
         let scale = over.scale_factor();
         let physical = PhysicalSize::new(
@@ -136,15 +138,18 @@ impl Pane {
             .inner_position()
             .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
         let inner = over.inner_size();
-        let at = match place {
+        let at: Position = match place {
             Place::Centred(_) => PhysicalPosition::new(
                 origin.x + (i64::from(inner.width) - i64::from(physical.width)) as i32 / 2,
                 origin.y + (i64::from(inner.height) - i64::from(physical.height)) as i32 / 2,
-            ),
+            )
+            .into(),
             Place::At(_, (x, y)) => PhysicalPosition::new(
                 origin.x + i32::try_from(x).unwrap_or_default(),
                 origin.y + i32::try_from(y).unwrap_or_default(),
-            ),
+            )
+            .into(),
+            Place::Screen(_, (x, y)) => LogicalPosition::new(x, y).into(),
         };
         let attributes = Window::default_attributes()
             .with_inner_size(physical)

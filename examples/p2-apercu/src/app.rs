@@ -789,6 +789,11 @@ struct Running {
     picker_front: bool,
     /// The other windows of the editor open (the modules, a new document, the licences).
     windows: Vec<EditorWindow>,
+    /// The panels shown in a window of their own, and the one whose window an event is being
+    /// given to, if one: its places of the pointer and its pointer stand in the main window's
+    /// for that event, and the view is out of its reach.
+    detached: Vec<Detached>,
+    apart: Option<PanelId>,
     /// The journal of the events, and the windows over the content it last told.
     events: EventsLog,
     floating: Floating,
@@ -800,6 +805,9 @@ struct Running {
 impl Running {
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
+        if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
+            return Route::Panel(detached.panel);
+        }
         let known = KnownWindows {
             main: self.window.id(),
             menu: self.surface.id(),
@@ -825,6 +833,7 @@ impl Running {
             Route::Settings => "settings",
             Route::Picker => "picker",
             Route::Window(index) => editor_windows::snapshot_name(self.windows[index].kind),
+            Route::Panel(_) => "panel window",
             Route::Unknown => "hidden window",
         }
     }
@@ -1085,6 +1094,21 @@ impl Running {
     fn drop_rail(&mut self, panel: PanelId, held: crate::carry::Held) {
         self.arrival = None;
         let origin = shell::rail_origin(&self.session.editor.layout, panel);
+        // Let go out of the main window: the panel moves to a window of its own, there.
+        let bounds = self.bounds();
+        let within = |at: &(f64, f64)| bounds.contains((at.0 as f32, at.1 as f32));
+        if held.carried && held.aim.is_none() && !self.cursor.is_some_and(|at| within(&at)) {
+            let mut frame = self.detach_frame(panel);
+            if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
+                let scale = self.window.scale_factor();
+                let inner = inner.to_logical::<f64>(scale);
+                (frame.x, frame.y) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
+            }
+            self.call(Action::PanelDetach(panel, frame), Source::Mouse);
+            self.layer_stale = true;
+            self.woken = true;
+            return;
+        }
         match held.released(origin) {
             crate::carry::Step::Land((zone, rank)) => {
                 let rank = u32::try_from(rank).unwrap_or(u32::MAX);
@@ -1495,6 +1519,7 @@ impl Running {
         }
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
+        self.follow_detached(event_loop);
         self.system_menu.follow(&self.session.editor);
     }
 
@@ -2675,10 +2700,15 @@ impl Running {
         if !self.inputs.panel_menu.is_open() {
             self.inputs.panel_menu_for = None;
         }
+        let editor = &self.session.editor;
         let asked = match (intent, panel) {
-            (Intent::Chosen(line), Some(panel)) => crate::panel_menu::ask(panel, line, None),
+            (Intent::Chosen(line), Some(panel)) => {
+                let frame = self.detach_frame(panel);
+                crate::panel_menu::ask((editor, panel), line, None, frame)
+            }
             (Intent::ChosenIn(line, place), Some(panel)) => {
-                crate::panel_menu::ask(panel, line, Some(place))
+                let frame = self.detach_frame(panel);
+                crate::panel_menu::ask((editor, panel), line, Some(place), frame)
             }
             _ => None,
         };
@@ -3162,6 +3192,169 @@ impl Running {
         }
     }
 
+    /// Where the window of `panel` detached opens, in points of the screens: where the panel
+    /// stands in the main window, at its size; else a little inside the main window, at the size
+    /// of such a window. Never smaller than the least it may be.
+    fn detach_frame(&self, panel: PanelId) -> crate::layout::Frame {
+        let scale = self.window.scale_factor();
+        let origin = self.window.inner_position().map_or((0.0, 0.0), |at| {
+            let at = at.to_logical::<f64>(scale);
+            (at.x, at.y)
+        });
+        let points = |pixels: i64| pixels as f64 / scale;
+        let (least, offset) = (theme::PANEL_WINDOW_LEAST, theme::PANEL_WINDOW_OFFSET);
+        let shown = self.zones.of(self.session.editor.layout.zone(panel));
+        let (x, y, width, height) = shown.map_or(
+            (
+                offset.0,
+                offset.1,
+                theme::PANEL_WINDOW.0,
+                theme::PANEL_WINDOW.1,
+            ),
+            |rect| {
+                let (x, y) = (points(rect.x), points(rect.y));
+                (x, y, points(rect.width), points(rect.height))
+            },
+        );
+        crate::layout::Frame {
+            x: origin.0 + x,
+            y: origin.1 + y,
+            width: width.max(least.0),
+            height: height.max(least.1),
+        }
+    }
+
+    /// Opens a window of the system of its own for each panel the layout detached, at its frame
+    /// brought onto a screen plugged in; closes those attached since; moves and sizes one whose
+    /// frame a command changed. Each is drawn again with the layer.
+    fn follow_detached(&mut self, event_loop: &ActiveEventLoop) {
+        for panel in PanelId::ALL {
+            let asked = self.session.editor.layout.window(panel);
+            let shown = self.detached.iter().position(|one| one.panel == panel);
+            match (shown, asked) {
+                (None, Some(frame)) => {
+                    let screens: Vec<crate::layout::Frame> = event_loop
+                        .available_monitors()
+                        .map(|screen| {
+                            let scale = screen.scale_factor();
+                            let at = screen.position().to_logical::<f64>(scale);
+                            let size = screen.size().to_logical::<f64>(scale);
+                            crate::layout::Frame {
+                                x: at.x,
+                                y: at.y,
+                                width: size.width,
+                                height: size.height,
+                            }
+                        })
+                        .collect();
+                    let frame = frame.on_screens(&screens, theme::PANEL_WINDOW_SHOWN);
+                    let kind = PaneKind::Window {
+                        title: crate::command::panel_title(panel).text(self.language),
+                        least: Some(theme::PANEL_WINDOW_LEAST),
+                    };
+                    let place = Place::Screen(&self.window, (frame.x, frame.y));
+                    let size = (frame.width, frame.height);
+                    let opened = main_marker().and_then(|main| {
+                        Pane::open((event_loop, &mut self.gpu), kind, place, size, main)
+                    });
+                    match opened {
+                        Ok(pane) => self.detached.push(Detached {
+                            panel,
+                            pane,
+                            ui: Ui::new(),
+                            frame,
+                            items: String::new(),
+                        }),
+                        Err(message) => {
+                            eprintln!("p2-apercu: {message}");
+                            self.session.editor.set_open(panel, false);
+                        }
+                    }
+                }
+                (Some(index), None) => {
+                    let detached = self.detached.swap_remove(index);
+                    if let Err(message) = detached.pane.close(&mut self.gpu) {
+                        eprintln!("p2-apercu: {message}");
+                    }
+                }
+                (Some(index), Some(frame)) => {
+                    let detached = &mut self.detached[index];
+                    if frame != detached.frame {
+                        detached.frame = frame;
+                        let window = &detached.pane.window;
+                        window
+                            .set_outer_position(winit::dpi::LogicalPosition::new(frame.x, frame.y));
+                        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(
+                            frame.width,
+                            frame.height,
+                        ));
+                    }
+                    detached.pane.stale = true;
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// The window of `panel` was moved or resized by the person: its frame is kept by the
+    /// command that moves the panel there, never again given to its window.
+    fn detached_moved(&mut self, panel: PanelId) {
+        let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) else {
+            return;
+        };
+        detached.pane.stale = true;
+        if let Some(frame) = frame_of(&detached.pane.window).filter(|now| *now != detached.frame) {
+            detached.frame = frame;
+            self.call(Action::PanelDetach(panel, frame), Source::Button);
+        }
+    }
+
+    /// Draws `panel` into its window of its own, by the one function that draws it in a zone of
+    /// the main window: the ground, then the panel under the bar of title of the system; then
+    /// presents it.
+    fn draw_detached(&mut self, panel: PanelId) -> Result<(), String> {
+        let Some(index) = self.detached.iter().position(|one| one.panel == panel) else {
+            return Ok(());
+        };
+        let main = main_marker()?;
+        let scale = self.scale();
+        let bar = if widgets::SYSTEM_BUTTONS {
+            self.inputs.look.window_bar
+        } else {
+            0
+        };
+        let Detached {
+            pane, ui, items, ..
+        } = &mut self.detached[index];
+        pane.begin(&mut self.gpu, main)?;
+        ui.begin_under();
+        let bounds = pane.bounds();
+        widgets::Ground::window(&mut pane.canvas, &self.inputs.look, bounds);
+        let rect = Rect::new(bounds.x, bounds.y + bar, bounds.w, (bounds.h - bar).max(0));
+        let mut paint = Paint {
+            canvas: &mut pane.canvas,
+            text: &self.text,
+            scale,
+            language: self.language,
+            ui,
+            inputs: &mut self.inputs,
+        };
+        let mut sources = PanelSources {
+            session: &mut self.session,
+            project: (&self.project, &mut self.file_rows),
+            folds: &self.folds,
+            log: &self.log,
+            tree_rows: &mut self.tree_rows,
+            details: &mut self.details,
+            scrolls: (&mut self.quality_scroll, &mut self.game_scroll),
+            items,
+            view: (self.zones.view.width, self.zones.view.height),
+        };
+        let result = paint_panel(&mut paint, rect, panel, &mut sources);
+        pane.present(&mut self.gpu)?;
+        result
+    }
+
     /// Gives `event` to the window of the editor at `index`, in the pixels of its window, and
     /// plays what it asks.
     fn give_window(&mut self, index: usize, event: widgets::Event<'_>) {
@@ -3258,6 +3451,12 @@ impl Running {
         match row {
             Some(shell::Row::Import) => self.file_asked = Some(FileAsk::Import),
             Some(shell::Row::SaveAs) => self.file_asked = Some(FileAsk::SaveAs),
+            // A panel in a window of its own: its row brings that window to the front.
+            Some(shell::Row::Panel(panel)) => {
+                if let Some(detached) = self.detached.iter().find(|one| one.panel == panel) {
+                    bring_front(&detached.pane.window, self.quiet);
+                }
+            }
             _ => {}
         }
         let action = row.and_then(shell::Row::action);
@@ -3269,7 +3468,10 @@ impl Running {
     /// Whether `at` lies on the view while it shows the scene (the document chosen): only then
     /// does the pointer turn the camera or choose.
     fn in_scene(&self, at: (f64, f64)) -> bool {
-        self.inputs.documents.scene_shown() && self.zones.viewport().contains(at)
+        // The window of a panel of its own never reaches the view.
+        self.apart.is_none()
+            && self.inputs.documents.scene_shown()
+            && self.zones.viewport().contains(at)
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -4377,6 +4579,13 @@ impl Running {
     /// an edge (all along its drag), not allowed over what cannot be played.
     fn follow_pointer(&mut self) {
         let wanted = self.pointer_wanted();
+        // An event of the window of a panel of its own: its window takes the shape.
+        if let Some(panel) = self.apart {
+            if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
+                detached.pane.follow_pointer(wanted);
+            }
+            return;
+        }
         if wanted != self.pointer_shape {
             self.pointer_shape = wanted;
             self.window.set_cursor(crate::panes::system_pointer(wanted));
@@ -4784,6 +4993,10 @@ impl Running {
             shell::carried_icon(&mut paint, carried.panel, at);
         }
         self.texts = Texts { items, ..texts };
+        // The panels in windows of their own show what the layer shows: drawn again with it.
+        for detached in &mut self.detached {
+            detached.pane.stale = true;
+        }
         self.layer_stale = false;
         self.log_painted = self.log.version;
         result
@@ -4840,6 +5053,31 @@ fn paint_panel(
         PanelId::Properties => panels::details(paint, rect, from.session, from.folds, from.details),
     }
     Ok(())
+}
+
+/// A panel shown in a window of the system of its own: the window, the places of what it drew
+/// there and the pointer over it (they stand in the main window's while an event of it is
+/// given), the frame last given to its window or read from it, and the words of its items.
+struct Detached {
+    panel: PanelId,
+    pane: Pane,
+    ui: Ui,
+    frame: crate::layout::Frame,
+    items: String,
+}
+
+/// The frame of a window of the system, in points of the screens: the left and the top of its
+/// content, its width and its height.
+fn frame_of(window: &Window) -> Option<crate::layout::Frame> {
+    let scale = window.scale_factor();
+    let at = window.inner_position().ok()?.to_logical::<f64>(scale);
+    let size = window.inner_size().to_logical::<f64>(scale);
+    Some(crate::layout::Frame {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    })
 }
 
 /// The preview.
@@ -5063,6 +5301,8 @@ impl App {
             picker: None,
             picker_front: false,
             windows: Vec::with_capacity(WindowKind::ALL.len()),
+            detached: Vec::with_capacity(crate::session::PANEL_COUNT),
+            apart: None,
             events: std::mem::take(&mut self.events),
             floating: Floating::default(),
             gpu,
@@ -5625,8 +5865,21 @@ impl App {
         let over = |zone: Option<crate::ui::Rect>| {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
         };
-        let under = running.session.editor.open_in(PanelZone::RightBottom);
-        if over(running.zones.right_bottom) {
+        // The panel the wheel scrolls whole, if any: the one open in the right column's second
+        // half under the pointer, or the one of the window of its own the wheel turns in.
+        let scrolled = match running.apart {
+            Some(panel) => Some(Some(panel)),
+            None => over(running.zones.right_bottom)
+                .then(|| running.session.editor.open_in(PanelZone::RightBottom)),
+        };
+        if let Some(under) = scrolled.filter(|under| {
+            under.is_none_or(|panel| {
+                matches!(
+                    panel,
+                    PanelId::GameMode | PanelId::Quality | PanelId::Properties
+                )
+            })
+        }) {
             // The properties, the game mode or the quality scroll, no further down than their end.
             let scroll = match under {
                 Some(PanelId::GameMode) => &mut running.game_scroll,
@@ -5699,7 +5952,8 @@ impl App {
                     let _ = running.inputs.panel_menu.close();
                     running.inputs.panel_menu_for = None;
                 }
-                if let Some(part) = pressed_part(&running.zones, at)
+                if running.apart.is_none()
+                    && let Some(part) = pressed_part(&running.zones, at)
                     && running.session.editor.focused != part
                 {
                     running.session.editor.focused = part;
@@ -5857,9 +6111,109 @@ impl App {
                 running.focus = Some(Hit::Tree);
                 running.give_tree(widgets::Event::Secondary(point, mods));
             }
-            // The icon of a panel on its rail, or its head: the menu of the panel.
-            Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
+            // The icon of a panel on its rail, or its head: the menu of the panel (drawn over the
+            // main window: one in a window of its own is found from its icon, which stays).
+            Some(Hit::Rail(panel) | Hit::Head(panel)) if running.apart.is_none() => {
+                running.open_panel_menu(panel, at);
+            }
             _ => {}
+        }
+    }
+
+    /// An event of the window of its own of `panel` detached: the pointer, the buttons, the wheel
+    /// and the keys play on the panel as in the main window, the view out of their reach; its
+    /// button that closes puts the panel back at its place on its rail, closed; moved or
+    /// resized, its frame is kept; it draws when it changed.
+    fn panel_window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        panel: PanelId,
+        event: WindowEvent,
+    ) {
+        let by_hand = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if by_hand && self.self_test.is_some() {
+            return;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            running.woken = true;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                running.call(Action::Panel(panel, false), Source::Button)
+            }
+            WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => running.detached_moved(panel),
+            WindowEvent::ScaleFactorChanged { .. } => running.layer_stale = true,
+            WindowEvent::RedrawRequested => {
+                if let Err(message) = running.draw_detached(panel) {
+                    self.fail(event_loop, message);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let at = Some(input::cursor_in_image(position));
+                self.through(panel, |app| app.cursor_moved(at));
+            }
+            WindowEvent::CursorLeft { .. } => self.through(panel, |app| app.cursor_moved(None)),
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => self.through(panel, |app| app.left_button(state)),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.through(panel, App::right_button),
+            WindowEvent::MouseWheel { delta, .. } => self.through(panel, |app| app.wheel(delta)),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Pressed,
+                        logical_key,
+                        physical_key,
+                        text,
+                        ..
+                    },
+                ..
+            } => self.through(panel, |app| {
+                app.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main);
+            }),
+            _ => {}
+        }
+    }
+
+    /// Plays `give` on the editor for an event of the window of `panel` detached: the places it
+    /// drew and its pointer stand in the main window's for that time, so the event plays as in
+    /// the main window; the view stays out of reach ([`Running::in_scene`]).
+    fn through(&mut self, panel: PanelId, give: impl FnOnce(&mut Self)) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let Some(index) = running.detached.iter().position(|one| one.panel == panel) else {
+            return;
+        };
+        let main_cursor =
+            std::mem::replace(&mut running.cursor, running.detached[index].pane.cursor);
+        std::mem::swap(&mut running.ui, &mut running.detached[index].ui);
+        running.apart = Some(panel);
+        give(self);
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.apart = None;
+        if let Some(detached) = running.detached.get_mut(index) {
+            std::mem::swap(&mut running.ui, &mut detached.ui);
+            detached.pane.cursor = std::mem::replace(&mut running.cursor, main_cursor);
         }
     }
 
@@ -7620,6 +7974,12 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::Act(action) => running.call(action, Source::Button),
         // A click on the icon of a rail opens its panel, or closes it.
         Hit::Rail(panel) => {
+            // In a window of its own, its icon brings that window to the front.
+            let apart = running.detached.iter().find(|one| one.panel == panel);
+            if let Some(detached) = apart {
+                bring_front(&detached.pane.window, running.quiet);
+                return;
+            }
             let open = running.session.editor.open(panel);
             running.call(Action::Panel(panel, !open), Source::Button);
         }
@@ -7745,6 +8105,8 @@ impl ApplicationHandler<Wake> for App {
                 running
                     .system_buttons
                     .place(&running.window, &mut running.events);
+                // The panels the layout kept in windows of their own open in them, on a screen.
+                running.follow_detached(event_loop);
                 self.running = Some(running);
                 // `--settings`: the window of settings open at the opening, on its page.
                 if self.options.settings.is_some()
@@ -7834,7 +8196,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 return;
             }
-            Route::Main | Route::Settings | Route::Picker | Route::Window(_) => {}
+            Route::Main | Route::Settings | Route::Picker | Route::Window(_) | Route::Panel(_) => {}
         }
         // While a question is open, it alone takes the input: the other windows drop theirs.
         let modal = self
@@ -7862,6 +8224,10 @@ impl ApplicationHandler<Wake> for App {
             }
             Route::Window(index) => {
                 self.editor_window_event(event_loop, index, event);
+                return;
+            }
+            Route::Panel(panel) => {
+                self.panel_window_event(event_loop, panel, event);
                 return;
             }
             Route::Main | Route::Surface(_) | Route::Bubble | Route::Unknown => {}
@@ -8055,6 +8421,9 @@ impl ApplicationHandler<Wake> for App {
         }
         for window in running.windows.iter().filter(|window| window.pane.stale) {
             window.pane.window.request_redraw();
+        }
+        for detached in running.detached.iter().filter(|one| one.pane.stale) {
+            detached.pane.window.request_redraw();
         }
         let live = running.live_reason().is_some() || testing;
         if wants_image(running.woken, live, running.composes(testing)) {
@@ -8261,6 +8630,8 @@ enum Route {
     Picker,
     /// The window of the editor at this place in its list.
     Window(usize),
+    /// The window of its own of a panel detached.
+    Panel(PanelId),
     /// None the editor shows: a window over the content hidden since, whose last events (covered,
     /// focus lost) still come.
     Unknown,
@@ -8532,7 +8903,7 @@ mod tests {
         assert_eq!(editor.layout, moved.layout, "taken back");
         let quiet = log.version;
         // Unreadable: the opening's, and a line of the log.
-        let written = std::fs::write(&path, words.replacen("layout 1", "layout 9", 1));
+        let written = std::fs::write(&path, words.replacen("layout 2", "layout 9", 1));
         assert!(written.is_ok(), "{written:?}");
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
         restore_layout(

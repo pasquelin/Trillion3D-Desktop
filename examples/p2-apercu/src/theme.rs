@@ -338,6 +338,15 @@ pub(crate) const WINDOW_LEAST: (f64, f64) = (1280.0, 720.0);
 /// and the least the system lets it be resized to, in points.
 pub(crate) const SETTINGS_WINDOW: (f64, f64) = (760.0, 540.0);
 pub(crate) const SETTINGS_WINDOW_LEAST: (f64, f64) = (560.0, 420.0);
+/// A panel in a window of its own: the least the system lets the window be resized to, in
+/// points; the least of it, in points across and down, that must show on some screen plugged
+/// in, else it is brought onto the first; and how far from the left and the top of the main
+/// window one opens whose panel was in no zone shown, and its size then (one whose panel was
+/// shown opens where the panel stood, at its size).
+pub(crate) const PANEL_WINDOW_LEAST: (f64, f64) = (240.0, 160.0);
+pub(crate) const PANEL_WINDOW_SHOWN: f64 = 40.0;
+pub(crate) const PANEL_WINDOW_OFFSET: (f64, f64) = (80.0, 80.0);
+pub(crate) const PANEL_WINDOW: (f64, f64) = (360.0, 520.0);
 /// The other windows of the editor (`WindowSize` of the editor of the style), each the size it
 /// opens at and the least it is resized to, in points: the modules, a new document, the licences.
 pub(crate) const MODULES_WINDOW: ((f64, f64), (f64, f64)) = ((640.0, 560.0), (420.0, 320.0));
