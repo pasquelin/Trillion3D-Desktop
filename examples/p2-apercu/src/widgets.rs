@@ -189,7 +189,7 @@ pub(crate) use select::Select;
 pub(crate) use setting::SettingLine;
 pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use status::{StatusFlyout, StatusLine};
-pub(crate) use surface::{Surface, SurfaceKeys};
+pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::Toggle;

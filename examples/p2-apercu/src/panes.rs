@@ -31,15 +31,13 @@ pub(crate) enum PaneKind {
         least: Option<(f64, f64)>,
     },
     /// A surface without a frame put at its place on the screen (a list, a menu, a tooltip), over
-    /// the windows; it takes the keys when `takes_keys`, else the window that opened
-    /// it keeps them and gives them on; it takes the pointer when `takes_pointer`, else the pointer
-    /// goes through it (a tooltip). It has no shadow of the system, whose dark ring would make a
-    /// second edge around its own; its window lets what is under it show, and the surface draws
-    /// its own rounded corners and shadow (`widgets::Floating`).
-    Surface {
-        takes_keys: bool,
-        takes_pointer: bool,
-    },
+    /// the windows. It never becomes the active window: the window that opened it keeps the focus,
+    /// its look of the active window, and the keys, which it gives on to the control. It takes the
+    /// pointer when `takes_pointer`, else the pointer goes through it (a tooltip). It has no
+    /// shadow of the system, whose dark ring would make a second edge around its own; its window
+    /// lets what is under it show, and the surface draws its own rounded corners and shadow
+    /// (`widgets::Floating`).
+    Surface { takes_pointer: bool },
 }
 
 impl PaneKind {
@@ -164,13 +162,13 @@ impl Pane {
                 .with_title(title)
                 .with_resizable(false)
                 .with_enabled_buttons(WindowButtons::CLOSE),
-            PaneKind::Surface { takes_keys, .. } => attributes
+            PaneKind::Surface { .. } => attributes
                 .with_decorations(false)
                 .with_has_shadow(false)
                 .with_transparent(!kind.opaque())
                 .with_resizable(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
-                .with_active(takes_keys),
+                .with_active(false),
         };
         let window = event_loop
             .create_window(attributes)
@@ -178,8 +176,7 @@ impl Pane {
         if matches!(
             kind,
             PaneKind::Surface {
-                takes_pointer: false,
-                ..
+                takes_pointer: false
             }
         ) {
             // What only shows (a tooltip) lets the pointer through to what is under it.
