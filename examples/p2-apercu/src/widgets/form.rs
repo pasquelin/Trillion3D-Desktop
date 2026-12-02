@@ -9,10 +9,10 @@ use super::Cursor;
 use super::paint;
 use super::scroll::Rows;
 use super::{
-    Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect, ResetButton,
-    Slider, SliderSpec, Small, TextField, Toggle,
+    ColorField, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect,
+    ResetButton, Slider, SliderSpec, Small, TextField, Toggle,
 };
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::text::Text;
 
 /// The kind of a field of a schema, and what its control needs.
@@ -24,6 +24,11 @@ pub(crate) enum FormKind {
     Number(NumberSpec),
     /// A line of text, holding so many bytes.
     Text(usize),
+    /// A colour: its swatch, which opens its picker, and its value in hexadecimal.
+    Colour,
+    /// A span between two numbers of `spec`, each written after its word (« from », « to »): the
+    /// two halves of the control.
+    Span(NumberSpec, [&'static str; 2]),
 }
 
 /// A value of a field.
@@ -35,6 +40,10 @@ pub(crate) enum FormValue<'a> {
     Number(f64),
     /// A text.
     Text(&'a str),
+    /// A colour.
+    Colour(Pixel),
+    /// A span: where it starts, where it ends.
+    Span(f64, f64),
 }
 
 /// A field of a schema.
@@ -77,6 +86,11 @@ enum Control {
     Number(NumberField, Option<(Slider, SliderSpec)>),
     /// A line of text.
     Text(TextField),
+    /// A colour.
+    /// Kept apart: it holds its picker, far larger than the other controls.
+    Colour(Box<ColorField>),
+    /// A span: its start, its end.
+    Span([NumberField; 2]),
 }
 
 /// The state of a form, kept by the caller: a control per field, holding its value.
@@ -97,7 +111,18 @@ fn fits(kind: FormKind, value: FormValue<'_>) -> bool {
         (FormKind::Switch, FormValue::On(_))
             | (FormKind::Number(_), FormValue::Number(_))
             | (FormKind::Text(_), FormValue::Text(_))
+            | (FormKind::Colour, FormValue::Colour(_))
+            | (FormKind::Span(..), FormValue::Span(..))
     )
+}
+
+/// The two halves of the control `control` of a span, a gap between them.
+fn span_halves(look: &Look, control: Rect) -> [Rect; 2] {
+    let half = ((control.w - look.gap) / 2).max(0);
+    [
+        Rect::new(control.x, control.y, half, control.h),
+        Rect::new(control.right() - half, control.y, half, control.h),
+    ]
 }
 
 impl<'a> FormField<'a> {
@@ -112,16 +137,22 @@ impl<'a> FormField<'a> {
                 FormKind::Switch => FormValue::On(false),
                 FormKind::Number(_) => FormValue::Number(0.0),
                 FormKind::Text(_) => FormValue::Text(""),
+                FormKind::Colour => FormValue::Colour(Pixel::default()),
+                FormKind::Span(..) => FormValue::Span(0.0, 0.0),
             }
         };
         self.bounded(value)
     }
 
-    /// `value` within the bounds of the field: a number on its step and in its bounds.
+    /// `value` within the bounds of the field: a number (each end of a span) on its step and in
+    /// its bounds.
     fn bounded(&self, value: FormValue<'a>) -> FormValue<'a> {
         match (self.kind, value) {
             (FormKind::Number(spec), FormValue::Number(number)) => {
                 FormValue::Number(spec.constrain(number))
+            }
+            (FormKind::Span(spec, _), FormValue::Span(from, to)) => {
+                FormValue::Span(spec.constrain(from), spec.constrain(to))
             }
             _ => value,
         }
@@ -171,6 +202,13 @@ impl Form {
                     (FormKind::Text(capacity), FormValue::Text(typed)) => {
                         Control::Text(TextField::new(FieldKind::Text, typed, capacity))
                     }
+                    // Its default is put back by the button of the line, not by one of its own.
+                    (_, FormValue::Colour(colour)) => {
+                        Control::Colour(Box::new(ColorField::new(colour, None)))
+                    }
+                    (_, FormValue::Span(from, to)) => {
+                        Control::Span([NumberField::new(from), NumberField::new(to)])
+                    }
                     // The switch: the value fits its field, every other kind is above.
                     (_, value) => {
                         Control::Switch(Toggle::new(), matches!(value, FormValue::On(true)))
@@ -191,6 +229,8 @@ impl Form {
             Control::Switch(_, on) => FormValue::On(*on),
             Control::Number(field, _) => FormValue::Number(field.value()),
             Control::Text(field) => FormValue::Text(field.text()),
+            Control::Colour(field) => FormValue::Colour(field.color()),
+            Control::Span([from, to]) => FormValue::Span(from.value(), to.value()),
         })
     }
 
@@ -200,6 +240,11 @@ impl Form {
             (Some(Control::Switch(_, on)), FormValue::On(value)) => *on = value,
             (Some(Control::Number(field, _)), FormValue::Number(value)) => field.set(value),
             (Some(Control::Text(field)), FormValue::Text(value)) => field.set(value),
+            (Some(Control::Colour(field)), FormValue::Colour(value)) => field.set(value),
+            (Some(Control::Span([start, end])), FormValue::Span(from, to)) => {
+                start.set(from);
+                end.set(to);
+            }
             _ => {}
         }
     }
@@ -277,6 +322,12 @@ impl Form {
                 }
             }
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
+            Some(Control::Colour(colour)) if control.contains(point) => colour.cursor(),
+            Some(Control::Span(ends)) => span_halves(look, control)
+                .iter()
+                .zip(ends.iter())
+                .find(|(half, _)| half.contains(point))
+                .map_or(Cursor::Default, |(_, end)| end.cursor()),
             _ => Cursor::Default,
         }
     }
@@ -395,6 +446,24 @@ impl Form {
                 Intent::Submitted => Intent::Committed(0.0),
                 other => other,
             },
+            // Its value in hexadecimal is typed in place; its picker is the host's to open.
+            (Control::Colour(field), _) => match field.event_field(event, rect, look, text) {
+                super::ColorIntent::Changed(_) => Intent::Changed(0.0),
+                super::ColorIntent::Committed(_) => Intent::Committed(0.0),
+                super::ColorIntent::Cancelled(_) => Intent::Cancelled(0.0),
+                _ => Intent::None,
+            },
+            (Control::Span(ends), FormKind::Span(spec, _)) => {
+                let halves = span_halves(look, rect);
+                let mut intent = Intent::None;
+                for (end, half) in ends.iter_mut().zip(halves) {
+                    let meant = end.event(event, half, &spec, look, text);
+                    if meant != Intent::None {
+                        intent = meant;
+                    }
+                }
+                intent
+            }
             _ => Intent::None,
         };
         Self::meant(index, intent)
@@ -455,6 +524,14 @@ impl Form {
                     // A field required left empty says so, except while it is being typed into.
                     field.alert = left_empty && !field.is_editing();
                     field.draw(canvas, text, look, rect, "");
+                }
+                (Control::Colour(field), _) => field.draw(canvas, text, look, rect),
+                (Control::Span(ends), FormKind::Span(spec, words)) => {
+                    for ((end, half), word) in
+                        ends.iter_mut().zip(span_halves(look, rect)).zip(words)
+                    {
+                        end.draw(canvas, text, look, &spec.letter(word), half);
+                    }
                 }
                 _ => {}
             }

@@ -906,6 +906,137 @@ pub(crate) static BLOOM_FIELDS: [SampleField; 3] = [
 /// show once it is on).
 pub(crate) static FOCUS_FIELDS: [SampleField; 1] = [switch_field(Label::PostEnabled, false)];
 
+/// A number of a field of example: `step`, `decimals`, with no bound.
+const fn free(step: f64, decimals: usize) -> crate::widgets::FormKind {
+    bounded(step, decimals, (f64::NEG_INFINITY, f64::INFINITY))
+}
+
+/// A colour of a field of example, its red, green and blue, not required.
+const fn colour_field(name: Label, [red, green, blue]: [u8; 3]) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Colour,
+        false,
+        crate::widgets::FormValue::Colour([blue, green, red, u8::MAX]),
+    )
+}
+
+/// White, black, and the greys of the albedo of the ground (0.402) and of the clouds (0.98) of
+/// the engine, as the web editor writes them (its colours in sRGB).
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+const GROUND_GREY: [u8; 3] = [170, 170, 170];
+const CLOUD_GREY: [u8; 3] = [253, 253, 253];
+
+/// A share from none to the whole.
+const SHARE: crate::widgets::FormKind = bounded(0.01, 2, (0.0, 1.0));
+
+/// The atmosphere of the sky, its first lines as the web editor lays them, with the engine's
+/// defaults: the haze over the distance, where it starts, the gains of the sky and of the air (a
+/// line per channel), the part of the sky in the fog, the lowest sun, the halo of the sun, the
+/// colour of the ground.
+pub(crate) static ATMOSPHERE_FIELDS: [SampleField; 12] = [
+    number_field(Label::SkyHazeFar, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyHazeStart, from_least(0.1, 2, 0.0), 0.1),
+    number_field(Label::SkyRed, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyGreen, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyBlue, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirRed, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirGreen, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyAirBlue, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkyInFog, from_least(0.1, 2, 0.0), 1.0),
+    number_field(Label::SkySunLeast, bounded(1.0, 0, (-90.0, 90.0)), -90.0),
+    number_field(Label::SkySunHalo, bounded(0.01, 3, (-0.999, 0.999)), 0.8),
+    colour_field(Label::SkyGroundColour, GROUND_GREY),
+];
+
+/// The sun of the sky, its first lines as the web editor lays them, with the engine's defaults:
+/// its place (its height, its heading), its intensity, its tint by temperature, its colour, the
+/// size of its disk, its shadows, the tint of its disk, its shadows in the air.
+pub(crate) static SUN_FIELDS: [SampleField; 10] = [
+    number_field(Label::SkySunHeight, free(1.0, 4), -16.2856),
+    number_field(Label::SkySunHeading, free(1.0, 4), 43.7319),
+    number_field(Label::SkySunIntensity, from_least(0.1, 2, 0.0), 6.0),
+    switch_field(Label::SkyNaturalTint, true),
+    number_field(Label::SkyTemperature, free(10.0, 0), 6500.0),
+    colour_field(Label::SkyColour, WHITE),
+    number_field(Label::SkyDiskSize, bounded(0.01, 4, (0.0, 180.0)), 0.7357),
+    switch_field(Label::SkyCastsShadows, true),
+    colour_field(Label::SkyDiskTint, WHITE),
+    switch_field(Label::SkyShadowsInAir, true),
+];
+
+/// The light of the sky, its first lines as the web editor lays them, with the engine's
+/// defaults: its intensity, its colour, the colour that may stand under the horizon and its share,
+/// its capture in real time and its size.
+pub(crate) static SKY_LIGHT_FIELDS: [SampleField; 7] = [
+    number_field(Label::SkyIntensity, free(0.1, 2), 1.0),
+    colour_field(Label::SkyColour, WHITE),
+    switch_field(Label::SkySolidBelow, false),
+    colour_field(Label::SkyColourBelow, BLACK),
+    number_field(Label::SkyBelowShare, SHARE, 1.0),
+    switch_field(Label::SkyLiveCapture, true),
+    number_field(Label::SkyCaptureSize, from_least(1.0, 0, 1.0), 128.0),
+];
+
+/// The fog of height, its first lines as the web editor lays them, with the engine's defaults.
+pub(crate) static FOG_FIELDS: [SampleField; 6] = [
+    number_field(Label::SkyDensity, from_least(0.001, 3, 0.0), 0.002),
+    colour_field(Label::SkyColour, BLACK),
+    number_field(Label::SkyFalloff, from_least(0.001, 3, 0.0), 0.02),
+    number_field(Label::SkyBaseHeight, free(1.0, 2), 0.0),
+    number_field(Label::SkyMaxOpacity, SHARE, 1.0),
+    number_field(Label::SkyFogStart, from_least(1.0, 0, 0.0), 0.0),
+];
+
+/// The clouds, their first lines as the web editor lays them, with the engine's defaults: the
+/// wind is a line per number of it.
+pub(crate) static CLOUD_FIELDS: [SampleField; 12] = [
+    number_field(Label::SkyCoverage, free(0.01, 2), -0.2),
+    number_field(Label::SkyDensity, free(0.001, 3), 0.008),
+    number_field(Label::SkyAltitude, free(0.1, 1), 5.0),
+    number_field(Label::SkyThickness, from_least(0.1, 1, 0.1), 10.0),
+    number_field(Label::SkyPatternSize, from_least(1.0, 0, 1.0), 256.0),
+    number_field(Label::SkyWindX, free(0.1, 2), 1.0),
+    number_field(Label::SkyWindZ, free(0.1, 2), 1.0),
+    number_field(Label::SkyWindUp, free(0.1, 2), 0.5),
+    number_field(Label::SkyWindSpeed, free(0.01, 6), 0.333_333),
+    colour_field(Label::SkyColour, CLOUD_GREY),
+    number_field(Label::SkyCloudSkyLight, free(0.05, 2), 0.5),
+    number_field(Label::SkyStorm, free(0.05, 2), 0.0),
+];
+
+/// The distance in metres the objects of the scene are drawn themselves to, by default: each
+/// stage after them reaches twice as far as the one before.
+const HLOD_REACH: f64 = 256.0;
+
+/// A stage of the HLOD named `name`, from `from` to `to` times the reach of the objects; its
+/// words are its language's ([`crate::panels::form_fields`]).
+const fn hlod_stage(name: Label, (from, to): (f64, f64)) -> SampleField {
+    (
+        name,
+        crate::widgets::FormKind::Span(
+            crate::widgets::NumberSpec::new(1.0, 0).within(0.0, f64::INFINITY),
+            ["", ""],
+        ),
+        false,
+        crate::widgets::FormValue::Span(from * HLOD_REACH, to * HLOD_REACH),
+    )
+}
+
+/// The HLOD of the scene in its simple mode, as the web editor lays it: the switch of the expert
+/// mode, the stages from near to far, each a span in metres, whether the last is drawn at any
+/// distance.
+pub(crate) static HLOD_FIELDS: [SampleField; 7] = [
+    switch_field(Label::HlodExpert, false),
+    hlod_stage(Label::HlodObject, (0.0, 1.0)),
+    hlod_stage(Label::HlodGrouped, (1.0, 2.0)),
+    hlod_stage(Label::HlodNear, (2.0, 4.0)),
+    hlod_stage(Label::HlodMedium, (4.0, 8.0)),
+    hlod_stage(Label::HlodFar, (8.0, 16.0)),
+    switch_field(Label::HlodForever, false),
+];
+
 /// A number of a field of example: `step`, `decimals`, within `min` and `max`.
 const fn bounded(step: f64, decimals: usize, (min, max): (f64, f64)) -> crate::widgets::FormKind {
     crate::widgets::FormKind::Number(

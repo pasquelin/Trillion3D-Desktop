@@ -1071,7 +1071,7 @@ pub(crate) fn asset_spec(
 }
 
 /// The most fields a form of example has.
-pub(crate) const FORM_FIELDS_MOST: usize = 8;
+pub(crate) const FORM_FIELDS_MOST: usize = 12;
 
 /// The place of the form of the panel of generation in [`crate::ui::Inputs::forms`].
 pub(crate) const FORM_GENERATION: u8 = 0;
@@ -1094,6 +1094,15 @@ const FORM_SHARPEN: u8 = 13;
 const FORM_BLOOM: u8 = 14;
 const FORM_FOCUS: u8 = 15;
 
+/// The places of the forms of the five parts of the sky of the scene and of its HLOD, after those
+/// of its image: the atmosphere, the sun, the light of the sky, the fog of height, the clouds.
+const FORM_ATMOSPHERE: u8 = 16;
+const FORM_SUN: u8 = 17;
+const FORM_SKY_LIGHT: u8 = 18;
+const FORM_FOG: u8 = 19;
+const FORM_CLOUDS: u8 = 20;
+const FORM_HLOD: u8 = 21;
+
 /// The fields of the form of example of place `place`, as its schema would declare them.
 pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     use crate::sample_data as data;
@@ -1107,6 +1116,12 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
         FORM_SHARPEN => &data::SHARPEN_FIELDS,
         FORM_BLOOM => &data::BLOOM_FIELDS,
         FORM_FOCUS => &data::FOCUS_FIELDS,
+        FORM_ATMOSPHERE => &data::ATMOSPHERE_FIELDS,
+        FORM_SUN => &data::SUN_FIELDS,
+        FORM_SKY_LIGHT => &data::SKY_LIGHT_FIELDS,
+        FORM_FOG => &data::FOG_FIELDS,
+        FORM_CLOUDS => &data::CLOUD_FIELDS,
+        FORM_HLOD => &data::HLOD_FIELDS,
         _ => place
             .checked_sub(FORM_CHARACTER_FIRST)
             .and_then(|group| CHARACTER_GROUPS.get(usize::from(group)))
@@ -1121,7 +1136,7 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
         FORM_GENERATION => (PanelId::Generation, Label::GenParameters, true),
         FORM_RESOLUTION => (PanelId::Quality, Label::QualityResolution, true),
         FORM_DIAGNOSTIC => (PanelId::Quality, Label::QualityDebug, true),
-        FORM_WORLD..=FORM_FOCUS => {
+        FORM_WORLD..=FORM_HLOD => {
             let (title, ..) = SCENE_SECTIONS
                 .iter()
                 .find(|(.., form, _)| *form == Some(place))?;
@@ -1295,7 +1310,14 @@ pub(crate) fn form_fields(
             },
             |(name, kind, required, default)| FormField {
                 name: name.text(language),
-                kind: *kind,
+                // A span says where it starts and where it ends in the language of the window.
+                kind: match *kind {
+                    FormKind::Span(spec, _) => FormKind::Span(
+                        spec,
+                        [Label::HlodFrom.text(language), Label::HlodTo.text(language)],
+                    ),
+                    other => other,
+                },
                 required: *required,
                 default: *default,
                 unbuilt: form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt),
@@ -2179,12 +2201,22 @@ type SceneSection = (Label, Option<bool>, Option<u8>, Option<Label>);
 const SCENE_SECTIONS: [SceneSection; 14] = [
     (Label::SectionScene, None, None, None),
     (Label::SectionBackground, None, None, None),
-    (Label::SectionAtmosphere, Some(true), None, None),
-    (Label::SectionSun, Some(false), None, None),
-    (Label::SectionSkyLight, Some(true), None, None),
-    (Label::SectionFog, Some(false), None, None),
-    (Label::SectionClouds, Some(false), None, None),
-    (Label::SectionHlod, None, None, None),
+    (
+        Label::SectionAtmosphere,
+        Some(true),
+        Some(FORM_ATMOSPHERE),
+        None,
+    ),
+    (Label::SectionSun, Some(false), Some(FORM_SUN), None),
+    (
+        Label::SectionSkyLight,
+        Some(true),
+        Some(FORM_SKY_LIGHT),
+        None,
+    ),
+    (Label::SectionFog, Some(false), Some(FORM_FOG), None),
+    (Label::SectionClouds, Some(false), Some(FORM_CLOUDS), None),
+    (Label::SectionHlod, None, Some(FORM_HLOD), None),
     (Label::SectionWorld, None, Some(FORM_WORLD), None),
     (Label::PostGrading, None, Some(FORM_GRADING), None),
     (
@@ -2303,6 +2335,10 @@ pub(crate) fn details(
             if !ended {
                 return;
             }
+            // A part switched off shows no line: the sentence says how to see them.
+            if switch == Some(false) {
+                continue;
+            }
             if let Some(form) = form {
                 if !lines.form(paint, form) {
                     return;
@@ -2334,8 +2370,6 @@ pub(crate) fn details(
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
                     lines.colour(paint, theme::VIEWPORT, 1);
                 }
-                // A part of the sky switched on, the HLOD: their lines are not drawn yet.
-                _ if switch != Some(false) && !lines.note(paint, Label::NotYet) => return,
                 _ => {}
             }
         }
@@ -4851,6 +4885,57 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// Each part of the sky switched on and the HLOD, opened, show their lines in the web
+    /// editor's order, each greyed with its own tooltip (not developed yet), never a sentence in
+    /// their place; a part switched off says how to see them and shows none.
+    #[test]
+    fn an_open_part_of_the_sky_and_the_hlod_show_their_lines_not_a_sentence() {
+        let panel = PanelId::Properties;
+        // The unbuilt lines down the middle of the panel between the heads of `section` and of
+        // the section after it.
+        let lines_of = |bench: &FoldBench, section: u8| {
+            let head = |section| {
+                bench
+                    .ui
+                    .rect_of(Hit::Fold(Fold { panel, section }))
+                    .map(|rect| rect.y)
+            };
+            let (Some(top), Some(bottom)) = (head(section), head(section + 1)) else {
+                panic!("sections {section} and after drawn");
+            };
+            let middle = f64::from(BENCH.0) / 2.0;
+            let mut lines: Vec<Hit> = Vec::new();
+            for y in top..bottom {
+                if let Some(hit @ Hit::Unbuilt(..)) = bench.ui.at((middle, y as f64))
+                    && lines.last() != Some(&hit)
+                {
+                    lines.push(hit);
+                }
+            }
+            lines.len()
+        };
+        for (section, rows) in [
+            (2, crate::sample_data::ATMOSPHERE_FIELDS.len()),
+            (4, crate::sample_data::SKY_LIGHT_FIELDS.len()),
+            (7, crate::sample_data::HLOD_FIELDS.len()),
+            (3, 0),
+        ] {
+            let mut bench = FoldBench::new();
+            // The scene and its background folded, the section looked at opened alone.
+            for fold in [0, 1, section] {
+                bench.folds.toggle(Fold {
+                    panel,
+                    section: fold,
+                });
+            }
+            bench.paint(panel);
+            assert_eq!(lines_of(&bench, section), rows, "section {section}");
+        }
+        let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
+        assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
+        assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
     }
 
     #[test]
