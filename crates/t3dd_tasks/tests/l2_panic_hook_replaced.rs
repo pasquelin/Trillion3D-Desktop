@@ -47,7 +47,9 @@ fn a_replaced_panic_hook_takes_up_no_panic() {
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        std::panic::set_hook(Box::new(|_| {}));
+        // It writes each panic itself, chaining nothing: an assertion of this test that fails
+        // under it still says why — the hook cannot be put back while that panic unwinds.
+        std::panic::set_hook(Box::new(|info| eprintln!("{info}")));
         for _ in 0..2 {
             let ran = Arc::new(AtomicBool::new(false));
             let noted = Arc::clone(&ran);
