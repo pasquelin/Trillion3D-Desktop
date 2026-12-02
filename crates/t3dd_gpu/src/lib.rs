@@ -38,6 +38,7 @@ mod memory {
     pub(crate) mod range_buffer;
     pub(crate) mod serve;
     pub(crate) mod suballoc;
+    pub(crate) mod upload_bytes;
     pub(crate) mod upload_ring;
 }
 mod model {
@@ -88,6 +89,7 @@ pub use memory::kinds::{
     TextureDesc, TextureFormat, TextureUsage,
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
+pub use memory::upload_bytes::UploadBytes;
 pub use memory::upload_ring::{UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};

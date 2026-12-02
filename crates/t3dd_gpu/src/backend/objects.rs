@@ -3,10 +3,9 @@
 //! when); the realization keeps the proof (a native object the GPU may still see is never
 //! released). Every method is one indirect call of the one trait object of the device.
 
-use core::mem::MaybeUninit;
-
 use crate::binding::{SamplerDesc, ViewDesc};
 use crate::memory::kinds::{BufferDesc, HeapDesc, TextureDesc};
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
 
@@ -251,9 +250,11 @@ pub trait ObjectBackend: Send + Sync {
     /// Takes a slice of `bytes` of the open region `region`, lends it to `write` for the time
     /// of the call, gives it back, and returns its offset in the ring's buffer, a multiple of
     /// `GpuLimits::upload_align_bytes` of its own profile. Two slices never overlap, and a
-    /// region never opens again while one of its slices is alive. `write` never calls the ring
-    /// again: a slice is lent for the time of the call only. From any thread, without a lock
-    /// on the path of an image, nothing per byte.
+    /// region never opens again while one of its slices is alive. `write` receives the slice
+    /// as an `UploadBytes`, which writes only initialized bytes (a realization wraps its mapped
+    /// memory by `UploadBytes::mapped`). `write` never calls the ring again: a slice is lent
+    /// for the time of the call only. From any thread, without a lock on the path of an
+    /// image, nothing per byte.
     ///
     /// # Errors
     ///
@@ -263,6 +264,6 @@ pub trait ObjectBackend: Send + Sync {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError>;
 }

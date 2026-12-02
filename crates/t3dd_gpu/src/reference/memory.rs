@@ -9,11 +9,11 @@
 //! with no live slice, to reopening, sets the position back to zero, then publishes it open;
 //! a slice raises the count only on a region open in the current generation, takes its
 //! position by a compare-exchange, and lowers the count at its end: no slice of a turn before
-//! is alive when the position goes back to zero. The bytes are processor memory reserved at
-//! the opening, lent to the writer under a lock: the reference backend alone takes it, never
-//! a shipped game (option `reference-backend`).
+//! is alive when the position goes back to zero. The bytes are processor memory set to zero
+//! at the opening, off the frame, lent to the writer under a lock as an `UploadBytes`, which
+//! writes only initialized bytes, so that they read back as bytes. The reference backend alone
+//! takes it, never a shipped game (option `reference-backend`).
 
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -21,6 +21,7 @@ use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
     ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::{BindIndex, SamplerIndex};
@@ -73,7 +74,8 @@ pub(super) struct ReferenceRing {
     words: Box<[AtomicU64]>,
     /// Per region: the bytes taken from its start.
     positions: Box<[AtomicU64]>,
-    bytes: Mutex<Box<[MaybeUninit<u8>]>>,
+    /// The bytes of the ring, set to zero at its opening.
+    bytes: Mutex<Box<[u8]>>,
 }
 
 impl core::fmt::Debug for ReferenceRing {
@@ -97,8 +99,8 @@ impl Drop for LiveSlice<'_> {
 }
 
 impl ReferenceRing {
-    /// The ring of a device sized by `sizes`: one region per image in flight, its bytes
-    /// reserved now, never touched before a slice is written.
+    /// The ring of a device sized by `sizes`: one region per image in flight, its bytes set to
+    /// zero now, off the frame.
     fn new(sizes: &ObjectSizes, align: u32) -> Self {
         let regions = widen(sizes.images_in_flight);
         let bytes = sizes
@@ -111,9 +113,9 @@ impl ReferenceRing {
                 .map(|_| AtomicU64::new(ring_word(CLOSED, 0)))
                 .collect(),
             positions: (0..regions).map(|_| AtomicU64::new(0)).collect(),
-            bytes: Mutex::new(Box::new_uninit_slice(
-                usize::try_from(bytes).unwrap_or(usize::MAX),
-            )),
+            bytes: Mutex::new(
+                vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice(),
+            ),
         }
     }
 
@@ -180,7 +182,7 @@ impl ReferenceRing {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         let (word, position) = self.region(region)?;
         let mut current = word.load(Ordering::Relaxed);
@@ -237,7 +239,7 @@ impl ReferenceRing {
         {
             let mut held = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(slice) = held.get_mut(span) {
-                write(slice);
+                write(&mut UploadBytes::held(slice));
             }
         }
         drop(live);
@@ -311,7 +313,7 @@ impl ObjectBackend for ReferenceDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.ring.write(region, bytes, write)
     }

@@ -17,13 +17,13 @@
 //! subtraction at the end; never anything per byte, no message, no copy, no allocation, no
 //! lock on the path of an image.
 
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{CreateRequest, NativeSlot, NativeWait, RegionOutcome, ResourceDesc};
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
@@ -219,10 +219,10 @@ impl GpuDevice {
     }
 
     /// Takes exactly `bytes` from the open region `region`, at an offset the realization aligns
-    /// on `GpuLimits::upload_align_bytes`, and lends them to `write` for the time of the call:
-    /// the bytes are not initialized, `write` writes those it sends. No chunk is kept from one
-    /// upload to the next. From any thread, without a lock; what it pays is in the
-    /// documentation of the module.
+    /// on `GpuLimits::upload_align_bytes`, and lends them to `write` for the time of the call,
+    /// as an `UploadBytes`: `write` writes the bytes it sends, never reads them. No chunk is
+    /// kept from one upload to the next. From any thread, without a lock; what it pays is in
+    /// the documentation of the module.
     ///
     /// # Errors
     ///
@@ -232,7 +232,7 @@ impl GpuDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
         let held = ring.region(region)?;

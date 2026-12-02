@@ -14,11 +14,11 @@
 //! away, it gives them back; it knows its words, the cost of its encoding, without an
 //! estimate. A recorder dropped before `finish` gives its chunks back too.
 
-use core::mem::MaybeUninit;
 use core::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use crate::device::GpuDevice;
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
 use crate::model::handles::PipelineId;
 use crate::queue::QueueRole;
@@ -261,8 +261,8 @@ impl<'d> PassRecorder<'d> {
     }
 
     /// Takes exactly `bytes` of the upload ring, in the region of the image of the pass, and
-    /// lends them to `write` for the time of the call: the range to name in the commands. No
-    /// chunk is kept from one upload to the next.
+    /// lends them to `write` for the time of the call, as an `UploadBytes`: the range to name
+    /// in the commands. No chunk is kept from one upload to the next.
     ///
     /// # Errors
     ///
@@ -271,7 +271,7 @@ impl<'d> PassRecorder<'d> {
     pub fn upload(
         &mut self,
         bytes: usize,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<BufferRange, GpuError> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         let chunk = self
@@ -788,10 +788,17 @@ mod tests {
             before_access: AccessMask::COPY_WRITE,
             after_access: AccessMask::SHADER_READ,
         }];
+        assert!(device.begin_upload_region(0).is_ok());
+        let mark = [9_u8; 16];
         let record = || {
             let mut recorder = device
                 .begin_copy(&HEADER)
                 .unwrap_or_else(|error| panic!("a pass: {error}"));
+            // An upload, its writer lent in place.
+            let sent = recorder.upload(mark.len(), &mut |bytes| {
+                assert!(bytes.write(0, &mark).is_ok());
+            });
+            assert!(sent.is_ok());
             // Some chunks of the reservoir, crossed.
             for value in 0..300 {
                 recorder.fill_buffer(range, value);

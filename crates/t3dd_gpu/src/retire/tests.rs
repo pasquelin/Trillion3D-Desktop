@@ -3,7 +3,6 @@
 //! case holds the neutral value of its sort before it is taken again.
 
 use core::any::Any;
-use core::mem::MaybeUninit;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
@@ -30,6 +29,7 @@ use crate::memory::kinds::{
 };
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
+use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, HeapId};
@@ -482,7 +482,7 @@ impl ObjectBackend for ProbeDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.inner.upload_write(region, bytes, write)
     }
@@ -1703,7 +1703,7 @@ fn upload_offsets_follow_the_profile_alignment() {
 }
 
 /// A writer that writes nothing: the slice lent is left as it was.
-fn no_write(_: &mut [MaybeUninit<u8>]) {}
+fn no_write(_: &mut UploadBytes<'_>) {}
 
 #[test]
 fn a_full_region_refuses_and_keeps_its_position() {
@@ -1796,7 +1796,7 @@ fn upload_slices_never_overlap_on_every_backend() {
                         let mut length = 0;
                         let made = device.take_upload_chunk(1, asked, &mut |slice| {
                             length = slice.len();
-                            slice.fill(MaybeUninit::new(mark));
+                            assert!(slice.fill(0, length, mark).is_ok());
                         });
                         match made {
                             Ok(made) => {

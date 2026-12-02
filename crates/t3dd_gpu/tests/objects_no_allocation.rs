@@ -15,7 +15,6 @@
 //! its window is open.
 
 use core::any::Any;
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -31,7 +30,8 @@ use t3dd_gpu::{
     GpuCapabilities, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure,
     MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement,
     QueueRole, RangeBuffer, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
-    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport, ViewDesc, ViewResource,
+    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport, UploadBytes, ViewDesc,
+    ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -136,7 +136,7 @@ impl ObjectBackend for WrappedDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.0.upload_write(region, bytes, write)
     }
@@ -294,7 +294,8 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let byte = u8::try_from(round % u32::from(u8::MAX)).unwrap_or(0);
     let chunk = device
         .take_upload_chunk(region, 256, &mut |slice| {
-            slice.fill(MaybeUninit::new(byte));
+            let length = slice.len();
+            assert!(slice.fill(0, length, byte).is_ok());
         })
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     ring.check_rewrite(region, chunk.offset, 256)
