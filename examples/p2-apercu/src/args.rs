@@ -66,7 +66,7 @@ Options:
   --width <points>   width of the window at its opening, in points (without it nor --height, the
                      window opens filling the screen, 1440 when made smaller)
   --height <points>  height of the window at its opening, in points (default 900)
-  --app-bundle <folder>  make « Trillion3D Editor.app » in the folder (the program copied into it,
+  --app-bundle <folder>  make « Trillion3D.app » in the folder (the program copied into it,
                      so that the system names it by its name) and stop; open it from there
   --full-screen      open the window in the full screen of the system, as its green button
                      does (with --spin, --seconds or --snapshot: a measure at the size the

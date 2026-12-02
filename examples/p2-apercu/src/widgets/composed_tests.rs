@@ -3025,7 +3025,7 @@ fn about_shows_the_mark_on_the_accent_then_the_name_and_a_button_to_the_licences
     canvas.fill(0, 0, 800, 800, look.chassis);
     let room = Rect::new(40, 30, 720, 740);
     let words = AboutWords {
-        name: "Trillion3D Editor",
+        name: "Trillion3D",
         version: "Version 0.0.0",
         rights: "© 2026",
         licences: "Licences",

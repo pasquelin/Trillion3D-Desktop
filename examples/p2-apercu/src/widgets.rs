@@ -65,7 +65,7 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
-//! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_carried` |
+//! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
 //! | `AppMark` | the mark of the program, provisional | `draw` at a side |
@@ -531,6 +531,8 @@ pub(crate) struct Look {
     /// where the panel carried would open.
     pub(crate) rail_empty_share: u8,
     pub(crate) zone_veil_share: u8,
+    /// The share of its glyph the ghost of an icon carried keeps, over the ground of its rail.
+    pub(crate) rail_ghost_share: u8,
     /// The space at the start of the head of a panel (before its title) and at its end.
     pub(crate) panel_head_inset: (i64, i64),
     /// A card (a template of a new document): its glyph, the space between two cards and between
@@ -858,6 +860,7 @@ impl Look {
             rail_slot: (px(theme::RAIL_SLOT.0), theme::RAIL_SLOT.1),
             rail_empty_share: theme::RAIL_EMPTY_SHARE,
             zone_veil_share: theme::ZONE_VEIL_SHARE,
+            rail_ghost_share: theme::RAIL_GHOST_SHARE,
             panel_head_inset: (px(theme::PANEL_HEAD_INSET.0), px(theme::PANEL_HEAD_INSET.1)),
             card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
             panel_head_gap: px(theme::PANEL_HEAD_GAP),

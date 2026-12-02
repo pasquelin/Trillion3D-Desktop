@@ -639,6 +639,8 @@ pub(crate) enum RailItem {
     Create,
     /// The icon of a panel.
     Panel(PanelId),
+    /// The ghost of the icon of a panel carried, holding the place it was carried from.
+    Ghost(PanelId),
     /// Where the icon carried lands.
     Slot,
     /// An empty place the rail offers while an icon is carried.
@@ -685,40 +687,48 @@ impl RailGroup {
         &self.items[..self.count]
     }
 
-    /// Adds the icons of `zone` (the icon carried left out, the slot at the rank aimed at), a
-    /// rule before them when icons of the other half stand above. While an icon is carried, a
-    /// zone it may land in that holds none shows an empty place.
-    fn zone(&mut self, layout: &Layout, zone: PanelZone, carried: Option<Carried>) {
-        let left_out = carried.map(|carried| carried.panel);
+    /// Adds the icons of `zone` (the icon carried as its ghost, the slot at the rank aimed at
+    /// among the others), a rule before them when icons of the other half stand above. While an
+    /// icon is carried, a zone it may land in that holds none shows an empty place, unless icons
+    /// follow it in the group (`followed`): no icon moves unless a place is aimed at.
+    fn zone(&mut self, layout: &Layout, zone: PanelZone, carried: Option<Carried>, followed: bool) {
         let aimed = carried
             .and_then(|carried| carried.aim)
             .filter(|aim| aim.0 == zone)
             .map(|aim| aim.1);
-        let count = layout.railed_in(zone, left_out).count();
-        let empty = count == 0
+        let holds = layout.railed_in(zone, None).next().is_some();
+        let empty = !holds
+            && !followed
             && aimed.is_none()
             && carried.is_some_and(|carried| offered(layout, zone, carried.panel));
-        if count == 0 && aimed.is_none() && !empty {
+        if !holds && aimed.is_none() && !empty {
             return;
         }
-        if self
-            .items()
-            .iter()
-            .any(|item| matches!(item, RailItem::Panel(_) | RailItem::Slot | RailItem::Empty))
-        {
+        if self.items().iter().any(|item| {
+            matches!(
+                item,
+                RailItem::Panel(_) | RailItem::Ghost(_) | RailItem::Slot | RailItem::Empty
+            )
+        }) {
             self.push(RailItem::Rule);
         }
         if empty {
             self.push(RailItem::Empty);
             return;
         }
-        for (rank, panel) in layout.railed_in(zone, left_out).enumerate() {
+        let mut rank = 0;
+        for panel in layout.railed_in(zone, None) {
+            if carried.is_some_and(|carried| carried.panel == panel) {
+                self.push(RailItem::Ghost(panel));
+                continue;
+            }
             if aimed == Some(rank) {
                 self.push(RailItem::Slot);
             }
             self.push(RailItem::Panel(panel));
+            rank += 1;
         }
-        if aimed.is_some_and(|rank| rank >= count) {
+        if aimed.is_some_and(|aimed| aimed >= rank) {
             self.push(RailItem::Slot);
         }
     }
@@ -741,10 +751,15 @@ fn rail_groups(layout: &Layout, right: bool, carried: Option<Carried>) -> (RailG
         top.push(RailItem::Create);
         top.push(RailItem::Rule);
     }
-    for zone in PanelZone::ALL {
-        if zone.on_right() == right {
+    let mine = |zone: &PanelZone| zone.on_right() == right;
+    for (rank, zone) in PanelZone::ALL.into_iter().enumerate() {
+        if mine(&zone) {
+            let followed = PanelZone::ALL[rank + 1..]
+                .iter()
+                .filter(|later| mine(later) && later.at_foot() == zone.at_foot())
+                .any(|later| layout.railed_in(*later, None).next().is_some());
             let group = if zone.at_foot() { &mut foot } else { &mut top };
-            group.zone(layout, zone, carried);
+            group.zone(layout, zone, carried, followed);
         }
     }
     (top, foot)
@@ -768,7 +783,8 @@ fn rail_places(
 /// (left, right): on the rail under the pointer, the place nearest it among those its halves
 /// offer (the two halves of a column holding icons, the first alone of an empty one, the low
 /// band's zone), if it lies within [`theme::RAIL_AIM_REACH`] of the pointer; none off the rails
-/// or farther.
+/// or farther, and none when the place nearest is the one the icon was carried from, which its
+/// ghost holds: let go there, nothing moves.
 pub(crate) fn rail_aim(
     layout: &Layout,
     (rails, scale): ((Rect, Rect), f64),
@@ -784,6 +800,7 @@ pub(crate) fn rail_aim(
     };
     let rail = if right { rails.1 } else { rails.0 };
     let lay = RailLay::new(scale);
+    let origin = rail_origin(layout, panel);
     let mut best: Option<((PanelZone, usize), f64)> = None;
     for zone in PanelZone::ALL {
         if zone.on_right() != right || !offered(layout, zone, panel) {
@@ -791,23 +808,30 @@ pub(crate) fn rail_aim(
         }
         let count = layout.railed_in(zone, Some(panel)).count();
         for rank in 0..=count {
-            let carried = Carried {
-                panel,
-                aim: Some((zone, rank)),
+            // The place it was carried from is its ghost's; any other opens the slot.
+            let (aim, wanted) = if (zone, rank) == origin {
+                (None, RailItem::Ghost(panel))
+            } else {
+                (Some((zone, rank)), RailItem::Slot)
             };
+            let carried = Carried { panel, aim };
             let slot = rail_places(lay, (rail, right), layout, Some(carried))
-                .find(|(item, _)| *item == RailItem::Slot);
+                .find(|(item, _)| *item == wanted);
             if let Some((_, slot)) = slot {
                 let middle = slot.y as f64 + slot.height as f64 / 2.0;
                 let distance = (middle - at.1).abs();
-                if best.is_none_or(|(_, nearest)| distance < nearest) {
+                // Two places at one spot (an empty first half above the icons of the second, and
+                // the first rank of the second): the first above the middle, the second below.
+                let nearer =
+                    |nearest: f64| distance < nearest || (distance <= nearest && at.1 > middle);
+                if best.is_none_or(|(_, nearest)| nearer(nearest)) {
                     best = Some(((zone, rank), distance));
                 }
             }
         }
     }
     let reach = theme::px(theme::RAIL_AIM_REACH, scale) as f64;
-    best.filter(|(_, distance)| *distance <= reach)
+    best.filter(|(aim, distance)| *distance <= reach && *aim != origin)
         .map(|(aim, _)| aim)
 }
 
@@ -824,8 +848,8 @@ pub(crate) fn rail_origin(layout: &Layout, panel: PanelId) -> (PanelZone, usize)
 /// Paints the two rails (P3b): on each, the panels of its column at the top (a rule between its
 /// two halves) and those of its side of the low zone at the bottom, in the order of the layout;
 /// a button is raised while its panel is open. The « + » that opens the window of a new document
-/// first, in the colour of creation. While an icon is carried, the place it would land shows
-/// where it is aimed.
+/// first, in the colour of creation. While an icon is carried, its ghost holds the place it was
+/// carried from, and the place it would land shows where it is aimed.
 pub(crate) fn rails(
     paint: &mut Paint<'_>,
     (left, right): (Rect, Rect),
@@ -862,6 +886,14 @@ pub(crate) fn rails(
                     let hit = Hit::Rail(panel);
                     paint.tool(rect, hit, panel_icon(panel), ToolHost::Rail, tool);
                 }
+                RailItem::Ghost(panel) => {
+                    crate::widgets::RailDrag::draw_ghost(
+                        paint.canvas,
+                        (paint.text, &look),
+                        panel_icon(panel),
+                        rect.control(),
+                    );
+                }
                 RailItem::Slot => {
                     crate::widgets::RailDrag::draw_slot(paint.canvas, &look, rect.control());
                 }
@@ -885,8 +917,8 @@ pub(crate) fn carried_icon(paint: &mut Paint<'_>, panel: PanelId, at: (f64, f64)
     );
 }
 
-/// Where the buttons of a rail lie, in pixels: their side, the room at the top and at the bottom
-/// of the rail, the space between two, the room at each side of a rule besides that space, the
+/// Where the buttons of a rail lie, in pixels: their side, the room at the bottom of the rail,
+/// the space between two, the room at each side of a rule besides that space, the
 /// width of a rule and its height.
 #[derive(Debug, Clone, Copy)]
 struct RailLay {
@@ -927,11 +959,13 @@ impl RailLay {
         group: RailGroup,
         foot: bool,
     ) -> impl Iterator<Item = (RailItem, Rect)> {
+        // From the top of the rail, level with the top of the panels beside it; to its foot less
+        // its room, level with the bottom of the low band.
         let start = if foot {
             let height: i64 = group.items().iter().map(|item| self.step(*item)).sum();
             rail.bottom() - self.end - height + self.gap
         } else {
-            rail.y + self.end
+            rail.y
         };
         let x = rail.x + (rail.width - self.button) / 2;
         let rule_x = rail.x + (rail.width - self.rule) / 2;
@@ -1233,12 +1267,36 @@ mod tests {
     }
 
     #[test]
+    fn the_first_item_of_each_rail_is_level_with_the_top_of_the_panels_and_the_last_with_their_foot()
+     {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        for scale in [1.0, 2.0] {
+            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+            let zones = crate::editor::arrange(size, scale, &editor, editor.layout.sizes);
+            let (Some(palette), Some(tree), Some(files)) =
+                (zones.left, zones.right_top, zones.low_start)
+            else {
+                panic!("the panels of the opening");
+            };
+            let lay = RailLay::new(scale);
+            for (rail, right) in [(zones.left_rail, false), (zones.right_rail, true)] {
+                let places: Vec<(RailItem, Rect)> =
+                    rail_places(lay, (rail, right), &editor.layout, None).collect();
+                let (first, last) = (places[0].1, places[places.len() - 1].1);
+                assert_eq!(first.y, palette.y.min(tree.y), "first, at {scale}");
+                assert_eq!(last.bottom(), files.bottom(), "last, at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn a_rail_lays_its_buttons_6_in_8_apart_and_a_rule_after_the_first_as_the_web_editor_s() {
-        // As the web editor measures it at 1440 by 900: the rail from 46, its first button at 52,
-        // the rule 28.8 wide at 100 and 9.6 in, the next button at 113, then one each 44; the last
-        // of its bottom group 6 over its end.
+        // As the web editor measures it at 1440 by 900, its first button level with the top of
+        // the panels (here the rail's own top): the rule 28.8 wide 12 under it and 9.6 in, the
+        // next button 61 under the first, then one each 44; the last of its bottom group 6 over
+        // its end.
         let lay = RailLay::new(1.0);
-        let rail = Rect::new(0, 46, 48, 832);
+        let rail = Rect::new(0, 40, 48, 832);
         let layout = Layout::OPENING;
         let places: Vec<(RailItem, Rect)> = rail_places(lay, (rail, true), &layout, None).collect();
         let tops: Vec<(i64, i64)> = places[..5]
@@ -1246,15 +1304,15 @@ mod tests {
             .filter(|(item, _)| *item != RailItem::Rule)
             .map(|(_, button)| (button.x, button.y))
             .collect();
-        assert_eq!(tops, [(6, 52), (6, 113), (6, 157), (6, 201)]);
+        assert_eq!(tops, [(6, 40), (6, 101), (6, 145), (6, 189)]);
         assert_eq!(
             places[0],
             (
                 RailItem::Panel(PanelId::SceneTree),
-                Rect::new(6, 52, 36, 36)
+                Rect::new(6, 40, 36, 36)
             )
         );
-        assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 100, 29, 1)));
+        assert_eq!(places[1], (RailItem::Rule, Rect::new(9, 88, 29, 1)));
         let bottoms: Vec<i64> = places[5..].iter().map(|(_, button)| button.y).collect();
         assert_eq!(
             bottoms,
@@ -1284,7 +1342,7 @@ mod tests {
         let sharp = RailLay::new(2.0);
         assert_eq!(sharp.edge, 2);
         let second = rail_places(sharp, (Rect::new(0, 92, 96, 1664), true), &layout, None).nth(2);
-        assert_eq!(second.map(|(_, button)| button.y), Some(92 + 2 * 67));
+        assert_eq!(second.map(|(_, button)| button.y), Some(92 + 2 * 61));
     }
 
     /// The middle of the icon of `panel` on the rail at `rail`, or of the slot when carried.
@@ -1337,8 +1395,34 @@ mod tests {
                 2.0,
             ),
         ];
-        // At the opening the left column's second half is empty; then every zone emptied in turn
-        // but one icon, the rest gathered in the right column's first half.
+        for (rank, layout) in some_layouts().iter().enumerate() {
+            for (panel, rails) in PanelId::ALL
+                .into_iter()
+                .flat_map(|one| rails.map(|r| (one, r)))
+            {
+                let zones = reachable(layout, rails, panel);
+                for zone in PanelZone::ALL {
+                    // A column holding nothing but the icon carried offers its first half alone;
+                    // a zone holding nothing but it is its own place, its ghost's: no aim.
+                    let others = |zone| layout.railed_in(zone, Some(panel)).count();
+                    let lone_second =
+                        matches!(zone, PanelZone::LeftBottom | PanelZone::RightBottom)
+                            && zone.other_half().is_some_and(|first| others(first) == 0)
+                            && others(zone) == 0;
+                    let its_own = layout.zone(panel) == zone && others(zone) == 0;
+                    assert!(
+                        lone_second || its_own || zones.contains(&zone),
+                        "layout {rank}, {panel:?} carried: {zone:?} never aimed at ({zones:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The layout at the opening, where the left column's second half is empty; then every zone
+    /// emptied in turn, the icons gathered in the right column's first half; then the first
+    /// half of each column emptied into its second.
+    fn some_layouts() -> Vec<Layout> {
         let mut layouts = vec![Layout::OPENING];
         for kept in PanelZone::ALL {
             let mut layout = Layout::OPENING;
@@ -1349,26 +1433,81 @@ mod tests {
             }
             layouts.push(layout);
         }
-        for (rank, layout) in layouts.iter().enumerate() {
-            for (panel, rails) in PanelId::ALL
-                .into_iter()
-                .flat_map(|one| rails.map(|r| (one, r)))
-            {
-                let zones = reachable(layout, rails, panel);
-                for zone in PanelZone::ALL {
-                    // A column holding nothing but the icon carried offers its first half alone.
-                    let others = |zone| layout.railed_in(zone, Some(panel)).count();
-                    let lone_second =
-                        matches!(zone, PanelZone::LeftBottom | PanelZone::RightBottom)
-                            && zone.other_half().is_some_and(|first| others(first) == 0)
-                            && others(zone) == 0;
-                    assert!(
-                        lone_second || zones.contains(&zone),
-                        "layout {rank}, {panel:?} carried: {zone:?} never aimed at ({zones:?})"
-                    );
+        let mut lowered = Layout::OPENING;
+        for panel in PanelId::ALL {
+            match lowered.zone(panel) {
+                PanelZone::Left => lowered.place(panel, PanelZone::LeftBottom, usize::MAX),
+                PanelZone::RightTop => lowered.place(panel, PanelZone::RightBottom, usize::MAX),
+                _ => {}
+            }
+        }
+        layouts.push(lowered);
+        layouts
+    }
+
+    #[test]
+    fn while_an_icon_is_carried_its_ghost_holds_its_place_and_no_other_icon_moves_unless_aimed() {
+        for scale in [1.0, 2.0] {
+            let lay = RailLay::new(scale);
+            let rails = [
+                (Rect::new(0, 46, 48, 832), false),
+                (Rect::new(1392, 46, 48, 832), true),
+            ];
+            for (rank, layout) in some_layouts().iter().enumerate() {
+                for panel in PanelId::ALL {
+                    let carried = Some(Carried { panel, aim: None });
+                    for rail in rails {
+                        let carrying: Vec<(RailItem, Rect)> =
+                            rail_places(lay, rail, layout, carried).collect();
+                        for (item, rect) in rail_places(lay, rail, layout, None) {
+                            let RailItem::Panel(one) = item else {
+                                continue;
+                            };
+                            let now = if one == panel {
+                                RailItem::Ghost(one)
+                            } else {
+                                item
+                            };
+                            assert!(
+                                carrying.contains(&(now, rect)),
+                                "layout {rank} at {scale}, {panel:?} carried: {now:?} not at {rect:?}"
+                            );
+                        }
+                    }
                 }
             }
         }
+        // The details carried (the first of the right column's second half): over its ghost it
+        // aims at nothing, and let go there nothing moves. Over the game mode, two below, the
+        // slot opens there: the ghost and the icon between stay, the game mode steps down.
+        let (left, right) = (Rect::new(0, 46, 48, 832), Rect::new(1392, 46, 48, 832));
+        let (rails, layout) = (((left, right), 1.0), Layout::OPENING);
+        let carried = Some(Carried {
+            panel: PanelId::Properties,
+            aim: None,
+        });
+        let ghost = RailItem::Ghost(PanelId::Properties);
+        let at = middle_of(&layout, (right, true), carried, ghost);
+        assert_eq!(rail_aim(&layout, rails, PanelId::Properties, at), None);
+        let on =
+            |carried, panel| middle_of(&layout, (right, true), carried, RailItem::Panel(panel));
+        let (quality, game) = (on(None, PanelId::Quality), on(None, PanelId::GameMode));
+        let aim = rail_aim(&layout, rails, PanelId::Properties, game);
+        assert_eq!(aim, Some((PanelZone::RightBottom, 1)));
+        let aimed = Some(Carried {
+            panel: PanelId::Properties,
+            aim,
+        });
+        assert_eq!(middle_of(&layout, (right, true), aimed, ghost), at);
+        assert_eq!(on(aimed, PanelId::Quality), quality);
+        assert_eq!(
+            middle_of(&layout, (right, true), aimed, RailItem::Slot),
+            game
+        );
+        assert!(
+            on(aimed, PanelId::GameMode).1 > game.1,
+            "the game mode steps down"
+        );
     }
 
     #[test]
@@ -1403,7 +1542,8 @@ mod tests {
         let generation = over(left, RailItem::Panel(PanelId::Generation));
         let under = (generation.0, generation.1 + 80.0);
         assert_eq!(aim(PanelId::Log, under), Some((PanelZone::LeftBottom, 0)));
-        // A column holding nothing but the icon carried offers its first half alone.
+        // A column holding nothing but the icon carried offers its first half alone, and that
+        // is the place its ghost holds: under it, nothing is aimed at.
         let mut alone = Layout::OPENING;
         alone.place(PanelId::Generation, PanelZone::LowStart, 0);
         let palette = middle_of(
@@ -1413,10 +1553,7 @@ mod tests {
             RailItem::Panel(PanelId::Palette),
         );
         let below = (palette.0, palette.1 + 80.0);
-        assert_eq!(
-            rail_aim(&alone, rails, PanelId::Palette, below),
-            Some((PanelZone::Left, 0))
-        );
+        assert_eq!(rail_aim(&alone, rails, PanelId::Palette, below), None);
         // Off the rails: no aim.
         assert_eq!(aim(PanelId::Palette, (700.0, 400.0)), None);
         // The place aimed at shows the slot where the icon would stand.
@@ -1460,7 +1597,8 @@ mod tests {
             Some((PanelZone::RightBottom, 3))
         );
         // The left column's second half holds nothing: an empty place shows while an icon is
-        // carried, never at rest, and never in a column holding nothing but the icon carried.
+        // carried, never at rest, and never in a column holding nothing but the icon carried,
+        // whose ghost holds its place.
         let empty = |layout: &Layout, carried| {
             rail_places(RailLay::new(1.0), (left, false), layout, carried)
                 .filter(|(item, _)| *item == RailItem::Empty)
@@ -1473,8 +1611,8 @@ mod tests {
         alone.place(PanelId::Generation, PanelZone::LowStart, 0);
         assert_eq!(
             empty(&alone, carried(PanelId::Palette)),
-            1,
-            "the first half alone"
+            0,
+            "the ghost in the first half"
         );
         // Aimed at, the empty place becomes the slot.
         let aimed = Some(Carried {

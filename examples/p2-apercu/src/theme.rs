@@ -23,18 +23,32 @@ pub(crate) const VIEWPORT_LINE: Pixel = rgb(0x45, 0x48, 0x4e);
 /// Every tenth line of the grid, a step lighter.
 pub(crate) const VIEWPORT_LINE_MAJOR: Pixel = rgb(0x5c, 0x60, 0x68);
 
-/// The floor of the view, as the web editor draws it: a line every metre from minus this many
-/// metres to this many, every so many lines a brighter one, the lines and the axes x and z this
-/// thick, in points.
-pub(crate) const FLOOR_LINES: i32 = 50;
+/// The floor of the view: its lines in several sizes of cells at once, the smallest this many
+/// metres apart, each size so many times the one before (every so many lines of a size, one of the
+/// next, brighter while the smaller lines around it show), this many sizes; the lines and the axes
+/// x and z this thick, in points, as the web editor's.
+pub(crate) const FLOOR_FINEST: f64 = 0.01;
 pub(crate) const FLOOR_MAJOR: i32 = 10;
+pub(crate) const FLOOR_SIZES: u32 = 5;
 pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;
 pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
-/// How a line of the floor fades far away, by the space on the screen between it and the next line
-/// of its kind (a line of every metre, or a brighter one of every tenth), in points: drawn whole
-/// while that space is at least the first, faded smoothly towards the ground under it as the space
-/// shrinks, and gone at the second, three of its thicknesses apart, well before the lines touch.
-pub(crate) const FLOOR_FADE: (f64, f64) = (10.0, 3.0);
+/// How a line of the floor fades, by the space on the screen between it and the next line of its
+/// size or larger, in points: drawn whole while that space is at least the first, faded smoothly
+/// towards the ground under it as the space shrinks, and gone at the second, eight of its
+/// thicknesses apart, well before the lines touch: past it, the larger cells (ten times as wide)
+/// are never wider than some ninety points, and the view is not drawn over by faint lines.
+pub(crate) const FLOOR_FADE: (f64, f64) = (16.0, 8.0);
+/// A line of the floor fainter than this opacity is not drawn: it would change no pixel to the
+/// eye (less than one step of a channel), and costs as much as a whole one.
+pub(crate) const FLOOR_FAINTEST: f64 = 0.03;
+/// How the floor fades towards the horizon, by the distance ahead of the camera, in heights of the
+/// camera above the floor (never less than the last, in metres): whole up to the first, gone at the
+/// second, wherever the camera stands.
+pub(crate) const FLOOR_FAR: (f64, f64) = (20.0, 50.0);
+pub(crate) const FLOOR_FAR_LEAST: f64 = 5.0;
+/// The share of their ink the lines of the floor lay over what is under them, at most: discreet,
+/// they never take the eye from the objects. The axes are laid whole.
+pub(crate) const FLOOR_INK_SHARE: f64 = 0.7;
 
 /// The view in space is drawn on as many threads as the machine has cores, at most this many (the
 /// thread that composes the image among them), each given this many bands of its rows, dealt in
@@ -185,7 +199,8 @@ pub(crate) const RAIL_BUTTON: f64 = 36.0;
 /// one pixel a point (`docs/design/presentation.md` 15.7).
 pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 pub(crate) const RAIL_ICON: f64 = 22.0;
-/// A rail: the room at its top and at its bottom, the space between two of its buttons, the room
+/// A rail: the room at its bottom (none at its top: its first button level with the top of the
+/// panels beside it), the space between two of its buttons, the room
 /// at each side of the rule after the first button of its top group besides that space, and the
 /// share of a button the rule spans.
 pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);
@@ -224,6 +239,9 @@ pub(crate) const RAIL_EMPTY_SHARE: u8 = 12;
 /// The zone of the window where the panel of the icon carried would open: its edge dashed in the
 /// accent, its veil the accent at this share (about 10 %).
 pub(crate) const ZONE_VEIL_SHARE: u8 = 26;
+/// The ghost of the icon carried, holding its place on its rail while it is carried: its glyph
+/// at this share over the ground of the rail (about 35 %), so the icons around it never move.
+pub(crate) const RAIL_GHOST_SHARE: u8 = 90;
 /// The share of the low band its start (the files) takes when its end (the log) is open too.
 pub(crate) const LOW_SPLIT: f64 = 0.5;
 /// The band of the tabs of documents: the tab and its air above and below.

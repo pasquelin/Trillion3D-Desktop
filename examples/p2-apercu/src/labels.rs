@@ -15,10 +15,11 @@ macro_rules! engine_name {
 }
 
 /// The one name of the program, written into every word that names it: the bar of menus of the
-/// system, « About », the licences, the bundle of the application.
+/// system, « About », the licences, the bundle of the application, the folder of its own files.
+/// The program is the engine's, and bears its name alone.
 macro_rules! program_name {
     () => {
-        concat!(engine_name!(), " Editor")
+        engine_name!()
     };
 }
 

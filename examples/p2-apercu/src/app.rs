@@ -4753,53 +4753,19 @@ impl Running {
         let shown = PanelZone::ALL.map(|zone| Some((zones.of(zone)?, editor.open_in(zone)?)));
         let mut items = texts.items;
         let mut result = Ok(());
+        let mut sources = PanelSources {
+            session: &mut self.session,
+            project: (&self.project, &mut self.file_rows),
+            folds: &self.folds,
+            log: &self.log,
+            tree_rows: &mut self.tree_rows,
+            details: &mut self.details,
+            scrolls: (&mut self.quality_scroll, &mut self.game_scroll),
+            items: &mut items,
+            view: (zones.view.width, zones.view.height),
+        };
         for (rect, panel) in shown.into_iter().flatten() {
-            match panel {
-                PanelId::Palette => panels::palette(&mut paint, rect),
-                PanelId::Generation => panels::generation(&mut paint, rect, &self.folds),
-                PanelId::Library => panels::library(&mut paint, rect, &self.session),
-                PanelId::Files => {
-                    let project = (&self.project, &mut self.file_rows);
-                    panels::files(&mut paint, rect, project, &self.session, &mut items);
-                }
-                PanelId::Problems => panels::empty_panel(
-                    &mut paint,
-                    rect,
-                    (PanelId::Problems, Label::PanelProblems),
-                    (crate::icons::Icon::Alert, Label::ProblemsEmpty),
-                ),
-                PanelId::History => {
-                    panels::history(&mut paint, rect, &self.session.editor.history);
-                }
-                PanelId::Log => panels::log(&mut paint, rect, &self.log, &self.session.editor),
-                PanelId::SceneTree => {
-                    result = panels::tree(&mut paint, rect, &mut self.session, &mut self.tree_rows);
-                }
-                PanelId::Quality => {
-                    // The view is drawn at its whole size, its pixels each worked out.
-                    let drawn = paint
-                        .inputs
-                        .documents
-                        .scene_shown()
-                        .then_some((zones.view.width, zones.view.height));
-                    panels::quality(
-                        &mut paint,
-                        rect,
-                        (&self.session.samples, &self.folds, &mut self.quality_scroll),
-                        drawn,
-                    );
-                }
-                PanelId::GameMode => {
-                    panels::game_mode(&mut paint, rect, &self.folds, &mut self.game_scroll);
-                }
-                PanelId::Properties => panels::details(
-                    &mut paint,
-                    rect,
-                    &mut self.session,
-                    &self.folds,
-                    &mut self.details,
-                ),
-            }
+            result = result.and(paint_panel(&mut paint, rect, panel, &mut sources));
         }
         // The handles a drag moves, in the gutters between the zones.
         let look = paint.inputs.look;
@@ -4822,6 +4788,58 @@ impl Running {
         self.log_painted = self.log.version;
         result
     }
+}
+
+/// What the panels show, read and kept as they are drawn, wherever they are: in a zone of the
+/// main window, or in a window of their own.
+struct PanelSources<'a> {
+    session: &'a mut Session,
+    project: (&'a Project, &'a mut panels::FileRows),
+    folds: &'a Folds,
+    log: &'a Log,
+    tree_rows: &'a mut TreeRows,
+    details: &'a mut DetailTexts,
+    /// How far the quality and the game mode are scrolled.
+    scrolls: (&'a mut panels::Scroll, &'a mut panels::Scroll),
+    items: &'a mut String,
+    /// The size of the view, in pixels.
+    view: (i64, i64),
+}
+
+/// Paints `panel` at `rect`: the one writing of each panel, in the main window or in its own.
+fn paint_panel(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    panel: PanelId,
+    from: &mut PanelSources<'_>,
+) -> Result<(), String> {
+    match panel {
+        PanelId::Palette => panels::palette(paint, rect),
+        PanelId::Generation => panels::generation(paint, rect, from.folds),
+        PanelId::Library => panels::library(paint, rect, from.session),
+        PanelId::Files => {
+            let project = (from.project.0, &mut *from.project.1);
+            panels::files(paint, rect, project, from.session, from.items);
+        }
+        PanelId::Problems => panels::empty_panel(
+            paint,
+            rect,
+            (PanelId::Problems, Label::PanelProblems),
+            (crate::icons::Icon::Alert, Label::ProblemsEmpty),
+        ),
+        PanelId::History => panels::history(paint, rect, &from.session.editor.history),
+        PanelId::Log => panels::log(paint, rect, from.log, &from.session.editor),
+        PanelId::SceneTree => return panels::tree(paint, rect, from.session, from.tree_rows),
+        PanelId::Quality => {
+            // The view is drawn at its whole size, its pixels each worked out.
+            let drawn = paint.inputs.documents.scene_shown().then_some(from.view);
+            let quality = (&from.session.samples, from.folds, &mut *from.scrolls.0);
+            panels::quality(paint, rect, quality, drawn);
+        }
+        PanelId::GameMode => panels::game_mode(paint, rect, from.folds, from.scrolls.1),
+        PanelId::Properties => panels::details(paint, rect, from.session, from.folds, from.details),
+    }
+    Ok(())
 }
 
 /// The preview.
