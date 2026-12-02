@@ -1426,7 +1426,8 @@ mod declared {
         #[reflect(trusted)]
         pub job: String,
         /// The line of that script that waits for the person, from 1; 0 for a call of another
-        /// source.
+        /// source, or while the step of its replay that made the request has not ended (`job`
+        /// is given already).
         pub line: u32,
     }
 
