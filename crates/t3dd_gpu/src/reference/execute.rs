@@ -187,7 +187,7 @@ mod tests {
     const DEADLINE: Duration = Duration::from_millis(60);
     /// Fixed (test): the deadline of a wait a value reached ends long before; a lost wake
     /// fails the test instead of holding it.
-    const PATIENCE: Duration = Duration::from_secs(10);
+    const PATIENCE: Duration = Duration::from_secs(5);
 
     #[test]
     fn the_reference_wait_any_times_out_only_at_its_deadline() {
@@ -232,6 +232,11 @@ mod tests {
         let started = Instant::now();
         let outcome = thread::scope(|scope| {
             let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
+            // The value is reached once the waiter is in the box, never before: only its wake
+            // can end the wait before its deadline.
+            while reference.execution.waiter.is_empty() {
+                thread::yield_now();
+            }
             reference.simulate_progress(queue, value);
             waiting.join()
         });
