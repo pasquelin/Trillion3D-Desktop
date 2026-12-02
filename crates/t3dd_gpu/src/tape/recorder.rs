@@ -1011,6 +1011,56 @@ mod tests {
     }
 
     #[test]
+    fn a_transient_target_is_refused_outside_its_pass() {
+        use crate::memory::kinds::{MemoryKind, TextureDesc, TextureUsage};
+        use crate::retire::tests::texture_desc;
+        let device = device_of(CHUNKS_LOWEST);
+        let held = || device.objects.textures.held_count();
+        let before = held();
+        let transient = TextureUsage::RENDER_TARGET.with(TextureUsage::TRANSIENT);
+        // Read by a shader, or out of device memory: refused, no case taken.
+        for (usage, kind) in [
+            (
+                transient.with(TextureUsage::SHADER_READ),
+                MemoryKind::Device,
+            ),
+            (
+                transient.with(TextureUsage::COPY_SOURCE),
+                MemoryKind::Device,
+            ),
+            (TextureUsage::TRANSIENT, MemoryKind::Device),
+            (transient, MemoryKind::Upload),
+        ] {
+            let desc = TextureDesc {
+                usage,
+                kind,
+                ..texture_desc(16)
+            };
+            assert!(
+                matches!(
+                    device.create_texture(&desc, None),
+                    Err(GpuError::UsageMismatch { .. })
+                ),
+                "{usage:?} in {kind:?}"
+            );
+            assert_eq!(held(), before);
+        }
+        // A render target alone, in device memory: made, and named transient.
+        let desc = TextureDesc {
+            usage: transient,
+            ..texture_desc(16)
+        };
+        let made = device
+            .create_texture(&desc, None)
+            .unwrap_or_else(|error| panic!("a transient target: {error}"));
+        assert_eq!(
+            transient.names().collect::<Vec<_>>(),
+            ["render_target", "transient"]
+        );
+        assert!(device.destroy(DeviceObject::Texture(made)).is_ok());
+    }
+
+    #[test]
     fn a_render_pass_without_attachment_is_refused() {
         let device = device_of(CHUNKS_LOWEST);
         let pass = RenderPassDesc {

@@ -122,6 +122,9 @@ impl TextureUsage {
     pub const SHADER_WRITE: Self = Self(1 << 3);
     /// A target of a render pass.
     pub const RENDER_TARGET: Self = Self(1 << 4);
+    /// A target that lives only through its render pass: cleared or not loaded at its start,
+    /// thrown away at its end; with `RENDER_TARGET` alone, in `Device` memory (§3.16).
+    pub const TRANSIENT: Self = Self(1 << 5);
 
     /// Both sets of uses.
     #[must_use]
@@ -140,17 +143,30 @@ impl TextureUsage {
     }
 
     /// Fixed (format): the bits of each use and its name, as the commands say it.
-    const NAMED: [(u32, &'static str); 5] = [
+    const NAMED: [(u32, &'static str); 6] = [
         (Self::COPY_SOURCE.0, "copy_source"),
         (Self::COPY_DESTINATION.0, "copy_destination"),
         (Self::SHADER_READ.0, "shader_read"),
         (Self::SHADER_WRITE.0, "shader_write"),
         (Self::RENDER_TARGET.0, "render_target"),
+        (Self::TRANSIENT.0, "transient"),
     ];
 
     /// The names of the uses of this set, in the order of their bits.
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
         names_in(self.0, &Self::NAMED)
+    }
+
+    /// Why a texture of these uses in `kind` memory cannot be made, when it is transient: a
+    /// transient target is a render target alone, in `Device` memory. `None` otherwise.
+    pub(crate) fn transient_refusal(self, kind: MemoryKind) -> Option<&'static str> {
+        if !self.contains(Self::TRANSIENT) {
+            return None;
+        }
+        if self != Self::TRANSIENT.with(Self::RENDER_TARGET) {
+            return Some("a transient texture is a render target alone");
+        }
+        (kind != MemoryKind::Device).then_some("a transient texture lives in device memory")
     }
 }
 
