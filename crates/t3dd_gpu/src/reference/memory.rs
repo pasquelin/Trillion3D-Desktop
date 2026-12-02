@@ -424,6 +424,7 @@ impl ReferenceDevice {
     /// The GPU reaches `value` on `queue`, at most the last value submitted there.
     pub fn simulate_progress(&self, queue: NativeQueue, value: u64) {
         self.objects.simulate_progress(queue, value);
+        self.execution.wake();
     }
 
     /// The system gives `bytes` as the budget, read at the next service point.

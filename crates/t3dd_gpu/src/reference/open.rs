@@ -7,6 +7,7 @@ use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::GpuAdapterInfo;
+use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
 use crate::reference::retire::ReferenceObjects;
 use crate::system::find_adapter;
@@ -20,6 +21,8 @@ pub struct ReferenceDevice {
     pub(super) objects: ReferenceObjects,
     /// Its upload ring.
     pub(super) ring: ReferenceRing,
+    /// What executes its batches and wakes its waits.
+    pub(super) execution: ReferenceExecution,
     adapter: AdapterId,
     capabilities: GpuCapabilities,
     runtime: Option<RuntimeConstraints>,
@@ -60,6 +63,7 @@ pub(super) fn open(
     Ok(Box::new(ReferenceDevice {
         objects,
         ring,
+        execution: ReferenceExecution::new(),
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),

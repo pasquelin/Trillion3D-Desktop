@@ -8,12 +8,16 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
-use t3dd_base::{HasErrorCode, RawHandle};
+use t3dd_base::{HasErrorCode, NanoDuration, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet,
     ObjectBackend, RegionOutcome, Released, ResourceDesc,
+};
+use crate::backend::submit::{
+    BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
+    SubmitBackend, WaitOutcome,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -21,6 +25,7 @@ use crate::commands::memory::{
     ENTRIES_BUILT, MemoryGroup, MemoryGrouping, ResourceEntry, ResourceSort,
 };
 use crate::device::GpuDevice;
+use crate::handle_table::HandleTable;
 use crate::memory::budget::MemoryPressure;
 use crate::memory::heap::{BLOCK_LOCKS, TrimReport, named_part};
 use crate::memory::kinds::{
@@ -46,6 +51,7 @@ use crate::settings::memory::{
     RETIRE_CAPACITY_LOWEST,
 };
 use crate::system::GpuSystem;
+use crate::tape::recorder::CommandTape;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
 fn reference_backend() -> ReferenceBackend {
@@ -342,6 +348,73 @@ struct ProbeDevice {
 impl DeviceBackend for ProbeDevice {
     fn as_any(&self) -> &dyn Any {
         self.inner.as_any()
+    }
+}
+
+impl SubmitBackend for ProbeDevice {
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        out: &mut NativeBatch,
+    ) -> EncodeReport {
+        self.inner.encode(block, handles, out)
+    }
+
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError> {
+        self.inner.encode_kept(tape, handles, queue)
+    }
+
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        self.inner.submit(queue, batches, waits)
+    }
+
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
+        self.inner.discard(batches)
+    }
+
+    fn resubmit_kept(
+        &self,
+        queue: NativeQueue,
+        kept: &KeptBatch,
+        waits: &[NativeWait],
+    ) -> Result<u64, KeptStale> {
+        self.inner.resubmit_kept(queue, kept, waits)
+    }
+
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
+        self.inner.wait_any(armed, timeout)
+    }
+
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.inner.create_readback_ring(slots, slot_bytes)
+    }
+
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.inner.release_readback_ring(ring)
+    }
+
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        self.inner.read_slot(ring, slot, read)
+    }
+
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.inner.abandon_slot(ring, slot)
     }
 }
 

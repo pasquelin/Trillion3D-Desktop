@@ -4,6 +4,7 @@
 //! once in this crate.
 
 pub(crate) mod objects;
+pub(crate) mod submit;
 
 use core::any::Any;
 
@@ -21,6 +22,10 @@ use crate::settings::tape::TapeOptions;
 pub use objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
+};
+pub use submit::{
+    BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
+    SlotRead, SubmitBackend, WaitOutcome,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module
@@ -102,7 +107,7 @@ pub trait GpuBackend: Send {
 /// The device's side of a backend: what an open device asks of its realization. It grows by
 /// supertraits, one trait per part of the layer, so that it stays one trait object and every
 /// method one indirect call.
-pub trait DeviceBackend: Send + Sync + ObjectBackend {
+pub trait DeviceBackend: Send + Sync + ObjectBackend + SubmitBackend {
     /// The realization's device itself, read through `GpuDevice::realization` only: cold,
     /// never on the path of an image.
     fn as_any(&self) -> &dyn Any;

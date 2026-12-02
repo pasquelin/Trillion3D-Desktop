@@ -69,9 +69,11 @@ mod tape {
 mod test_support;
 
 pub use backend::{
-    BackendOptions, CreateRequest, DeviceBackend, DeviceOptions, Footprint, GpuBackend,
-    MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
-    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints,
+    BackendOptions, BatchKind, BatchList, CreateRequest, DeviceBackend, DeviceOptions,
+    EncodeReport, Footprint, GpuBackend, KeptBatch, KeptStale, MemoryReading, NativeBatch,
+    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, ReadRingId,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, SkipReason, SlotRead,
+    SubmitBackend, WaitOutcome,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

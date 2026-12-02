@@ -6,6 +6,7 @@
 //! number the process gives each at its opening, which tells the native slots of two devices
 //! apart.
 
+mod execute;
 mod memory;
 mod open;
 mod retire;

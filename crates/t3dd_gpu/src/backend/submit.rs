@@ -1,0 +1,480 @@
+//! The part of the contract of a backend that encodes the command tapes into native batches,
+//! submits them, keeps the native form of a kept tape, waits for the values of the queues and
+//! reads back to the processor. A native batch is owned by the realization, in a case it
+//! reserves at the opening of the device; this crate holds only a handle to it
+//! (`NativeBatch`), never copied, so that a batch is submitted or discarded once. Every method
+//! is one indirect call of the one trait object of the device, and none has a default body: a
+//! realization that forgets one does not compile.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::NanoDuration;
+
+use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
+use crate::handle_table::HandleTable;
+use crate::model::error::GpuError;
+use crate::tape::recorder::CommandTape;
+
+/// What a native batch is for: an image, or a submission outside an image. The layer sets it
+/// before `encode`; a background batch opens in a background pool.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum BatchKind {
+    /// A batch of the image in progress.
+    Image,
+    /// A batch submitted outside an image.
+    Background,
+}
+
+/// A handle to a native batch, held in a case of the realization: the case, its generation,
+/// the device, the native queue and the kind. Empty (no generation), nothing is encoded and
+/// nothing is to submit or discard. The realization compares the device first
+/// (`gpu.wrong_device`), then the generation of the case (`gpu.stale_handle`), before any
+/// native call; the generation of a case changes each time the case is given back (a batch
+/// submitted or discarded), so that a handle from before names it no more.
+///
+/// # A native batch is handed once
+///
+/// It is neither `Copy` nor `Clone`: a batch has one owner and one end, submitted or
+/// discarded once, which the type holds at compilation.
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<t3dd_gpu::NativeBatch>();
+/// ```
+#[must_use]
+#[derive(PartialEq, Eq, Debug)]
+pub struct NativeBatch {
+    case: u32,
+    generation: Option<NonZeroU32>,
+    device: u32,
+    queue: NativeQueue,
+    kind: BatchKind,
+}
+
+/// Fixed (structure): a native batch takes 20 bytes, the size the design gives its cases.
+const _: () = assert!(size_of::<NativeBatch>() == 20);
+
+impl NativeBatch {
+    /// An empty batch of `kind`, for `queue`: what the layer makes before `encode`.
+    // Its callers outside the tests are the encoding and the submission of the layer, which
+    // come with them.
+    #[cfg(test)]
+    pub(crate) const fn empty(kind: BatchKind, queue: NativeQueue) -> Self {
+        Self {
+            case: 0,
+            generation: None,
+            device: 0,
+            queue,
+            kind,
+        }
+    }
+
+    /// What it is for.
+    pub const fn kind(&self) -> BatchKind {
+        self.kind
+    }
+
+    /// The native queue it is submitted on.
+    pub const fn queue(&self) -> NativeQueue {
+        self.queue
+    }
+
+    /// Whether nothing is encoded in it.
+    pub const fn is_empty(&self) -> bool {
+        self.generation.is_none()
+    }
+
+    /// Makes it name the case `case` of the generation `generation`, of the device `device`:
+    /// the realization calls it on an empty batch only.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` on a batch filled already: never two native batches behind one
+    /// handle; nothing changes.
+    pub fn fill(&mut self, case: u32, generation: NonZeroU32, device: u32) -> Result<(), GpuError> {
+        if !self.is_empty() {
+            return Err(GpuError::UsageMismatch {
+                what: "a native batch filled twice",
+            });
+        }
+        self.case = case;
+        self.generation = Some(generation);
+        self.device = device;
+        Ok(())
+    }
+
+    /// Empties it: its case, the generation of the case and its device, or `None` when it was
+    /// empty.
+    pub fn take(&mut self) -> Option<(u32, NonZeroU32, u32)> {
+        self.generation
+            .take()
+            .map(|generation| (self.case, generation, self.device))
+    }
+}
+
+/// The native batches of one submission, in their order, in a list whose capacity is reserved
+/// off the frame (`gpu.pools.max_per_queue` places) and that never grows. Two lists exchange
+/// by `core::mem::swap`, without allocation.
+#[derive(Debug)]
+pub struct BatchList {
+    batches: Vec<NativeBatch>,
+}
+
+impl BatchList {
+    /// A list of `places` places, reserved now: off the frame.
+    // Its callers outside the tests are the submission of the layer, which comes with them.
+    #[cfg(test)]
+    pub(crate) fn with_capacity(places: usize) -> Self {
+        Self {
+            batches: Vec::with_capacity(places),
+        }
+    }
+
+    /// Adds `batch` at its end, without allocation.
+    ///
+    /// # Errors
+    ///
+    /// The batch itself when the list is full: it never grows.
+    // Its callers outside the tests are the submission of the layer, which comes with them.
+    #[cfg(test)]
+    pub(crate) fn push(&mut self, batch: NativeBatch) -> Result<(), NativeBatch> {
+        if self.batches.len() >= self.batches.capacity() {
+            return Err(batch);
+        }
+        self.batches.push(batch);
+        Ok(())
+    }
+
+    /// Its batches, in their order: what the realization checks before any native call (the
+    /// device, the queue, the generation, the capacity of the array of the call).
+    pub fn as_slice(&self) -> &[NativeBatch] {
+        &self.batches
+    }
+
+    /// Takes its batches out, in their order. The realization takes them all: each submitted,
+    /// or discarded by it.
+    pub fn drain(&mut self) -> std::vec::Drain<'_, NativeBatch> {
+        self.batches.drain(..)
+    }
+}
+
+/// Why a command was skipped at the encoding.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SkipReason {
+    /// It names an object whose handle is gone (`gpu.stale_handle`).
+    StaleHandle,
+    /// It names an object destroyed (`gpu.use_after_destroy`).
+    UseAfterDestroy,
+    /// It names a resource not resident yet (`gpu.not_resident_yet`).
+    NotResidentYet,
+    /// It is at fault: a fill misaligned or into a buffer without `COPY_DESTINATION`, a copy
+    /// outside the shape of its resource, a transient attachment loaded or stored; its code is
+    /// in `EncodeReport::first_skip`.
+    Faulty,
+    /// Its operation is one the realization does not encode (`gpu.path_blocked`).
+    PathBlocked,
+}
+
+impl SkipReason {
+    /// Fixed (structure): every reason, in the order of the counts of `EncodeReport::skipped`.
+    pub const ALL: [Self; 5] = [
+        Self::StaleHandle,
+        Self::UseAfterDestroy,
+        Self::NotResidentYet,
+        Self::Faulty,
+        Self::PathBlocked,
+    ];
+
+    /// Fixed (structure): the number of reasons.
+    pub const COUNT: usize = Self::ALL.len();
+}
+
+/// What an encoding did: on the stack, given by value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct EncodeReport {
+    /// The commands encoded.
+    pub commands: u32,
+    /// The commands skipped, by reason (`SkipReason as usize`).
+    pub skipped: [u32; SkipReason::COUNT],
+    /// The refusal of the first command skipped: what the layer says in the journal, channel
+    /// `gpu`, one line per image at most, with the count of the image.
+    pub first_skip: Option<GpuError>,
+    /// Nothing encoded and the batch left empty, with the reason (the background reservoir
+    /// empty, `gpu.pool_exhausted`; no free case, `gpu.table_full`, which names
+    /// `gpu.pools.max_per_queue`).
+    pub refused: Option<GpuError>,
+}
+
+/// The native form of a kept tape, resubmitted image after image: a native object of the
+/// realization, named by its slot, for one native queue. It is made by `encode_kept` alone;
+/// nothing makes it from a `NativeBatch`. Its end is that of an object: the layer gives it
+/// back by `ObjectBackend::retire`, then `release`, at the service point.
+#[must_use]
+#[derive(PartialEq, Eq, Debug)]
+pub struct KeptBatch {
+    slot: NativeSlot,
+    queue: NativeQueue,
+}
+
+/// Fixed (structure): a kept batch takes 16 bytes.
+const _: () = assert!(size_of::<KeptBatch>() == 16);
+
+impl KeptBatch {
+    /// The kept form `slot`, for `queue`: made by the realization in `encode_kept`.
+    pub const fn new(slot: NativeSlot, queue: NativeQueue) -> Self {
+        Self { slot, queue }
+    }
+
+    /// Its native object.
+    pub const fn slot(&self) -> NativeSlot {
+        self.slot
+    }
+
+    /// The native queue it is resubmitted on.
+    pub const fn queue(&self) -> NativeQueue {
+        self.queue
+    }
+}
+
+/// Why a kept form was not resubmitted, in the order of the checks: the device, its pending
+/// state, then the retirements. In each case nothing is submitted, and the layer encodes the
+/// tape in the batch of the image.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeptStale {
+    /// Of another device (`gpu.wrong_device`).
+    WrongDevice,
+    /// Not ready yet: its encoding has not finished on its background task.
+    Pending,
+    /// It names an object retired or released since its encoding.
+    Stale,
+    /// Any other refusal before the native call, by its code.
+    Refused(GpuError),
+}
+
+/// What a wait of the watcher thread gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WaitOutcome {
+    /// At least one armed value is reached.
+    Reached,
+    /// The deadline passed, never before it.
+    TimedOut,
+    /// The device is lost.
+    Lost,
+}
+
+/// A ring of reading back to the processor: its rank in the table of the realization
+/// (`gpu.readback.max_rings` places) and its generation there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ReadRingId {
+    rank: u32,
+    generation: u32,
+}
+
+impl ReadRingId {
+    /// The ring `rank` of the generation `generation`.
+    pub const fn new(rank: u32, generation: u32) -> Self {
+        Self { rank, generation }
+    }
+
+    /// Its rank in the table of the realization.
+    pub const fn rank(self) -> u32 {
+        self.rank
+    }
+
+    /// Its generation: changed at each release of the rank.
+    pub const fn generation(self) -> u32 {
+        self.generation
+    }
+}
+
+/// What the reading of a case of a ring of reading back gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SlotRead {
+    /// Its writer is done: the bytes were lent to the reader, once, and the case is free.
+    Read,
+    /// Its writer is not done: nothing was read.
+    NotYet,
+    /// The device is lost.
+    Lost,
+}
+
+/// The part of the contract of a backend that encodes, submits, waits and reads back.
+pub trait SubmitBackend: Send + Sync {
+    /// Encodes `block`, the tapes of one queue in their order, into `out`, resolving every
+    /// handle through `handles`: one call per block, from a worker of the encoding node. On an
+    /// empty batch, it takes a case, fills the batch and opens a native batch (in a background
+    /// pool for a background batch); on a batch filled already, it continues it, after
+    /// comparing its device, the generation of its case, its queue and its kind
+    /// (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.usage_mismatch`). A command that cannot be
+    /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
+    /// writing, or is skipped (`gpu.readback_in_use`). No wait, no allocation.
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        out: &mut NativeBatch,
+    ) -> EncodeReport;
+
+    /// Makes the native form of `tape`, kept, for `queue`, in a kept pool, on a background
+    /// task outside the image: the only way to make a `KeptBatch`.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.pool_exhausted` when the kept reservoir is empty (the tape is then encoded at each
+    /// image); `gpu.path_blocked` where the realization does not carry kept forms.
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError>;
+
+    /// Submits the batches of `batches` on `queue`, in their order, after `waits`, and drains
+    /// the list (reused, reserved: no allocation): each batch moved out once. The waits are
+    /// taken here, never when a batch opens, each checked against the value already submitted
+    /// on its queue. Its `read_back` cases pass from writing to written, with the queue and
+    /// the value noted.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.queue_busy` before any native call: the list is left as it was. Any other refusal
+    /// (the device, a generation, the capacity, a wait): each batch of the list is discarded,
+    /// as `discard` does, and the refusal returned; never an ordinary case, the layer making
+    /// only lists of its device, of live generations, of the reserved capacity, with waits
+    /// already submitted.
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError>;
+
+    /// Drains `batches`, each batch ended without being submitted: its native batch closed,
+    /// its cases of reading back given back, its epoch closed, its pieces given back to their
+    /// pool. No wait, no allocation.
+    ///
+    /// # Errors
+    ///
+    /// A batch of another device or of a past generation is skipped, and the first of these
+    /// refusals returned once the list is empty (`gpu.wrong_device`, `gpu.stale_handle`).
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError>;
+
+    /// Submits the kept form `kept` again on `queue`, after `waits`, and returns the value it
+    /// signals. The checks, in their order: the device, its pending state, then the
+    /// retirements of the objects it names; the realization never gives a form back here.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not submitted; nothing is submitted.
+    fn resubmit_kept(
+        &self,
+        queue: NativeQueue,
+        kept: &KeptBatch,
+        waits: &[NativeWait],
+    ) -> Result<u64, KeptStale>;
+
+    /// Waits, asleep, until one of the values of `armed` is reached, or until `timeout` passed
+    /// from the call: the deadline is computed once, on the monotonic clock, and `TimedOut` is
+    /// never given before it; a wake without cause rereads the values and sleeps for what is
+    /// left. The watcher thread only.
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome;
+
+    /// Makes a ring of reading back of `slots` cases of `slot_bytes` bytes each: a native
+    /// object of kind `Readback`, counted as a buffer. Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// Before any native allocation: `gpu.table_full`, which names the size and
+    /// `gpu.readback.max_rings`; `gpu.invalid_description` for no case or no byte.
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError>;
+
+    /// Gives `ring` back.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.readback_in_use` while a case is writing, written, borrowed, or dropped with a
+    /// writer not done; `gpu.stale_handle` for a ring given back already.
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError>;
+
+    /// Reads the case `slot` of `ring`, without ever waiting: once the queue noted has reached
+    /// the value noted, the case is borrowed, `read` is called once with its bytes, then the
+    /// case is free again, even when `read` panics; `NotYet` otherwise, `read` not called;
+    /// `Lost` after the loss of the device.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.stale_handle`, `gpu.out_of_bounds`, `gpu.readback_not_requested` for a free case,
+    /// `gpu.readback_abandoned` for a case abandoned.
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError>;
+
+    /// Abandons the case `slot` of `ring`: a case writing is dropped once its writer is done, a
+    /// case written is dropped at once; the service point frees it.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.readback_not_requested` for a free case, `gpu.readback_in_use` for a borrowed one.
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A batch of the image on the main queue, filled.
+    fn filled(case: u32) -> NativeBatch {
+        let mut batch = NativeBatch::empty(BatchKind::Image, NativeQueue(0));
+        let filled = batch.fill(case, NonZeroU32::MIN, 1);
+        assert!(filled.is_ok());
+        batch
+    }
+
+    #[test]
+    fn a_batch_is_filled_once_and_emptied_by_take() {
+        let mut batch = filled(4);
+        assert!(!batch.is_empty());
+        assert!(matches!(
+            batch.fill(5, NonZeroU32::MIN, 1),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(batch.take(), Some((4, NonZeroU32::MIN, 1)));
+        assert!(batch.is_empty());
+        assert_eq!(batch.take(), None);
+    }
+
+    #[test]
+    fn a_batch_list_never_grows() {
+        let mut list = BatchList::with_capacity(2);
+        let capacity = list.batches.capacity();
+        let mut given = None;
+        let counted = allocation_counter::measure(|| {
+            assert!(list.push(filled(1)).is_ok());
+            assert!(list.push(filled(2)).is_ok());
+            given = list.push(filled(3)).err();
+        });
+        assert_eq!(counted.count_total, 0, "no allocation");
+        assert_eq!(
+            given
+                .as_mut()
+                .and_then(NativeBatch::take)
+                .map(|(case, ..)| case),
+            Some(3),
+            "the third push gives its batch back"
+        );
+        assert_eq!(
+            list.batches.capacity(),
+            capacity,
+            "the capacity never changes"
+        );
+        let mut cases = [0; 2];
+        for (case, mut batch) in cases.iter_mut().zip(list.drain()) {
+            *case = batch.take().map_or(0, |(case, ..)| case);
+        }
+        assert_eq!(cases, [1, 2]);
+    }
+}

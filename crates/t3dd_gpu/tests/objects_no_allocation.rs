@@ -20,18 +20,20 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::reference::{
     ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, CreateRequest, DeviceBackend,
-    DeviceObject, DeviceOptions, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend,
-    GpuCapabilities, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure,
-    MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement,
-    QueueRole, RangeBuffer, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
-    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport, UploadBytes, ViewDesc,
-    ViewResource,
+    AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
+    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, EncodeReport, FloorVerdict,
+    Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice, GpuError, GpuSystem,
+    HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure, MemoryReading,
+    NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement, QueueRole,
+    RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
+    SlotRead, SubmitBackend, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport,
+    UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -78,6 +80,73 @@ struct WrappedDevice(Box<dyn DeviceBackend>);
 impl DeviceBackend for WrappedDevice {
     fn as_any(&self) -> &dyn Any {
         self.0.as_any()
+    }
+}
+
+impl SubmitBackend for WrappedDevice {
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        out: &mut NativeBatch,
+    ) -> EncodeReport {
+        self.0.encode(block, handles, out)
+    }
+
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError> {
+        self.0.encode_kept(tape, handles, queue)
+    }
+
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        self.0.submit(queue, batches, waits)
+    }
+
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
+        self.0.discard(batches)
+    }
+
+    fn resubmit_kept(
+        &self,
+        queue: NativeQueue,
+        kept: &KeptBatch,
+        waits: &[NativeWait],
+    ) -> Result<u64, KeptStale> {
+        self.0.resubmit_kept(queue, kept, waits)
+    }
+
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
+        self.0.wait_any(armed, timeout)
+    }
+
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.0.create_readback_ring(slots, slot_bytes)
+    }
+
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.0.release_readback_ring(ring)
+    }
+
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        self.0.read_slot(ring, slot, read)
+    }
+
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.0.abandon_slot(ring, slot)
     }
 }
 
