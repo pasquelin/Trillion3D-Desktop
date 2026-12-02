@@ -1555,6 +1555,13 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
         (FORM_SUN, Label::SkyCastsShadows) => Label::SkyCastsShadowsHelp,
         (FORM_SUN, Label::SkyDiskTint) => Label::SkyDiskTintHelp,
         (FORM_SUN, Label::SkyShadowsInAir) => Label::SkyShadowsInAirHelp,
+        (FORM_SKY_LIGHT, Label::SkyIntensity) => Label::SkyLightIntensityHelp,
+        (FORM_SKY_LIGHT, Label::SkyColour) => Label::SkyLightColourHelp,
+        (FORM_SKY_LIGHT, Label::SkySolidBelow) => Label::SkySolidBelowHelp,
+        (FORM_SKY_LIGHT, Label::SkyColourBelow) => Label::SkyColourBelowHelp,
+        (FORM_SKY_LIGHT, Label::SkyBelowShare) => Label::SkyBelowShareHelp,
+        (FORM_SKY_LIGHT, Label::SkyLiveCapture) => Label::SkyLiveCaptureHelp,
+        (FORM_SKY_LIGHT, Label::SkyCaptureSize) => Label::SkyCaptureSizeHelp,
         (FORM_HLOD, Label::HlodExpert) => Label::HlodExpertHelp,
         (FORM_HLOD, Label::HlodObject) => Label::HlodObjectHelp,
         (FORM_HLOD, Label::HlodGrouped) => Label::HlodGroupedHelp,
@@ -5585,7 +5592,7 @@ mod tests {
     /// in every language: none is left without its words.
     #[test]
     fn each_line_of_the_sky_says_what_it_does_in_every_language() {
-        for place in [FORM_ATMOSPHERE, FORM_SUN] {
+        for place in [FORM_ATMOSPHERE, FORM_SUN, FORM_SKY_LIGHT] {
             for (name, ..) in form_rows(place) {
                 let help = form_help(place, *name);
                 assert!(help.is_some(), "{place} {name:?}");
