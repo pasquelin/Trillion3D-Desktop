@@ -1557,6 +1557,9 @@ pub(crate) struct Scene {
     basis: [Vec3; 3],
     /// The light of each face of [`CUBE_FACES`].
     shades: [f32; FACES],
+    /// The planes of the sides of the field of view, through the eye, in the view: the outward
+    /// normal of each, of length one (right, left, top, bottom).
+    sides: [Vec3; 4],
 }
 
 impl Scene {
@@ -1565,6 +1568,10 @@ impl Scene {
         let aspect = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
         let view = camera.view();
         let light = towards_light.unwrap_or(LIGHT_TOWARDS.normalize());
+        // The eye looks down -z: a point is past a side when it is further across than its
+        // distance ahead times the tangent of half the field that way.
+        let down = tan_f32(FIELD_OF_VIEW * HALF);
+        let across = down * aspect;
         Self {
             projection: perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR),
             view,
@@ -1572,7 +1579,20 @@ impl Scene {
             viewport,
             basis: axes_in_view(&view),
             shades: CUBE_FACES.map(|face| AMBIENT + DIFFUSE * face.normal.dot(light).max(0.0)),
+            sides: [
+                Vec3::new(1.0, 0.0, across),
+                Vec3::new(-1.0, 0.0, across),
+                Vec3::new(0.0, 1.0, down),
+                Vec3::new(0.0, -1.0, down),
+            ]
+            .map(Vec3::normalize),
         }
+    }
+
+    /// Whether the ball at `centre` of the view, `reach` in radius, lies wholly past a side of the
+    /// field of view: nothing of it shows.
+    fn beside_the_field(&self, centre: Vec3, reach: f32) -> bool {
+        self.sides.iter().any(|side| side.dot(centre) > reach)
     }
 
     /// A point of the world in the view.
@@ -1792,13 +1812,14 @@ impl Scene {
     }
 
     /// The cube of an entity at `at`, of colour `tint`: its faces turned to the eye, lit, cut at
-    /// the near plane. Nothing when the eye is inside it.
+    /// the near plane. Nothing when the eye is inside it, nor when it lies wholly behind the eye or
+    /// beside the field of view (nothing projected).
     pub(crate) fn cube(&self, target: &mut impl Draw, (at, half): (Vec3, Vec3), tint: Pixel) {
         let centre = self.in_view(at);
         let near = near_plane();
         let reach = half.length();
         let distance = near.signed_distance(centre);
-        if distance < -reach {
+        if distance < -reach || self.beside_the_field(centre, reach) {
             return;
         }
         let corners: [Vec3; CORNERS] = std::array::from_fn(|corner| {
@@ -2313,6 +2334,83 @@ mod tests {
         // A box larger than the world: as far as the camera goes.
         camera.frame(Vec3::ZERO, Vec3::splat(1000.0));
         assert_eq!(camera.distance, MAX_DISTANCE);
+    }
+
+    /// What a scene lays, counted.
+    #[derive(Default)]
+    struct Laid(usize);
+
+    impl Draw for Laid {
+        fn line(&mut self, _: ScreenPoint, _: ScreenPoint, _: Pixel, _: i64) {
+            self.0 += 1;
+        }
+
+        fn floor(&mut self, _: &FloorGrid) {
+            self.0 += 1;
+        }
+
+        fn fill_triangle(&mut self, _: ScreenPoint, _: ScreenPoint, _: ScreenPoint, _: Pixel) {
+            self.0 += 1;
+        }
+
+        fn plot(&mut self, _: i64, _: i64, _: f32, _: Pixel, _: i64) {
+            self.0 += 1;
+        }
+    }
+
+    /// A box wholly beside the field of view, its corners all past one edge of the view, lays
+    /// nothing (it is not projected); one whose middle shows is drawn.
+    #[test]
+    fn a_cube_beside_the_field_of_view_lays_nothing_and_one_in_it_is_drawn() {
+        let scene = Scene::new(&Camera::START, VIEW, None);
+        let half = Vec3::splat(0.2);
+        let (mut beside, mut seen) = (0, 0);
+        for (x, z) in (-20..=20).flat_map(|x| (-20..=20).map(move |z| (x, z))) {
+            let at = TARGET + Vec3::new(x as f32 * 1.5, 0.5, z as f32 * 1.5);
+            let corners: [Option<ScreenPoint>; CORNERS] = std::array::from_fn(|corner| {
+                project(
+                    &scene.projection,
+                    VIEW,
+                    scene.in_view(at + corner_offset(corner) * half),
+                )
+            });
+            let Some(corners) = corners.into_iter().collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            let (left, top) = (VIEW.left as f32, VIEW.top as f32);
+            let (right, bottom) = (left + VIEW.width as f32, top + VIEW.height as f32);
+            // Past an edge by as much again as the box is wide on the screen: its ball too.
+            let (low, high) = corners.iter().fold(
+                ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)),
+                |(low, high), point| {
+                    (
+                        (low.0.min(point.x), low.1.min(point.y)),
+                        (high.0.max(point.x), high.1.max(point.y)),
+                    )
+                },
+            );
+            let wide = (high.0 - low.0).max(high.1 - low.1);
+            let past = [
+                high.0 + wide < left,
+                low.0 - wide > right,
+                high.1 + wide < top,
+                low.1 - wide > bottom,
+            ];
+            let mut laid = Laid::default();
+            scene.cube(&mut laid, (at, half), rgb(200, 100, 50));
+            if past.contains(&true) {
+                beside += 1;
+                assert_eq!(laid.0, 0, "a box beside the view at {at:?} laid {}", laid.0);
+            }
+            let middle = project(&scene.projection, VIEW, scene.in_view(at));
+            if middle.is_some_and(|middle| {
+                (left..right).contains(&middle.x) && (top..bottom).contains(&middle.y)
+            }) {
+                seen += 1;
+                assert!(laid.0 > 0, "a box in view at {at:?} laid nothing");
+            }
+        }
+        assert!(beside > 100 && seen > 100, "{beside} beside, {seen} seen");
     }
 
     #[test]
