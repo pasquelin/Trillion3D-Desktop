@@ -1314,19 +1314,19 @@ const UNBUILT_LINES: [UnbuiltLine; 23] = [
         PanelId::Quality,
         Label::RowQualityPreset,
         Label::QualityScope,
-        None,
+        Some(Label::QualityScopeHelp),
     ),
     (
         PanelId::Quality,
         Label::RowQualityPreset,
         Label::QualityBenchmark,
-        None,
+        Some(Label::QualityBenchmarkHelp),
     ),
     (
         PanelId::Quality,
         Label::QualityResolution,
         Label::QualityMode,
-        None,
+        Some(Label::QualityModeHelp),
     ),
     (
         PanelId::GameMode,
@@ -1537,6 +1537,8 @@ fn form_help(place: u8, name: Label) -> Option<Label> {
     // A line per number of a group of numbers (the gains of the sky and of the air, the wind)
     // says what the whole group does, as the web editor's lines of its channels.
     Some(match (place, name) {
+        (FORM_RESOLUTION, Label::QualityScale) => Label::QualityScaleHelp,
+        (FORM_RESOLUTION, Label::QualityDynamic) => Label::QualityDynamicHelp,
         (FORM_ATMOSPHERE, Label::SkyHazeFar) => Label::SkyHazeFarHelp,
         (FORM_ATMOSPHERE, Label::SkyHazeStart) => Label::SkyHazeStartHelp,
         (FORM_ATMOSPHERE, Label::SkyRed | Label::SkyGreen | Label::SkyBlue) => Label::SkyGainHelp,
@@ -3093,6 +3095,8 @@ impl Lines<'_> {
             (words, ButtonKind::Neutral),
             &state,
         );
+        // Listed as not developed yet, the line says so, then what the button does.
+        self.grey_unbuilt(paint, row, name);
     }
 
     /// A quiet note across the panel, muted, wrapped on as many lines as it needs: what a section
@@ -5415,7 +5419,8 @@ mod tests {
         assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_SCOPE))));
         assert!(unbuilt(over(&bench, Hit::List(LIST_QUALITY_MODE))));
         // Down the middle of the panel, a line not developed yet each: where the setting is
-        // written, the mode, then each line of the form of the resolution.
+        // written, the measure of the graphics card (its button and its name, the whole line),
+        // the mode, then each line of the form of the resolution.
         let mut lines: Vec<Hit> = Vec::new();
         let middle = f64::from(BENCH.0) / 2.0;
         for y in 0..BENCH.1 {
@@ -5426,7 +5431,7 @@ mod tests {
             }
         }
         let resolution = crate::sample_data::RESOLUTION_FIELDS.len();
-        assert_eq!(lines.len(), 2 + resolution, "{lines:?}");
+        assert_eq!(lines.len(), 3 + resolution, "{lines:?}");
     }
 
     /// The details of the scene lay their sections in the order of the web editor's, the world and
@@ -5699,6 +5704,38 @@ mod tests {
                     let words = help.map_or("", |help| help.text(language));
                     assert!(!words.is_empty(), "{place} {name:?} {language:?}");
                 }
+            }
+        }
+    }
+
+    /// Each line of the quality of the rendering the preview cannot apply yet says what it does,
+    /// as the web editor's tooltip of its line, after « Not developed yet »: where the settings are
+    /// written, the measure of the graphics card, the mode, the scale, the adaptation.
+    #[test]
+    fn each_line_of_the_quality_says_what_it_does() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Quality);
+        let mut helps = Vec::new();
+        for y in 0..i64::from(BENCH.1) {
+            for x in (0..i64::from(BENCH.0)).step_by(10) {
+                if let Some(Hit::Unbuilt(_, Some(help))) = bench.ui.at((x as f64, y as f64))
+                    && !helps.contains(&help)
+                {
+                    helps.push(help);
+                }
+            }
+        }
+        let wanted = [
+            Label::QualityScopeHelp,
+            Label::QualityBenchmarkHelp,
+            Label::QualityModeHelp,
+            Label::QualityScaleHelp,
+            Label::QualityDynamicHelp,
+        ];
+        assert_eq!(helps, wanted);
+        for language in (0..).map_while(Language::of_rank) {
+            for help in wanted {
+                assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
         }
     }
