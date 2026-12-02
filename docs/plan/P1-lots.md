@@ -470,6 +470,13 @@ Les amendements qui les portent sont marqués « validé par DEC-233 » (`1b1f37
 
 **Écarts ouverts trouvés par la relecture de `tasks-ecarts-controle`, hors de ce lot** : CR2 (une tâche qui panique hors de `pump` laisse celui qui l'attend attendre sans fin : `run_pooled`, `run_found`) et CR1 (le dernier `Arc<Scheduler>` lâché sur un fil de travail : aucun chemin dans le moteur aujourd'hui, possible pour du code d'application) : le design (`ordonnanceur.md`) dit d'abord ce qui doit se passer, puis un lot de correction ; rapport : `.claude/worktrees/comptes-rendus/relectures/tasks-ecarts-t1-rapport-2026-11-30.md`.
 
+### 1.11 Lots nés d'un blocage
+
+| Id | Contenu | Fichiers possédés | Dépend de | Critère de fin | Tests et bancs portés |
+|----|---------|-------------------|-----------|----------------|-----------------------|
+| `xtask-essais-charge` (neuf, 2026-12-02, né du contrôle complet rouge de `metal-pont-boutons`) | les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non plus par la seule fermeture du fichier, qu'un programme lancé au même instant par un autre fil partage encore : le verrou du dossier de build de `dev.build_time` (`BuildDirectoryLock`) et le verrou de la machine de `bench-runner` (`MachineLock`) ; les contournements d'essai devenus inutiles sont retirés (`NO_SHELL_BESIDE`, `beside_no_lock`, un verrou de machine par passage) ; aucune promesse de `workspace.md` §15.5 ne change | `xtask/src/build_time/layout.rs`, `xtask/src/build_time/series.rs` (essais seuls), `bench/shared/src/lib.rs`, `bench/shared/src/cpu.rs` (essais seuls) : par exception aux fichiers de `core-LT`, déjà fusionné | aucun ; un seul lot d'outillage à la fois sur `xtask/src/build_time/**` (`outils-recompilation-dependants` ne part pas en même temps) | **fusionné le 2026-12-02 (`e5409901`)** : relecture complète d'un tour, propre ; conformité finale propre ; `tools/check.sh` complet vert sur `573fd703` ; les deux essais ajoutés vus rouges sans le rendu explicite ; dix passages de `cargo test -p xtask` verts sous charge, deux fois | `build_time::layout::tests::a_lock_dropped_is_released_while_another_process_shares_its_file` ; `bench-runner` `tests::a_lock_dropped_is_released_while_another_process_shares_its_file` |
+
+
 ## 2. Ordre de lancement
 
 ### 2.1 Ce que chaque validation ouvre
