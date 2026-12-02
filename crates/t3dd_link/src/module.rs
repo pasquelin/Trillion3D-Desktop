@@ -63,11 +63,7 @@ impl ModuleDefinition for LinkModule {
         doorbell
             .install_in(context.commands())
             .map_err(|error| refused(&error))?;
-        let settings = context
-            .settings(LinkSettings::DECL)
-            .and_then(|copy| value_as::<LinkSettings>(copy))
-            .cloned()
-            .unwrap_or_default();
+        let settings = settings_of(context.settings(LinkSettings::DECL));
         let registry = context.shared_commands();
         // The name of the project as the facade gave it to the registry: empty when it gave
         // none, written as it is.
@@ -111,6 +107,22 @@ fn doorbell_of(context: &mut PrepareContext<'_>) -> Result<Arc<LinkDoorbell>, En
     let made = Arc::new(LinkDoorbell::new().map_err(|error| refused(&error))?);
     context.keep_for_host(made.clone());
     Ok(made)
+}
+
+/// The settings a preparation opens the endpoint with: the copy of `link.*` it was given; the
+/// defaults when it was given none, said in the journal once — the values that take effect
+/// without a restart follow when the module is told of its settings, those of the restart stay
+/// at their defaults for this life.
+pub(crate) fn settings_of(copy: Option<&dyn SettingSetValue>) -> LinkSettings {
+    if let Some(settings) = copy.and_then(|copy| value_as::<LinkSettings>(copy)) {
+        return settings.clone();
+    }
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the module link opens without the copy of its settings: link.socket_dir, link.local_transport and link.max_message_bytes take their defaults until it starts again"
+    );
+    LinkSettings::default()
 }
 
 /// Serves on the thread of the module until the module stops; an error of the wait of the

@@ -3,11 +3,12 @@
 //! settings, stopped. Its settings are those a registry of settings derives for a folder of run
 //! of the user of the test's own, which goes with the test.
 
+use core::any::{Any, TypeId};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration};
-use t3dd_command::CallSource;
+use t3dd_command::{CallSource, WorldAccess, WorldRead};
 use t3dd_module::{
     ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
     PrepareInputs, PresentModule, RecordedState, ServeLent, ServeReport, Switch, SwitchSense,
@@ -104,7 +105,7 @@ fn scheduler() -> Result<Scheduler, Box<dyn Error>> {
 /// The settings service of a host whose settings `link.*` are those a registry of settings
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
 /// and a world of the main track that reads them.
-fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Error>> {
+pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Error>> {
     let mut world = world()?;
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("link"), LinkSettings::DECL)?;
@@ -118,15 +119,55 @@ fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Er
     Ok((world, settings))
 }
 
+/// The settings service of a host of the tests, lent to node S2 as a service lot lends it: the
+/// one resource it presents.
+pub(super) struct LentSettings(pub(super) SettingsService);
+
+impl WorldRead for LentSettings {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id != TypeId::of::<SettingsService>() {
+            return false;
+        }
+        f(&self.0);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for LentSettings {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id != TypeId::of::<SettingsService>() {
+            return false;
+        }
+        f(&mut self.0);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The folder of run of a new host of the tests.
+pub(super) fn run_folder() -> Result<Scratch, Box<dyn Error>> {
+    Ok(Scratch::new(&format!(
+        "m{}",
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
+    ))?)
+}
+
 /// A host of the module `link` alone, off at its launch, on a scheduler of its own, its world
 /// reading the settings of a folder of run of its own.
-struct Hosted {
+pub(super) struct Hosted {
     host: ModuleHost,
     world: World,
     /// The settings service of the host, in which a test writes.
-    settings: SettingsService,
+    pub(super) settings: LentSettings,
     /// The registry of the commands of the host.
-    commands: Arc<Registry>,
+    pub(super) commands: Arc<Registry>,
     scheduler: Scheduler,
     // Declared last: the folder goes once the host and its threads are gone.
     run: Scratch,
@@ -135,7 +176,19 @@ struct Hosted {
 impl Hosted {
     /// The host of `registry`, the module declared and off.
     fn new(registry: &Arc<Registry>) -> Result<Self, Box<dyn Error>> {
-        let run = Scratch::new(&format!("m{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
+        let run = run_folder()?;
+        let (world, settings) = world_reading_link(&run.0)?;
+        Self::over(registry, run, world, settings)
+    }
+
+    /// The host of `registry`, the module declared and off, its world and its settings service
+    /// those of the folder of run `run`.
+    pub(super) fn over(
+        registry: &Arc<Registry>,
+        run: Scratch,
+        world: World,
+        settings: SettingsService,
+    ) -> Result<Self, Box<dyn Error>> {
         let scheduler = scheduler()?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(&[&P_LINK], DIRECTORY, values(), clock)?;
@@ -147,11 +200,10 @@ impl Hosted {
             &mut |_| {},
         )?;
         host.attach_commands(Arc::clone(registry));
-        let (world, settings) = world_reading_link(&run.0)?;
         Ok(Self {
             host,
             world,
-            settings,
+            settings: LentSettings(settings),
             commands: Arc::clone(registry),
             scheduler,
             run,
@@ -162,7 +214,7 @@ impl Hosted {
     /// point of the host, as node S3 takes it: an error when the write is refused, or when the
     /// module is not told.
     fn write(&mut self, name: &str, value: SettingValue) -> Outcome {
-        let written = self.settings.apply(
+        let written = self.settings.0.apply(
             WRITE_INVOCATION,
             SettingsEntry::Write(WriteRequest {
                 target: SettingTarget::Name(Box::from(name)),
@@ -174,13 +226,19 @@ impl Hosted {
         if !matches!(written, ReplyOutcome::Written(Ok(_))) {
             return Err(format!("{name}: {written:?}").into());
         }
-        // The version for the worlds goes with the pass: the module reads the registry.
-        let _version = self.settings.close_pass(&self.commands);
-        let report = self.serve_lent(true);
+        let report = self.close_pass();
         if report.settings_told == 0 {
             return Err(format!("{name}: the module was not told: {report:?}").into());
         }
         Ok(())
+    }
+
+    /// Closes the pass of the settings service, then gives it to a service point of the host,
+    /// as node S3 takes it: what the service point did, the modules told of their sets changed.
+    pub(super) fn close_pass(&mut self) -> ServeReport {
+        // The version for the worlds goes with the pass: the module reads the registry.
+        let _version = self.settings.0.close_pass(&self.commands);
+        self.serve_lent(true)
     }
 
     /// The private folder of the module.
@@ -198,7 +256,7 @@ impl Hosted {
     }
 
     /// The announcement the module wrote in its private folder.
-    fn announcement(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+    pub(super) fn announcement(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
         announced_in(&self.private_dir())
     }
 
@@ -282,7 +340,7 @@ impl Hosted {
         self.host.serve(
             &mut ctx,
             ServeLent {
-                settings: settings.then_some(&mut self.settings),
+                settings: settings.then_some(&mut self.settings.0),
                 budget: None,
             },
         )
@@ -331,7 +389,7 @@ impl Hosted {
     }
 
     /// Asks the module on, and serves until it runs.
-    fn switch_on(&mut self) -> Outcome {
+    pub(super) fn switch_on(&mut self) -> Outcome {
         self.switch(true, |hosted| hosted.state() == Some(ModuleState::On))
     }
 
@@ -364,7 +422,7 @@ impl Hosted {
     }
 
     /// Stops the host, then the scheduler.
-    fn end(mut self) -> Outcome {
+    pub(super) fn end(mut self) -> Outcome {
         let mut ctx = ServiceContext {
             track: TRACK,
             world: &mut self.world,
@@ -485,6 +543,24 @@ fn a_link_switched_off_then_on_answers_again() -> Outcome {
     hosted.end()
 }
 
+/// A preparation given no copy of `link.*` opens with the defaults and says so once, naming the
+/// three settings of the restart; given its copy, it takes it and says nothing.
+#[test]
+fn a_preparation_without_its_settings_says_it_takes_the_defaults() -> Outcome {
+    let said = "opens without the copy of its settings: link.socket_dir, link.local_transport and link.max_message_bytes take their defaults";
+    let after = t3dd_journal::newest_sequence();
+    assert_eq!(crate::module::settings_of(None), LinkSettings::default());
+    assert_eq!(journal_lines_after(after, said)?, 1);
+    let given = LinkSettings {
+        max_connections: 1,
+        ..LinkSettings::default()
+    };
+    let after = t3dd_journal::newest_sequence();
+    assert_eq!(crate::module::settings_of(Some(&given)), given);
+    assert_eq!(journal_lines_after(after, said)?, 0);
+    Ok(())
+}
+
 /// Fixed (structure): the service points a test serves to see that a count read stays as it is.
 const SERVES_TO_SEE_IT_STAY: usize = 64;
 
@@ -594,9 +670,9 @@ fn greeted(stepped: &mut Stepped, start: Instant) -> Result<UnixStream, Box<dyn 
     Ok(raw)
 }
 
-/// A setting that takes effect without a restart, changed while the module runs, is seen at its
-/// use; the connections open keep their places. The places through node S3 of the host the
-/// module runs in; the others through the step it calls, on an endpoint the test turns itself.
+/// `link.max_connections`, a setting that takes effect without a restart, changed through node
+/// S3 of the host the module runs in while it serves, is seen at the next connection; the
+/// connections open keep their places.
 #[test]
 fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
     let registry = registry()?;
@@ -620,15 +696,13 @@ fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
         "{envelope:?}"
     );
     drop((open, next));
-    hosted.end()?;
-    an_answer_unread_follows_its_deadline_set_live()?;
-    the_keys_kept_follow_their_count_set_live()?;
-    a_new_connection_takes_the_scopes_set_live()
+    hosted.end()
 }
 
 /// `link.write_timeout_ms` lowered while a client takes nothing: the deadline of its answer is
-/// the new one, and it is cut there.
-fn an_answer_unread_follows_its_deadline_set_live() -> Outcome {
+/// the new one from the next turn, and it is cut there.
+#[test]
+fn a_hot_write_timeout_takes_effect_at_the_next_turn() -> Outcome {
     let settings = small_buffers(60_000);
     let (registry, _jobs) = probe::registry()?;
     let mut stepped = Stepped::open_on(registry, settings.clone())?;
@@ -665,6 +739,7 @@ fn an_answer_unread_follows_its_deadline_set_live() -> Outcome {
 
 /// `link.request_keys_kept` lowered to none while a source lives: a call again with its key is
 /// applied again, where a key kept gave back the first answer.
+#[test]
 fn the_keys_kept_follow_their_count_set_live() -> Outcome {
     let settings = LinkSettings::default();
     let mut stepped = Stepped::open(settings.clone())?;
@@ -689,38 +764,6 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
     stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
     let applied = exchanged(&mut stepped, &raw, twice("k-applied"), 2, start)?;
     assert_ne!(applied[0], applied[1]);
-    Ok(())
-}
-
-/// `link.grants` narrowed while a connection is open: the open one keeps its scopes, the next
-/// one greets with the new ones.
-fn a_new_connection_takes_the_scopes_set_live() -> Outcome {
-    let settings = LinkSettings::default();
-    let mut stepped = Stepped::open(settings.clone())?;
-    let mut told = Told::over(&stepped.endpoint)?;
-    let start = Instant::now();
-    let open = greeted(&mut stepped, start)?;
-    told.tell(&LinkSettings {
-        grants: SettingList::of(&[LinkScope::Observe]),
-        ..settings
-    });
-    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
-    let next = greeted(&mut stepped, start)?;
-    // A call of the class `control`: granted by default, no more to a new connection.
-    let mut control = Vec::new();
-    push_call(
-        &mut control,
-        1,
-        "event.unsubscribe",
-        r#"{"subscription":1}"#,
-    );
-    let kept = exchanged(&mut stepped, &open, control.clone(), 1, start)?;
-    assert!(!kept[0].contains("command.permission_denied"), "{kept:?}");
-    let narrowed = exchanged(&mut stepped, &next, control, 1, start)?;
-    assert!(
-        narrowed[0].contains("command.permission_denied"),
-        "{narrowed:?}"
-    );
     Ok(())
 }
 

@@ -32,6 +32,7 @@ mod loopback;
 mod module;
 mod probe;
 mod resume;
+mod scopes;
 mod slow;
 mod tracks;
 mod wire_fuzz;

@@ -388,7 +388,7 @@ pub struct LinkSettings {
                                           LinkScope::Edit, LinkScope::Persist]),
               machine = none,
               origin = "reasoning: what an agent may do without a person (§3.9.2); what is destroyed or leaves the machine waits for one",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     #[reflect(length(0..=LINK_SCOPE_CHOICES))]
     pub(crate) grants: SettingList<LinkScope>,
 
@@ -400,7 +400,7 @@ pub struct LinkSettings {
                                           TerminalScope::Admin, TerminalScope::Approve]),
               machine = none,
               origin = "reasoning: a person at the keyboard, presumed; the limit is the one the model of threats says (§3.9.2)",
-              sources = "user", writer = author)]
+              sources = "user", writer = author, admin)]
     #[reflect(length(0..=TERMINAL_SCOPE_CHOICES))]
     pub(crate) terminal_grants: SettingList<TerminalScope>,
 
@@ -410,7 +410,7 @@ pub struct LinkSettings {
     #[setting(default = SettingList::of(&[LinkClass::Destroy, LinkClass::External]),
               machine = none,
               origin = "reasoning: what cannot be undone or leaves the machine waits for a person",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author, admin)]
     #[reflect(length(0..=LINK_CLASS_CHOICES))]
     pub(crate) confirm_classes: SettingList<LinkClass>,
 }

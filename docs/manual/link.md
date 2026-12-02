@@ -93,6 +93,14 @@ most of them take effect without switching it off, each at its next use:
 | `link.write_timeout_ms` | at once |
 | `link.grants`, `link.terminal_grants`, `link.confirm_classes` | at the next greeting: a new connection, or a client that comes back after a cut; the connections open keep their scopes |
 
+Writing `link.grants`, `link.terminal_grants` or `link.confirm_classes` needs the scope `admin`:
+by a command that sets, clears or moves its value, or by a command that writes a file of
+settings of the person. A connection without it gets `needs_confirmation`: a person confirms
+the change at the moment it is asked (in the editor, or by `t3dd confirm`), and nothing changes
+until then; no scope given by `--grant` other than `admin`, and no setting, removes that
+confirmation. By default, a connection from a terminal of the host, and the editor, hold
+`admin`; the files of settings read when the host starts are applied as written.
+
 Three wait until the module is switched off and on again: `link.socket_dir` and
 `link.local_transport`, where the socket is made, and `link.max_message_bytes`, which is
 written in the announcement every client reads when it attaches. Changing one of these while it
