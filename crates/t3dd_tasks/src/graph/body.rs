@@ -411,6 +411,7 @@ const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
 /// more than the blocks, and a batch of none goes only with no plan.
 fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
     // A rule broken shows in the tests; a shipped game pays nothing.
+    // Held: `ready` refuses a plan past `MOST_BLOCKS` or `MOST_ROWS` (`task.graph_too_large`).
     debug_assert!(
         plan.blocks <= super::run::MOST_BLOCKS
             && batch <= plan.blocks

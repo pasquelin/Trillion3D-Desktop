@@ -210,6 +210,13 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 | `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
 | `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
 | `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
+| `task.max_lane_capacity` | `1048576` | the most elements the queue of a lane may hold; raise it for a module that needs a longer queue; the lanes opened after a change take it |
+
+A lane's queue is reserved whole when it opens, so a lane asked with more elements than
+`task.max_lane_capacity`, or than the address space of the target holds, is refused with
+`task.lane_too_large`, which says the most admitted, before anything is reserved. An output
+ranged by block (`BlockOutput`) whose growth the target cannot give keeps its cases as they
+were: its next round answers `task.output_needs_growth`, never a crash.
 
 A setting whose default depends on the machine has a rule, not a number: `setting.get`
 shows the rule and the facts it reads. The scheduler applies the same rules on the
