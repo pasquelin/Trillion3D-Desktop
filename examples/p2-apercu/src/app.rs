@@ -4683,12 +4683,8 @@ impl App {
         // On macOS the header is the bar of the title of the window: its buttons at its start,
         // its title hidden, the content under it (winit says so without `unsafe`).
         let title_bar = widgets::SYSTEM_BUTTONS;
-        let attributes = Window::default_attributes()
+        let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(language))
-            .with_inner_size(LogicalSize::new(
-                self.options.width_points,
-                self.options.height_points,
-            ))
             .with_resizable(true)
             .with_min_inner_size(LogicalSize::new(
                 if self.options.self_test {
@@ -8070,6 +8066,21 @@ fn hidden_until_ready(
     attributes.with_visible(false)
 }
 
+/// The main window at its opening: of the size `options` give, which it takes back once made
+/// smaller; filling the screen (the system's zoom) unless a size was given or the self-test runs,
+/// whose measures and checks take the size asked.
+fn opening_size(
+    attributes: winit::window::WindowAttributes,
+    options: &Options,
+) -> winit::window::WindowAttributes {
+    attributes
+        .with_inner_size(LogicalSize::new(
+            options.width_points,
+            options.height_points,
+        ))
+        .with_maximized(!options.size_given && !options.self_test)
+}
+
 /// Brings `window` to the front with the focus, the application made active; never in a run that
 /// closes by itself (`quiet`), which leaves the hand to the application the person works in.
 fn bring_front(window: &Window, quiet: bool) {
@@ -8459,6 +8470,35 @@ mod tests {
     /// word of the rate, nor a separator before the memory.
     fn no_rate(text: &str) -> bool {
         !text.contains("FPS") && !text.contains('–') && !text.contains('·')
+    }
+
+    #[test]
+    fn the_main_window_opens_filling_the_screen_unless_a_size_is_given() {
+        let read = |line: &str| {
+            let words = line.split_whitespace().map(std::ffi::OsString::from);
+            let Ok(crate::args::Parsed::Run(options)) = crate::args::parse(words) else {
+                panic!("{line}: the arguments are read");
+            };
+            options
+        };
+        let opening = |line: &str| opening_size(Window::default_attributes(), &read(line));
+        let filling = opening("");
+        assert!(filling.maximized, "filling the screen by default");
+        let options = read("");
+        let smaller = LogicalSize::new(options.width_points, options.height_points);
+        assert_eq!(
+            filling.inner_size,
+            Some(smaller.into()),
+            "the size it takes back once made smaller"
+        );
+        for line in ["--width 640", "--height 480", "--width 640 --height 480"] {
+            assert!(!opening(line).maximized, "{line}: the size asked");
+        }
+        assert!(!opening("--self-test").maximized, "the self-test's size");
+        assert!(
+            opening("--full-screen").maximized,
+            "the full screen from a window filling the screen"
+        );
     }
 
     #[test]

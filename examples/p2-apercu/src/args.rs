@@ -63,7 +63,8 @@ Usage: p2-apercu [options]
 Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
-  --width <points>   width of the window at its opening, in points (default 1440)
+  --width <points>   width of the window at its opening, in points (without it nor --height, the
+                     window opens filling the screen, 1440 when made smaller)
   --height <points>  height of the window at its opening, in points (default 900)
   --full-screen      open the window in the full screen of the system, as its green button
                      does (with --spin, --seconds or --snapshot: a measure at the size the
@@ -154,6 +155,8 @@ pub(crate) struct Options {
     pub(crate) width_points: f64,
     /// The height of the window at its opening, in points.
     pub(crate) height_points: f64,
+    /// Whether its width or its height was given: else it opens filling the screen.
+    pub(crate) size_given: bool,
     /// Whether the window opens in the full screen of the system.
     pub(crate) full_screen: bool,
     /// Whether to run the self-test.
@@ -221,6 +224,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         snapshot: None,
         width_points: DEFAULT_WIDTH_POINTS,
         height_points: DEFAULT_HEIGHT_POINTS,
+        size_given: false,
         full_screen: false,
         self_test: false,
         swarm: DEFAULT_SWARM,
@@ -329,8 +333,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.project = PathBuf::from(path);
             }
             "--seconds" => options.seconds = Some(positive(&name, arguments.next())?),
-            "--width" => options.width_points = positive(&name, arguments.next())?,
-            "--height" => options.height_points = positive(&name, arguments.next())?,
+            "--width" => {
+                options.width_points = positive(&name, arguments.next())?;
+                options.size_given = true;
+            }
+            "--height" => {
+                options.height_points = positive(&name, arguments.next())?;
+                options.size_given = true;
+            }
             "--font" => {
                 let path = arguments
                     .next()
