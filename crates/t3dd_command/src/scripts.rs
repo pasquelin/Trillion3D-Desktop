@@ -242,11 +242,10 @@ fn replay_grants(
             played.check(registry, grants).unwrap_or(Ok(true))
         })
         .map_err(|error| played.at_command(&error))?;
-        for effect in Effect::ALL {
-            if asked.grants(effect) {
-                grants = grants.grant(effect);
-            }
-        }
+        grants = Effect::ALL
+            .into_iter()
+            .filter(|effect| asked.grants(*effect))
+            .fold(grants, Grants::grant);
     }
     Ok(grants)
 }

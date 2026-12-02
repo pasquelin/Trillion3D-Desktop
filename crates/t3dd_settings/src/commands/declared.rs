@@ -279,8 +279,8 @@ mod tests {
     use crate::{RegistrySettings, SettingDecl};
 
     /// Each of `decls` is declared, and marked `admin`.
-    fn all_marked_admin<const N: usize>(decls: [Option<&SettingDecl>; N]) {
-        for decl in decls {
+    fn all_marked_admin(decls: &[Option<&SettingDecl>]) {
+        for &decl in decls {
             assert!(
                 decl.is_some_and(|decl| decl.admin),
                 "{:?} is marked admin",
@@ -294,7 +294,7 @@ mod tests {
     /// acting.
     #[test]
     fn the_settings_that_move_the_players_file_are_marked_admin() {
-        all_marked_admin([
+        all_marked_admin(&[
             FileSettings::DEV_USER_DIR.decl(),
             FileSettings::USER_FILE.decl(),
             FileSettings::FACTS_OVERRIDE.decl(),
@@ -305,7 +305,7 @@ mod tests {
     /// name: an agent that moved them would make a file a person wrote stop being read.
     #[test]
     fn the_file_limits_and_the_schema_path_are_marked_admin() {
-        all_marked_admin([
+        all_marked_admin(&[
             FileSettings::FILE_MAX_BYTES.decl(),
             FileSettings::FILE_MAX_DEPTH.decl(),
             FileSettings::SCHEMA_PATH.decl(),

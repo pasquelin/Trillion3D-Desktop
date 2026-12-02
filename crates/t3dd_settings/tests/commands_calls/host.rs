@@ -13,9 +13,9 @@ use t3dd_collections::SequencedRing;
 use t3dd_command::persist::StorageLock;
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
-    CallSource, CallTicket, Capabilities, CommandSettingsValues, Envelope, GlobalInput,
-    HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask, MAIN_TRACK,
-    MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    CallSource, CallTicket, Capabilities, CommandSettingsChanged, CommandSettingsValues, Envelope,
+    GlobalInput, HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask,
+    MAIN_TRACK, MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
     ShippedOutput, SpawnRefused, StorageBackend, StorageError, StorageOp, StoragePath,
     StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake, TrackCommands,
     WorldAccess, WorldRead,
@@ -730,12 +730,12 @@ impl Host {
     pub fn apply_command_settings(
         &mut self,
         change: impl FnOnce(&mut CommandSettingsValues),
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Outcome {
         let mut after = self.command_settings.clone();
         change(&mut after);
-        let changed = t3dd_command::CommandSettingsChanged::between(&self.command_settings, &after);
+        let changed = CommandSettingsChanged::between(&self.command_settings, &after);
         let refused = self.commands.apply_settings(&after, &changed);
-        if refused != t3dd_command::CommandSettingsChanged::default() {
+        if refused != CommandSettingsChanged::default() {
             return Err(format!("the registry refused the fields {refused:?}").into());
         }
         self.command_settings = after;
