@@ -208,6 +208,15 @@ refused when the profiles are read (`setting.profile_admin_setting`, which
 caller, one with `admin` included, and write nothing. Its value is written in the player's file,
 the session, `--set` or by a command. A script that holds such a write, called without
 `admin`, is refused before anything plays: call that write alone, and a person confirms it.
+This holds for the write on a line of its own, called by `command.call`, or held by a script
+that a line plays, at any depth; a dry run of it through `command.call` writes nothing, asks
+no one, and lets the script play.
+
+When a person confirms a script given whole, its replay holds the classes its lines ask,
+those of a script given whole that one of them plays included: nothing waits a second time.
+A script that plays another read from a path is the exception: the person saw only the path,
+so its replay holds only the class of each line that waits; the reading of the file waits for
+a person when it comes, and a line of the file that waits for a person refuses that file.
 
 The files read when the program starts and the `--set` of its launch are applied as written:
 they are those of the person who launches it.
