@@ -32,6 +32,8 @@ use crate::BridgeError;
 use crate::window_buttons::{ButtonRow, RECT_PARTS, check_row};
 
 #[cfg(target_os = "macos")]
+use objc2::Message;
+#[cfg(target_os = "macos")]
 use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
@@ -367,7 +369,8 @@ enum HeldBar {
     /// The head holds the bar found; `hidden`: its content view hidden and the window ignoring the
     /// mouse, as read.
     Same { hidden: bool },
-    /// The head holds another bar (AppKit rebuilt it), alive or not.
+    /// The head holds another bar (AppKit rebuilt it, or gave it another content view), alive or
+    /// not.
     Other,
 }
 
@@ -727,6 +730,25 @@ impl AppKitHead {
     }
 }
 
+/// Whether a weak reference still gives `object`, compared by address.
+#[cfg(target_os = "macos")]
+fn still_gives<T: Message>(weak: &Weak<T>, object: &Retained<T>) -> bool {
+    weak.load()
+        .is_some_and(|held| Retained::as_ptr(&held) == Retained::as_ptr(object))
+}
+
+/// How the bar found stands to the one the head holds, from whether the head's references still
+/// give its window and its content view: the same bar only if they give both; `hidden` as read on
+/// the bar found.
+#[cfg(target_os = "macos")]
+fn held_bar_of(same_window: bool, same_content: bool, hidden: bool) -> HeldBar {
+    if same_window && same_content {
+        HeldBar::Same { hidden }
+    } else {
+        HeldBar::Other
+    }
+}
+
 /// A rectangle of AppKit as it is read, in its own coordinates, its top as its origin's height.
 #[cfg(target_os = "macos")]
 fn as_read(rect: NSRect) -> Rect {
@@ -758,14 +780,11 @@ impl HeadSide for AppKitHead {
         let (Some(held), Some(found)) = (&self.held_bar, &self.found) else {
             return HeldBar::None;
         };
-        match held.window.load() {
-            Some(window) if Retained::as_ptr(&window) == Retained::as_ptr(&found.window) => {
-                HeldBar::Same {
-                    hidden: found.was_hidden && found.ignored_mouse,
-                }
-            }
-            _ => HeldBar::Other,
-        }
+        held_bar_of(
+            still_gives(&held.window, &found.window),
+            still_gives(&held.content, &found.content),
+            found.was_hidden && found.ignored_mouse,
+        )
     }
 
     fn window_width(&self) -> f64 {
@@ -1204,6 +1223,25 @@ mod tests {
             double.steps,
             [Step::HeldBarGivenBack, Step::BarHidden, Step::BarKept]
         );
+    }
+
+    /// The bar the head holds is the bar found only if its window and its content view are both
+    /// the ones found: the same window with another content view is another bar, given back
+    /// before the new one is hidden and kept. Red if the content view is not compared (the new
+    /// view would stay hidden at the exit, the old one given back in its place).
+    #[test]
+    fn held_bar_same_only_with_the_same_content_view() {
+        assert_eq!(
+            held_bar_of(true, true, true),
+            HeldBar::Same { hidden: true }
+        );
+        assert_eq!(
+            held_bar_of(true, true, false),
+            HeldBar::Same { hidden: false }
+        );
+        assert_eq!(held_bar_of(true, false, true), HeldBar::Other);
+        assert_eq!(held_bar_of(false, true, true), HeldBar::Other);
+        assert_eq!(held_bar_of(false, false, true), HeldBar::Other);
     }
 
     /// The guard does not hold (no bar, or our close button in our window): the buttons are held,
