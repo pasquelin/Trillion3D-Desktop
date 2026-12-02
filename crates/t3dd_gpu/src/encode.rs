@@ -1425,6 +1425,88 @@ pub(crate) mod tests {
         drop(taken_back(&device));
     }
 
+    /// Takes the tapes of the last image back: its kept tape.
+    fn kept_back(device: &GpuDevice) -> KeptTape {
+        device
+            .take_back_image_tapes()
+            .and_then(|mut tapes| {
+                tapes.drain().find_map(|tape| match tape {
+                    ImageTape::Kept(kept) => Some(kept),
+                    ImageTape::Recorded(_) => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("the kept tape given back"))
+    }
+
+    #[test]
+    fn a_form_retired_after_the_plan_still_runs_in_its_image() {
+        use crate::memory::kinds::DeviceObject;
+
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let main = device.queues().native(QueueRole::Main);
+        let realization = reference(&device);
+        let mut encoding = Images::encoding(&device, 2);
+        let mut image = |tapes: Vec<ImageTape>| {
+            lend_all(&device, tapes);
+            encoding.run();
+        };
+        let (x, y) = (buffer(&device, 1), buffer(&device, 1));
+        image(vec![ImageTape::Recorded(fill_word(&device, x, 1))]);
+        device.submit_image();
+        drop(taken_back(&device));
+        // The buffer the form names destroyed between the plan and the submission, with no
+        // service point between: the form runs in its submission.
+        realization.hold_queue(main, true);
+        image(vec![ImageTape::Kept(kept_copy_word(&device, x, y))]);
+        assert_eq!(noted(&device), 1, "the form chosen at the plan");
+        assert_eq!(device.destroy(DeviceObject::Buffer(x)), Ok(()));
+        device.submit_image();
+        assert_eq!(words(&device, y), [1], "the form ran in its submission");
+        // The next plan finds it stale: in retreat, given back only once its queue reached the
+        // value of that submission.
+        image(vec![ImageTape::Kept(kept_back(&device))]);
+        assert_eq!(noted(&device), 0, "stale at the plan");
+        device.submit_image();
+        let sent = device.last_submitted(main);
+        let kept = kept_back(&device);
+        device.serve_kept_forms();
+        assert_eq!(device.kept_forms_in_retreat(), 1, "not before its value");
+        realization.hold_queue(main, false);
+        realization.simulate_progress(main, sent);
+        device.serve_kept_forms();
+        assert_eq!(device.kept_forms_in_retreat(), 0, "given back after it");
+        // The buffer given back at the service point that follows the value of the submission.
+        assert!(device.resource(DeviceObject::Buffer(x)).is_some());
+        let _ = device.serve_objects();
+        assert_eq!(device.resource(DeviceObject::Buffer(x)), None);
+        drop(kept);
+        // A buffer destroyed and given back by a service point between the plan and the
+        // submission: the reference skips the command and counts it, never a run on it.
+        let (x, y) = (buffer(&device, 1), buffer(&device, 1));
+        image(vec![ImageTape::Recorded(fill_word(&device, x, 5))]);
+        device.submit_image();
+        drop(taken_back(&device));
+        image(vec![ImageTape::Kept(kept_copy_word(&device, x, y))]);
+        assert_eq!(noted(&device), 1, "the form chosen at the plan");
+        assert_eq!(device.destroy(DeviceObject::Buffer(x)), Ok(()));
+        let _ = device.serve_objects();
+        assert_eq!(device.resource(DeviceObject::Buffer(x)), None, "given back");
+        let skipped = realization.skipped_at_submit();
+        device.submit_image();
+        assert_eq!(
+            words(&device, y),
+            [0],
+            "nothing read from a buffer given back"
+        );
+        assert_eq!(
+            realization.skipped_at_submit(),
+            skipped + 1,
+            "skipped, counted"
+        );
+        drop(kept_back(&device));
+        assert_eq!(refused_images(&device), 0);
+    }
+
     /// A kept tape of the main queue that fills the word of `buffer` with `value`, its form
     /// made.
     fn kept_fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> ImageTape {
@@ -1618,6 +1700,81 @@ pub(crate) mod tests {
             .begin_copy(&header)
             .and_then(crate::tape::recorder::PassRecorder::finish)
             .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    #[test]
+    fn an_empty_tape_enters_no_block() {
+        use crate::memory::kinds::{TextureDesc, TextureUsage};
+        use crate::retire::tests::texture_desc;
+        use crate::tape::format::{
+            ColorAttachment, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+        };
+
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let main = device.queues().native(QueueRole::Main);
+        let mut images = Images::new(&device, 2);
+        // A tape of copies without a command: no block, no batch.
+        let before = device.last_submitted(main);
+        lend(&device, vec![empty_tape(&device, QueueRole::Main)]);
+        images.run();
+        assert!(blocks_of(&device).is_empty(), "no block");
+        assert_eq!(device.last_submitted(main), before, "no batch submitted");
+        drop(taken_back(&device));
+        // A pass of rendering that only clears its target: encoded, the target cleared.
+        let texture = device
+            .create_texture(
+                &TextureDesc {
+                    usage: TextureUsage::RENDER_TARGET,
+                    ..texture_desc(4)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let colors = [ColorAttachment {
+            target: TextureRegion {
+                texture,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+            store: StoreAction::Store,
+        }];
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+        };
+        let clear = device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &colors,
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &header,
+            )
+            .and_then(crate::tape::recorder::PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a pass that clears: {error}"));
+        lend(&device, vec![clear]);
+        images.run();
+        assert_eq!(blocks_of(&device).len(), 1, "one block");
+        drop(taken_back(&device));
+        let word = HandleWord::of(HandleKind::Texture, texture.raw());
+        let Resolved::Live(slot) = device.handles().resolve(word) else {
+            panic!("a live target");
+        };
+        let mut cleared = Vec::new();
+        assert!(reference(&device).read_content(slot, &mut |bytes| cleared = bytes.to_vec()));
+        let (texels, rest) = cleared.as_chunks::<4>();
+        assert!(rest.is_empty() && !texels.is_empty());
+        assert!(
+            texels.iter().all(|texel| *texel == [255, 0, 0, 255]),
+            "the target cleared"
+        );
+        assert_eq!(refused_images(&device), 0);
     }
 
     #[test]
