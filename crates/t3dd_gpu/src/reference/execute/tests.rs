@@ -1263,3 +1263,283 @@ fn full_upload_grows_at_the_service_point() {
         "the copy read the new buffer"
     );
 }
+
+/// Fixed (test): the seed of the ranges drawn, so that a failure replays.
+const RANGES_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Fixed (test): how many copies and how many fills draw their ranges.
+const RANGES_DRAWN: usize = 96;
+/// Fixed (test): the bytes of the buffers the ranges are drawn around.
+const RANGE_BUFFER_BYTES: u64 = 64;
+/// Fixed (test): one draw in this many falls near the end of the integers.
+const NEAR_OVERFLOW_ONE_IN: u64 = 6;
+
+/// The next number of `state`, a shift register of 64 bits.
+fn next_drawn(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value << 13;
+    value ^= value >> 7;
+    value ^= value << 17;
+    *state = value;
+    value
+}
+
+/// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
+/// end of the integers, so that an end that overflows is drawn too.
+fn drawn_bound(state: &mut u64) -> u64 {
+    let value = next_drawn(state);
+    if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
+        u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
+    } else {
+        (value >> 8) % (RANGE_BUFFER_BYTES * 2 + 1)
+    }
+}
+
+/// Whether `bytes` from `offset` lie in a buffer of `RANGE_BUFFER_BYTES`.
+fn fits(offset: u64, bytes: u64) -> bool {
+    offset
+        .checked_add(bytes)
+        .is_some_and(|end| end <= RANGE_BUFFER_BYTES)
+}
+
+/// The span `offset..offset + bytes` of a buffer, as indices.
+fn span_of(offset: u64, bytes: u64) -> core::ops::Range<usize> {
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    start..start.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+/// Asserts that `report` says one command skipped at fault, out of bounds, and none encoded.
+fn refused_out_of_bounds(report: &EncodeReport, what: &str) {
+    assert_eq!(report.commands, 0, "{what}: {report:?}");
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+    assert!(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{what}: {report:?}"
+    );
+}
+
+#[test]
+fn out_of_bounds_ranges_are_refused() {
+    let device = device(&DeviceOptions::default());
+    let (source, target) = (
+        buffer(&device, RANGE_BUFFER_BYTES),
+        buffer(&device, RANGE_BUFFER_BYTES),
+    );
+    // Each word of the source its own value, so that a byte copied from the wrong place shows.
+    let seed = tape(&device, |pass| {
+        for word in 0..RANGE_BUFFER_BYTES / 4 {
+            let range = BufferRange {
+                offset: word * 4,
+                bytes: 4,
+                ..whole(source, RANGE_BUFFER_BYTES)
+            };
+            pass.fill_buffer(range, u32::try_from(word + 1).unwrap_or(0) * 0x0101_0101);
+        }
+    });
+    run(&device, &[&seed]);
+    let source_bytes = content(&device, source);
+    let mut expected = content(&device, target);
+    let mut state = RANGES_SEED;
+    let (mut inside, mut outside) = (0, 0);
+    for at in 0..RANGES_DRAWN {
+        let (offset, bytes, to_offset) = (
+            drawn_bound(&mut state),
+            drawn_bound(&mut state),
+            drawn_bound(&mut state),
+        );
+        let copy = tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    offset,
+                    bytes,
+                    ..whole(source, RANGE_BUFFER_BYTES)
+                },
+                to: target,
+                to_offset,
+            });
+        });
+        let report = run(&device, &[&copy]);
+        let what = format!("copy {at}: {bytes} bytes from {offset} to {to_offset}");
+        if fits(offset, bytes) && fits(to_offset, bytes) {
+            inside += 1;
+            assert_eq!(report.commands, 1, "{what}: {report:?}");
+            let copied = &source_bytes[span_of(offset, bytes)];
+            expected[span_of(to_offset, bytes)].copy_from_slice(copied);
+        } else {
+            outside += 1;
+            refused_out_of_bounds(&report, &what);
+        }
+        assert_eq!(content(&device, target), expected, "{what}");
+        // A fill of the same range, its words aligned.
+        let (offset, bytes) = (offset & !3, bytes & !3);
+        let fill = tape(&device, |pass| {
+            let range = BufferRange {
+                offset,
+                bytes,
+                ..whole(target, RANGE_BUFFER_BYTES)
+            };
+            pass.fill_buffer(range, u32::try_from(at).unwrap_or(0));
+        });
+        let report = run(&device, &[&fill]);
+        let what = format!("fill {at}: {bytes} bytes from {offset}");
+        if fits(offset, bytes) {
+            inside += 1;
+            assert_eq!(report.commands, 1, "{what}: {report:?}");
+            let value = u32::try_from(at).unwrap_or(0).to_le_bytes();
+            for word in expected[span_of(offset, bytes)].as_chunks_mut::<4>().0 {
+                *word = value;
+            }
+        } else {
+            outside += 1;
+            refused_out_of_bounds(&report, &what);
+        }
+        assert_eq!(content(&device, target), expected, "{what}");
+    }
+    assert!(inside > 0 && outside > 0, "{inside} in, {outside} out");
+    // Within one buffer: two ranges that share a byte are refused, two apart are copied.
+    let within = |offset, to_offset| {
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    offset,
+                    bytes: 16,
+                    ..whole(target, RANGE_BUFFER_BYTES)
+                },
+                to: target,
+                to_offset,
+            });
+        })
+    };
+    refused_out_of_bounds(&run(&device, &[&within(0, 8)]), "overlapping, after");
+    refused_out_of_bounds(&run(&device, &[&within(8, 0)]), "overlapping, before");
+    assert_eq!(content(&device, target), expected);
+    assert_eq!(run(&device, &[&within(0, 16)]).commands, 1);
+    expected.copy_within(0..16, 16);
+    assert_eq!(content(&device, target), expected);
+    // The places of a texture: past its side, past its mips, and over itself.
+    let texture = texture(
+        &device,
+        TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+    );
+    let place = |mip, x| TextureRegion {
+        texture,
+        mip,
+        layer: 0,
+        x,
+        y: 0,
+    };
+    let copy = |from, to| {
+        tape(&device, |pass| {
+            pass.copy_texture(&TextureCopy::TextureToTexture {
+                from,
+                to,
+                extent: [2, 1],
+            });
+        })
+    };
+    let refused = [
+        ("past its side", place(0, 3)),
+        ("past its mips", place(1, 2)),
+        ("over itself", place(0, 1)),
+    ];
+    for (what, to) in refused {
+        refused_out_of_bounds(&run(&device, &[&copy(place(0, 0), to)]), what);
+    }
+    assert_eq!(run(&device, &[&copy(place(0, 0), place(0, 2))]).commands, 1);
+}
+
+#[test]
+fn usage_mismatch_is_refused() {
+    let device = device(&DeviceOptions::default());
+    let made = |usage| {
+        device
+            .create_buffer(
+                &BufferDesc {
+                    usage,
+                    ..buffer_desc(16)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    };
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let (readable, writable, either) = (
+        made(BufferUsage::COPY_SOURCE),
+        made(BufferUsage::COPY_DESTINATION),
+        made(both),
+    );
+    let fill = |target| tape(&device, |pass| pass.fill_buffer(whole(target, 16), 6));
+    let copy = |from, to| {
+        tape(&device, |pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: whole(from, 16),
+                to,
+                to_offset: 0,
+            });
+        })
+    };
+    let attached = |usage| {
+        let texture = texture(&device, usage);
+        let colors = [ColorAttachment {
+            target: TextureRegion {
+                texture,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+            store: StoreAction::Store,
+        }];
+        let pass = device
+            .begin_render(
+                &RenderPassDesc {
+                    colors: &colors,
+                    depth: None,
+                    resumes: false,
+                    suspends: false,
+                },
+                &HEADER,
+            )
+            .and_then(crate::tape::recorder::PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a render pass: {error}"));
+        (texture, pass)
+    };
+    // Each use, on a resource made without it: skipped, at fault, by `gpu.usage_mismatch`.
+    let (unattachable, cleared_in_vain) = attached(TextureUsage::SHADER_READ);
+    let refused = [
+        ("a fill without copy_destination", fill(readable)),
+        ("a copy without copy_source", copy(writable, either)),
+        ("a copy without copy_destination", copy(either, readable)),
+        ("an attachment without render_target", cleared_in_vain),
+    ];
+    for (what, tape) in &refused {
+        let report = run(&device, &[tape]);
+        assert_eq!(report.commands, 0, "{what}: {report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{what}");
+        assert!(
+            matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
+            "{what}: {report:?}"
+        );
+    }
+    for buffer in [readable, writable, either] {
+        assert!(content(&device, buffer).iter().all(|byte| *byte == 0));
+    }
+    assert!(
+        texture_content(&device, unattachable)
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    // The same uses, on resources made with them: encoded and executed.
+    let (target, cleared) = attached(TextureUsage::RENDER_TARGET);
+    for tape in [fill(writable), copy(readable, either), cleared] {
+        assert_eq!(run(&device, &[&tape]).commands, 1);
+    }
+    assert!(every_word_is(
+        &content(&device, writable),
+        6_u32.to_le_bytes()
+    ));
+    assert!(every_word_is(
+        &texture_content(&device, target),
+        [255, 0, 0, 255]
+    ));
+}

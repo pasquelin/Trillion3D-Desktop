@@ -994,6 +994,25 @@ const OUTSIDE: GpuError = GpuError::OutOfBounds {
     what: "a range or a place outside its resource",
 };
 
+/// The refusal of a copy within one resource whose source and destination share a byte.
+const OVERLAPPING: GpuError = GpuError::OutOfBounds {
+    what: "a copy within one resource whose source and destination overlap",
+};
+
+/// Whether `extent` texels from the place `from` and from the place `to` of one texture share
+/// a texel: the same mip and layer, and rectangles that cross on both axes.
+fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
+    let [from_mip, from_layer, from_x, from_y] = from.map(u64::from);
+    let [to_mip, to_layer, to_x, to_y] = to.map(u64::from);
+    let [width, height] = extent.map(u64::from);
+    from_mip == to_mip
+        && from_layer == to_layer
+        && from_x < to_x + width
+        && to_x < from_x + width
+        && from_y < to_y + height
+        && to_y < from_y + height
+}
+
 /// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
 /// names one, has not `COPY_DESTINATION`: skipped, at fault.
 fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
@@ -1219,6 +1238,10 @@ impl ReferenceDevice {
                 let (source, from_shape) = self.native_range(handles, from)?;
                 let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
                 copy_usages(Some(&from_shape), Some(&to_shape))?;
+                // Both ranges are inside the buffer: their ends do not overflow.
+                if source == target && from.1 < to_offset + from.2 && to_offset < from.1 + from.2 {
+                    return Err(faulty(OVERLAPPING));
+                }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
                 sink.handle(source);
@@ -1288,6 +1311,9 @@ impl ReferenceDevice {
                             }));
                         }
                         copy_usages(Some(&from_shape), Some(&to_shape))?;
+                        if source == target && overlap(from.place, to.place, extent) {
+                            return Err(faulty(OVERLAPPING));
+                        }
                         sink.word(header(opcode, length));
                         sink.word(CopyKind::TextureToTexture as u32);
                         sink.place(source, from.place);
@@ -1411,6 +1437,13 @@ impl ReferenceDevice {
                 .ok_or(faulty(OUTSIDE))
                 .and_then(|(place, load, stored)| {
                     let (native, shape) = self.native(handles, place.0)?;
+                    if shape.sort == Sort::Texture
+                        && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
+                    {
+                        return Err(faulty(GpuError::UsageMismatch {
+                            what: "an attachment without render_target",
+                        }));
+                    }
                     let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
                     if transient && (load == LoadAction::Load || stored) {
                         return Err(faulty(GpuError::UsageMismatch {
