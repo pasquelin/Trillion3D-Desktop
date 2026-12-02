@@ -112,11 +112,12 @@ const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 
 /// What wakes the loop besides the window: a row of the bar of menus of the system, a world made
-/// on its thread.
+/// on its thread, the folders of a folder read on theirs.
 #[derive(Debug)]
 pub(crate) enum Wake {
     Menu(muda::MenuEvent),
     WorldMade,
+    FoldersRead,
 }
 
 /// Runs the preview: reads the command line, opens the window, runs its loop until it closes.
@@ -3253,7 +3254,7 @@ impl Running {
                             (event_loop, &mut self.gpu),
                             (&self.window, main),
                             (kind, self.language, self.zoom),
-                            &self.project,
+                            (&self.project, &self.proxy),
                         )
                     });
                     match opened {
@@ -8331,16 +8332,25 @@ impl ApplicationHandler<Wake> for App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        running.woken = true;
         match wake {
             Wake::Menu(event) => {
+                running.woken = true;
                 running.events.fact(format_args!(
                     "system menu: row {} taken by the loop",
                     event.id.0
                 ));
                 running.menu_event(&event);
             }
-            Wake::WorldMade => running.events.fact(format_args!("a world was made")),
+            Wake::WorldMade => {
+                running.woken = true;
+                running.events.fact(format_args!("a world was made"));
+            }
+            // Only the window that reads them draws again: the main one has nothing new.
+            Wake::FoldersRead => {
+                for window in &mut running.windows {
+                    window.take_read();
+                }
+            }
         }
     }
 

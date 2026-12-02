@@ -9,10 +9,13 @@
 //! A window draws only when what it shows changed; at rest it asks nothing. What it holds of
 //! words (its captions) is written when it opens, never at an image.
 
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+
 use t3dd_metal_bridge::MainThreadMarker;
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::Window;
 
+use crate::app::Wake;
 use crate::asks::Question;
 use crate::canvas::{Canvas, Pixel};
 use crate::command::Action;
@@ -45,47 +48,113 @@ const PROJECT_BUTTON: ButtonKind = ButtonKind::Project;
 /// the web editor's.
 const NEW_GLYPH: Icon = Icon::FolderPlus;
 
+/// What reads the folders in a folder off the loop: on a thread of its own, the disk may be slow
+/// or far; then it wakes the loop, which takes what it read.
+#[derive(Debug, Clone)]
+struct Reader {
+    /// What reads the folders in a folder: the disk's.
+    read: fn(&std::path::Path) -> Vec<String>,
+    /// What wakes the loop once a folder is read (none where no loop runs).
+    wake: Option<EventLoopProxy<Wake>>,
+}
+
+/// The name of the thread that reads the folders in a folder.
+const READER_THREAD: &str = "folder-reader";
+
+/// A reading of the folders in a folder under way: the column it fills, and where they come.
+#[derive(Debug)]
+struct Reading {
+    column: usize,
+    got: Receiver<Vec<String>>,
+}
+
 /// The folders of the project a new document goes to, walked as a browser in columns: the name of
 /// the project and where it lies; the folders of each column (the project's, then those of each
-/// folder chosen, read from the disk when it is chosen, at any depth); the folder chosen in each
-/// column, the walk down to where the document goes.
+/// folder chosen, read from the disk off the loop when it is chosen, at any depth); the folder
+/// chosen in each column, the walk down to where the document goes; the reading under way, the
+/// last column's, if its folders are not read yet.
 #[derive(Debug)]
 struct Places {
     project: String,
     root: std::path::PathBuf,
     columns: Vec<Vec<String>>,
     walk: Vec<usize>,
-    /// What reads the folders in a folder: the disk's.
-    read: fn(&std::path::Path) -> Vec<String>,
+    reader: Reader,
+    reading: Option<Reading>,
 }
 
 impl Places {
-    /// The folders of `project`, the folder named `home` chosen if it has one.
-    fn new(project: &crate::panels::Project, home: &str) -> Self {
-        Self::reading(project, home, crate::panels::folders_in)
+    /// The folders of `project`, read from the disk, the loop woken through `wake` once a folder
+    /// is read; the folder named `home` chosen if it has one.
+    fn new(project: &crate::panels::Project, home: &str, wake: &EventLoopProxy<Wake>) -> Self {
+        let reader = Reader {
+            read: crate::panels::folders_in,
+            wake: Some(wake.clone()),
+        };
+        Self::reading(project, home, reader)
     }
 
-    /// The folders of `project` that `read` reads, the folder named `home` chosen if it has one.
-    fn reading(
-        project: &crate::panels::Project,
-        home: &str,
-        read: fn(&std::path::Path) -> Vec<String>,
-    ) -> Self {
+    /// The folders of `project` that `reader` reads, the folder named `home` chosen if it has one.
+    fn reading(project: &crate::panels::Project, home: &str, reader: Reader) -> Self {
         let mut places = Self {
             project: project.name.clone(),
             root: project.root.clone(),
             columns: vec![project.folders.clone()],
             walk: Vec::new(),
-            read,
+            reader,
+            reading: None,
         };
         places.go_home(home);
         places
+    }
+
+    /// Starts reading the folders in `path` for `column`, on a thread of its own. The reading
+    /// under way before is forgotten: what it reads is never taken.
+    fn read(&mut self, column: usize, path: std::path::PathBuf) {
+        let (sender, got) = sync_channel(1);
+        let Reader { read, wake } = self.reader.clone();
+        let started = std::thread::Builder::new()
+            .name(READER_THREAD.to_owned())
+            .spawn(move || {
+                // Nobody waits when the folder chosen changed meanwhile: nothing to say.
+                if sender.send(read(&path)).is_ok()
+                    && let Some(wake) = wake
+                {
+                    let _ = wake.send_event(Wake::FoldersRead);
+                }
+            });
+        self.reading = match started {
+            Ok(_) => Some(Reading { column, got }),
+            Err(error) => {
+                eprintln!("p2-apercu: the folders of a folder: {error}");
+                None
+            }
+        };
+    }
+
+    /// Takes the folders of the reading under way, if they are read: whether the columns changed.
+    fn take_read(&mut self) -> bool {
+        let Some(reading) = &self.reading else {
+            return false;
+        };
+        let read = match reading.got.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            // The reader stopped: the column says it is empty.
+            Err(TryRecvError::Disconnected) => Vec::new(),
+            Ok(read) => read,
+        };
+        if let Some(column) = self.columns.get_mut(reading.column) {
+            *column = read;
+        }
+        self.reading = None;
+        true
     }
 
     /// Chooses the folder named `home` of the first column, if it has one.
     fn go_home(&mut self, home: &str) {
         self.walk.clear();
         self.columns.truncate(1);
+        self.reading = None;
         let home = self
             .columns
             .first()
@@ -96,7 +165,7 @@ impl Places {
     }
 
     /// Chooses the folder at `index` of `column`: every column past it is dropped, and the folder
-    /// opens its own, its folders read, none chosen in it.
+    /// opens its own, empty while its folders are read off the loop, none chosen in it.
     fn choose(&mut self, column: usize, index: usize) {
         if self
             .columns
@@ -112,8 +181,8 @@ impl Places {
         for name in self.walked() {
             path.push(name);
         }
-        let inside = (self.read)(&path);
-        self.columns.push(inside);
+        self.columns.push(Vec::new());
+        self.read(column + 1, path);
     }
 
     /// The names of the folders walked down, from the project's.
@@ -156,6 +225,12 @@ impl FolderTree for Places {
 
     fn chosen(&self, column: usize) -> Option<usize> {
         self.walk.get(column).copied()
+    }
+
+    fn reading(&self, column: usize) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|reading| reading.column == column)
     }
 }
 
@@ -281,7 +356,8 @@ enum Content {
         /// The folders of the project in columns, the folders chosen, and whether the keys go to
         /// them (pressed last).
         folders: FolderColumns,
-        places: Places,
+        /// Made with the window: kept off the other kinds of windows.
+        places: Box<Places>,
         walking: bool,
         /// The scene a new sequence works with (made with the window: kept off the other kinds
         /// of windows).
@@ -690,12 +766,13 @@ fn offered_name(kind: usize, language: Language) -> String {
 impl EditorWindow {
     /// Opens the window `kind` centred over `over`, in `language`, at the zoom `zoom`. Off the
     /// images: it makes a window and its surface, and writes its captions.
-    /// A new document goes to a folder of `project`.
+    /// A new document goes to a folder of `project`, its folders read off the loop, which `wake`
+    /// wakes once a folder is read.
     pub(crate) fn open(
         (event_loop, gpu): (&ActiveEventLoop, &mut Gpu),
         (over, main): (&Window, MainThreadMarker),
         (kind, language, zoom): (WindowKind, Language, f64),
-        project: &crate::panels::Project,
+        (project, wake): (&crate::panels::Project, &EventLoopProxy<Wake>),
     ) -> Result<Self, String> {
         let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
@@ -731,7 +808,7 @@ impl EditorWindow {
                     name,
                     templates,
                     folders: FolderColumns::default(),
-                    places: Places::new(project, page_of(kind).folder),
+                    places: Box::new(Places::new(project, page_of(kind).folder, wake)),
                     walking: false,
                     scene: Box::new(SceneQuestion::new(language)),
                     project: ButtonState::default(),
@@ -784,6 +861,15 @@ impl EditorWindow {
     pub(crate) fn focus_back(&mut self) {
         self.content.focus_back();
         self.pane.stale = true;
+    }
+
+    /// Takes the folders read off the loop, if it reads some and they are read: drawn again then.
+    pub(crate) fn take_read(&mut self) {
+        if let Content::NewDocument { places, .. } = &mut self.content
+            && places.take_read()
+        {
+            self.pane.stale = true;
+        }
     }
 
     /// The modules on are now `modules`: drawn again if it shows them and they changed.
@@ -1164,7 +1250,7 @@ impl EditorWindow {
                 if has_place
                     && (*walking || !typed)
                     && let Intent::ChosenIn(column, index) =
-                        folders.event(event, (text, look), layout.folders, &*places)
+                        folders.event(event, (text, look), layout.folders, &**places)
                 {
                     places.choose(column, index);
                 }
@@ -1271,7 +1357,7 @@ impl EditorWindow {
                 Content::NewDocument {
                     folders, places, ..
                 },
-            ) => folders.folder_rect((text, look), layout.folders, (places, column, index)),
+            ) => folders.folder_rect((text, look), layout.folders, (&**places, column, index)),
             _ => return None,
         };
         Some(((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32))
@@ -1339,7 +1425,7 @@ impl EditorWindow {
                     return templates.cursor_at((text, look), (layout.list, 0), lay, point);
                 }
                 if has_place && layout.folders.contains(point) {
-                    return folders.cursor((text, look), layout.folders, (places, point));
+                    return folders.cursor((text, look), layout.folders, (&**places, point));
                 }
                 buttons
                     .iter()
@@ -1541,9 +1627,12 @@ impl EditorWindow {
                         (text, look),
                         layout.folders,
                         (
-                            &*places,
+                            &**places,
                             &places.path(),
-                            Label::DocFolderEmpty.text(language),
+                            (
+                                Label::DocFolderEmpty.text(language),
+                                Label::DocFolderReading.text(language),
+                            ),
                         ),
                     );
                 }
@@ -1741,8 +1830,12 @@ mod tests {
         assert_eq!(linked_words(Language::French), "Liée à Main");
     }
 
-    /// The folders of a project of example, by the path of their folder.
+    /// The folders of a project of example, by the path of their folder: read only on the thread
+    /// of the reader, never on the loop's.
     fn inside(path: &std::path::Path) -> Vec<String> {
+        if std::thread::current().name() != Some(super::READER_THREAD) {
+            return vec!["read on the loop".to_owned()];
+        }
         let folders: &[&str] = match path.to_string_lossy().as_ref() {
             "/sample-project/Materials" => &["Metals", "Woods"],
             "/sample-project/Materials/Metals" => &["Copper", "Steel"],
@@ -1752,19 +1845,65 @@ mod tests {
         folders.iter().map(|name| (*name).to_owned()).collect()
     }
 
-    #[test]
-    fn a_new_document_opens_on_the_folder_of_its_kind_and_each_folder_chosen_opens_its_own() {
+    /// The folders of the project of example, read by `inside`, the folder named `home` chosen.
+    fn sample_places(home: &str) -> Places {
         let project = crate::panels::Project {
             name: "sample-project".to_owned(),
             root: std::path::PathBuf::from("/sample-project"),
             folders: vec!["Audio".to_owned(), "Materials".to_owned()],
         };
-        let mut places = Places::reading(&project, "Materials", inside);
+        let reader = super::Reader {
+            read: inside,
+            wake: None,
+        };
+        Places::reading(&project, home, reader)
+    }
+
+    /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
+    fn settle(places: &mut Places) {
+        for _ in 0..5_000 {
+            if places.take_read() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the folders were never read");
+    }
+
+    #[test]
+    fn a_folder_chosen_is_read_off_the_loop_and_its_column_says_so_until_it_comes() {
+        let mut places = sample_places("Materials");
+        // Chosen at the opening: its column waits for its folders, which nothing reads here.
+        assert_eq!((places.columns(), places.count(1)), (2, 0));
+        assert!(places.reading(1) && !places.reading(0));
+        settle(&mut places);
+        assert_eq!(places.count(1), 2);
+        assert_eq!(places.folder(1, 0).2, "Metals", "read off the loop");
+        assert!(!places.reading(1));
+        assert!(!places.take_read(), "nothing more to take");
+        // Another folder chosen while one is read: the first reading is never taken.
+        places.choose(1, 0);
+        places.choose(1, 1);
+        assert!(places.reading(2) && places.count(2) == 0);
+        settle(&mut places);
+        assert_eq!(places.count(2), 0, "what Woods holds, not Metals");
+        assert!(!places.reading(2));
+        // Another page while a folder is read: its column is gone, and so is its reading.
+        places.choose(1, 0);
+        places.go_home("Scripts");
+        assert!(!places.reading(2) && !places.take_read() && places.columns() == 1);
+    }
+
+    #[test]
+    fn a_new_document_opens_on_the_folder_of_its_kind_and_each_folder_chosen_opens_its_own() {
+        let mut places = sample_places("Materials");
+        settle(&mut places);
         assert_eq!(places.chosen(0), Some(1), "its kind's folder chosen");
         assert_eq!(places.columns(), 2, "the folder chosen opens its column");
         assert_eq!(places.count(1), 2);
         assert_eq!(places.path(), "sample-project / Materials");
         places.choose(1, 0);
+        settle(&mut places);
         assert_eq!(places.columns(), 3);
         assert_eq!(places.path(), "sample-project / Materials / Metals");
         // Deeper than two: each folder chosen opens its column, at any depth.
@@ -1774,15 +1913,18 @@ mod tests {
             "the third column holds what Metals holds"
         );
         places.choose(2, 1);
+        settle(&mut places);
         assert_eq!((places.columns(), places.count(3)), (4, 1));
         assert_eq!(places.folder(3, 0).2, "Brushed");
         assert_eq!(places.path(), "sample-project / Materials / Metals / Steel");
         // A folder higher up chosen drops every column past it.
         places.choose(1, 1);
+        settle(&mut places);
         assert_eq!((places.columns(), places.count(2)), (3, 0));
         assert_eq!(places.chosen(2), None);
         assert_eq!(places.path(), "sample-project / Materials / Woods");
         places.choose(0, 0);
+        settle(&mut places);
         assert_eq!((places.columns(), places.count(1)), (2, 0));
         assert_eq!(places.path(), "sample-project / Audio");
         // A kind whose folder the project does not hold opens on the project alone.

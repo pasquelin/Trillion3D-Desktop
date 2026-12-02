@@ -538,7 +538,7 @@ fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
         &mut canvas,
         (&text, &look),
         rect,
-        (&Project, "sample-project / Materials", "Vide"),
+        (&Project, "sample-project / Materials", ("Vide", "Lecture…")),
     );
     let (x, y) = row(0, 1);
     assert_eq!(
@@ -579,6 +579,54 @@ fn the_folders_stand_in_columns_each_the_content_of_the_one_chosen_before() {
         }
     }
     assert_eq!(chosen, Intent::ChosenIn(5, 0));
+}
+
+#[test]
+fn a_column_whose_folders_are_still_read_says_so_and_an_empty_one_says_it_is_empty() {
+    /// A first level of one folder, chosen; its content, empty, read or not yet.
+    struct Read(bool);
+    impl FolderTree for Read {
+        fn columns(&self) -> usize {
+            2
+        }
+        fn count(&self, column: usize) -> usize {
+            usize::from(column == 0)
+        }
+        fn folder(
+            &self,
+            _: usize,
+            _: usize,
+        ) -> (crate::icons::Icon, Option<crate::canvas::Pixel>, &str) {
+            (crate::icons::Icon::Folder, None, "Materials")
+        }
+        fn chosen(&self, column: usize) -> Option<usize> {
+            (column == 0).then_some(0)
+        }
+        fn reading(&self, column: usize) -> bool {
+            self.0 && column == 1
+        }
+    }
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 586, 288);
+    let second = {
+        let top = text.line_height(look.form_style) + look.gap + look.edge;
+        let width = look.folder_columns.0;
+        let height = look.control + look.row_padding * 2;
+        Rect::new(look.edge + width + look.edge, top, width, height)
+    };
+    // What the second column writes, with words only where it is read or only where it is empty.
+    let inked = |tree: &Read, words: (&str, &str)| {
+        let mut canvas = canvas(586, 288);
+        canvas.fill(0, 0, 586, 288, look.chassis);
+        FolderColumns::default().draw(&mut canvas, (&text, &look), rect, (tree, "", words));
+        (second.x..second.right())
+            .flat_map(|x| (second.y..second.bottom()).map(move |y| (x, y)))
+            .any(|(x, y)| canvas.pixel(x, y) != Some(look.panel))
+    };
+    assert!(inked(&Read(true), ("", "Lecture…")), "read: it says so");
+    assert!(!inked(&Read(true), ("Vide", "")), "read: not « empty »");
+    assert!(inked(&Read(false), ("Vide", "")), "read: it is empty");
+    assert!(!inked(&Read(false), ("", "Lecture…")));
 }
 
 #[test]

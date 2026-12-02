@@ -6,7 +6,7 @@
 //! the soft accent. A column too long scrolls under the wheel; columns wider than the frame give
 //! way at the start, the last always seen. A click chooses; the arrows walk a column and go into
 //! the next or back to the one before, choosing as they go; Enter or Space choose the folder they
-//! stand on. An empty column says so, muted.
+//! stand on. An empty column says so, muted, and so does one whose folders are still read.
 
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
@@ -23,6 +23,10 @@ pub(crate) trait FolderTree {
     fn folder(&self, column: usize, index: usize) -> (Icon, Option<Pixel>, &str);
     /// The folder chosen in `column`, if any.
     fn chosen(&self, column: usize) -> Option<usize>;
+    /// Whether the folders of `column` are still being read: none of them is known yet.
+    fn reading(&self, _column: usize) -> bool {
+        false
+    }
 }
 
 /// The state of the folders in columns, kept by the caller.
@@ -229,13 +233,13 @@ impl FolderColumns {
     }
 
     /// Draws the folders of `folders` at `rect`, `path` above them, `empty` in a column with no
-    /// folder.
+    /// folder, `reading` in one whose folders are still being read.
     pub(crate) fn draw<F: FolderTree + ?Sized>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (folders, path, empty): (&F, &str, &str),
+        (folders, path, (empty, reading)): (&F, &str, (&str, &str)),
     ) {
         let (path_rect, frame) = Self::split(text, look, rect);
         let style = look.form_style;
@@ -272,7 +276,11 @@ impl FolderColumns {
                     ),
                     style,
                     look.muted,
-                    empty,
+                    if folders.reading(column) {
+                        reading
+                    } else {
+                        empty
+                    },
                     (rect.w - 2 * look.gap).max(0),
                     Cut::End,
                 );
