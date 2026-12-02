@@ -1013,6 +1013,54 @@ mod tests {
     }
 
     #[test]
+    fn idle_scene_submits_nothing() {
+        let (device, mut images) = opened();
+        let realization = reference(&device);
+        let queues = device.queues();
+        // Each native queue once: roles folded onto one queue name it once.
+        let mut natives: Vec<NativeQueue> = QueueRole::ALL
+            .iter()
+            .map(|role| queues.native(*role))
+            .collect();
+        natives.sort_by_key(|queue| queue.0);
+        natives.dedup();
+        // The value the next submission would signal on each native queue, one past the last.
+        let before: Vec<u64> = natives
+            .iter()
+            .map(|queue| realization.simulate_submission(*queue))
+            .collect();
+        let armed: Vec<u64> = natives
+            .iter()
+            .map(|queue| device.last_submitted(*queue))
+            .collect();
+        // Images in which nothing changes: no tape lent, then an empty list of tapes lent.
+        for region in 0..2 {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            if region == 1 {
+                assert!(device.lend_image_tapes(device.new_image_tapes()).is_ok());
+            }
+            images.run();
+            let _ = device.take_back_image_tapes();
+        }
+        assert_eq!(refused_images(&device), 0);
+        // No native call on any queue: the next value follows the one taken before.
+        for (queue, value) in natives.iter().zip(&before) {
+            assert_eq!(
+                realization.simulate_submission(*queue),
+                value + 1,
+                "nothing submitted on queue {}",
+                queue.0
+            );
+        }
+        // Nothing armed on the watcher: it is never woken.
+        let after: Vec<u64> = natives
+            .iter()
+            .map(|queue| device.last_submitted(*queue))
+            .collect();
+        assert_eq!(after, armed);
+    }
+
+    #[test]
     fn an_image_deposit_always_finds_its_case() {
         let options = DeviceOptions::default();
         let cases = options.objects.flight.images_in_flight_capacity;
