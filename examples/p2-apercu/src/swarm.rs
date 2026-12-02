@@ -332,6 +332,11 @@ impl EntityValues {
         EntityKind::of(self.kind) == EntityKind::Sun
     }
 
+    /// Whether these are the values of a light, counted as the world makes and removes them.
+    fn is_light(&self) -> bool {
+        EntityKind::of(self.kind).is_light()
+    }
+
     /// The values of a box made by a command: still, over the middle of the floor, numbered
     /// `number` after the box of the scene.
     pub(crate) fn newborn(number: u32) -> Self {
@@ -399,6 +404,9 @@ type Reading = (
 pub(crate) struct Swarm {
     world: World,
     entities: u64,
+    /// The lights among the entities, counted as they are made and removed: never a walk of the
+    /// world to count them.
+    lights: u64,
     /// The boxes of the swarm, which move: none in the scene of the opening.
     swarm: u64,
     /// Whether the world stands still: drawn, not stepped.
@@ -531,6 +539,7 @@ impl Swarm {
                 naming: QueryState::new(world.types()).map_err(failed)?,
                 world,
                 entities: still + swarm,
+                lights: kept.iter().filter(|values| values.is_light()).count() as u64,
                 swarm,
                 paused: false,
                 all_step_time: Duration::ZERO,
@@ -566,6 +575,11 @@ impl Swarm {
     /// The entities of the world.
     pub(crate) fn entities(&self) -> u64 {
         self.entities
+    }
+
+    /// The lights of the world.
+    pub(crate) fn lights(&self) -> u64 {
+        self.lights
     }
 
     /// The boxes of the swarm, which move.
@@ -827,6 +841,7 @@ impl Swarm {
         let entity = create(&mut self.world, values)
             .map_err(|error| format!("an entity made: {error:?}"))?;
         self.entities += 1;
+        self.lights += u64::from(values.is_light());
         // One with a speed is a box of the swarm: it moves at each step.
         self.swarm += u64::from(values.velocity.per_step != Vec3::ZERO);
         self.changed(true, values.is_sun());
@@ -842,6 +857,7 @@ impl Swarm {
             .destroy_now(entity)
             .map_err(|error| format!("an entity removed: {error:?}"))?;
         self.entities = self.entities.saturating_sub(1);
+        self.lights = self.lights.saturating_sub(u64::from(values.is_light()));
         self.swarm = self
             .swarm
             .saturating_sub(u64::from(values.velocity.per_step != Vec3::ZERO));
@@ -1027,6 +1043,33 @@ mod tests {
         assert!(swarm.moving());
         swarm.create(&EntityValues::newborn(3))?;
         assert_eq!(swarm.swarm(), 1);
+        Ok(())
+    }
+
+    /// The lights are counted as they are made and removed, as a walk of the world would count
+    /// them: the properties of the scene read the count, never walk the world.
+    #[test]
+    fn the_lights_are_counted_as_they_are_made_and_removed() -> Result<(), String> {
+        let mut swarm = Swarm::new(3, Some(120))?;
+        let walked = |swarm: &mut Swarm| -> Result<(u64, Vec<EntityHandle>), String> {
+            let mut lights = Vec::new();
+            swarm.visit(|entity, seen| {
+                if seen.kind.is_light() {
+                    lights.push(entity);
+                }
+            })?;
+            Ok((lights.len() as u64, lights))
+        };
+        let (count, lights) = walked(&mut swarm)?;
+        assert!(count > 0, "the scene holds lights");
+        assert_eq!(swarm.lights(), count);
+        let first = lights.first().copied().ok_or("a light")?;
+        let taken = swarm.remove(first)?.ok_or("alive")?;
+        assert_eq!(swarm.lights(), walked(&mut swarm)?.0);
+        swarm.create(&taken)?;
+        swarm.create(&EntityValues::newborn(4))?;
+        assert_eq!(swarm.lights(), count);
+        assert_eq!(swarm.lights(), walked(&mut swarm)?.0);
         Ok(())
     }
 

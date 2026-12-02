@@ -2623,12 +2623,8 @@ pub(crate) fn details(
         .chosen
         .and_then(|entity| session.swarm.read(entity));
     let Some(values) = chosen else {
-        let (mut actors, mut lights) = (0_u64, 0_u64);
-        let _ = session.swarm.visit(|_, seen| {
-            actors += 1;
-            lights += u64::from(seen.kind.is_light());
-        });
-        for (text, count) in texts.values.iter_mut().zip([actors, lights]) {
+        let counts = [session.swarm.entities(), session.swarm.lights()];
+        for (text, count) in texts.values.iter_mut().zip(counts) {
             text.clear();
             let _ = write!(text, "{count}");
         }
