@@ -834,7 +834,7 @@ impl Host {
     }
 
     /// The final answer of a call: at once, or once everything settled.
-    fn settled(&mut self, ticket: CallTicket) -> Envelope {
+    pub fn settled(&mut self, ticket: CallTicket) -> Envelope {
         match ticket {
             CallTicket::Ready(envelope) => *envelope,
             CallTicket::Queued(invocation) => {

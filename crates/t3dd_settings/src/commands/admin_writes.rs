@@ -73,31 +73,19 @@ impl MarkedTargets<'_> {
     /// by their names (for a fact, those whose derived default reads it). Made when a call is
     /// parked for a person or planned, never at the check.
     pub(crate) fn covered<'s>(&'s self, catalog: &'s SettingsCatalog) -> Vec<&'s str> {
-        let named = |names: &'s [String], prefix: Option<&'s str>, all: bool| {
-            catalog
-                .marked_names()
-                .filter(move |marked| {
-                    all || prefix.is_some_and(|prefix| marked.starts_with(prefix))
-                        || names
-                            .iter()
-                            .any(|name| catalog.marked_name(name) == Some(*marked))
-                })
-                .collect::<Vec<&str>>()
-        };
         match *self {
             Self::Name(name) => catalog.marked_name(name).into_iter().collect(),
-            Self::Names { names, prefix, all } => named(names, prefix, all),
+            Self::Names { names, prefix, all } => named(catalog, names.iter(), prefix, all),
             Self::Values(values) => values
                 .iter()
                 .filter_map(|value| catalog.marked_name(&value.name))
                 .collect(),
-            Self::PlatformClear(args) => {
-                let mut covered = named(&args.names, None, args.all);
-                covered.extend(named(&args.limits, None, false));
-                covered.sort_unstable();
-                covered.dedup();
-                covered
-            }
+            Self::PlatformClear(args) => named(
+                catalog,
+                args.names.iter().chain(&args.limits),
+                None,
+                args.all,
+            ),
             Self::Facts(facts) => {
                 reading(catalog, facts.iter().map(|fact| Some(fact.name.as_str())))
             }
@@ -107,6 +95,23 @@ impl MarkedTargets<'_> {
             }
         }
     }
+}
+
+/// The settings marked `admin` that `names` name, that lie under `prefix`, or all of them for
+/// `all`: each once, in the order of the index. Each name is looked up once.
+fn named<'s>(
+    catalog: &'s SettingsCatalog,
+    names: impl Iterator<Item = &'s String>,
+    prefix: Option<&'s str>,
+    all: bool,
+) -> Vec<&'s str> {
+    let given: Vec<&str> = names.filter_map(|name| catalog.marked_name(name)).collect();
+    catalog
+        .marked_names()
+        .filter(|marked| {
+            all || prefix.is_some_and(|prefix| marked.starts_with(prefix)) || given.contains(marked)
+        })
+        .collect()
 }
 
 /// The settings marked `admin` whose derived default reads one of `facts` (anything, for

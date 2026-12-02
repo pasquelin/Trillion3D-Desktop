@@ -24,7 +24,7 @@ use crate::commands::forms::{
 use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
-use crate::fact::{FactSet, FactValue, FactView};
+use crate::fact::{FactSet, FactView};
 use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
@@ -321,27 +321,67 @@ pub(crate) fn mark_plan(
         .collect();
     plan.summary
         .push_str(&format!("; {MARKED_ADMIN}: {}", named.join("; ")));
+    if matches!(change, MarkedChange::Named) {
+        return;
+    }
     // At the gate no service is lent: the names alone.
     let _ = ctx.with_module_state::<SettingsService, _>(|service| {
+        // The facts after the call, made once for every setting it covers.
+        let facts = facts_after(service, change);
+        let mut texts = ValueTexts::new(service.registry().decl_index());
         for name in covered {
-            plan.changes.extend(before_and_after(service, name, change));
+            plan.changes.extend(before_and_after(
+                service,
+                &mut texts,
+                name,
+                change,
+                facts.as_ref(),
+            ));
         }
     });
+}
+
+/// The facts of the registry once `change` gives facts in place of the machine's, or gives
+/// simulated facts back; none for another change, or for facts the call refuses.
+fn facts_after(service: &SettingsService, change: MarkedChange<'_>) -> Option<FactSet> {
+    let registry = service.registry();
+    match change {
+        MarkedChange::Facts(given) => {
+            let given = facts_of(registry, given).ok()?;
+            let mut facts = registry.facts().clone();
+            for (name, value) in given.iter() {
+                facts.set(name, value.clone());
+            }
+            Some(facts)
+        }
+        MarkedChange::FactsBack(names) => {
+            let mut facts = registry.facts().clone();
+            for (fact, real) in service.simulated_facts() {
+                if names.is_empty() || names.iter().any(|wanted| **wanted == **fact) {
+                    facts.set(fact, real.clone());
+                }
+            }
+            Some(facts)
+        }
+        _ => None,
+    }
 }
 
 /// The value before and after `change` of the setting marked `admin` `name`, as text: what
 /// the effective value is, and what it would be, nothing posed; `stays` when the call leaves
 /// it as it is. One line per value a write gives it; none for a change with no value to say.
+/// `facts`: those after a change of the facts (`facts_after`).
 fn before_and_after(
     service: &SettingsService,
+    texts: &mut ValueTexts<'_>,
     name: &str,
     change: MarkedChange<'_>,
+    facts: Option<&FactSet>,
 ) -> Vec<String> {
     let registry = service.registry();
     let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
         return Vec::new();
     };
-    let mut texts = ValueTexts::new(registry.decl_index());
     let mut line = |target: &str, before: &SettingValue, after: Option<SettingValue>| {
         let before_text = texts.value(key, before);
         match after.filter(|after| after != before) {
@@ -353,14 +393,14 @@ fn before_and_after(
         // Each value given to it, at the address given: the verdict of the registry.
         return values
             .pairs()
-            .filter(|(given, _)| {
-                matches!(
-                    registry.decl_index().lookup(given_name(given)),
-                    Lookup::Found { key: held, .. } if held == key
-                )
-            })
             .filter_map(|(given, value)| {
-                let (_, address) = target_of(registry, given).ok()?;
+                let (bare, address) = split_address(given).ok()?;
+                if !matches!(
+                    registry.decl_index().lookup(bare),
+                    Lookup::Found { key: held, .. } if held == key
+                ) {
+                    return None;
+                }
                 let before = registry.effective(key, address)?;
                 let after = write_request(registry, given, value, source)
                     .ok()
@@ -386,28 +426,9 @@ fn before_and_after(
             _ => None,
         },
         MarkedChange::Save(args) => saved_value(&row, args),
-        MarkedChange::Facts(facts) => facts_of(registry, facts)
-            .ok()
-            .and_then(|given| ruled(registry, key, &row, given.iter())),
-        MarkedChange::FactsBack(names) => ruled(
-            registry,
-            key,
-            &row,
-            service
-                .simulated_facts()
-                .iter()
-                .filter(|(fact, _)| {
-                    names.is_empty() || names.iter().any(|wanted| **wanted == **fact)
-                })
-                .map(|(fact, real)| (&**fact, real)),
-        ),
+        MarkedChange::Facts(_) | MarkedChange::FactsBack(_) => ruled(registry, key, &row, facts),
     };
     vec![line(name, &row.effective, after)]
-}
-
-/// A name given without its address.
-fn given_name(given: &str) -> &str {
-    given.split_once('@').map_or(given, |(bare, _)| bare)
 }
 
 /// The value `setting.save` leaves: the entry of the session moved to the file `args.to`, the
@@ -442,14 +463,14 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
     Some(stronger.unwrap_or(moved).value.clone())
 }
 
-/// The value the derived default of `key` gives on the facts of the registry with `given` in
-/// their place, when its rule gives the winning value (the default, or `auto`). None when a
-/// source holds that value: it stays.
-fn ruled<'f>(
+/// The value the derived default of `key` gives on `facts` (`facts_after`), when its rule gives
+/// the winning value (the default, or `auto`). None when a source holds that value, or without
+/// facts: it stays.
+fn ruled(
     registry: &SettingsRegistry,
     key: SettingKey,
     row: &ProvenanceRow,
-    given: impl Iterator<Item = (&'f str, &'f FactValue)>,
+    facts: Option<&FactSet>,
 ) -> Option<SettingValue> {
     if !matches!(
         row.position,
@@ -460,11 +481,7 @@ fn ruled<'f>(
     let DefaultRule::Derived { rule, reads } = registry.info(key)?.decl.default else {
         return None;
     };
-    let mut facts = registry.facts().clone();
-    for (name, value) in given {
-        facts.set(name, value.clone());
-    }
-    Some(rule(&FactView::of_facts(&facts, reads)))
+    Some(rule(&FactView::of_facts(facts?, reads)))
 }
 
 /// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name

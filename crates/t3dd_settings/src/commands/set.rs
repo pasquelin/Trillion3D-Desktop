@@ -599,7 +599,7 @@ pub mod commands {
     fn set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            one_write(args, Source::Session),
+            one_write(&args.name, &args.value, Source::Session),
             |service| session::write_plan(service.registry(), args, Source::Session),
             || format!("{}: to {} in the session", args.name, args.value),
         )
@@ -728,7 +728,7 @@ pub mod commands {
     fn user_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         session::plan_of_write(
             ctx,
-            one_write(args, Source::User),
+            one_write(&args.name, &args.value, Source::User),
             |service| session::write_plan(service.registry(), args, Source::User),
             || format!("{}: to {} in the player's file", args.name, args.value),
         )
@@ -906,19 +906,8 @@ pub mod commands {
             "settings/project.toml: {} = {}",
             args.name, args.value
         ))?;
-        let values = GivenValues::One {
-            name: &args.name,
-            value: &args.value,
-        };
-        session::mark_plan(
-            &mut plan,
-            ctx,
-            MarkedTargets::Name(&args.name),
-            MarkedChange::Write {
-                source: Source::Project,
-                values,
-            },
-        );
+        let (targets, change) = one_write(&args.name, &args.value, Source::Project);
+        session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)
     }
 
@@ -985,14 +974,16 @@ pub mod commands {
         files::written_apply(result, ctx)
     }
 
-    /// The setting a write of `args` in `source` names, and what it does to it, for a plan.
-    fn one_write(args: &SetArgs, source: Source) -> (MarkedTargets<'_>, MarkedChange<'_>) {
-        let values = GivenValues::One {
-            name: &args.name,
-            value: &args.value,
-        };
+    /// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
+    /// plan.
+    fn one_write<'a>(
+        name: &'a str,
+        value: &'a str,
+        source: Source,
+    ) -> (MarkedTargets<'a>, MarkedChange<'a>) {
+        let values = GivenValues::One { name, value };
         (
-            MarkedTargets::Name(&args.name),
+            MarkedTargets::Name(name),
             MarkedChange::Write { source, values },
         )
     }

@@ -21,7 +21,7 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::{FactView, Lookup, RegistrySettings, SettingList, SettingValue, Settings};
 
-use crate::host::{Host, Outcome, Start, host_facts};
+use crate::host::{Host, Outcome, Start, host_facts, value};
 
 /// The module of the settings marked `admin` of these tests.
 pub const GATE_MODULE: ModuleName = ModuleName("gate");
@@ -305,7 +305,7 @@ fn a_person_approves_a_marked_write_on_the_moment() -> Outcome {
     host.settle();
     let written = host.answer(first.invocation);
     assert_eq!(written.status, Status::Done, "{written:?}");
-    assert!(state(&mut host, SCOPES)?.0.contains("admin"));
+    assert!(value(&mut host, SCOPES)?.contains("admin"));
     assert_eq!(changes.of(&mut host, SCOPES)?, 1);
     Ok(())
 }
@@ -412,13 +412,7 @@ fn planned(
     let ticket = host
         .commands
         .call(source, CallRequest::json(name, args).dry_run());
-    let envelope = match ticket {
-        CallTicket::Ready(envelope) => *envelope,
-        CallTicket::Queued(invocation) => {
-            host.settle();
-            host.answer(invocation)
-        }
-    };
+    let envelope = host.settled(ticket);
     envelope
         .result_as::<Plan>()
         .cloned()
@@ -441,12 +435,12 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
         let plan = planned(host, &mut caller, name, &args)?;
         let mut before = Vec::new();
         for covered in marked {
-            before.push(state(host, covered)?.0);
+            before.push(value(host, covered)?);
         }
         let done = host.run(name, &args);
         assert_eq!(done.error_code(), None, "{name} {args}: {done:?}");
         for (covered, before) in marked.into_iter().zip(before) {
-            let after = state(host, covered)?.0;
+            let after = value(host, covered)?;
             if covered == setting {
                 assert_eq!(
                     before != after,
@@ -460,10 +454,8 @@ fn dry_runs_say_the_values(host: &mut Host, calls: Vec<DryRun>) -> Outcome {
                 format!("{covered}: {before} to {after}")
             };
             // The setting of the call is named, and every other the plan names is right.
-            let named = plan
-                .changes
-                .iter()
-                .any(|change| change.starts_with(&format!("{covered}: ")));
+            let head = format!("{covered}: ");
+            let named = plan.changes.iter().any(|change| change.starts_with(&head));
             if covered == setting || named {
                 assert!(
                     plan.changes.contains(&line),
@@ -552,13 +544,7 @@ fn an_ordinary_setting_keeps_the_rules_of_its_class() -> Outcome {
     let mut caller = agent();
     for (name, args) in &calls {
         let ticket = host.call_from(&mut caller, name, args);
-        let envelope = match ticket {
-            CallTicket::Ready(envelope) => *envelope,
-            CallTicket::Queued(invocation) => {
-                host.settle();
-                host.answer(invocation)
-            }
-        };
+        let envelope = host.settled(ticket);
         assert_eq!(envelope.error_code(), None, "{name} {args}: {envelope:?}");
     }
     // At the defaults of MCP, the class waits for a person; the plan names no setting marked.
@@ -579,7 +565,7 @@ fn an_admin_caller_writes_a_marked_setting() -> Outcome {
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     );
     assert_eq!(session.status, Status::Done, "{session:?}");
-    assert!(state(&mut host, SCOPES)?.0.contains("admin"));
+    assert!(value(&mut host, SCOPES)?.contains("admin"));
     let user = host.run(
         "setting.user.set",
         &json!({"name": SCOPES, "value": "[\"edit\"]"}).to_string(),
@@ -615,7 +601,7 @@ fn a_confirmed_script_still_sets_an_ordinary_setting() -> Outcome {
     host.settle();
     let replayed = host.answer(asked.invocation);
     assert_eq!(replayed.status, Status::Done, "{replayed:?}");
-    assert_eq!(state(&mut host, COUNT)?.0, "7");
+    assert_eq!(value(&mut host, COUNT)?, "7");
     Ok(())
 }
 
@@ -631,13 +617,8 @@ fn a_script_holding_a_marked_write_is_refused_before_it_runs() -> Outcome {
         ),
     ]);
     let mut caller = agent();
-    let refused = match host.call_from(&mut caller, "script.run", &run) {
-        CallTicket::Ready(envelope) => *envelope,
-        CallTicket::Queued(invocation) => {
-            host.settle();
-            host.answer(invocation)
-        }
-    };
+    let ticket = host.call_from(&mut caller, "script.run", &run);
+    let refused = host.settled(ticket);
     assert_eq!(
         refused.error_code(),
         Some(codes::PERMISSION_DENIED),
@@ -661,8 +642,8 @@ fn a_script_holding_a_marked_write_is_refused_before_it_runs() -> Outcome {
     host.settle();
     let played = host.answer(started.invocation);
     assert_eq!(played.status, Status::Done, "{played:?}");
-    assert_eq!(state(&mut host, COUNT)?.0, "9");
-    assert!(state(&mut host, SCOPES)?.0.contains("admin"));
+    assert_eq!(value(&mut host, COUNT)?, "9");
+    assert!(value(&mut host, SCOPES)?.contains("admin"));
     Ok(())
 }
 
@@ -693,7 +674,7 @@ fn a_marked_setting_takes_no_value_from_a_profile() -> Outcome {
     // Chosen, the profile gives its other values, never that of the marked setting.
     let chosen = host.run("setting.set", r#"{"name":"calls.night","value":"true"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
-    assert_eq!(state(&mut host, COUNT)?.0, "3");
+    assert_eq!(value(&mut host, COUNT)?, "3");
     assert_eq!(state(&mut host, FOLDER)?, before);
     // The person, with `admin`, writes the marked setting in a new free profile, then in the
     // free profile that exists: each is refused, in a dry run too, and no file changes.
