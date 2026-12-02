@@ -282,8 +282,7 @@ impl Bench for Ordonnanceur {
             .iter()
             .map(|path| rules::read_path(&launches, path, step))
             .collect();
-        let same_crate = s.head.tasks_tree == s.reference.tasks_tree;
-        let decision = rules::decide(&read, &launches, same_crate);
+        let decision = rules::decide(&read, &launches, &s.control);
         let cpu = self
             .cpu
             .as_ref()

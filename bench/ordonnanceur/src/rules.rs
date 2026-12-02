@@ -1,16 +1,24 @@
 //! The reading of the launches, and the rule that decides on the figures
-//! (docs/design/ordonnanceur.md, amendment 34, point 30 (e)). For each path and each build, the
-//! values of every lot kept, over every launch of that build; their 50th and 99th percentiles,
-//! each with the interquartile range of the values. Between the two builds, the noise rule of
-//! bench/shared (DEC-103, `noise_gap`), the step of the clock given divided by N: a lot's value
-//! is one difference of two reads in whole nanoseconds divided by N, so the clock's case is read
-//! at that scale. No relative threshold on top (DEC-130). The quantiles are interpolated between
-//! the two nearest ranks, as the other benches of P1 read them.
+//! (docs/design/ordonnanceur.md, amendment 34, point 30 (e)). For each path and each build, at
+//! p50: the median of the values of every lot kept, over every launch of that build, with the
+//! interquartile range of those values; at p99: the 99th percentile of each launch, from its own
+//! lots, then the median of those percentiles and their interquartile range: the noise of the
+//! tail is read in the tail itself, from one launch to the next. The interquartile range is
+//! always that of the quantity compared. Between the two builds, the noise rule of bench/shared
+//! (DEC-103, `noise_gap`), the step of the clock given divided by N: a lot's value is one
+//! difference of two reads in whole nanoseconds divided by N, so the clock's case is read at that
+//! scale. No relative threshold on top (DEC-130). The quantiles are interpolated between the two
+//! nearest ranks (`bench_runner::quantile`).
+//!
+//! A measure decides only after the control « A against A » of its session passed: a run whose
+//! two builds hold the same crate, read by the same rule, which must read no gap beyond the
+//! noise on any path ([`Control`]).
 
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile};
 use serde_json::{Value, json};
 
 use crate::copies::Build;
+use crate::settings::{CONTROL, HEAD, REFERENCE};
 
 /// Fixed (math): the quantile of the median, the 50th percentile.
 const P50: f64 = 0.5;
@@ -20,6 +28,11 @@ const P99: f64 = 0.99;
 const Q1: f64 = 0.25;
 /// Fixed (math): the quantile of the upper quartile.
 const Q3: f64 = 0.75;
+/// Fixed (format): the characters of a date (`2026-12-03`) at the head of an RFC 3339 text.
+const DAY_CHARS: usize = 10;
+/// The settings a control may hold otherwise than its measure: the reference, which is its
+/// head, and the file of the control itself (point 30 (e)).
+const NOT_COMPARED: &[&str] = &[REFERENCE, CONTROL];
 
 /// What the rule reads of a set of values.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,8 +106,8 @@ impl Launch {
             .unwrap_or_default()
     }
 
-    /// What this launch says of its paths, for the result: each path's summary, and its lot
-    /// refused.
+    /// What this launch says of its paths, for the result: each path's summary (its `p99_ns`
+    /// is the 99th percentile of this launch the rule reads), and its lot refused.
     pub fn written(&self, paths: &[String]) -> Value {
         let read: Vec<Value> = paths
             .iter()
@@ -120,16 +133,59 @@ impl Launch {
     }
 }
 
-/// What the rule reads between the two builds at one percentile: the gap, and as written.
+/// What the rule reads of one build on one path.
+struct Side {
+    /// The values of every lot kept, over every launch of the build: read at p50.
+    all: Summary,
+    /// The 99th percentile of each launch of the build, from its own lots, in launch order.
+    tails: Vec<f64>,
+    /// Those percentiles: their median and their interquartile range are read at p99.
+    tail: Summary,
+}
+
+impl Side {
+    /// The side of `build` on `path`; a launch without a value of the path adds no percentile.
+    fn of(launches: &[Launch], path: &str, build: Build) -> Side {
+        let mut all = Vec::new();
+        let mut tails = Vec::new();
+        for launch in launches.iter().filter(|l| l.build == build) {
+            let mut values = launch.values(path);
+            if values.is_empty() {
+                continue;
+            }
+            values.sort_by(f64::total_cmp);
+            tails.push(quantile(&values, P99));
+            all.extend(values);
+        }
+        Side {
+            all: Summary::of(&all),
+            tail: Summary::of(&tails),
+            tails,
+        }
+    }
+
+    fn written(&self) -> Value {
+        let mut written = self.all.written();
+        written["p99_of_each_execution_ns"] = json!(self.tails);
+        written["p99_of_the_executions"] = self.tail.written();
+        written
+    }
+}
+
+/// What the rule reads between the two builds at one percentile, each a value and the
+/// interquartile range of the quantity it is read from: the gap, and as written.
 fn gap_at(head: (f64, f64), reference: (f64, f64), tick: f64) -> (Gap, Value) {
     let gap = noise_gap(head, reference, Some(tick));
     let written = json!({
         "head_ns": head.0,
+        "head_iqr_ns": head.1,
         "reference_ns": reference.0,
+        "reference_iqr_ns": reference.1,
         "threshold_ns": noise_threshold(head.1, reference.1),
         "tick_ns": tick,
         "verdict": gap.words("the head is faster", "the head is slower"),
         "head_slower": gap == Gap::SecondLower,
+        "head_faster": gap == Gap::FirstLower,
         "below_the_clock": gap == Gap::BelowTheClock,
     });
     (gap, written)
@@ -164,17 +220,10 @@ pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
             }
         }
     }
-    let side = |build: Build| -> Summary {
-        let values: Vec<f64> = launches
-            .iter()
-            .filter(|l| l.build == build)
-            .flat_map(|l| l.values(path))
-            .collect();
-        Summary::of(&values)
-    };
-    let (head, reference) = (side(Build::Head), side(Build::Reference));
-    for (build, summary) in [(Build::Head, &head), (Build::Reference, &reference)] {
-        if summary.count == 0 {
+    let head = Side::of(launches, path, Build::Head);
+    let reference = Side::of(launches, path, Build::Reference);
+    for (build, side) in [(Build::Head, &head), (Build::Reference, &reference)] {
+        if side.all.count == 0 {
             blocked.push(format!("no lot of {path} kept for the {}", build.name()));
         }
     }
@@ -199,21 +248,165 @@ pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
     match (step, n) {
         (Some(step), Some(n)) if blocked.is_empty() => {
             let tick = step / n as f64;
-            let (at_p50, p50) = gap_at((head.p50, head.iqr), (reference.p50, reference.iqr), tick);
-            let (at_p99, p99) = gap_at((head.p99, head.iqr), (reference.p99, reference.iqr), tick);
+            let (at_p50, p50) = gap_at(
+                (head.all.p50, head.all.iqr),
+                (reference.all.p50, reference.all.iqr),
+                tick,
+            );
+            let (at_p99, p99) = gap_at(
+                (head.tail.p50, head.tail.iqr),
+                (reference.tail.p50, reference.tail.iqr),
+                tick,
+            );
             let gaps = [at_p50, at_p99];
-            let slower = gaps.contains(&Gap::SecondLower);
-            let clock = gaps.contains(&Gap::BelowTheClock);
             written["p50"] = p50;
             written["p99"] = p99;
-            written["head_slower"] = json!(slower);
-            written["below_the_clock"] = json!(clock);
+            written["head_slower"] = json!(gaps.contains(&Gap::SecondLower));
+            written["head_faster"] = json!(gaps.contains(&Gap::FirstLower));
+            written["below_the_clock"] = json!(gaps.contains(&Gap::BelowTheClock));
         }
         _ => {
             written["not_read_because"] = json!(blocked);
         }
     }
     written
+}
+
+/// What the rule knows of the control « A against A » of the session (point 30 (e)).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// This run is the control: its two builds hold the same crate.
+    ThisRun,
+    /// A measure whose control is read and passed: the file of the control, as given.
+    Passed { file: String },
+    /// A measure without a passed control: the file named, when one was, and why it does not
+    /// serve.
+    Missing {
+        file: Option<String>,
+        why: Vec<String>,
+    },
+}
+
+impl Control {
+    /// The control of a measure from the result file `file` of a control, as read
+    /// (`envelope`), against the measure: its settings by variable (`measure`), those of the
+    /// machine side (`machine`), both as a result writes them, and its start (`now`, in UTC, in
+    /// RFC 3339), whose day the control must be of.
+    pub fn judged(
+        file: &str,
+        envelope: &Value,
+        measure: &Value,
+        machine: &Value,
+        now: &str,
+    ) -> Control {
+        let why = control_refusals(envelope, measure, machine, day_of(now));
+        if why.is_empty() {
+            Control::Passed {
+                file: file.to_owned(),
+            }
+        } else {
+            Control::Missing {
+                file: Some(file.to_owned()),
+                why,
+            }
+        }
+    }
+
+    /// The control as the settings of a run write it.
+    pub fn written(&self) -> Value {
+        match self {
+            Control::ThisRun => json!({ "this_run_is_the_control": true }),
+            Control::Passed { file } => json!({ "file": file, "accepted": true }),
+            Control::Missing { file, why } => {
+                json!({ "file": file, "accepted": false, "why_not": why })
+            }
+        }
+    }
+}
+
+/// The day of a date in RFC 3339 (`2026-12-03` of `2026-12-03T08:00:00Z`); none when it is too
+/// short to hold one.
+fn day_of(date: &str) -> Option<&str> {
+    date.get(..DAY_CHARS)
+}
+
+/// Why the result `envelope` of a control does not serve the measure, empty when it does: it is
+/// not a result of this bench; it does not say « control passed », or its run was not at rest;
+/// its reference is not its head; one of its settings differs from the measure's, but those of
+/// [`NOT_COMPARED`] (its head among them: another head); the settings of its machine side differ;
+/// it is not of the measure's day.
+fn control_refusals(
+    envelope: &Value,
+    measure: &Value,
+    machine: &Value,
+    day: Option<&str>,
+) -> Vec<String> {
+    let mut why = Vec::new();
+    if envelope["bench"] != json!("ordonnanceur") {
+        why.push(format!(
+            "it is not a result of this bench: {}",
+            envelope["bench"]
+        ));
+    }
+    let decision = &envelope["result"]["decision"];
+    if decision["control"]["passed"] != json!(true) {
+        why.push(format!(
+            "it does not say « control passed »: {}",
+            decision["words"]
+        ));
+    }
+    if envelope["machine_at_rest"] != json!(true) {
+        why.push(format!(
+            "its run was not at rest: {}",
+            envelope["not_at_rest_because"]
+        ));
+    }
+    let its = &envelope["bench_settings"]["settings_by_variable"];
+    if its[REFERENCE].is_null() || its[REFERENCE] != its[HEAD] {
+        why.push(format!(
+            "its reference {} is not its head {}",
+            its[REFERENCE], its[HEAD]
+        ));
+    }
+    if its.as_object().is_none() {
+        why.push("it writes no settings by variable".to_owned());
+    }
+    let mut names: Vec<&str> = its
+        .as_object()
+        .into_iter()
+        .chain(measure.as_object())
+        .flat_map(|settings| settings.keys().map(String::as_str))
+        .filter(|name| !NOT_COMPARED.contains(name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let differing: Vec<String> = names
+        .into_iter()
+        .filter(|&name| its[name] != measure[name])
+        .map(|name| format!("{name} {} (the measure: {})", its[name], measure[name]))
+        .collect();
+    if !differing.is_empty() {
+        why.push(format!(
+            "its settings differ from the measure's: {}",
+            differing.join(", ")
+        ));
+    }
+    if envelope["settings"] != *machine {
+        why.push(format!(
+            "the settings of its machine side differ from the measure's: {} (the measure: \
+             {machine})",
+            envelope["settings"]
+        ));
+    }
+    let its_day = envelope["date_utc"].as_str().and_then(day_of);
+    if day.is_none() || its_day != day {
+        why.push(format!(
+            "it is of {}, not of the measure's day {} (UTC)",
+            envelope["date_utc"],
+            day.unwrap_or("unread")
+        ));
+    }
+    why
 }
 
 /// Fixed (format): the issue where the head is not slower beyond the noise on any path.
@@ -223,12 +416,14 @@ pub const SLOWER: u64 = 2;
 /// Fixed (format): the issue where the bench does not decide.
 pub const UNDECIDED: u64 = 3;
 
-/// The rule of point 30 (e) over the paths read and the launches: issue 3 when a launch was not
-/// at rest or a path could not be read (a lot refused among them), whatever else; then issue 2
+/// The rule of point 30 (e) over the paths read and the launches, `control` what is known of
+/// the control of the session: issue 3 when a launch was not at rest or a path could not be read
+/// (a lot refused among them), whatever else; then, for the control itself, issue 3, « control
+/// passed » when no path reads a gap beyond the noise, at p50 nor at p99, slower nor faster, or
+/// the paths where it fails; then, for a measure, issue 3 without a passed control; then issue 2
 /// when the head is slower beyond the noise on a path at least, at p50 or p99; then issue 3 when
-/// a gap is below the clock's resolution, or when both builds hold the same crate
-/// (`same_crate`: a control of the noise, which compares nothing); issue 1 otherwise.
-pub fn decide(paths: &[Value], launches: &[Launch], same_crate: bool) -> Value {
+/// a gap is below the clock's resolution; issue 1 otherwise.
+pub fn decide(paths: &[Value], launches: &[Launch], control: &Control) -> Value {
     let mut undecided: Vec<String> = launches
         .iter()
         .filter(|l| !l.not_at_rest.is_empty())
@@ -253,22 +448,65 @@ pub fn decide(paths: &[Value], launches: &[Launch], same_crate: bool) -> Value {
     if paths.is_empty() {
         undecided.push("no path was played".to_owned());
     }
-    let slower: Vec<String> = paths
-        .iter()
-        .filter(|p| p["head_slower"] == json!(true))
-        .map(named)
-        .collect();
-    let clock: Vec<String> = paths
-        .iter()
-        .filter(|p| p["below_the_clock"] == json!(true))
-        .map(named)
-        .collect();
+    let where_read = |key: &str| -> Vec<String> {
+        paths
+            .iter()
+            .filter(|p| p[key] == json!(true))
+            .map(named)
+            .collect()
+    };
+    let (slower, faster, clock) = (
+        where_read("head_slower"),
+        where_read("head_faster"),
+        where_read("below_the_clock"),
+    );
+    let mut written_control = control.written();
     let (issue, words) = if !undecided.is_empty() {
+        if *control == Control::ThisRun {
+            written_control["passed"] = json!(false);
+        }
         (
             UNDECIDED,
             format!(
                 "issue {UNDECIDED}: the bench does not decide ({}); run it again (point 30 (e))",
                 undecided.join("; ")
+            ),
+        )
+    } else if *control == Control::ThisRun {
+        let failed: Vec<String> = slower
+            .iter()
+            .map(|p| format!("{p} (the head slower)"))
+            .chain(faster.iter().map(|p| format!("{p} (the head faster)")))
+            .collect();
+        written_control["passed"] = json!(failed.is_empty());
+        written_control["failed_on"] = json!(failed);
+        written_control["below_the_clock_on"] = json!(clock);
+        let read = if failed.is_empty() {
+            "control passed: no path reads a gap beyond the noise; the measure of the session \
+             may follow, its file named by T3DD_ORDONNANCEUR_CONTROL"
+                .to_owned()
+        } else {
+            format!(
+                "the control fails on {}: the rule does not hold on this machine today; the \
+                 measure is not played (machine at rest again, or N raised)",
+                failed.join(", ")
+            )
+        };
+        (
+            UNDECIDED,
+            format!(
+                "issue {UNDECIDED}: both builds hold the same crate t3dd_tasks, a control « A \
+                 against A », which compares nothing; {read} (point 30 (e))"
+            ),
+        )
+    } else if let Control::Missing { file, why } = control {
+        (
+            UNDECIDED,
+            format!(
+                "issue {UNDECIDED}: no passed control « A against A » of this session ({}: {}); \
+                 the measure decides only after one (point 30 (e))",
+                file.as_deref().unwrap_or("T3DD_ORDONNANCEUR_CONTROL unset"),
+                why.join("; ")
             ),
         )
     } else if !slower.is_empty() {
@@ -290,15 +528,6 @@ pub fn decide(paths: &[Value], launches: &[Launch], same_crate: bool) -> Value {
                 clock.join(", ")
             ),
         )
-    } else if same_crate {
-        (
-            UNDECIDED,
-            format!(
-                "issue {UNDECIDED}: the head and the reference hold the same crate t3dd_tasks: \
-                 a control of the noise, which compares nothing; name the reference the head \
-                 took (point 30 (c))"
-            ),
-        )
     } else {
         (
             NOT_SLOWER,
@@ -309,16 +538,17 @@ pub fn decide(paths: &[Value], launches: &[Launch], same_crate: bool) -> Value {
             ),
         )
     };
-    json!({ "issue": issue, "words": words })
+    json!({ "issue": issue, "words": words, "control": written_control })
 }
 
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
     format!(
         "{}; the step given is the largest step of the clock the launches read, divided by the \
-         fires N of a lot of the path; the head is first, the reference second; at p50 and at \
-         p99, each with the interquartile range of all the values of its build; no relative \
-         threshold (DEC-130)",
+         fires N of a lot of the path; the head is first, the reference second; at p50, the \
+         median of all the values of a build with their interquartile range; at p99, the median \
+         of the 99th percentiles of the executions of a build, each from its own lots, with the \
+         interquartile range of those percentiles; no relative threshold (DEC-130)",
         noise_rule_text_with_the_clock()
     )
 }
@@ -327,18 +557,32 @@ pub fn noise_rule() -> String {
 mod tests {
     use super::*;
 
-    /// A launch of `build` that played `path` with `values`, N = 1 000, refused or not.
+    /// Fixed (test): the step of the clock of the machine of the moment, 24 MHz.
+    const STEP: f64 = 41.67;
+    /// Fixed (test): N, the fires of a lot.
+    const FIRES: u64 = 1000;
+    /// Fixed (test): the launches of each build.
+    const EXECUTIONS: u64 = 10;
+    /// Fixed (test): the middle of the lots, in ns per fire.
+    const MIDDLE: f64 = 30.0;
+    /// Fixed (test): the step between the ten levels of the middle of the lots: an
+    /// interquartile range of all the lots of five of them.
+    const LEVEL: f64 = 1e-5;
+    /// Fixed (test): the most a lot of the tail is lengthened by, a share of the middle: 2 %.
+    const MOST_TAIL: f64 = 0.02;
+
+    /// A launch of `build` that played `one-shot` with `values`, refused or not.
     fn launch(rank: u64, build: Build, values: &[f64], refused: bool) -> Launch {
         Launch {
             rank,
             build,
             output: json!({ "result": {
-                "clock_step_ns": 41.67,
+                "clock_step_ns": STEP,
                 "paths": [{
                     "path": "one-shot",
-                    "fires_per_lot": 1000,
+                    "fires_per_lot": FIRES,
                     "values": values,
-                    "refused": if refused { json!({ "lot": 0, "expected": 1000, "fired": 999 }) } else { Value::Null },
+                    "refused": if refused { json!({ "lot": 0, "expected": FIRES, "fired": FIRES - 1 }) } else { Value::Null },
                     "table": {},
                 }],
             }}),
@@ -346,28 +590,168 @@ mod tests {
         }
     }
 
-    fn spread(around: f64) -> Vec<f64> {
+    /// The 100 lots of one launch: the middle at `around`, on ten levels; the last lot, 1 % of
+    /// them, lengthened by the share `tail` of the middle (none at 0).
+    fn lots(around: f64, tail: f64) -> Vec<f64> {
         (0..100)
-            .map(|i| around + f64::from(i % 10) * 0.01)
+            .map(|i| {
+                if i == 99 {
+                    around * (1.0 + tail)
+                } else {
+                    around + f64::from(i % 10) * LEVEL
+                }
+            })
             .collect()
     }
 
-    fn decided(launches: &[Launch]) -> u64 {
-        let paths = vec![read_path(launches, "one-shot", Some(41.67))];
-        decide(&paths, launches, false)["issue"]
-            .as_u64()
-            .unwrap_or(0)
+    /// The launches of a run, the two builds in turn: launch `e` of the head plays
+    /// `head(e)`, launch `e` of the reference `reference(e)`.
+    fn run(head: impl Fn(u64) -> Vec<f64>, reference: impl Fn(u64) -> Vec<f64>) -> Vec<Launch> {
+        (0..EXECUTIONS)
+            .flat_map(|e| {
+                [
+                    launch(2 * e, Build::Reference, &reference(e), false),
+                    launch(2 * e + 1, Build::Head, &head(e), false),
+                ]
+            })
+            .collect()
     }
 
-    /// The same crate on both sides is a control of the noise: issue 3, never issue 1.
+    /// The share execution `e` lengthens its tail by, from 0 to `MOST_TAIL`, `shift` tenths of
+    /// the range further: the same deterministic rule, a different share in each execution.
+    fn tail_share(e: u64, shift: u64) -> f64 {
+        MOST_TAIL * (e + shift) as f64 / EXECUTIONS as f64
+    }
+
+    fn passed() -> Control {
+        Control::Passed {
+            file: "control.json".to_owned(),
+        }
+    }
+
+    fn decision(launches: &[Launch], control: &Control) -> Value {
+        let paths = vec![read_path(launches, "one-shot", Some(STEP))];
+        decide(&paths, launches, control)
+    }
+
+    fn decided(launches: &[Launch]) -> u64 {
+        decision(launches, &passed())["issue"].as_u64().unwrap_or(0)
+    }
+
+    /// Both builds drawn from the same rule: the middle of the lots equal, and in each execution
+    /// 1 % of the lots lengthened by a share from 0 to 2 %, different from one execution to the
+    /// next and between the builds. The tail's noise is read from the tail: issue 1.
     #[test]
-    fn the_same_crate_on_both_sides_is_issue_3() {
-        let launches = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &spread(30.0), false),
-        ];
-        let paths = vec![read_path(&launches, "one-shot", Some(41.67))];
-        assert_eq!(decide(&paths, &launches, true)["issue"], json!(UNDECIDED));
+    fn a_tail_noise_shared_by_both_builds_is_not_a_loss() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 1)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let path = read_path(&launches, "one-shot", Some(STEP));
+        assert_eq!(path["p50"]["verdict"], json!("in the noise"), "{path}");
+        assert_eq!(path["p99"]["verdict"], json!("in the noise"), "{path}");
+        assert_eq!(
+            path["head"]["p99_of_each_execution_ns"]
+                .as_array()
+                .map(Vec::len),
+            Some(10)
+        );
+        assert_eq!(decided(&launches), NOT_SLOWER);
+    }
+
+    /// The middle equal; in each execution of the head, the tail lengthened by far more than the
+    /// factor of the noise times the interquartile range of the 99th percentiles: issue 2.
+    #[test]
+    fn a_head_slower_at_p99_only_is_issue_2() {
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let path = read_path(&launches, "one-shot", Some(STEP));
+        assert_eq!(path["p50"]["head_slower"], json!(false), "{path}");
+        assert_eq!(path["p99"]["head_slower"], json!(true), "{path}");
+        assert_eq!(decided(&launches), SLOWER);
+    }
+
+    /// The same crate on both sides is the control: the same values pass it, issue 3; the tail
+    /// of one side lengthened fails it on the path, named, issue 3, never 2.
+    #[test]
+    fn a_control_of_the_noise_tells_whether_the_rule_holds() {
+        let same = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let held = decision(&same, &Control::ThisRun);
+        assert_eq!(held["issue"], json!(UNDECIDED), "{held}");
+        assert_eq!(held["control"]["passed"], json!(true), "{held}");
+        let longer = run(
+            |e| lots(MIDDLE, tail_share(e, 0) + MOST_TAIL * 5.0),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let failed = decision(&longer, &Control::ThisRun);
+        assert_eq!(failed["issue"], json!(UNDECIDED), "{failed}");
+        assert_eq!(failed["control"]["passed"], json!(false), "{failed}");
+        assert_eq!(
+            failed["control"]["failed_on"],
+            json!(["one-shot (the head slower)"])
+        );
+    }
+
+    /// The settings of a measure by variable, its reference `reference`.
+    fn measure(reference: &str) -> Value {
+        json!({
+            HEAD: "h",
+            REFERENCE: reference,
+            CONTROL: "control.json",
+            "T3DD_ORDONNANCEUR_LOTS": 500,
+        })
+    }
+
+    /// The result of a control of the head `head`, passed or not, of the day `date`.
+    fn control_file(head: &str, passed: bool, date: &str) -> Value {
+        json!({
+            "bench": "ordonnanceur",
+            "machine_at_rest": true,
+            "date_utc": date,
+            "settings": { "noise_iqr_permille": 2000 },
+            "bench_settings": { "settings_by_variable": {
+                HEAD: head,
+                REFERENCE: head,
+                CONTROL: Value::Null,
+                "T3DD_ORDONNANCEUR_LOTS": 500,
+            }},
+            "result": { "decision": { "control": { "passed": passed }, "words": "" } },
+        })
+    }
+
+    /// A net loss decides nothing without a passed control of the same head and settings, the
+    /// reference set aside: issue 3; after one, issue 2.
+    #[test]
+    fn a_measure_without_a_passed_control_does_not_decide() {
+        let loss = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        let machine = json!({ "noise_iqr_permille": 2000 });
+        let now = "2026-12-03T10:00:00Z";
+        let judged =
+            |file: &Value| Control::judged("control.json", file, &measure("r"), &machine, now);
+        let unset = Control::Missing {
+            file: None,
+            why: vec!["unset".to_owned()],
+        };
+        assert_eq!(decision(&loss, &unset)["issue"], json!(UNDECIDED));
+        let failed = judged(&control_file("h", false, "2026-12-03T08:00:00Z"));
+        assert_eq!(decision(&loss, &failed)["issue"], json!(UNDECIDED));
+        let other_head = judged(&control_file("g", true, "2026-12-03T08:00:00Z"));
+        assert_eq!(decision(&loss, &other_head)["issue"], json!(UNDECIDED));
+        let other_day = judged(&control_file("h", true, "2026-12-02T23:00:00Z"));
+        assert_eq!(decision(&loss, &other_day)["issue"], json!(UNDECIDED));
+        let good = judged(&control_file("h", true, "2026-12-03T08:00:00Z"));
+        assert_eq!(good, passed(), "{good:?}");
+        let decided = decision(&loss, &good);
+        assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
+        assert_eq!(decided["control"]["file"], json!("control.json"));
     }
 
     #[test]
@@ -379,81 +763,65 @@ mod tests {
     /// The same values on both sides: in the noise, issue 1.
     #[test]
     fn the_same_figures_on_both_sides_are_issue_1() {
-        let launches = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &spread(30.0), false),
-        ];
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
         assert_eq!(decided(&launches), NOT_SLOWER);
     }
 
     /// The head faster beyond the noise: issue 1 too.
     #[test]
     fn a_faster_head_is_issue_1() {
-        let launches = [
-            launch(0, Build::Reference, &spread(31.0), false),
-            launch(1, Build::Head, &spread(30.0), false),
-        ];
+        let launches = run(
+            |e| lots(MIDDLE, tail_share(e, 0)),
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+        );
+        let path = read_path(&launches, "one-shot", Some(STEP));
+        assert_eq!(path["p50"]["verdict"], json!("the head is faster"));
         assert_eq!(decided(&launches), NOT_SLOWER);
     }
 
-    /// The head slower beyond the noise: issue 2.
+    /// The head slower beyond the noise in the middle: issue 2.
     #[test]
     fn a_slower_head_is_issue_2() {
-        let launches = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &spread(31.0), false),
-        ];
+        let launches = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
         assert_eq!(decided(&launches), SLOWER);
-        let path = read_path(&launches, "one-shot", Some(41.67));
+        let path = read_path(&launches, "one-shot", Some(STEP));
         assert_eq!(path["p50"]["verdict"], json!("the head is slower"));
-    }
-
-    /// Slower at p99 only, the medians alike: issue 2.
-    #[test]
-    fn a_head_slower_at_p99_only_is_issue_2() {
-        let mut slow_tail = spread(30.0);
-        slow_tail[99] = 40.0;
-        slow_tail[98] = 40.0;
-        let launches = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &slow_tail, false),
-        ];
-        let path = read_path(&launches, "one-shot", Some(41.67));
-        assert_eq!(path["p50"]["head_slower"], json!(false));
-        assert_eq!(path["p99"]["head_slower"], json!(true));
-        assert_eq!(decided(&launches), SLOWER);
     }
 
     /// A lot refused, or a launch not at rest, decides nothing, even beside a loss: issue 3.
     #[test]
     fn a_lot_refused_or_a_launch_not_at_rest_is_issue_3() {
-        let refused = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &spread(31.0), true),
-        ];
+        let mut refused = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
+        refused.push(launch(99, Build::Head, &lots(MIDDLE, 0.0), true));
         assert_eq!(decided(&refused), UNDECIDED);
-        let mut busy = [
-            launch(0, Build::Reference, &spread(30.0), false),
-            launch(1, Build::Head, &spread(31.0), false),
-        ];
+        let mut busy = run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        );
         busy[0].not_at_rest.push("the load".to_owned());
         assert_eq!(decided(&busy), UNDECIDED);
         assert_eq!(
-            decided(&[launch(0, Build::Head, &spread(30.0), false)]),
+            decided(&[launch(0, Build::Head, &lots(MIDDLE, 0.0), false)]),
             UNDECIDED
         );
     }
 
-    /// Both ranges zero and the medians under 1.5 steps of N apart: below the clock, issue 3.
+    /// Both ranges zero and the values under 1.5 steps of N apart: below the clock, issue 3.
     #[test]
     fn a_gap_below_the_clock_is_issue_3() {
-        let launches = [
-            launch(0, Build::Reference, &[30.0; 100], false),
-            launch(1, Build::Head, &[30.05; 100], false),
-        ];
+        let launches = run(|_| vec![30.05; 100], |_| vec![30.0; 100]);
         // 41.67 ns over 1 000 fires: 0.042 ns a step; 0.05 is under 1.5 steps.
         assert_eq!(decided(&launches), UNDECIDED);
-        let path = read_path(&launches, "one-shot", Some(41.67));
+        let path = read_path(&launches, "one-shot", Some(STEP));
         assert_eq!(path["below_the_clock"], json!(true));
     }
 }

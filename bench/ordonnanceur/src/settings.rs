@@ -3,11 +3,13 @@
 //! side's own settings are `bench-runner`'s.
 
 use bench_runner::{
-    ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes, clock_step_ns, git,
-    given_folder, setting_text, whole_setting,
+    MachineSettings, ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes,
+    clock_step_ns, git, given_folder, hide_personal, setting_text, utc_now, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+use crate::rules::Control;
 
 /// The paths of the part « fire », in the order a launch plays them: the names of the measured
 /// program (`timed/src/fire.rs`, `Path::name`).
@@ -23,8 +25,34 @@ pub const REFERENCE: &str = "T3DD_ORDONNANCEUR_REFERENCE";
 pub const MAINLINE: &str = "T3DD_ORDONNANCEUR_MAINLINE";
 /// The folder of the copies and their builds (bench.ordonnanceur.work).
 pub const WORK: &str = "T3DD_ORDONNANCEUR_WORK";
+/// The result file of the control « A against A » of the session (bench.ordonnanceur.control):
+/// no default; read by a measure whose two builds hold different crates (`rules::Control`).
+pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
+/// The paths played (bench.ordonnanceur.fire.paths).
+const FIRE_PATHS: &str = "T3DD_ORDONNANCEUR_FIRE_PATHS";
+/// K (bench.ordonnanceur.fire.timers).
+const FIRE_TIMERS: &str = "T3DD_ORDONNANCEUR_FIRE_TIMERS";
+/// R (bench.ordonnanceur.fire.rounds).
+const FIRE_ROUNDS: &str = "T3DD_ORDONNANCEUR_FIRE_ROUNDS";
+/// The period of a periodic timer (bench.ordonnanceur.fire.period_ns).
+const FIRE_PERIOD_NS: &str = "T3DD_ORDONNANCEUR_FIRE_PERIOD_NS";
+/// The tolerance given (bench.ordonnanceur.fire.tolerance_ns).
+const FIRE_TOLERANCE_NS: &str = "T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS";
+/// The lots kept in a launch (bench.ordonnanceur.lots).
+const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
+/// The lots of warm-up (bench.ordonnanceur.warmup_lots).
+const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
+/// The launches of each build (bench.ordonnanceur.executions).
+const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
+/// The budget of a call of `pump` (bench.ordonnanceur.pump_budget_ns).
+const PUMP_BUDGET_NS: &str = "T3DD_ORDONNANCEUR_PUMP_BUDGET_NS";
+/// The frequency of one cycle (bench.ordonnanceur.cycle_mhz).
+const CYCLE_MHZ: &str = "T3DD_ORDONNANCEUR_CYCLE_MHZ";
 /// The bench's own folder in it.
 pub const WORK_FOLDER: &str = "t3dd-ordonnanceur";
+/// The part of the name of the result file of a control « A against A » (the two builds hold
+/// the same crate): never the published name, which its measure takes.
+const CONTROL_PART: &str = "control";
 
 /// Setting default (bench.ordonnanceur.mainline): the branch the lots of the engine start from
 /// and merge into. The reference is the last commit of it the head took (their merge base).
@@ -50,12 +78,12 @@ pub const DEFAULT_PERIOD_NS: u64 = 1;
 /// longer than a round would leave calls of `pump` without a round (point 30 (a)).
 pub const DEFAULT_TOLERANCE_NS: u64 = 0;
 /// Setting default (bench.ordonnanceur.lots): the lots kept in a launch, for each path, 500:
-/// over the launches of a build, enough values that the 1 % slowest hold tens of lots.
+/// the 1 % slowest of a launch, which its 99th percentile reads, hold five lots.
 pub const DEFAULT_LOTS: u64 = 500;
-/// Setting bound (bench.ordonnanceur.lots): 50 lots kept at least in a measure, so that the
-/// launches of a build give at least a hundred values and their 99th percentile is read between
-/// two of them.
-pub const LEAST_LOTS: u64 = 50;
+/// Setting bound (bench.ordonnanceur.lots): 100 lots kept at least in a launch of a measure, a
+/// bound of structure: the 99th percentile is read in each launch, and a lot at least must lie
+/// past it (point 30 (e)).
+pub const LEAST_LOTS: u64 = 100;
 /// Setting default (bench.ordonnanceur.warmup_lots): the lots played first and set aside, for
 /// each path of each launch, 50: a tenth of the lots kept; the table, the arena and the caches
 /// are warm well before.
@@ -65,9 +93,11 @@ pub const LEAST_WARMUP_LOTS: u64 = 1;
 /// Setting default (bench.ordonnanceur.executions): the launches of each build, 10: the same
 /// number for both, in turn; the median of several runs (rule of measure 5).
 pub const DEFAULT_EXECUTIONS: u64 = 10;
-/// Setting bound (bench.ordonnanceur.executions): two launches at least of each build in a
-/// measure: one launch is not a dispersion.
-pub const LEAST_EXECUTIONS: u64 = 2;
+/// Setting bound (bench.ordonnanceur.executions): four launches at least of each build in a
+/// measure, a bound of structure: the 99th percentiles of the launches are compared by their
+/// median and their interquartile range, whose quartiles fall between distinct values only from
+/// four of them (point 30 (e)).
+pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
 /// far longer than a round; a call never stops on it here, its search finding nothing after
 /// the round.
@@ -103,6 +133,8 @@ pub struct Settings {
     pub executions: u64,
     /// The paths played, in the order of `PATHS`.
     pub paths: Vec<String>,
+    /// The control of the session: this run, or the one a measure read.
+    pub control: Control,
     /// What each launch of the measured program is given (`--params`), but the changes of the
     /// clock, which the machine side reads.
     pub fire: Value,
@@ -150,7 +182,7 @@ fn paths(text: Option<String>) -> Result<Vec<String>, Stop> {
     for item in text.split(',').map(str::trim) {
         if !PATHS.contains(&item) {
             return Err(Stop::Usage(format!(
-                "T3DD_ORDONNANCEUR_FIRE_PATHS: unknown '{item}'; known: {}",
+                "{FIRE_PATHS}: unknown '{item}'; known: {}",
                 PATHS.join(", ")
             )));
         }
@@ -189,15 +221,19 @@ pub fn resolution(path: &str, timers: u64, rounds: u64, step: f64, cycle_mhz: u6
     })
 }
 
-/// What the result file of a measure adds to the published name: the paths played, when not all;
-/// then each setting that changes the figures and differs from its default, so that another
-/// measure never takes the published name.
-pub fn variant_parts(paths: &[String], differing: &[&str]) -> Vec<String> {
+/// What the result file of a run adds to the published name: the paths played, when not all;
+/// then each setting that changes the figures and differs from its default; then
+/// [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
+/// control of a session takes the published name.
+pub fn variant_parts(paths: &[String], differing: &[&str], same_crate: bool) -> Vec<String> {
     let mut out = Vec::new();
     if paths.len() != PATHS.len() {
         out.push(paths.join("+"));
     }
     out.extend(differing.iter().map(|d| (*d).to_owned()));
+    if same_crate {
+        out.push(CONTROL_PART.to_owned());
+    }
     out
 }
 
@@ -227,39 +263,25 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     };
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
 
-    let least = |measure: u64, trial_least: u64| if trial { trial_least } else { measure };
-    let paths = paths(setting_text("T3DD_ORDONNANCEUR_FIRE_PATHS")?)?;
-    let timers = whole_setting("T3DD_ORDONNANCEUR_FIRE_TIMERS", DEFAULT_TIMERS, 1)?;
+    let paths = paths(setting_text(FIRE_PATHS)?)?;
+    let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
     if timers > MOST_TIMERS {
         return Err(Stop::Usage(format!(
-            "T3DD_ORDONNANCEUR_FIRE_TIMERS must be at most {MOST_TIMERS} (task.max_timers), \
-             not {timers}"
+            "{FIRE_TIMERS} must be at most {MOST_TIMERS} (task.max_timers), not {timers}"
         )));
     }
-    let rounds = whole_setting("T3DD_ORDONNANCEUR_FIRE_ROUNDS", DEFAULT_ROUNDS, 1)?;
-    let period_ns = whole_setting("T3DD_ORDONNANCEUR_FIRE_PERIOD_NS", DEFAULT_PERIOD_NS, 1)?;
-    let tolerance_ns = whole_setting(
-        "T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS",
-        DEFAULT_TOLERANCE_NS,
-        0,
-    )?;
-    let lots = whole_setting("T3DD_ORDONNANCEUR_LOTS", DEFAULT_LOTS, least(LEAST_LOTS, 1))?;
-    let warmup_lots = whole_setting(
-        "T3DD_ORDONNANCEUR_WARMUP_LOTS",
-        DEFAULT_WARMUP_LOTS,
-        least(LEAST_WARMUP_LOTS, 0),
-    )?;
-    let executions = whole_setting(
-        "T3DD_ORDONNANCEUR_EXECUTIONS",
-        DEFAULT_EXECUTIONS,
-        least(LEAST_EXECUTIONS, 1),
-    )?;
-    let pump_budget_ns = whole_setting(
-        "T3DD_ORDONNANCEUR_PUMP_BUDGET_NS",
-        DEFAULT_PUMP_BUDGET_NS,
-        1,
-    )?;
-    let cycle_mhz = whole_setting("T3DD_ORDONNANCEUR_CYCLE_MHZ", DEFAULT_CYCLE_MHZ, 1)?;
+    let rounds = whole_setting(FIRE_ROUNDS, DEFAULT_ROUNDS, 1)?;
+    let period_ns = whole_setting(FIRE_PERIOD_NS, DEFAULT_PERIOD_NS, 1)?;
+    let tolerance_ns = whole_setting(FIRE_TOLERANCE_NS, DEFAULT_TOLERANCE_NS, 0)?;
+    // A trial lowers the least counts of a measure to one lot and one launch.
+    let lots = whole_setting(LOTS, DEFAULT_LOTS, 1)?;
+    let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
+    let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
+    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 1)?;
+    enough_for_a_tail(lots, executions, trial)?;
+    let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
+    let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
+    let control_named = setting_text(CONTROL)?;
 
     // The step of the clock the measured program will read, read here once for the check of N:
     // the same clock, the same machine.
@@ -294,7 +316,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             differing.push(short);
         }
     }
-    let variant = variant_parts(&paths, &differing);
+    let same_crate = head.tasks_tree == reference.tasks_tree;
+    let variant = variant_parts(&paths, &differing, same_crate);
     let fire = json!({
         "paths": paths,
         "timers": timers,
@@ -312,11 +335,45 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
             "t3dd_tasks_tree": r.tasks_tree,
         })
     };
+    // Every setting of the bench by its variable, as in force: what a control of the session
+    // must share with its measure, but the reference and the control's file.
+    let by_variable = json!({
+        HEAD: head.commit,
+        REFERENCE: reference.commit,
+        MAINLINE: mainline,
+        WORK: work.folder.display().to_string(),
+        CONTROL: control_named,
+        FIRE_PATHS: paths,
+        FIRE_TIMERS: timers,
+        FIRE_ROUNDS: rounds,
+        FIRE_PERIOD_NS: period_ns,
+        FIRE_TOLERANCE_NS: tolerance_ns,
+        LOTS: lots,
+        WARMUP_LOTS: warmup_lots,
+        EXECUTIONS: executions,
+        PUMP_BUDGET_NS: pump_budget_ns,
+        CYCLE_MHZ: cycle_mhz,
+    });
+    let control = if same_crate {
+        Control::ThisRun
+    } else {
+        read_control(control_named.as_deref(), &by_variable)?
+    };
+    if let Control::Missing { file, why } = &control {
+        eprintln!(
+            "ordonnanceur: warning: no passed control « A against A » ({}): {}; this measure \
+             will decide nothing (issue 3)",
+            file.as_deref().unwrap_or("unset"),
+            why.join("; ")
+        );
+    }
     let written = json!({
         "head": written_revision(&head),
         "reference": written_revision(&reference),
         "mainline": mainline,
-        "same_crate_both_sides": head.tasks_tree == reference.tasks_tree,
+        "same_crate_both_sides": same_crate,
+        "control": control.written(),
+        "settings_by_variable": by_variable,
         "work_folder": WORK,
         "executions_per_build": executions,
         "fire": fire,
@@ -342,9 +399,80 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         executions,
         paths,
         fire,
+        control,
         variant,
         written,
     })
+}
+
+/// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
+/// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
+/// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
+/// which decides nothing, is not refused.
+pub fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
+    if trial {
+        return Ok(());
+    }
+    if lots < LEAST_LOTS {
+        return Err(Stop::Usage(format!(
+            "{LOTS} must be at least {LEAST_LOTS} in a measure, not {lots}: the 99th percentile \
+             of a launch needs a lot past it"
+        )));
+    }
+    if executions < LEAST_EXECUTIONS {
+        return Err(Stop::Usage(format!(
+            "{EXECUTIONS} must be at least {LEAST_EXECUTIONS} in a measure, not {executions}: the \
+             quartiles of the 99th percentiles of the launches need four of them"
+        )));
+    }
+    Ok(())
+}
+
+/// The control of a measure: the result file `named` (relative to the current folder, as
+/// `--output`), read and judged against the measure's settings `by_variable`, those of the
+/// machine side in force and the day of today (UTC), all as a result writes them, the personal
+/// folders hidden. Missing, unread, or not serving: the measure decides nothing.
+fn read_control(named: Option<&str>, by_variable: &Value) -> Result<Control, Stop> {
+    let Some(named) = named else {
+        return Ok(Control::Missing {
+            file: None,
+            why: vec![format!(
+                "{CONTROL} unset: name the result of the control « A against A » of this session"
+            )],
+        });
+    };
+    let file = std::env::current_dir()
+        .map_err(|e| Stop::Usage(e.to_string()))?
+        .join(named);
+    let read = std::fs::read_to_string(&file)
+        .map_err(|e| format!("{}: {e}", file.display()))
+        .and_then(|text| {
+            serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", file.display()))
+        });
+    let envelope = match read {
+        Ok(envelope) => envelope,
+        Err(why) => {
+            return Ok(Control::Missing {
+                file: Some(named.to_owned()),
+                why: vec![format!("it could not be read: {why}")],
+            });
+        }
+    };
+    let machine = MachineSettings::from_environment()?.to_json();
+    Ok(Control::judged(
+        named,
+        &envelope,
+        &as_written(by_variable)?,
+        &as_written(&machine)?,
+        &utc_now()?,
+    ))
+}
+
+/// `value` as a result file writes it: the personal folders and names hidden
+/// (`bench_runner::hide_personal`).
+fn as_written(value: &Value) -> Result<Value, Stop> {
+    serde_json::from_str(&hide_personal(&value.to_string()))
+        .map_err(|e| Stop::Failed(format!("hiding the personal folders of {value}: {e}")))
 }
 
 impl Settings {
@@ -397,13 +525,30 @@ mod tests {
         assert_eq!(few["under_one_cycle"], json!(false));
     }
 
+    /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the
+    /// start: its tail would not be read; a trial is not.
+    #[test]
+    fn too_few_lots_or_launches_for_a_tail_are_refused() {
+        assert!(enough_for_a_tail(100, 4, false).is_ok());
+        assert!(matches!(
+            enough_for_a_tail(99, 4, false),
+            Err(Stop::Usage(_))
+        ));
+        assert!(matches!(
+            enough_for_a_tail(100, 3, false),
+            Err(Stop::Usage(_))
+        ));
+        assert!(enough_for_a_tail(1, 1, true).is_ok());
+    }
+
     #[test]
     fn a_variant_never_takes_the_published_name() {
         let all: Vec<String> = PATHS.iter().map(|p| (*p).to_owned()).collect();
-        assert!(variant_parts(&all, &[]).is_empty());
+        assert!(variant_parts(&all, &[], false).is_empty());
         assert_eq!(
-            variant_parts(&["one-shot".to_owned()], &["timers"]),
+            variant_parts(&["one-shot".to_owned()], &["timers"], false),
             vec!["one-shot".to_owned(), "timers".to_owned()]
         );
+        assert_eq!(variant_parts(&all, &[], true), vec!["control".to_owned()]);
     }
 }
