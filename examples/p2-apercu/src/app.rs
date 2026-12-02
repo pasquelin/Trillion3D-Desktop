@@ -107,9 +107,9 @@ fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
     std::str::from_utf8(&room[at..]).unwrap_or_default()
 }
 
-/// The room of each of the words of the readout, in bytes: its bubble, the longest, says its way
-/// of counting, four parts and the budget in any of the languages.
-const READOUT_BYTES: usize = 8 * TEXT_BYTES;
+/// The room of each of the words of the readout, in bytes: its bubble, the longest, says a
+/// sentence a figure and four parts in any of the languages.
+const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 
 /// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
 const MILLI: f32 = 1000.0;

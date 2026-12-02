@@ -583,9 +583,10 @@ pub(crate) struct ReadoutPlace {
 /// Writes the readout of the engine at its places of `canvas`, over the header and the status bar
 /// painted without it: in the header, the button of a header (the component) that writes
 /// `words.rate` in the first of `inks`, no glyph before it (its figure starts the line: its width
-/// changes with its digits), then `words.figures` in the second, ending at `header`, raised as
-/// `shown` says (under the pointer, held); `words.status` (muted) ending at `status`. Where the
-/// button lies. Cost: three lines of text, drawn once already; no allocation.
+/// changes with its digits), then `words.work` (the time of an image in brackets) in the second,
+/// then `words.memory` in the colour of text, ending at `header`, raised as `shown` says (under
+/// the pointer, held); `words.status` (muted) ending at `status`. Where the button lies. Cost:
+/// four lines of text, drawn once already; no allocation.
 pub(crate) fn draw_readout(
     canvas: &mut crate::canvas::Canvas,
     (text, look): (&crate::text::Text, &crate::widgets::Look),
@@ -606,7 +607,11 @@ pub(crate) fn draw_readout(
         (READOUT_STYLE, words.rate.as_str()),
         false,
     );
-    let width = lead + text.width(READOUT_STYLE, &words.figures);
+    let (work, memory) = (
+        text.width(READOUT_STYLE, &words.work),
+        text.width(READOUT_STYLE, &words.memory),
+    );
+    let width = lead + work + memory;
     let rect = Rect::new(header.right - width, header.y, width, header.height);
     // The pointer over it, as the component reads it: a move to its middle.
     let mut state = crate::widgets::ButtonState::default();
@@ -628,17 +633,23 @@ pub(crate) fn draw_readout(
         &state,
         (shown == crate::ui::Look::Pressed, Some(inks.0)),
     );
-    // The other figures right after the images a second, inside the button's room at its end.
+    // The time of an image right after the images a second, then the memory, inside the
+    // button's room at its end.
     let room = look.labelled_tool.0;
     let after = rect.x + lead - room;
-    crate::widgets::Words::write(
-        canvas,
-        text,
-        (after, header.y, header.height),
-        (READOUT_STYLE, inks.1),
-        &words.figures,
-        (rect.right() - room - after).max(0),
-    );
+    for (at, (ink, words)) in [after, after + work]
+        .into_iter()
+        .zip([(inks.1, &words.work), (look.text, &words.memory)])
+    {
+        crate::widgets::Words::write(
+            canvas,
+            text,
+            (at, header.y, header.height),
+            (READOUT_STYLE, ink),
+            words,
+            (rect.right() - room - at).max(0),
+        );
+    }
     rect
 }
 
@@ -1858,10 +1869,14 @@ mod tests {
         };
         let room = look.labelled_tool.0;
         // Moving, then at rest (the memory alone): the same button, no room for a glyph.
-        for (rate, figures) in [("120 FPS", " · RAM 235\u{a0}Mio"), ("", "RAM 235\u{a0}Mio")] {
+        for (rate, work, memory) in [
+            ("120 FPS", " (8,4\u{a0}ms)", " · RAM 235\u{a0}Mio"),
+            ("", "", "RAM 235\u{a0}Mio"),
+        ] {
             let words = crate::readout::Words {
                 rate: rate.to_owned(),
-                figures: figures.to_owned(),
+                work: work.to_owned(),
+                memory: memory.to_owned(),
                 ..Default::default()
             };
             let mut canvas = crate::canvas::Canvas::with_capacity(400 * 40);
@@ -1873,12 +1888,15 @@ mod tests {
                 (&words, (theme::DANGER, theme::DANGER)),
                 crate::ui::Look::Resting,
             );
-            let words_wide = text.width(READOUT_STYLE, rate) + text.width(READOUT_STYLE, figures);
+            let words_wide = [rate, work, memory]
+                .iter()
+                .map(|words| text.width(READOUT_STYLE, words))
+                .sum::<i64>();
             assert_eq!(button.width, 2 * room + words_wide, "{rate:?}");
             assert_eq!(button.right(), place.right);
+            let ground = canvas.pixel(0, 0);
             let first = (button.x..button.right()).find(|x| {
-                (button.y..button.y + button.height)
-                    .any(|y| canvas.pixel(*x, y) == Some(theme::DANGER))
+                (button.y..button.y + button.height).any(|y| canvas.pixel(*x, y) != ground)
             });
             assert!(
                 first.is_some_and(|x| x >= button.x + room),
