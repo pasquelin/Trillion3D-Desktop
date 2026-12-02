@@ -5526,9 +5526,10 @@ impl App {
             return Ok(());
         };
         if extent != running.presenter.extent() {
+            let screen = presenter::screen_pixels(&running.window);
             running
                 .presenter
-                .resize(&mut running.gpu, extent, main_marker()?)?;
+                .resize(&mut running.gpu, (extent, screen), main_marker()?)?;
             running.layer_stale = true;
         }
         let now = Instant::now();

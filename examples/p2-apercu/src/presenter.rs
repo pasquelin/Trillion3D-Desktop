@@ -311,12 +311,13 @@ impl Presenter {
     }
 
     /// Sets the images of the surface to `extent` pixels, after a change of the size or of the
-    /// density of the window: the layer, the output image, and the upload ring if it is too small.
-    /// On the main thread. Off the image: it allocates.
+    /// density of the window: the layer, the output image, and the upload ring if it is too small
+    /// (grown up to the pixels of the `screen` the window is on, see [`ring_grown`]). On the main
+    /// thread. Off the image: it allocates.
     pub(crate) fn resize(
         &mut self,
         gpu: &mut Gpu,
-        extent: LayerExtent,
+        (extent, screen): (LayerExtent, Option<usize>),
         main: MainThreadMarker,
     ) -> Result<(), String> {
         self.surface
@@ -328,7 +329,7 @@ impl Presenter {
         let output = new_output(device, extent)?;
         let before = core::mem::replace(&mut self.output, output);
         retire(device, before, &mut gpu.retiring)?;
-        if let Some(pixels) = ring_grown(self.ring.region_bytes(), image_pixels(extent)) {
+        if let Some(pixels) = ring_grown(self.ring.region_bytes(), image_pixels(extent), screen) {
             let ring = new_ring(device, pixels)?;
             let before = core::mem::replace(&mut self.ring, ring);
             retire(device, before.slot(), &mut gpu.retiring)?;
@@ -434,12 +435,22 @@ fn encode(
 }
 
 /// The pixels of each region of the upload ring made for an image of `needed` pixels, when the
-/// regions of the ring held, of `held_bytes` bytes, are too small: twice as many as they hold at
-/// least, so that a window resized by hand makes a few rings, not one at each step; none when they
-/// hold it.
-fn ring_grown(held_bytes: usize, needed: usize) -> Option<usize> {
+/// regions of the ring held, of `held_bytes` bytes, are too small: twice as many as they hold, so
+/// that a window resized by hand makes a few rings, not one at each step, yet never more than the
+/// `screen` the window is on holds when the system says it (a window never grows past its screen:
+/// twice would be memory held for nothing), the image always; none when they hold it.
+fn ring_grown(held_bytes: usize, needed: usize, screen: Option<usize>) -> Option<usize> {
     let held = held_bytes / PIXEL_BYTES;
-    (held < needed).then(|| needed.max(held.saturating_mul(2)))
+    let doubled = held.saturating_mul(2);
+    (held < needed).then(|| needed.max(screen.map_or(doubled, |most| doubled.min(most))))
+}
+
+/// The pixels of the screen `window` is on, if the system says it.
+pub(crate) fn screen_pixels(window: &winit::window::Window) -> Option<usize> {
+    window.current_monitor().map(|monitor| {
+        let size = monitor.size();
+        pixel_count(size.width, size.height)
+    })
 }
 
 /// An upload ring of [`IMAGES_IN_FLIGHT`] regions of `pixels` pixels each.
@@ -506,7 +517,7 @@ mod tests {
                 width: 400 + 4 * step,
                 height: 300 + 2 * step,
             };
-            if let Some(pixels) = ring_grown(held, image_pixels(extent)) {
+            if let Some(pixels) = ring_grown(held, image_pixels(extent), None) {
                 assert!(pixels >= image_pixels(extent), "it holds the image");
                 held = pixels * PIXEL_BYTES;
                 made += 1;
@@ -514,6 +525,21 @@ mod tests {
         }
         // From 400 by 300 to 4396 by 2298, 84 times the pixels: seven doublings, never more.
         assert!(made <= 7, "{made} rings made");
-        assert_eq!(ring_grown(held, held / PIXEL_BYTES), None, "kept");
+        assert_eq!(ring_grown(held, held / PIXEL_BYTES, None), None, "kept");
+    }
+
+    /// A ring grown by doubling never holds more than the screen the window is on: a window made
+    /// full screen a little past its ring grows it to the image, not to twice the ring.
+    #[test]
+    fn a_ring_grows_no_larger_than_the_screen_of_its_window() {
+        let ring = 10_800_000;
+        let full = 4112 * 2658;
+        let screen = Some(full);
+        let grown = ring_grown(ring * PIXEL_BYTES, full, screen);
+        assert_eq!(grown, Some(full), "the image, not {}", 2 * ring);
+        // Far under the screen, it still doubles; past what the system says, the image all the
+        // same.
+        assert_eq!(ring_grown(1000 * PIXEL_BYTES, 1500, screen), Some(2000));
+        assert_eq!(ring_grown(ring * PIXEL_BYTES, full, Some(1000)), Some(full));
     }
 }

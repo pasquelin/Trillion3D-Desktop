@@ -234,7 +234,8 @@ impl Pane {
             height: size.height.max(1),
         };
         if extent != self.presenter.extent() {
-            self.presenter.resize(gpu, extent, main)?;
+            let screen = crate::presenter::screen_pixels(&self.window);
+            self.presenter.resize(gpu, (extent, screen), main)?;
         }
         let extent = self.presenter.extent();
         self.canvas.resize(extent.width, extent.height);
