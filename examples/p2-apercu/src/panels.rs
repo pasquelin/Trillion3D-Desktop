@@ -2681,15 +2681,15 @@ impl Lines<'_> {
 
     /// The list of place `place` showing `value` in the control `row` of its line: the whole
     /// control, or, in a panel where a line holds a file, the columns of a chooser, the neutral
-    /// glyph of a list in its box and the room of the tools kept, so that every list of the
-    /// panel starts and ends where its fields of a file do.
+    /// glyph of a list in its box, so that every list of the panel starts where its fields of a
+    /// file do; a list has no tools, so it ends where every other control ends.
     fn chooser(&self, paint: &mut Paint<'_>, row: Rect, place: u8, value: &str) {
         if !self.columns {
             paint.list(row, place, value);
             return;
         }
         let look = paint.inputs.look;
-        let columns = crate::widgets::ChooserColumns::of(&look, row.control());
+        let columns = crate::widgets::ChooserColumns::of(&look, row.control()).without_tools();
         // A list of the modes of play wears the glyph of the mode held; any other, quiet, that of
         // a list.
         let chosen = paint.inputs.list_chosen.get(usize::from(place)).copied();
@@ -4737,8 +4737,9 @@ mod tests {
     }
 
     /// In every panel with lists, each list starts and ends where the others do and, in a panel
-    /// where a line holds a file, where the field of each file does; there, every list shows a
-    /// glyph in the box the files show theirs in: no hole.
+    /// where a line holds a file, starts where the field of each file does; there, every list shows
+    /// a glyph in the box the files show theirs in: no hole. A list has no tools: it ends where
+    /// every other control of the lines ends (a number, the last tool of a file), never short of it.
     #[test]
     fn every_chooser_of_a_panel_shares_its_edges_and_none_leaves_a_hole() {
         use crate::widgets::{AssetField, ChooserColumns};
@@ -4768,7 +4769,13 @@ mod tests {
             }
             for row in &fields {
                 let field = AssetField::field_in(&look, row.control());
-                assert_eq!((field.x, field.right()), first, "{panel:?}: a file");
+                assert_eq!(field.x, first.0, "{panel:?}: a file starts with the lists");
+                // The control of every line (a number's, a file's with its tools) ends there.
+                assert_eq!(
+                    row.right(),
+                    first.1,
+                    "{panel:?}: a list ends with the controls"
+                );
                 // Each list keeps the box of a glyph where the files show theirs, and draws one.
                 let span = Rect::new(row.x, lists[0].y, row.width, row.height);
                 let glyph = ChooserColumns::of(&look, span.control()).glyph;

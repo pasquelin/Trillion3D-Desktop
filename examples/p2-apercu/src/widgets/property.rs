@@ -226,6 +226,23 @@ impl ChooserColumns {
         }
     }
 
+    /// The same columns for a chooser with no tools (a list): its control reaches the end of the
+    /// room of the tools, where every other control of the lines ends; only the box of the glyph
+    /// stays, so that it starts where the others do.
+    pub(crate) fn without_tools(self) -> Self {
+        let end = self.tools.right();
+        Self {
+            control: Rect::new(
+                self.control.x,
+                self.control.y,
+                (end - self.control.x).max(0),
+                self.control.h,
+            ),
+            tools: Rect::new(end, self.tools.y, 0, self.tools.h),
+            ..self
+        }
+    }
+
     /// The slot of the tool `index` (0 the first) in the room of the tools: a control square each,
     /// the last ending with the room.
     pub(crate) fn tool(&self, look: &Look, index: i64) -> Rect {
