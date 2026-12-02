@@ -84,6 +84,13 @@ Options:
   --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
                      at each of its sides apart; default 512)
   --icon-bytes <n>   the bytes of coverage each of those generations holds (default 1048576)
+  --camera <x,y,z,yaw,tilt>
+                     place the camera of the view at the opening as the bar of the view writes it:
+                     where it stands (metres) then its yaw and its tilt (degrees, looking down is
+                     below zero); the values apart by commas with points (-6.6,4.78,-9.07,216,-21)
+                     or by semicolons or spaces with either sign (-6,60;4,78;-9,07;216;-21), or the
+                     bar's own words pasted; by the commands that restore and move the camera
+                     (it turns around the target of the start, at the distance to the eye)
   --spin <radians>   turn the camera by that much at every image (a measure of the images while
                      the view moves; the end line gives the time of each part of an image)
   --least-presented <share>
@@ -189,6 +196,9 @@ pub(crate) struct Options {
     pub(crate) history: usize,
     /// The icons and the bytes each of the two generations of the cache of icons holds.
     pub(crate) icon_bounds: (usize, usize),
+    /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
+    /// tilt in degrees, as the bar of the view writes them, if asked.
+    pub(crate) camera: Option<([f32; 3], f32, f32)>,
     /// A turn of the camera at every image, in radians, for a measure of the images while it
     /// turns.
     pub(crate) spin: Option<f64>,
@@ -252,6 +262,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         project: PathBuf::from(DEFAULT_PROJECT),
         history: crate::history::DEPTH,
         icon_bounds: (crate::icons::CACHE_ICONS, crate::icons::CACHE_ICON_BYTES),
+        camera: None,
         spin: None,
         cadence: CadenceRules {
             least_presented: DEFAULT_LEAST_PRESENTED,
@@ -322,6 +333,18 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 );
             }
             "--spin" => options.spin = Some(positive(&name, arguments.next())?),
+            "--camera" => {
+                let text = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs x,y,z,yaw,tilt"))?;
+                options.camera = Some(camera_placed(&text.to_string_lossy()).ok_or_else(|| {
+                    format!(
+                        "{name} needs five numbers, x,y,z,yaw,tilt (commas with points, or \
+                         semicolons with either sign), not {}",
+                        text.to_string_lossy()
+                    )
+                })?);
+            }
             "--least-presented" => {
                 let share = positive(&name, arguments.next())?;
                 if share > 1.0 {
@@ -418,6 +441,42 @@ fn positive(name: &str, value: Option<OsString>) -> Result<f64, String> {
     }
 }
 
+/// Fixed (format): the values a place of the camera holds: x, y, z, the yaw, the tilt.
+const CAMERA_VALUES: usize = 5;
+
+/// A place of the camera as `--camera` takes it: five numbers, x, y, z (metres), the yaw and the
+/// tilt (degrees). Apart by commas when the numbers write their decimals with points; else apart
+/// by semicolons, spaces or anything but a digit, a sign or a decimal sign (the bar of the view's
+/// own words: « X -6,60 · Y 4,78 · Z -9,07 m · Lacet 216° · Tangage -21° »), each number with a
+/// point or a comma. None when it does not hold five numbers.
+fn camera_placed(text: &str) -> Option<([f32; 3], f32, f32)> {
+    let number = |part: &str| {
+        part.replace(',', ".")
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite())
+    };
+    let apart_by_commas = !text.contains(|sign: char| sign == ';' || sign.is_whitespace())
+        && text.matches(',').count() + 1 == CAMERA_VALUES;
+    let mut values = [0.0_f32; CAMERA_VALUES];
+    let mut count = 0;
+    let keeps = |sign: char| sign.is_ascii_digit() || matches!(sign, '-' | '+' | '.' | ',');
+    let parts: Box<dyn Iterator<Item = &str>> = if apart_by_commas {
+        Box::new(text.split(','))
+    } else {
+        Box::new(
+            text.split(|sign: char| !keeps(sign))
+                .filter(|part| part.chars().any(|sign| sign.is_ascii_digit())),
+        )
+    };
+    for part in parts {
+        *values.get_mut(count)? = number(part)?;
+        count += 1;
+    }
+    let [x, y, z, yaw, tilt] = values;
+    (count == CAMERA_VALUES).then_some(([x, y, z], yaw, tilt))
+}
+
 /// The value of `name`: on or off.
 fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
     let value = value.ok_or_else(|| format!("{name} needs on or off"))?;
@@ -443,6 +502,34 @@ fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_of_the_camera_is_read_as_the_bar_of_the_view_writes_it() {
+        let asked = ([-6.6, 4.78, -9.07], 216.0, -21.0);
+        for line in [
+            "--camera -6.6,4.78,-9.07,216,-21",
+            "--camera -6,60;4,78;-9,07;216;-21",
+        ] {
+            let Ok(Parsed::Run(options)) = parse(words(line)) else {
+                panic!("{line}");
+            };
+            assert_eq!(options.camera, Some(asked), "{line}");
+        }
+        // The bar's own words, pasted as one argument.
+        let bar = "X -6,60 · Y 4,78 · Z -9,07 m   Lacet 216° · Tangage -21°";
+        let Ok(Parsed::Run(options)) = parse([OsString::from("--camera"), OsString::from(bar)])
+        else {
+            panic!("{bar}");
+        };
+        assert_eq!(options.camera, Some(asked));
+        // Decimal commas apart by commas cannot be read: refused, as four numbers are.
+        assert!(parse(words("--camera -6,60,4,78,-9,07,216,-21")).is_err());
+        assert!(parse(words("--camera 1,2,3,4")).is_err());
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("the defaults");
+        };
+        assert_eq!(options.camera, None);
+    }
 
     #[test]
     fn the_bounds_of_the_cache_of_icons_are_read() {
