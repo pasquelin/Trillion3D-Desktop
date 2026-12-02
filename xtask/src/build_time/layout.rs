@@ -818,8 +818,10 @@ mod tests {
             &options(Measure::Cold)?,
         )?;
         let held = layout.lock()?;
-        let path = layout.resolved_build.join(LOCK_FILE);
-        let shared = held.file.try_clone().map_err(Error::io("share", &path))?;
+        let shared = held
+            .file
+            .try_clone()
+            .map_err(Error::io("share", LOCK_FILE))?;
         // A process whose output is the open file of the lock, and which runs until its input
         // is closed: it shares the file for as long as the test needs.
         let mut sharer = Command::new("cat")

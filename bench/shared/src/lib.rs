@@ -3134,29 +3134,25 @@ mod tests {
 
         let folder = scratch("lock-shared");
         let file = folder.join("bench.flock");
-        let held = MachineLock::take(&file);
-        let shared = held
-            .as_ref()
-            .ok()
-            .and_then(|lock| lock.file.try_clone().ok());
-        assert!(shared.is_some(), "the lock is taken, and its file shared");
+        let Ok(held) = MachineLock::take(&file) else {
+            panic!("the lock is taken");
+        };
         // A process whose output is the open file of the lock, and which runs until its input
         // is closed: it shares the file for as long as the test needs.
-        let sharer = shared.and_then(|shared| {
+        let sharer = held.file.try_clone().and_then(|shared| {
             Command::new("cat")
                 .stdin(Stdio::piped())
                 .stdout(shared)
                 .spawn()
-                .ok()
         });
-        assert!(sharer.is_some(), "the process that shares the file starts");
+        let Ok(mut sharer) = sharer else {
+            panic!("the process that shares the file of the lock starts");
+        };
         drop(held);
         let again = MachineLock::take(&file);
         // Its input closed, the process ends; it is waited for before the test does.
-        if let Some(mut sharer) = sharer {
-            drop(sharer.stdin.take());
-            assert!(sharer.wait().is_ok());
-        }
+        drop(sharer.stdin.take());
+        assert!(sharer.wait().is_ok());
         assert!(again.is_ok(), "the lock dropped is taken again");
         drop(again);
         let _cleaned = fs::remove_dir_all(&folder);
