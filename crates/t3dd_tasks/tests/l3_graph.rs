@@ -3427,7 +3427,12 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             me,
-            &mut |harness, budget| harness.me.pump(budget).map_or(0, |report| report.ran),
+            &mut |harness, budget| {
+                harness.me.pump(budget).map_or_else(
+                    |refused| panic!("the pump was refused: {refused}"),
+                    |report| report.ran,
+                )
+            },
             "an attached participant",
         );
         let main = harness
@@ -3442,7 +3447,12 @@ fn urgent_first() {
         urgent_first_on(
             &mut harness,
             main_id,
-            &mut |_, budget| main.pump(budget).map_or(0, |report| report.ran),
+            &mut |_, budget| {
+                main.pump(budget).map_or_else(
+                    |refused| panic!("the pump was refused: {refused}"),
+                    |report| report.ran,
+                )
+            },
             "the main thread",
         );
     });

@@ -1582,10 +1582,8 @@ fn wait_inside_task_refused() {
         };
         scheduler.spawn_fixed_to(id, &WAIT_FROM_TASK, TaskPayload::default(), Band::Frame)?;
         // The task runs here, and gives the hand back while the task waited for is still held.
-        let ran = me
-            .pump(NanoDuration(u64::MAX))
-            .map_or(0, |report| report.ran);
-        assert_eq!(ran, 1);
+        let ran = me.pump(NanoDuration(u64::MAX)).map(|report| report.ran);
+        assert_eq!(ran, Ok(1));
         assert_eq!(WAITED.take(), Some(Err(TaskError::WaitInsideTask)));
         assert!(!scheduler.is_finished(held));
         // No thread slept, none was attached by a task: the two attachments of the test only.
