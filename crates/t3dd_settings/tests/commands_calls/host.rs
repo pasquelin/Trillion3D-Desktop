@@ -13,9 +13,9 @@ use t3dd_collections::SequencedRing;
 use t3dd_command::persist::StorageLock;
 use t3dd_command::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest,
-    CallSource, CallTicket, Capabilities, CommandSettingsValues, Envelope, GlobalInput,
-    HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask, MAIN_TRACK,
-    MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    CallSource, CallTicket, Capabilities, CommandSettingsChanged, CommandSettingsValues, Envelope,
+    GlobalInput, HistoryBounds, HistoryStore, HostFacts, InvocationId, JobPoll, JobTask,
+    MAIN_TRACK, MemoryStorage, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
     ShippedOutput, SpawnRefused, StorageBackend, StorageError, StorageOp, StoragePath,
     StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake, TrackCommands,
     WorldAccess, WorldRead,
@@ -26,8 +26,8 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingDecl, SettingSetDecl,
-    SettingSetValue, SettingValue, Settings, SettingsBuilder,
+    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingDecl, SettingList,
+    SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -325,6 +325,38 @@ pub fn lane_keys() -> [DeclaredKey; 2] {
     ]
 }
 
+/// The module of the settings marked `admin` of the tests.
+pub const GATE_MODULE: ModuleName = ModuleName("gate");
+
+/// Settings marked `admin`, as a module declares them: a list of scopes the player's file and
+/// the session give, under a former name too; and a folder of the project the engine trusts,
+/// its default a rule on the folder of configuration of the machine.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gate.settings", version = 1, default)]
+#[settings(domain = "gate", group = none)]
+pub struct GateSettings {
+    /// The scopes a connection of the tests is granted.
+    #[reflect(length(0..=8))]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "user, session", writer = author, renamed_from = ["gate.grants"],
+              admin)]
+    pub scopes: SettingList<String>,
+
+    /// A folder the engine of the tests reads back and believes.
+    #[reflect(length(0..=256))]
+    #[setting(default = derived(trusted_folder, reads = ["os.user_config_dir"]),
+              origin = "fact: os.user_config_dir", sources = "project, session",
+              writer = author, admin)]
+    pub folder: String,
+}
+
+/// `"gate"` when the machine has a folder of configuration, whatever it is; empty without one.
+fn trusted_folder(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Text(Box::from(
+        view.text("os.user_config_dir").map_or("", |_| "gate"),
+    ))
+}
+
 /// The file of the project.
 #[cfg(feature = "author-files")]
 pub const PROJECT_FILE: &str = "settings/project.toml";
@@ -480,7 +512,7 @@ impl WorldAccess for Lent {
 }
 
 /// The facts of the host of the tests.
-fn host_facts() -> HostFacts {
+pub fn host_facts() -> HostFacts {
     HostFacts {
         kind: HostKind::Game,
         profile: HostProfile::Development,
@@ -526,6 +558,8 @@ pub struct Host {
     source: CallSource,
     /// The operations of storage answered later, since the host started.
     answered_later: usize,
+    /// The settings of the registry of commands, as last applied.
+    command_settings: CommandSettingsValues,
 }
 
 /// What a host starts from: the text of the project file, other files of the project (a path
@@ -541,6 +575,9 @@ pub struct Start {
     /// Whether the host declares the lanes, a setting per key whose keys have defaults of
     /// their own or not.
     pub keyed: bool,
+    /// Whether the host declares the settings marked `admin` of the tests of the writes that
+    /// wait for a person.
+    pub marked: bool,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -568,6 +605,9 @@ impl Host {
         if start.keyed {
             builder.declare_keys(LANE_KINDS, &lane_keys());
             builder.add_set(LANE_MODULE, &LANE_SET)?;
+        }
+        if start.marked {
+            builder.add_set(GATE_MODULE, GateSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
@@ -681,7 +721,32 @@ impl Host {
             now: Nanos(1_000),
             source,
             answered_later: 0,
+            command_settings: settings,
         })
+    }
+
+    /// Gives the registry of commands its settings with `change` made, the way a host applies
+    /// them live; a field the registry refuses fails.
+    pub fn apply_command_settings(
+        &mut self,
+        change: impl FnOnce(&mut CommandSettingsValues),
+    ) -> Outcome {
+        let mut after = self.command_settings.clone();
+        change(&mut after);
+        let changed = CommandSettingsChanged::between(&self.command_settings, &after);
+        let refused = self.commands.apply_settings(&after, &changed);
+        if refused != CommandSettingsChanged::default() {
+            return Err(format!("the registry refused the fields {refused:?}").into());
+        }
+        self.command_settings = after;
+        Ok(())
+    }
+
+    /// The calls of `source` a person approved, taken again: their answers kept.
+    pub fn service_waits(&mut self, source: &mut CallSource) {
+        let answered = self.commands.service_waits(source);
+        self.answers
+            .extend(answered.into_iter().map(|envelope| *envelope));
     }
 
     /// Calls `name` with `args` from the source of the test; the call is queued, or answered.
@@ -825,7 +890,7 @@ impl Host {
     }
 
     /// The final answer of a call: at once, or once everything settled.
-    fn settled(&mut self, ticket: CallTicket) -> Envelope {
+    pub fn settled(&mut self, ticket: CallTicket) -> Envelope {
         match ticket {
             CallTicket::Ready(envelope) => *envelope,
             CallTicket::Queued(invocation) => {

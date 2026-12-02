@@ -44,6 +44,7 @@ macro_rules! one_value_set {
                 writer: Writer::Author,
                 scope: $scope,
                 simulation: false,
+                admin: false,
                 takes_effect: TakesEffect::NextBoundary,
                 group: None,
                 selects: None,

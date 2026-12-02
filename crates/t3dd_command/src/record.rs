@@ -7,7 +7,7 @@
 //! replayed, it gives the same results and the same identities.
 
 use serde_json::{Map, Value, json};
-use t3dd_base::{IdSource, PlayerId, SessionSeed, TickIndex, TrackId};
+use t3dd_base::{BuiltDetail, ErrorMessage, IdSource, PlayerId, SessionSeed, TickIndex, TrackId};
 use t3dd_collections::FixedRecord;
 
 use crate::codes;
@@ -653,15 +653,39 @@ pub struct LineResult {
     pub differs: bool,
 }
 
+/// The recorded source the source of a replay derives from: a script keeps no source, every
+/// call of a replay comes from the one source of its run.
+pub(crate) const REPLAYED_SOURCE: SourceId = SourceId::live(0);
+
+/// The line of a replay that waits for a person: the replay pauses on it.
+struct PersonWait {
+    /// The token of the request.
+    token: u64,
+    /// The call, among those awaited.
+    invocation: InvocationId,
+    /// The line, from 1.
+    line: usize,
+    /// The step the pause began at.
+    since: u64,
+}
+
 /// A script being replayed, driven by its host at each step: calls given back to the queue
-/// of their track at their step, results collected, checkpoints checked.
+/// of their track at their step, results collected, checkpoints checked. A line that waits
+/// for a person pauses it: nothing after it is given until the call approved is taken again
+/// (`take_approved`), or the line fails.
 pub struct ScriptRun {
     source: CallSource,
     script: Script,
     next: usize,
     start: Option<u64>,
-    /// The calls given and not answered, with the rank of their line in `script.lines`.
+    /// The calls given and not answered, with the rank of their line in `script.lines`; the
+    /// line that waits for a person among them.
     waiting: Vec<(InvocationId, usize)>,
+    /// The line that waits for a person, if one does.
+    person: Option<PersonWait>,
+    /// The step a pause that ended began at: the start moves by its length at the next
+    /// `submit_due`, which knows the step.
+    pause_ended: Option<u64>,
     results: Vec<LineResult>,
     /// The results kept at most: those past it are counted, not kept.
     results_kept: usize,
@@ -675,14 +699,18 @@ pub struct ScriptRun {
 }
 
 impl ScriptRun {
-    /// A replay of `script`, its derived source numbered by `run`.
+    /// A replay of `script`, its derived source numbered by `run`. `run` is never 0, nor the
+    /// number of another replay still running on the same registry: two replays of one number
+    /// share their source, and the end of one (`end`) would take the requests of the other out.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
         Self {
-            source: CallSource::replay(run, SourceId::live(0), grants),
+            source: CallSource::replay(run, REPLAYED_SOURCE, grants),
             script,
             next: 0,
             start: None,
             waiting: Vec::new(),
+            person: None,
+            pause_ended: None,
             results: Vec::new(),
             results_kept: usize::MAX,
             results_dropped: 0,
@@ -706,9 +734,9 @@ impl ScriptRun {
     }
 
     /// The step at which the next line is due, counted as `submit_due` counts it; `None`
-    /// as soon as possible, or when there is no line left.
+    /// as soon as possible, while a line waits for a person, or when there is no line left.
     pub fn next_due(&self) -> Option<u64> {
-        if self.asap || self.stopped.is_some() {
+        if self.asap || self.stopped.is_some() || self.person.is_some() {
             return None;
         }
         let start = self.start?;
@@ -730,16 +758,21 @@ impl ScriptRun {
     }
 
     /// Gives the calls due at `tick` to the queues of their tracks; stops at a checkpoint
-    /// due, which the host checks with `check`.
+    /// due, which the host checks with `check`. Nothing while a line waits for a person; the
+    /// steps that pause lasted do not count, the lines after it keep their recorded spacing.
     pub fn submit_due(
         &mut self,
         registry: &Registry,
         tick: TickIndex,
     ) -> Option<&ScriptCheckpoint> {
-        if self.stopped.is_some() {
+        if self.stopped.is_some() || self.person.is_some() {
             return None;
         }
-        let start = *self.start.get_or_insert(tick.0);
+        let mut start = *self.start.get_or_insert(tick.0);
+        if let Some(since) = self.pause_ended.take() {
+            start = start.saturating_add(tick.0.saturating_sub(since));
+            self.start = Some(start);
+        }
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
             let rank = self.next;
@@ -779,6 +812,18 @@ impl ScriptRun {
                     match registry.call(&mut self.source, request) {
                         CallTicket::Queued(invocation) => self.waiting.push((invocation, rank)),
                         CallTicket::Ready(envelope) => {
+                            // Waiting for a person is not the result of the line: the replay
+                            // pauses on it, nothing after it is given.
+                            if let Some(token) = token_asked(&envelope) {
+                                self.waiting.push((envelope.invocation, rank));
+                                self.person = Some(PersonWait {
+                                    token,
+                                    invocation: envelope.invocation,
+                                    line: call.line,
+                                    since: tick.0,
+                                });
+                                return None;
+                            }
                             self.collect_line(registry, &envelope, rank);
                             // A call refused at once stops the replay there.
                             if self.stopped.is_some() {
@@ -838,8 +883,55 @@ impl ScriptRun {
             return false;
         };
         let (_, line) = self.waiting.swap_remove(rank);
+        // The line that waited for a person answered (refused, past its time, or played):
+        // the pause ends.
+        if self
+            .person
+            .as_ref()
+            .is_some_and(|wait| wait.invocation == envelope.invocation)
+        {
+            self.end_pause();
+        }
         self.collect_line(registry, envelope, line);
         true
+    }
+
+    /// Takes again the call a person approved, when a line waits for one: dispatched with the
+    /// source of the replay, as an endpoint takes the calls of its sources; its answer, at once
+    /// or later, is the result of its line. The pause ends once it is taken. Called by the host
+    /// at each step, before `submit_due`; nothing, and no lock, when no line waits.
+    pub fn take_approved(&mut self, registry: &Registry) {
+        if self.person.is_none() {
+            return;
+        }
+        let mut answered = Vec::new();
+        if registry.service_confirmations(&mut self.source, &mut answered) {
+            self.end_pause();
+        }
+        for envelope in answered {
+            self.collect(registry, &envelope);
+        }
+    }
+
+    /// Takes the calls of the replay out of the table of confirmations, at its end, whatever
+    /// the end: no one takes them again. A request a person still had before them is said
+    /// withdrawn (`confirmation.resolved`).
+    pub fn end(&mut self, registry: &Registry) {
+        self.person = None;
+        registry.withdraw_replay(self.source.id());
+    }
+
+    /// The line that waits for a person, if one does: the token of its request and the line,
+    /// from 1.
+    pub fn waits_for_person(&self) -> Option<(u64, usize)> {
+        self.person.as_ref().map(|wait| (wait.token, wait.line))
+    }
+
+    /// The pause ends: the next `submit_due` moves the start by its length.
+    fn end_pause(&mut self) {
+        if let Some(wait) = self.person.take() {
+            self.pause_ended = Some(wait.since);
+        }
     }
 
     /// Keeps the result of the call of the line of rank `rank` in `script.lines`.
@@ -899,6 +991,24 @@ impl ScriptRun {
     pub fn origin(&self) -> CallOrigin {
         CallOrigin::Script
     }
+}
+
+/// The token of the request of `envelope`, when it answers that its call waits for a person:
+/// the detail `token` of `command.needs_confirmation`, hexadecimal.
+fn token_asked(envelope: &Envelope) -> Option<u64> {
+    if envelope.error_code() != Some(codes::NEEDS_CONFIRMATION) {
+        return None;
+    }
+    let ErrorMessage::Built(message) = &envelope.error.as_ref()?.0.message else {
+        return None;
+    };
+    message
+        .details
+        .iter()
+        .find_map(|(name, detail)| match detail {
+            BuiltDetail::Text(text) if *name == "token" => u64::from_str_radix(text, 16).ok(),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

@@ -52,6 +52,11 @@ instance, in a client that takes a command and its arguments:
 Any other argument is refused, by name: nothing is ignored in silence. Each form also accepts
 `--flag=value`.
 
+Writing `mcp.grants` or `mcp.confirm_classes`, like any setting marked admin (see the manual of
+the settings), needs the scope `admin`: without it, the write waits for a person who confirms it
+at the moment. This host has no person to confirm: such a write is never applied. To change
+these settings, launch the host with `--grant admin`, or write the player's file by hand.
+
 ## What it reads at the start
 
 In this order, the strongest last:

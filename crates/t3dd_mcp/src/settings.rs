@@ -348,7 +348,7 @@ pub struct McpSettings {
     /// `approve`.
     #[setting(default = SettingList::of(&[GrantedScope::Observe]), machine = none,
               origin = "reasoning: a connection of MCP is an agent of AI, read-only by default (DEC-210, DEC-216); what changes something goes through mcp.confirm_classes",
-              sources = "user, session", writer = author,
+              sources = "user, session", writer = author, admin,
               takes_effect = reload(host, reason = "the scopes of a connection are set when it opens: the gate applies those of its source, which the host gives once, and the list says those"))]
     #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
@@ -360,7 +360,7 @@ pub struct McpSettings {
                                           ConfirmedClass::External]),
               machine = none,
               origin = "reasoning: each change an agent of AI asks is confirmed by a person (DEC-210); a person who wants an autonomous agent takes classes out here, or launches the host with --grant",
-              sources = "user, session", writer = author,
+              sources = "user, session", writer = author, admin,
               takes_effect = reload(host, reason = "the scopes of a connection are set when it opens: the gate applies those of its source, which the host gives once, and the list says those"))]
     #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
@@ -1153,6 +1153,20 @@ mod tests {
                 &*error.message,
                 format!("{name}: {form}"),
                 "{name}: {wrong}"
+            );
+        }
+    }
+
+    /// The scopes of a connection and the classes that wait for a person: an agent that wrote
+    /// them would give itself rights.
+    #[test]
+    fn the_scope_settings_of_mcp_are_marked_admin() {
+        for setting in [McpSettings::GRANTS, McpSettings::CONFIRM_CLASSES] {
+            let decl = setting.decl();
+            assert!(
+                decl.is_some_and(|decl| decl.admin),
+                "{} is marked admin",
+                declared(setting).0
             );
         }
     }

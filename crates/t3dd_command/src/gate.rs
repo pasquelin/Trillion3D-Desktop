@@ -175,10 +175,16 @@ pub(crate) struct Confirmations {
     /// The size the table has: read in one atomic word by the service lot, which takes the
     /// lock only when `confirmation.max_pending` differs.
     size: core::sync::atomic::AtomicU32,
-    /// The calls a person approved that their source has not taken again yet: written under
-    /// the lock of the table, read without it by an endpoint (`Registry::approved_calls_to_take`),
-    /// which serves its sources only when this or a wait says there is something to serve.
+    /// The calls of a live source a person approved that their source has not taken again yet:
+    /// written under the lock of the table, read without it by an endpoint
+    /// (`Registry::approved_calls_to_take`), which serves its sources only when this or a wait
+    /// says there is something to serve.
     approved: core::sync::atomic::AtomicU32,
+    /// The calls of a replay a person approved that the replay has not taken again yet: apart
+    /// from `approved`, since no endpoint serves the source of a replay, which takes them
+    /// itself. Written under the lock of the table, read without it at the end of a replay
+    /// (`withdraw`).
+    replay_approved: core::sync::atomic::AtomicU32,
     /// The nearest time, on the clock of the registry, a call still waiting for a person
     /// expires at; [`NO_EXPIRY`] when none waits (an approved call never expires). Written under
     /// the lock of the table, read without it by an endpoint, which wakes at that time
@@ -195,6 +201,30 @@ const RESOLVED_REFUSED: u64 = 0;
 const RESOLVED_APPROVED: u64 = 1;
 /// Fixed (format): what `confirmation.resolved` says of a call no person confirmed in time.
 const RESOLVED_EXPIRED: u64 = 2;
+/// Fixed (format): what `confirmation.resolved` says of a call still waiting for a person that
+/// the end of its replay took out of the table.
+const RESOLVED_WITHDRAWN: u64 = 3;
+
+/// A call of a replay that still waited for a person when the end of the replay took it out
+/// of the table: `confirmation.resolved` says it, by its token.
+pub(crate) struct Withdrawn {
+    pub(crate) token: u64,
+    pub(crate) track: TrackId,
+    pub(crate) invocation: InvocationId,
+    expires_ns: u64,
+}
+
+impl Withdrawn {
+    /// What `confirmation.resolved` says of it at `now_ns`: withdrawn, or expired when its
+    /// time had passed already.
+    pub(crate) fn outcome(&self, now_ns: u64) -> u64 {
+        if self.expires_ns > now_ns {
+            RESOLVED_WITHDRAWN
+        } else {
+            RESOLVED_EXPIRED
+        }
+    }
+}
 
 /// A call no person confirmed in time, or let go by a smaller table: its caller is told, and
 /// `confirmation.resolved` says it, by its token, when it still waited for a person.
@@ -249,6 +279,8 @@ pub(crate) struct ParkedView {
     pub(crate) token: u64,
     pub(crate) command: Option<CommandId>,
     pub(crate) plan: String,
+    /// The source of the call: a replay names its job.
+    pub(crate) source: SourceId,
 }
 
 impl Confirmations {
@@ -261,6 +293,7 @@ impl Confirmations {
             table: std::sync::Mutex::new(table),
             size: core::sync::atomic::AtomicU32::new(count),
             approved: core::sync::atomic::AtomicU32::new(0),
+            replay_approved: core::sync::atomic::AtomicU32::new(0),
             nearest_expiry: core::sync::atomic::AtomicU64::new(NO_EXPIRY),
         }
     }
@@ -278,11 +311,28 @@ impl Confirmations {
         self.nearest_expiry.load(Ordering::Acquire)
     }
 
-    /// `count` approved calls left the table, taken by their source or dropped: under its lock.
-    /// Each was counted once by its approval, under the same lock.
-    fn approved_gone(&self, count: u32) {
+    /// The count of the approved calls of replays, for the tests that follow it.
+    #[cfg(test)]
+    pub(crate) fn replay_approved_count(&self) -> u32 {
+        self.replay_approved.load(Ordering::SeqCst)
+    }
+
+    /// The word that counts the approved calls of `source`: those of a replay apart, since no
+    /// endpoint serves them.
+    fn approved_word(&self, source: SourceId) -> &core::sync::atomic::AtomicU32 {
+        if source.run == 0 {
+            &self.approved
+        } else {
+            &self.replay_approved
+        }
+    }
+
+    /// `count` approved calls of `source` left the table, taken by their source or dropped:
+    /// under its lock. Each was counted once by its approval, under the same lock.
+    fn approved_gone(&self, source: SourceId, count: u32) {
         if count > 0 {
-            self.approved.fetch_sub(count, Ordering::SeqCst);
+            self.approved_word(source)
+                .fetch_sub(count, Ordering::SeqCst);
         }
     }
 
@@ -364,20 +414,22 @@ impl Confirmations {
         taken
     }
 
-    /// Marks the call of `token` approved: its source takes it again. Its command.
-    fn approve(&self, token: u64, now_ns: u64) -> Option<Option<CommandId>> {
+    /// Marks the call of `token` approved: its source takes it again. Its source.
+    fn approve(&self, token: u64, now_ns: u64) -> Option<SourceId> {
         let mut table = self.table.lock().ok()?;
         let parked = table.places.iter_mut().flatten().find(|parked| {
             parked.token == token && !parked.approved && parked.expires_ns > now_ns
         })?;
         parked.approved = true;
-        let command = parked.call.command;
+        let source = parked.call.invocation.source;
         // Before the wake of the endpoint that follows: an endpoint that read no approved call
         // reads its wake flag after, and sees the wake (`Registry::approved_calls_to_take`).
-        self.approved.fetch_add(1, Ordering::SeqCst);
+        // Before the word of the nearest expiry too: the end of a replay that reads that word
+        // written sees this count (`withdraw`).
+        self.approved_word(source).fetch_add(1, Ordering::SeqCst);
         // Approved, it expires no more.
         self.set_nearest(&table);
-        Some(command)
+        Some(source)
     }
 
     /// The calls of `source` a person approved, and those past their time.
@@ -405,7 +457,7 @@ impl Confirmations {
                     taken += 1;
                 }
             }
-            self.approved_gone(taken);
+            self.approved_gone(source, taken);
         }
         (approved, expired)
     }
@@ -431,8 +483,43 @@ impl Confirmations {
                 }
             }
         }
-        self.approved_gone(approved);
+        self.approved_gone(source, approved);
         self.set_nearest(&table);
+    }
+
+    /// Takes every call of the replay `source` out of the table, at the end of the replay,
+    /// approved ones included: no one takes them again. Those that still waited for a person
+    /// go in `withdrawn`, for `confirmation.resolved` to say it. The table is taken only when a
+    /// call may be in it: first the word of the nearest expiry, then the count of the approved
+    /// calls of replays; an approval that wrote the first counted the second before. The
+    /// approved calls taken out.
+    pub(crate) fn withdraw(&self, source: SourceId, withdrawn: &mut Vec<Withdrawn>) -> u32 {
+        if self.nearest_expiry.load(Ordering::Acquire) == NO_EXPIRY
+            && self.replay_approved.load(Ordering::SeqCst) == 0
+        {
+            return 0;
+        }
+        let Ok(mut table) = self.table.lock() else {
+            return 0;
+        };
+        let mut approved = 0;
+        for place in &mut table.places {
+            if let Some(parked) = place.take_if(|parked| parked.call.invocation.source == source) {
+                if parked.approved {
+                    approved += 1;
+                } else {
+                    withdrawn.push(Withdrawn {
+                        token: parked.token,
+                        track: parked.call.track,
+                        invocation: parked.call.invocation,
+                        expires_ns: parked.expires_ns,
+                    });
+                }
+            }
+        }
+        self.approved_gone(source, approved);
+        self.set_nearest(&table);
+        approved
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
@@ -447,20 +534,23 @@ impl Confirmations {
             return;
         }
         if table.places.len() > count {
-            let mut approved = 0;
             out.extend(
                 table
                     .places
                     .drain(count..)
                     .flatten()
-                    .inspect(|parked| approved += u32::from(parked.approved))
+                    .inspect(|parked| {
+                        self.approved_gone(
+                            parked.call.invocation.source,
+                            u32::from(parked.approved),
+                        );
+                    })
                     .map(|parked| Expired {
                         token: parked.token,
                         call: parked.call,
                         approved: parked.approved,
                     }),
             );
-            self.approved_gone(approved);
             self.set_nearest(&table);
         } else {
             table.places.resize_with(count, || None);
@@ -493,6 +583,7 @@ impl Confirmations {
                         token: parked.token,
                         command: parked.call.command,
                         plan: parked.plan.clone(),
+                        source: parked.call.invocation.source,
                     })
                     .collect()
             })
@@ -962,25 +1053,43 @@ impl Registry {
     }
 
     /// Approves a parked call: its source takes it again and dispatches it with itself, at
-    /// its next service (`service_waits`); the command approved joins what it may call.
+    /// its next service (`service_waits`), or at the next step of its replay, which the
+    /// approval wakes; the command approved joins what it may call.
     pub(crate) fn approve(&self, token: u64) -> Result<InvocationId, CommandError> {
         let now = self.clock.now().0;
-        self.confirmations
+        let waits_no_more = || built(codes::NOT_FOUND, format!("no confirmation {token:x} waits"));
+        let source = self
+            .confirmations
             .approve(token, now)
-            .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))?;
+            .ok_or_else(waits_no_more)?;
+        // The stop of a replay wins over an approval that comes before its last step: the call
+        // taken back out, said withdrawn, refused as a request that waits no more. A call its
+        // replay already took again plays: the approval stands.
+        let withdrawn = self.replay_cancel_asked(source) && self.withdraw_replay(source) > 0;
+        let outcome = if withdrawn {
+            RESOLVED_WITHDRAWN
+        } else {
+            RESOLVED_APPROVED
+        };
         self.emit_core(
             crate::events::CoreTopic::ConfirmationResolved,
             MAIN_TRACK,
             TickIndex(0),
             InvocationId::NONE,
-            [token, RESOLVED_APPROVED, 0],
+            [token, outcome, 0],
         );
+        // The endpoint carries the event.
         self.wake();
+        if withdrawn {
+            return Err(waits_no_more());
+        }
+        self.wake_replay(source);
         Ok(InvocationId::NONE)
     }
 
-    /// The calls a person approved that their source has not taken again yet, every source
-    /// counted: one atomic read, no lock. An endpoint whose sources hold no wait serves them only
+    /// The calls of a live source a person approved that their source has not taken again yet:
+    /// those of a replay are counted apart, their replay takes them itself. One atomic read, no
+    /// lock. An endpoint whose sources hold no wait serves them only
     /// when it is not 0 (a call approved waits for the next service of its source). Read after
     /// the endpoint lowered its wake flag: an approval it does not see here is counted after
     /// this read, and its wake (`confirmation.approve` wakes the endpoint) comes after that.
@@ -989,7 +1098,8 @@ impl Registry {
     }
 
     /// The calls of `source` a person approved, dispatched with it; the calls past their
-    /// time told. What `service_waits` does first.
+    /// time told. What `service_waits` does first. Whether it took an approved call: one
+    /// given to its queue answers later.
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
@@ -998,11 +1108,12 @@ impl Registry {
         &self,
         source: &mut CallSource,
         answered: &mut Vec<Box<Envelope>>,
-    ) {
+    ) -> bool {
         let (approved, expired) = self
             .confirmations
             .take_settled(source.id(), self.clock.now().0);
         self.tell_expired(expired);
+        let took = !approved.is_empty();
         for mut call in approved {
             let Some(decl) = call.command.and_then(|id| self.decl(id)) else {
                 // Never dropped in silence: its caller hears it, and its key keeps the refusal.
@@ -1017,6 +1128,7 @@ impl Registry {
                 answered.push(done);
             }
         }
+        took
     }
 
     /// Rejects a parked call: its caller gets `cancelled`.
