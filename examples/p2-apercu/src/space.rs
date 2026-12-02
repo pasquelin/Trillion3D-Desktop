@@ -1443,8 +1443,10 @@ impl<'a> Target<'a> {
             let mut depth = a.depth
                 + depth_across * (first as f32 + HALF - a.x)
                 + depth_down * (centre_y - a.y);
+            // As near as what is there wins, as for a line and a dot: what is laid over everything
+            // lies over what was laid so before it.
             for (pixel, stored) in pixels.iter_mut().zip(depths.iter_mut()) {
-                if depth > *stored {
+                if depth >= *stored {
                     *stored = depth;
                     *pixel = color;
                 }
@@ -2261,6 +2263,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What is laid over everything lies over what was laid so before it, a triangle as a line:
+    /// the tip of a handle covers the outline and the shaft of another axis under it.
+    #[test]
+    fn a_tip_over_everything_covers_a_line_over_everything_laid_before_it() {
+        let point = |x: f32, y: f32| ScreenPoint {
+            x,
+            y,
+            depth: ON_TOP,
+        };
+        let mut image = canvas();
+        let mut depth = vec![FAR; 200 * 100];
+        {
+            let Some(mut target) = Target::new(&mut image, &mut depth, VIEW) else {
+                panic!("a view");
+            };
+            target.line(point(40.0, 50.5), point(120.0, 50.5), RED, 3);
+            let tip = [point(30.0, 20.0), point(130.0, 20.0), point(80.0, 90.0)];
+            target.fill_triangle(tip[0], tip[1], tip[2], BLUE);
+            // And a line over everything over the tip laid before it.
+            target.line(point(60.0, 30.5), point(100.0, 30.5), RED, 3);
+        }
+        assert_eq!(image.pixel(80, 50), Some(BLUE), "the tip over the outline");
+        assert_eq!(image.pixel(80, 30), Some(RED), "the outline over the tip");
     }
 
     #[test]
