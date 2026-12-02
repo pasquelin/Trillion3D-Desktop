@@ -420,14 +420,17 @@ fn title(kind: WindowKind) -> Label {
     }
 }
 
-/// The size the window `kind` opens at and the least it is resized to, in points.
-fn sizes(kind: WindowKind) -> ((f64, f64), (f64, f64)) {
-    match kind {
+/// The size the window `kind` opens at and the least it is resized to, in points, both at the
+/// zoom `zoom` of the interface: what it holds grows with the zoom, and so does the room it needs.
+fn sizes(kind: WindowKind, zoom: f64) -> ((f64, f64), (f64, f64)) {
+    let (size, least) = match kind {
         WindowKind::Modules => theme::MODULES_WINDOW,
         WindowKind::NewDocument => theme::NEW_DOCUMENT_WINDOW,
         WindowKind::Licences => theme::LICENCES_WINDOW,
         WindowKind::About => theme::ABOUT_WINDOW,
-    }
+    };
+    let zoomed = |(width, height): (f64, f64)| (width * zoom, height * zoom);
+    (zoomed(size), zoomed(least))
 }
 
 /// The line of the version of « About » in `language`. Off the images.
@@ -694,7 +697,7 @@ impl EditorWindow {
         (kind, language, zoom): (WindowKind, Language, f64),
         project: &crate::panels::Project,
     ) -> Result<Self, String> {
-        let (size, least) = sizes(kind);
+        let (size, least) = sizes(kind, zoom);
         let pane_kind = PaneKind::Window {
             title: title(kind).text(language),
             least: Some(least),
@@ -703,7 +706,7 @@ impl EditorWindow {
             (event_loop, gpu),
             pane_kind,
             Place::Centred(over),
-            (size.0 * zoom, size.1 * zoom),
+            size,
             main,
         )?;
         let content = match kind {
@@ -1945,6 +1948,21 @@ mod tests {
         find_modules(&mut english, "paysage", Language::English);
         assert_eq!(*shown, english, "found in English");
         assert!(shown.is_empty());
+    }
+
+    /// At every zoom, a window opens at a size no smaller than the least it is resized to, and
+    /// that least grows with the zoom as what it holds does.
+    #[test]
+    fn a_window_of_the_editor_opens_no_smaller_than_its_least_at_every_zoom() {
+        use super::{WindowKind, sizes};
+        for kind in WindowKind::ALL {
+            let (_, plain) = sizes(kind, 1.0);
+            for zoom in [0.8, 1.0, 1.25, 1.5] {
+                let (size, least) = sizes(kind, zoom);
+                assert!(size.0 >= least.0 && size.1 >= least.1, "{kind:?} at {zoom}");
+                assert_eq!(least, (plain.0 * zoom, plain.1 * zoom), "{kind:?} at {zoom}");
+            }
+        }
     }
 
     #[test]
