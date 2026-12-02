@@ -35,32 +35,36 @@ use crate::theme;
 pub(crate) const FIELD_OF_VIEW: f32 = theme::FIELD_OF_VIEW_DEGREES.to_radians() as f32;
 
 /// The distance of the near plane, in metres: what is nearer is cut.
-const NEAR: f32 = 0.1;
+const NEAR: f32 = theme::VIEW_NEAR as f32;
 
 /// The point the camera turns around and looks at, in metres: the middle of the box of the
 /// world, a little above the floor.
-const TARGET: Vec3 = Vec3::new(0.0, 0.5, 0.0);
+const TARGET: Vec3 = Vec3::new(
+    theme::CAMERA_TARGET.0 as f32,
+    theme::CAMERA_TARGET.1 as f32,
+    theme::CAMERA_TARGET.2 as f32,
+);
 
 /// The camera at the start: its turn around the vertical axis, its height as an angle above the
 /// floor (both in radians), and its distance to the target, in metres.
-const START_YAW: f32 = 0.65;
-const START_PITCH: f32 = 0.38;
-const START_DISTANCE: f32 = 12.0;
+const START_YAW: f32 = theme::CAMERA_START.0 as f32;
+const START_PITCH: f32 = theme::CAMERA_START.1 as f32;
+const START_DISTANCE: f32 = theme::CAMERA_START.2 as f32;
 
 /// The highest and lowest the camera goes, in radians: never straight above nor below, where its
 /// turn around the vertical axis would have no meaning.
-const MAX_PITCH: f32 = 1.45;
-const MIN_PITCH: f32 = -1.45;
+const MAX_PITCH: f32 = theme::CAMERA_PITCH_MOST as f32;
+const MIN_PITCH: f32 = -MAX_PITCH;
 
 /// The nearest and farthest the camera goes from its target, in metres.
-const MIN_DISTANCE: f32 = 0.5;
-const MAX_DISTANCE: f32 = 150.0;
+const MIN_DISTANCE: f32 = theme::CAMERA_DISTANCES.0 as f32;
+const MAX_DISTANCE: f32 = theme::CAMERA_DISTANCES.1 as f32;
 
 /// The turn of a drag of the mouse, in radians per point moved.
-const DRAG_TURN_PER_POINT: f32 = 0.006;
+const DRAG_TURN_PER_POINT: f32 = theme::CAMERA_DRAG_TURN as f32;
 
 /// The factor of the distance at one step closer (a key, or a line of the wheel).
-const ZOOM_FACTOR: f32 = 1.12;
+const ZOOM_FACTOR: f32 = theme::CAMERA_ZOOM_FACTOR as f32;
 
 /// Each size of cells of the floor so many times the one before, the smallest the step of the grid
 /// chosen in the bar of the view; how many sizes.
@@ -95,7 +99,7 @@ const SMOOTH_STEP: (f32, f32) = (3.0, 2.0);
 const GRID_FAINTEST: f32 = theme::FLOOR_FAINTEST as f32;
 
 /// The height of the lines of the floor above the ground, in metres.
-const AXIS_LIFT: f32 = 0.01;
+const AXIS_LIFT: f32 = theme::FLOOR_LIFT as f32;
 
 /// The axes of the floor and their colours, as the web editor draws them: two lines across the
 /// whole floor through the origin, none standing up. Each is the line at zero of a way of the
@@ -439,7 +443,11 @@ const HANDLE_INKS: [Pixel; 3] = [theme::HANDLE_X, theme::HANDLE_Y, theme::HANDLE
 const HANDLE_LIT: Pixel = theme::HANDLE_LIT;
 
 /// Where the fixed light comes from (towards it), in the world; made of unit length at its use.
-const LIGHT_TOWARDS: Vec3 = Vec3::new(0.35, 1.0, 0.55);
+const LIGHT_TOWARDS: Vec3 = Vec3::new(
+    theme::LIGHT_TOWARDS.0 as f32,
+    theme::LIGHT_TOWARDS.1 as f32,
+    theme::LIGHT_TOWARDS.2 as f32,
+);
 
 /// Half the side of a box with no size of its own, for the tests.
 #[cfg(test)]
@@ -451,14 +459,14 @@ const DIFFUSE: f32 = theme::DIFFUSE;
 
 /// Past this many entities, each is drawn as a dot rather than a cube: the cubes of millions of
 /// entities, filled by the processor, would take seconds an image.
-const CUBES_AT_MOST: u64 = 40_000;
+const CUBES_AT_MOST: u64 = theme::VIEW_BOXES_AT_MOST;
 
 /// The side of the dot of an entity, in points.
-const DOT_ENTITY_POINTS: f64 = 1.0;
+const DOT_ENTITY_POINTS: f64 = theme::VIEW_DOT_POINTS;
 
 /// The outline of the entity chosen, and its thickness in points.
 const CHOSEN_INK: Pixel = theme::ACCENT;
-const CHOSEN_POINTS: f64 = 2.0;
+const CHOSEN_POINTS: f64 = theme::VIEW_CHOSEN_POINTS;
 
 /// The depth of what is drawn over everything: the outline of the entity chosen, the axes of the
 /// corner. The largest, so that it passes every test; never infinite, whose sums are not numbers.
@@ -527,7 +535,7 @@ const CUBE_FACES: [Face; FACES] = [
 
 /// The half side of the box an entity that has no shape is framed in, in metres: framed on where it
 /// stands.
-const SHAPELESS_FRAME: f32 = 0.25;
+const SHAPELESS_FRAME: f32 = theme::FRAME_SHAPELESS_HALF as f32;
 
 /// The camera: it turns around its target and looks at it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1943,7 +1951,7 @@ pub(crate) type AxisHandles = ((f64, f64), [Option<[(f64, f64); 3]>; 3]);
 pub(crate) const AXIS_DIRECTIONS: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 /// How near a handle of the entity chosen the mouse takes it, in points, as the web editor's.
-const GRAB_POINTS: f64 = 5.0;
+const GRAB_POINTS: f64 = theme::HANDLE_GRAB_POINTS;
 
 /// Below this, a ray runs along an axis: no point of the axis is nearer it than another.
 const PARALLEL: f32 = 1.0e-6;

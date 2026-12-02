@@ -353,6 +353,33 @@ pub(crate) const SCALE_STEP: f64 = 0.1;
 /// degrees (that of the view, `space::FIELD_OF_VIEW`).
 pub(crate) const GRID_STEP: f64 = 0.5;
 pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
+/// The camera of the view: the distance of its near plane (what is nearer is cut), in metres; the
+/// point it turns around at the start, in metres; its turn around the vertical axis and its height
+/// as an angle above the floor at the start, in radians, and its distance then, in metres; the
+/// highest and lowest it goes, in radians (never straight above nor below); the nearest and
+/// farthest it goes from its target, in metres; the turn of a drag, in radians a point; the
+/// factor of its distance at a step closer (a key, a line of the wheel); the half side of the box
+/// an entity with no shape is framed in, in metres.
+pub(crate) const VIEW_NEAR: f64 = 0.1;
+pub(crate) const CAMERA_TARGET: (f64, f64, f64) = (0.0, 0.5, 0.0);
+pub(crate) const CAMERA_START: (f64, f64, f64) = (0.65, 0.38, 12.0);
+pub(crate) const CAMERA_PITCH_MOST: f64 = 1.45;
+pub(crate) const CAMERA_DISTANCES: (f64, f64) = (0.5, 150.0);
+pub(crate) const CAMERA_DRAG_TURN: f64 = 0.006;
+pub(crate) const CAMERA_ZOOM_FACTOR: f64 = 1.12;
+pub(crate) const FRAME_SHAPELESS_HALF: f64 = 0.25;
+/// The view in space: the height of the lines of the floor above the ground, in metres; where the
+/// fixed light comes from (towards it) when the scene has no sun; past how many entities each is
+/// drawn as a dot rather than a box (the boxes of millions, filled by the processor, would take
+/// seconds an image); the side of such a dot and the thickness of the outline of the entity chosen,
+/// in points; how near a handle of the entity chosen the mouse takes it, in points, as the web
+/// editor's.
+pub(crate) const FLOOR_LIFT: f64 = 0.01;
+pub(crate) const LIGHT_TOWARDS: (f64, f64, f64) = (0.35, 1.0, 0.55);
+pub(crate) const VIEW_BOXES_AT_MOST: u64 = 40_000;
+pub(crate) const VIEW_DOT_POINTS: f64 = 1.0;
+pub(crate) const VIEW_CHOSEN_POINTS: f64 = 2.0;
+pub(crate) const HANDLE_GRAB_POINTS: f64 = 5.0;
 /// The lines of the lists of the bar of the view: the speeds of the camera (metres a second), the
 /// fields of view and the steps of an angle (degrees), the steps of the grid (metres) and of a
 /// scale (times).
