@@ -614,8 +614,17 @@ mod tests {
         device: &GpuDevice,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
+        tape_on(device, &HEADER, record)
+    }
+
+    /// A tape of the pass `header` on `device`, what `record` writes.
+    fn tape_on(
+        device: &GpuDevice,
+        header: &PassHeader,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
         let mut recorder = device
-            .begin_copy(&HEADER)
+            .begin_copy(header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         record(&mut recorder);
         recorder
@@ -629,8 +638,18 @@ mod tests {
         ring: &ReadbackRing,
         buffer: BufferId,
     ) -> (CommandTape, ReadTicket) {
+        read_tape_on(device, &HEADER, ring, buffer)
+    }
+
+    /// A tape of the pass `header` that reads `buffer` back into `ring`, and its ticket.
+    fn read_tape_on(
+        device: &GpuDevice,
+        header: &PassHeader,
+        ring: &ReadbackRing,
+        buffer: BufferId,
+    ) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
-        let tape = tape(device, |pass| {
+        let tape = tape_on(device, header, |pass| {
             ticket = pass
                 .read_back(ring, ReadSource::Buffer(whole(buffer)))
                 .map_err(|error| panic!("a read back: {error}"))
@@ -641,16 +660,41 @@ mod tests {
 
     /// Encodes `tapes` into a new batch of the image on the main queue.
     fn encoded(device: &GpuDevice, tapes: &[&CommandTape]) -> (NativeBatch, EncodeReport) {
-        let mut batch = NativeBatch::empty(BatchKind::Image, MAIN);
+        encoded_on(device, MAIN, tapes)
+    }
+
+    /// Encodes `tapes` into a new batch of the image on the native queue `queue`.
+    fn encoded_on(
+        device: &GpuDevice,
+        queue: NativeQueue,
+        tapes: &[&CommandTape],
+    ) -> (NativeBatch, EncodeReport) {
+        let mut batch = NativeBatch::empty(BatchKind::Image, queue);
         let report = reference(device).encode(tapes, &device.handles(), 0, &mut batch);
         (batch, report)
     }
 
     /// Submits `batch` alone on the main queue: the value it signals.
     fn submitted(device: &GpuDevice, batch: NativeBatch) -> Result<u64, GpuError> {
+        submitted_on(device, MAIN, batch)
+    }
+
+    /// Submits `batch` alone on the native queue `queue`: the value it signals.
+    fn submitted_on(
+        device: &GpuDevice,
+        queue: NativeQueue,
+        batch: NativeBatch,
+    ) -> Result<u64, GpuError> {
         let mut list = BatchList::with_capacity(1);
         assert!(list.push(batch).is_ok());
-        reference(device).submit(MAIN, &mut list, &[])
+        reference(device).submit(queue, &mut list, &[])
+    }
+
+    /// Discards `batch`, never submitted.
+    fn discarded(device: &GpuDevice, batch: NativeBatch) {
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        assert!(reference(device).discard(&mut list).is_ok());
     }
 
     /// A ring of `slots` cases of `BYTES` bytes on `device`.
@@ -924,5 +968,164 @@ mod tests {
             device.create_readback_ring(1, BYTES).is_ok(),
             "a new ring takes its place"
         );
+    }
+
+    /// Fixed (test): how long a reading may take before the test says it waited; a reading
+    /// that waited for the card would never answer, its queue being held.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn readback_never_waits() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        let reference = reference(&device);
+        reference.hold_queue(MAIN, true);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let (answer, answers) = std::sync::mpsc::channel();
+        let ticket = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut calls = 0_u32;
+                let outcome = ring.try_take(&device, ticket, &mut |_| calls += 1);
+                // The receiver lives until the scope ends: the send cannot fail.
+                let _sent = answer.send((outcome, calls));
+            });
+            match answers.recv_timeout(PATIENCE) {
+                Ok((Ok(ReadOutcome::NotYet(ticket)), 0)) => ticket,
+                other => {
+                    // The queue let go first, so that a reading that waits ends with the scope.
+                    reference.simulate_progress(MAIN, value);
+                    panic!("not yet, at once, the reader not called: {other:?}");
+                }
+            }
+        });
+        reference.simulate_progress(MAIN, value);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| ()),
+            Ok(ReadOutcome::Ready)
+        );
+    }
+
+    #[test]
+    fn readback_writer_blocks_borrow() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        reference(&device).hold_queue(MAIN, true);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, report) = encoded(&device, &[&copy]);
+        assert_eq!(report.commands, 1);
+        let mut calls = 0_u32;
+        let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&device, ticket, &mut |_| calls += 1)
+        else {
+            panic!("a case its batch writes, encoded and not submitted, is not borrowed");
+        };
+        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        let Ok(ReadOutcome::NotYet(ticket)) = ring.try_take(&device, ticket, &mut |_| calls += 1)
+        else {
+            panic!("a case its batch writes, submitted and not done, is not borrowed");
+        };
+        assert_eq!(calls, 0, "the reader is not called while its writer runs");
+        reference(&device).simulate_progress(MAIN, value);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| calls += 1),
+            Ok(ReadOutcome::Ready)
+        );
+        assert_eq!(calls, 1, "borrowed once its writer is done");
+    }
+
+    #[test]
+    fn dropped_slot_waits_for_its_writer_on_another_queue() {
+        let device = device(&DeviceOptions::default());
+        let copy_queue = device.queues().native(QueueRole::Copy);
+        assert_ne!(
+            copy_queue, MAIN,
+            "the copy queue of the reference is its own"
+        );
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        let reference = reference(&device);
+        // The old writer, on the copy queue, which the card has not reached.
+        reference.hold_queue(copy_queue, true);
+        let on_copy = PassHeader {
+            queue: QueueRole::Copy,
+            ..HEADER
+        };
+        let (copy, ticket) = read_tape_on(&device, &on_copy, &ring, buffer);
+        let (batch, report) = encoded_on(&device, copy_queue, &[&copy]);
+        assert_eq!(report.commands, 1);
+        let value =
+            submitted_on(&device, copy_queue, batch).unwrap_or_else(|error| panic!("{error}"));
+        let slot = ticket.slot();
+        assert!(ring.abandon(&device, ticket).is_ok());
+        // The next writer, on the main queue, done on the card at once: refused the case, and
+        // its counter is past the value the old writer waits for.
+        let (next, _) = read_tape(&device, &ring, buffer);
+        let (batch, report) = encoded(&device, &[&next]);
+        assert_eq!(report.commands, 0, "{report:?}");
+        assert_eq!(report.first_skip, Some(GpuError::ReadbackInUse));
+        assert!(submitted(&device, batch).is_ok());
+        assert!(reference.completed(MAIN) >= value);
+        let state = || reference.read_slot(ring.id(), slot, &mut |_| ());
+        device.serve_objects();
+        assert_eq!(
+            state(),
+            Err(GpuError::ReadbackAbandoned),
+            "abandoned while its old writer runs on the copy queue"
+        );
+        reference.simulate_progress(copy_queue, value);
+        device.serve_objects();
+        assert_eq!(
+            state(),
+            Err(GpuError::ReadbackNotRequested),
+            "free once its old writer is done"
+        );
+    }
+
+    #[test]
+    fn readback_chain_across_two_rings_and_a_discarded_batch() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let (first, second) = (ring(&device, 2), ring(&device, 2));
+        let reference = reference(&device);
+        reference.hold_queue(MAIN, true);
+        // One batch writes a case of each ring and is submitted; another does the same and is
+        // discarded.
+        let (one, one_first) = read_tape(&device, &first, buffer);
+        let (two, one_second) = read_tape(&device, &second, buffer);
+        let (kept, report) = encoded(&device, &[&one, &two]);
+        assert_eq!(report.commands, 2);
+        let (three, two_first) = read_tape(&device, &first, buffer);
+        let (four, two_second) = read_tape(&device, &second, buffer);
+        let (dropped, report) = encoded(&device, &[&three, &four]);
+        assert_eq!(report.commands, 2);
+        discarded(&device, dropped);
+        let value = submitted(&device, kept).unwrap_or_else(|error| panic!("{error}"));
+        for (ring, ticket) in [(&first, two_first), (&second, two_second)] {
+            assert_eq!(
+                ring.try_take(&device, ticket, &mut |_| ()),
+                Ok(ReadOutcome::Unwritten),
+                "each case of the discarded chain is free, never written"
+            );
+        }
+        let mut waiting = Vec::new();
+        for (ring, ticket) in [(&first, one_first), (&second, one_second)] {
+            match ring.try_take(&device, ticket, &mut |_| ()) {
+                Ok(ReadOutcome::NotYet(ticket)) => waiting.push((ring, ticket)),
+                outcome => panic!("each case of the submitted chain waits: {outcome:?}"),
+            }
+        }
+        reference.simulate_progress(MAIN, value);
+        for (ring, ticket) in waiting {
+            let mut read = Vec::new();
+            assert_eq!(
+                ring.try_take(&device, ticket, &mut |bytes| read = bytes.to_vec()),
+                Ok(ReadOutcome::Ready)
+            );
+            assert!(is_pattern(&read), "each case holds its copy: {read:?}");
+            assert_eq!(ring.free_slots(), 2, "the layer has both cases back");
+        }
     }
 }
