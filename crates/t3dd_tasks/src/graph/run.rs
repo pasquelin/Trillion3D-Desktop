@@ -1656,13 +1656,12 @@ impl<'a> Exec<'a> {
         };
         let steps = run.steps.load(Ordering::Relaxed);
         let outcome = if failure != 0 {
-            let failing = usize::try_from((failure >> HALF_WORD) - 1).unwrap_or(usize::MAX);
+            let failing = body
+                .nodes
+                .get(usize::try_from((failure >> HALF_WORD) - 1).unwrap_or(usize::MAX));
             RunOutcome::Failed {
-                node: name((failure >> HALF_WORD) - 1),
-                origin: body
-                    .nodes
-                    .get(failing)
-                    .map_or(NodeOrigin::System, |spec| spec.origin),
+                node: failing.map_or("", |spec| spec.name),
+                origin: failing.map_or(NodeOrigin::System, |spec| spec.origin),
                 code: graphs
                     .take_failure_code(self.index)
                     .unwrap_or(codes::NODE_PANICKED),
