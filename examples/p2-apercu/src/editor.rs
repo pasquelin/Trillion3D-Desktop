@@ -175,9 +175,10 @@ fn arrange_open(
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
     let right_rail = Rect::new(width - rail, header.bottom(), rail, rails_height);
-    // The panels keep a gutter from the header and from the status bar.
+    // The panels start right under the band of the header (its own air under its line is their
+    // room), and keep a gutter from the status bar.
     let padding = p(theme::COLUMNS_PADDING).min(rails_height / 4);
-    let top = header.bottom() + padding;
+    let top = header.bottom();
     let bottom = status.y - padding;
     let middle_height = (bottom - top).max(0);
     let (inner_left, inner_right) = (left_rail.right(), right_rail.x);
@@ -401,6 +402,28 @@ mod tests {
     }
 
     #[test]
+    fn the_panels_the_rails_and_the_document_start_right_under_the_band_of_the_header() {
+        let editor = Editor::new(crate::history::DEPTH);
+        for scale in [1.0, 2.0] {
+            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+            let zones = arrange(size, scale, &editor, Sizes::OPENING);
+            let under = zones.header.bottom();
+            // As much air under the line of the header as over it: its middle as far from the top
+            // of the window as from the top of the panels.
+            assert_eq!(under, theme::header_band(scale));
+            for top in [
+                zones.left.map(|rect| rect.y),
+                zones.right_top.map(|rect| rect.y),
+                Some(zones.document.y),
+                Some(zones.left_rail.y),
+                Some(zones.right_rail.y),
+            ] {
+                assert_eq!(top, Some(under), "at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn a_closed_panel_gives_its_room() {
         let mut editor = Editor::new(crate::history::DEPTH);
         editor.panels[PanelId::Palette.index()] = false;
@@ -416,7 +439,7 @@ mod tests {
         assert_eq!(zones.right_top, None);
         assert_eq!(
             zones.right_bottom.map(|rect| rect.height),
-            Some(zones.left_rail.height - 2 * padding),
+            Some(zones.left_rail.height - padding),
             "one half alone takes the column"
         );
     }
@@ -436,14 +459,15 @@ mod tests {
             panic!("the panels of the opening");
         };
         // By default: the files under the left column and the document alone, 240 high; the
-        // right column, 460 wide, down to the bottom; a gutter of 6 around every panel, the
-        // header 40 high (6 of air over and under its line of 28).
-        assert_eq!((palette.x, palette.y, palette.width), (48, 46, 320));
+        // right column, 460 wide, down to the bottom; a gutter of 6 between the panels and over
+        // the status bar; the header 40 high (6 of air over and under its line of 28), the panels
+        // right under it.
+        assert_eq!((palette.x, palette.y, palette.width), (48, 40, 320));
         assert_eq!(
             (low.x, low.right(), low.height),
             (48, zones.document.right(), 240)
         );
-        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 46));
+        assert_eq!((tree.x, tree.width, tree.y), (932, 460, 40));
         assert_eq!(
             details.bottom(),
             low.bottom(),

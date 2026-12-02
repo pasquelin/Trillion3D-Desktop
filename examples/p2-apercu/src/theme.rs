@@ -193,7 +193,8 @@ pub(crate) const RAIL_SPACES: (f64, f64, f64, f64) = (6.0, 8.0, 4.0, 0.8);
 pub(crate) const LEFT_COLUMN: f64 = 320.0;
 pub(crate) const RIGHT_COLUMN: f64 = 460.0;
 pub(crate) const LOW_ZONE: f64 = 240.0;
-/// The room above and under the panels, between the header and the status bar.
+/// The room under the panels, over the status bar. Over them there is none: they start right
+/// under the band of the header, whose line has as much air under it as over it.
 pub(crate) const COLUMNS_PADDING: f64 = 6.0;
 /// The least a column or the low zone takes once resized.
 pub(crate) const COLUMN_LEAST: f64 = 140.0;
