@@ -64,6 +64,16 @@ mod apple {
     /// The middle of the row, in points down from the window's top.
     const ROW_CENTRE: f64 = ROW.top_pt + ROW.height_pt / 2.0;
 
+    /// The bottom of the row, in points down from the window's top.
+    const ROW_BOTTOM: f64 = ROW.top_pt + ROW.height_pt;
+
+    /// A row of the same height that ends lower (at 52 points): the one placed before the row of
+    /// the header when the header gets lower (presentation.md 15.13 (d)).
+    const ROW_ENDING_LOWER: ButtonRow = ButtonRow {
+        top_pt: 12.0,
+        ..ROW
+    };
+
     /// The size of the windows of the tests, in points.
     const SIZE: LogicalSize<f64> = LogicalSize::new(800.0, 500.0);
 
@@ -117,7 +127,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 13] = [
+    const TESTS: [Test; 14] = [
         Test {
             name: "system_buttons_follow_the_row",
             body: system_buttons_follow_the_row,
@@ -141,6 +151,10 @@ mod apple {
         Test {
             name: "system_buttons_clicks_reach_them_and_the_header_beside",
             body: system_buttons_clicks_reach_them_and_the_header_beside,
+        },
+        Test {
+            name: "system_buttons_lower_row_after_restore_frees_the_header",
+            body: system_buttons_lower_row_after_restore_frees_the_header,
         },
         Test {
             name: "system_buttons_follow_after_resize",
@@ -780,7 +794,7 @@ mod apple {
         let content = made.appkit.contentView().ok_or("no content view")?;
         let now = seen(&made.appkit)?;
         let size = made.appkit.frame().size;
-        let at = |left: f64, down: f64| frame.hitTest(NSPoint::new(left, size.height - down));
+        let at = |left: f64, down: f64| hit_at(&frame, size.height, left, down);
         for (index, (button, read)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
             let hit = at(read.left + read.width / 2.0, read.centre_down());
             check(
@@ -800,6 +814,66 @@ mod apple {
                 || format!("the row at {left} across gives {hit:?}, not the content view"),
             )?;
         }
+        Ok(Outcome::Passed)
+    }
+
+    /// The view the hit test of the frame of a window gives at a point, in points from the
+    /// window's top-left corner (`window_height`, the window's height, turns it to the window's
+    /// coordinates).
+    fn hit_at(
+        frame: &NSView,
+        window_height: f64,
+        left: f64,
+        down: f64,
+    ) -> Option<Retained<NSView>> {
+        frame.hitTest(NSPoint::new(left, window_height - down))
+    }
+
+    /// presentation.md 15.13 (d): a row ending at 52 points placed, its place before kept and put
+    /// back, then the row of the header, ending at 46, placed in the same turn of the main thread,
+    /// as the service does when the header gets lower. Red if the container read back is higher
+    /// than the larger of its height of the system and 46 points, or if the hit test of the frame,
+    /// right of the group between the two bottoms, does not give the content view (or a view in
+    /// it); the fault it catches: the second row placed without the putting back (the container
+    /// stays at 52).
+    fn system_buttons_lower_row_after_restore_frees_the_header(session: &mut Session) -> Ran {
+        let made = session.editor_window(SIZE)?;
+        let system = seen(&made.appkit)?;
+        let system_bar = system
+            .bar
+            .ok_or("the container of the system is not found")?;
+        let (_, moved, before) = placed(session.place(&made, &ROW_ENDING_LOWER)?)?;
+        check(moved, || "the row ending lower wrote nothing".to_owned())?;
+        let before = before.ok_or("a placement that wrote gave no place")?;
+        let _ = placed(session.restore(&made, &before)?)?;
+        let _ = placed(session.place(&made, &ROW)?)?;
+        let now = seen(&made.appkit)?;
+        at_row(&now, &system)?;
+        let bar = now
+            .bar
+            .ok_or("the container is not found after the placement")?;
+        let highest = system_bar.height.max(ROW_BOTTOM);
+        check(bar.height <= highest + ROW.tolerance_pt, || {
+            format!(
+                "the container is {} high, past {highest}: it overflows under the header",
+                bar.height
+            )
+        })?;
+        let buttons = buttons_of(&made.appkit)?;
+        let frame = frame_view(&made.appkit, &buttons[0])?;
+        let content = made.appkit.contentView().ok_or("no content view")?;
+        let left = now.group().right() + BESIDE_THE_GROUP;
+        let down = (ROW_BOTTOM + ROW_ENDING_LOWER.top_pt + ROW_ENDING_LOWER.height_pt) / 2.0;
+        let hit = hit_at(&frame, made.appkit.frame().size.height, left, down);
+        check(
+            hit.as_ref()
+                .is_some_and(|view| view.isDescendantOf(&content)),
+            || {
+                format!(
+                    "the point at {left} across, {down} down gives {hit:?}, not the content view"
+                )
+            },
+        )?;
         Ok(Outcome::Passed)
     }
 
