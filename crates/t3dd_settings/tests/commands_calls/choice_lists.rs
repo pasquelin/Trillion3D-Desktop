@@ -1,7 +1,8 @@
 //! A list of choices, a list of known color spaces and a choice that may be absent, written by
 //! the commands by name (`docs/design/reglages.md` §3.3, amendment 25): `setting.set` writes
 //! them and reads them back, refuses a name that is no choice at its item, and an export of
-//! them imports back.
+//! them imports back. A file of the project read again that raises the cap of every list keeps
+//! its long list.
 
 use serde_json::json;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
@@ -16,6 +17,9 @@ const CHOICES: &str = "pick.choices";
 const SPACES: &str = "pick.spaces";
 /// The choice that may be absent.
 const FIRST: &str = "pick.first";
+/// A list of texts without a length of its own.
+#[cfg(feature = "author-files")]
+const NOTES: &str = "pick.notes";
 
 /// A host that declares the lists of choices.
 fn host() -> Host {
@@ -183,5 +187,38 @@ fn a_list_of_choices_exports_and_imports_back() -> Outcome {
         state(&mut host, FIRST)?,
     ];
     assert_eq!(again, before);
+    Ok(())
+}
+
+/// The file of the project that raises the cap of every list to `cap`, after a list of
+/// `count` notes.
+#[cfg(feature = "author-files")]
+fn raising_project(count: usize, cap: u32) -> String {
+    format!(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.notes\" = [{}]\n\"setting.max_list_items\" = {cap}\n",
+        vec!["\"n\""; count].join(", ")
+    )
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path, value};
+
+    // Frozen with the cap by default.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        choices: true,
+        ..Start::default()
+    });
+    assert_eq!(value(&mut host, "setting.max_list_items")?, "1024");
+    // The file of the project, written again outside the commands, raises the cap after a
+    // list longer than the cap in force: read again, the list stays.
+    host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "setting.max_list_items")?, "2048");
+    let notes = value(&mut host, NOTES)?;
+    assert_eq!(notes.matches("\"n\"").count(), 1_500, "{notes}");
     Ok(())
 }

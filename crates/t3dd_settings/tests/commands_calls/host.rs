@@ -393,6 +393,11 @@ pub struct PickSettings {
     #[setting(default = None, machine = none, origin = "reasoning: a test",
               sources = "project, user, session", writer = player)]
     pub first: Option<PickChoice>,
+
+    /// Notes, a list without a length of its own: `setting.max_list_items` bounds it alone.
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub notes: SettingList<String>,
 }
 
 /// The file of the project.

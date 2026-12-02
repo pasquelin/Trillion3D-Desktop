@@ -544,7 +544,7 @@ fn freeze(
     let mut builder = SettingsBuilder::new(&[], launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets)?;
     steps.push(BootStep::SetsInscribed);
-    let own = RegistrySettings::default();
+    let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
     machine.take_given(&given)?;

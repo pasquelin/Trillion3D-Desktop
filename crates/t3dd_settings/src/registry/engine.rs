@@ -17,6 +17,7 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
+use crate::own::RegistrySettings;
 use crate::registry::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
@@ -2466,6 +2467,31 @@ impl SettingsRegistry {
 
     // ----- sources ---------------------------------------------------------------------
 
+    /// The cap of every list the file of the project `snapshot` brings: its entry
+    /// `setting.max_list_items`, judged first, or the default when it has none or it is
+    /// refused.
+    fn arriving_list_cap(&mut self, snapshot: &mut SourceSnapshot) -> u32 {
+        let fallback = RegistrySettings::default().max_list_items;
+        let Some(key) = self.key_of(RegistrySettings::MAX_LIST_ITEMS) else {
+            return fallback;
+        };
+        let Some((_, entry)) = snapshot.values.iter_mut().find(|(held, _)| *held == key) else {
+            return fallback;
+        };
+        if self
+            .check_entry(key, Source::Project, &mut entry.value)
+            .is_some()
+        {
+            return fallback;
+        }
+        match entry.value {
+            EntryValue::Value(SettingValue::Unsigned(cap)) => {
+                u32::try_from(cap).unwrap_or(fallback)
+            }
+            _ => fallback,
+        }
+    }
+
     /// Swaps a prepared source in; the former one leaves to be freed off the frame.
     fn swap_source(
         &mut self,
@@ -2482,7 +2508,14 @@ impl SettingsRegistry {
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
         let read_errors = errors.len();
+        // The file of the project gives the cap of every list: its lists are judged at the cap
+        // it brings, any other source at the cap resolved.
+        let resolved_cap = self.own.max_list_items;
+        if layer == FileLayer::Project {
+            self.own.max_list_items = self.arriving_list_cap(&mut snapshot);
+        }
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
+        self.own.max_list_items = resolved_cap;
         // A selector it poses or changes arrives: refused, its line leaves first and its former
         // entry comes back. An entry of a selector holds a scalar: kept without a heap.
         if self.judging.on && layer_arrives_by_its_changes(layer) {

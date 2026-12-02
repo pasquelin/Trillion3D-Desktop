@@ -174,13 +174,18 @@ pub struct PickSettings {
     pub notes: SettingList<String>,
 }
 
-/// The index of the three sets and of the lists of choices.
-pub fn index_with_choices() -> DeclIndex {
+/// A builder of the three sets and of the lists of choices.
+pub fn builder_with_choices() -> SettingsBuilder {
     let mut builder = builder();
     if let Err(error) = builder.add_set(ModuleName("pick"), PickSettings::DECL) {
         panic!("the set {} is taken: {error}", PickSettings::DECL.type_name);
     }
-    builder.decl_index().clone()
+    builder
+}
+
+/// The index of the three sets and of the lists of choices.
+pub fn index_with_choices() -> DeclIndex {
+    builder_with_choices().decl_index().clone()
 }
 
 /// The modules a project may take: `water` is known, never taken here.

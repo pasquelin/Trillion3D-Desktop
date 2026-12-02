@@ -99,11 +99,15 @@ fn a_list_of_choices_is_read_from_every_file() {
 }
 
 /// A list of `count` texts, one per line from the line `FIRST_NOTE_LINE`, as a file of the
-/// author writes it, and the same list as JSON.
-fn long_notes(count: usize) -> (String, String) {
+/// author writes it, the cap of every list set after it to `cap` when given; and the same list
+/// as JSON.
+fn long_notes(count: usize, cap: Option<u32>) -> (String, String) {
     let items = vec!["\"n\""; count];
+    let cap = cap.map_or_else(String::new, |cap| {
+        format!("\"setting.max_list_items\" = {cap}\n")
+    });
     let toml = format!(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"pick.notes\" = [\n{}\n]\n",
+        "format = \"t3dd.settings.v1\"\n[values]\n\"pick.notes\" = [\n{}\n]\n{cap}",
         items.join(",\n")
     );
     (toml, format!("[{}]", items.join(",")))
@@ -112,37 +116,48 @@ fn long_notes(count: usize) -> (String, String) {
 /// The line of the first item of the list `long_notes` writes.
 const FIRST_NOTE_LINE: u32 = 4;
 
+/// The line of the entry of the list `long_notes` writes.
+#[cfg(feature = "author-files")]
+const NOTES_LINE: u32 = 3;
+
+/// The most items the cap of every list admits: the cap a launch reads at.
+fn most_items() -> u32 {
+    t3dd_settings::RegistrySettings::reading_at_launch().max_list_items
+}
+
 #[test]
 fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> {
     let index = index_with_choices();
     let cap = own().max_list_items;
     let count = usize::try_from(cap).map_err(|error| error.to_string())? + 1;
-    let (toml, json) = long_notes(count);
-    // A file of the author: refused at the item too many, its line and column.
+    let (_, json) = long_notes(count, None);
+    // A file of the author, which may raise the cap itself, is read at the most it admits:
+    // refused at the item past it, its line and column.
     #[cfg(feature = "author-files")]
     {
+        let most = most_items();
+        let past = usize::try_from(most).map_err(|error| error.to_string())? + 1;
+        let (toml, _) = long_notes(past, None);
         let parsed = crate::common::project(&toml, &index);
         assert_eq!(
             crate::common::errors_at(&parsed.errors),
             [(
                 String::from("setting.list_too_long"),
-                FIRST_NOTE_LINE + cap,
+                FIRST_NOTE_LINE + most,
                 1
             )]
         );
         assert!(
-            parsed.errors[0].message.contains("setting.max_list_items"),
+            parsed.errors[0].message.contains(&format!(
+                "a list past {most} items, the most setting.max_list_items admits"
+            )),
             "{}",
             parsed.errors[0].message
         );
         assert!(parsed.values.is_empty(), "{:?}", parsed.values);
-        // At the cap, the list is read whole.
-        let (toml, _) = long_notes(count - 1);
-        let parsed = crate::common::project(&toml, &index);
-        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     }
     #[cfg(not(feature = "author-files"))]
-    let _ = (toml, FIRST_NOTE_LINE);
+    let _ = FIRST_NOTE_LINE;
     // The command line, as `setting.set` reads it: the message names the setting to raise.
     let argument = format!("pick.notes={json}");
     let read = read_command_line(&["--set", &argument], &index, &own());
@@ -161,4 +176,98 @@ fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> 
     );
     assert!(read.settings.is_empty());
     Ok(())
+}
+
+/// The registry frozen with the file of the project `text`, and what its freeze reports.
+#[cfg(feature = "author-files")]
+fn frozen_with_project(
+    text: &str,
+) -> (t3dd_settings::SettingsRegistry, t3dd_settings::FreezeReport) {
+    let mut builder = crate::common::builder_with_choices();
+    builder.add_source_file(crate::common::project(text, &index_with_choices()));
+    match builder.freeze() {
+        Ok(frozen) => frozen,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// The count of notes `registry` holds.
+#[cfg(feature = "author-files")]
+fn notes_held(registry: &t3dd_settings::SettingsRegistry) -> usize {
+    match crate::common::effective(registry, "pick.notes", t3dd_settings::Address::Common) {
+        SettingValue::List(items) => items.len(),
+        other => panic!("the notes are a list: {other:?}"),
+    }
+}
+
+/// The code, line and message of each error of the files `report` gives.
+#[cfg(feature = "author-files")]
+fn refused(report: &t3dd_settings::FreezeReport) -> Vec<(String, u32, String)> {
+    report
+        .file_errors
+        .iter()
+        .map(|(_, error)| {
+            (
+                error.code.to_string(),
+                error.at.line,
+                error.message.to_string(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
+    let index = index_with_choices();
+    // The project raises the cap, after a list longer than its default: the file reads it.
+    let (toml, _) = long_notes(1_500, Some(2_048));
+    let parsed = crate::common::project(&toml, &index);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    // The registry resolves the cap the project gives, and keeps the list.
+    let (registry, report) = frozen_with_project(&toml);
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert_eq!(
+        crate::common::effective(
+            &registry,
+            "setting.max_list_items",
+            t3dd_settings::Address::Common
+        ),
+        SettingValue::Unsigned(2_048)
+    );
+    assert_eq!(notes_held(&registry), 1_500);
+    // Past the cap the project gives, the registry refuses the list, as it refuses any entry.
+    let (toml, _) = long_notes(2_049, Some(2_048));
+    let (registry, report) = frozen_with_project(&toml);
+    assert_eq!(
+        refused(&report),
+        [(
+            String::from("setting.list_too_long"),
+            NOTES_LINE,
+            String::from("pick.notes")
+        )]
+    );
+    assert_eq!(notes_held(&registry), 0);
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_project_file_that_lowers_the_list_cap_refuses_its_longer_list() {
+    // The project lowers the cap under its default, after a list longer than the cap it gives.
+    let (toml, _) = long_notes(800, Some(512));
+    let (registry, report) = frozen_with_project(&toml);
+    assert_eq!(
+        refused(&report),
+        [(
+            String::from("setting.list_too_long"),
+            NOTES_LINE,
+            String::from("pick.notes")
+        )]
+    );
+    assert_eq!(notes_held(&registry), 0);
+    // Within it, kept.
+    let (toml, _) = long_notes(512, Some(512));
+    let (registry, report) = frozen_with_project(&toml);
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert_eq!(notes_held(&registry), 512);
 }

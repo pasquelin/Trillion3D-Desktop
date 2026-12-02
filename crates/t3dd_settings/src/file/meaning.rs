@@ -19,6 +19,7 @@ use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
 use crate::file::AUTO;
 use crate::file::text::{Plain, PlainVisitor};
 use crate::index::{DeclIndex, SettingKey};
+use crate::own::LIST_ITEMS_MOST;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::source::EntryValue;
 use crate::value::SettingValue;
@@ -360,7 +361,8 @@ fn keyed_item<'s>(
 }
 
 /// The text of a list refused at the cap of every list, `max` items: the one writing of it,
-/// for a value read and for a write a command refuses.
+/// for a value read and for a write a command refuses. At the most the cap admits, it says
+/// so: raising it would not help.
 pub(crate) struct ListCapText {
     /// The cap the list passed.
     pub(crate) max: u32,
@@ -368,11 +370,15 @@ pub(crate) struct ListCapText {
 
 impl core::fmt::Display for ListCapText {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            out,
-            "a list past {} items (setting.max_list_items)",
-            self.max
-        )
+        let max = self.max;
+        if max == LIST_ITEMS_MOST {
+            write!(
+                out,
+                "a list past {max} items, the most setting.max_list_items admits"
+            )
+        } else {
+            write!(out, "a list past {max} items (setting.max_list_items)")
+        }
     }
 }
 
@@ -487,5 +493,22 @@ mod tests {
         let lonely = DeclIndex::default();
         let mut reader = ValueReader::new(&lonely);
         assert!(reader.set_of(set).is_none());
+    }
+
+    #[test]
+    fn the_cap_message_names_the_most_when_it_reads_at_it() {
+        // At a cap resolved, the setting to raise.
+        assert_eq!(
+            ListCapText { max: 1_024 }.to_string(),
+            "a list past 1024 items (setting.max_list_items)"
+        );
+        // At the most the cap admits, that raising it would not help.
+        assert_eq!(
+            ListCapText {
+                max: LIST_ITEMS_MOST
+            }
+            .to_string(),
+            "a list past 1048576 items, the most setting.max_list_items admits"
+        );
     }
 }

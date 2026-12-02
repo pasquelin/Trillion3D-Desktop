@@ -22,7 +22,7 @@ use crate::file::{
     check_format, exact_fact_integer, newer_format_in, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
-use crate::own::RegistrySettings;
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
     FileOrigin, KeptEntry, ParsedSettingsFile, ProfileDef,
@@ -279,9 +279,9 @@ impl AuthorReading<'_, '_> {
             emit: &emit,
         };
         let mut errors = Vec::new();
-        let read = self
-            .values
-            .read(key, &syntax, &mut errors, self.own.max_list_items);
+        // A file of the author may raise the cap of every list itself, or be read before it
+        // is resolved: read at the most it admits; the registry judges at the cap resolved.
+        let read = self.values.read(key, &syntax, &mut errors, LIST_ITEMS_MOST);
         for error in errors {
             self.entry_error(key, error.code, error.span, error.message);
         }
