@@ -48,6 +48,9 @@ t3dd_journal = { path = "../t3dd_journal" }
 # The lowest bound of `task.max_participants`, read from its declaration by the rule of
 # `gpu.pools.max_per_queue`; the tests take from it the scheduler the preparations run on.
 t3dd_tasks = { path = "../t3dd_tasks" }
+# The borrows checked at run time, without waiting, of the work of an image on a device: the
+# tapes lent and the lists of batches, which the nodes of an image change through `&self`.
+atomic_refcell = { workspace = true }
 
 # For the tests only: a machine given rather than read, and the count of the allocations of
 # one thread, for the test that proves the module switched off costs nothing; the allocator

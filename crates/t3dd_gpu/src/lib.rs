@@ -29,6 +29,7 @@ mod backend;
 mod binding;
 mod commands;
 mod device;
+mod encode;
 mod facts;
 mod handle_table;
 mod memory {
@@ -86,6 +87,7 @@ pub use commands::memory::{
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
 pub use device::GpuDevice;
+pub use encode::{ImageTape, ImageTapes};
 pub use handle_table::{HandleTable, Resolved};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;

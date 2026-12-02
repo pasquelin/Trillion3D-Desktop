@@ -4,6 +4,7 @@
 use core::any::Any;
 
 use crate::backend::{DeviceBackend, DeviceOptions};
+use crate::encode::ImageWork;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
@@ -23,6 +24,8 @@ pub struct GpuDevice {
     /// Its reservoir of chunks of tapes: processor memory, which tells the realization
     /// nothing as it drops.
     pub(crate) tapes: Tapes,
+    /// What the nodes of an image change: dropped before the realization.
+    pub(crate) image: ImageWork,
     backend: Box<dyn DeviceBackend>,
 }
 
@@ -48,6 +51,7 @@ impl GpuDevice {
                 &options.tapes,
                 options.objects.flight.images_in_flight_capacity,
             )?,
+            image: ImageWork::new(&options.tapes)?,
             capabilities,
             backend,
         })
