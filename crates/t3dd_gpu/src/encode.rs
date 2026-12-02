@@ -191,6 +191,12 @@ impl ImageBlock {
             core::mem::take(&mut self.report),
         )
     }
+
+    /// For the tests: the native queue of its batch, kept when the batch is taken.
+    #[cfg(test)]
+    pub(crate) fn queue(&self) -> NativeQueue {
+        self.batch.queue()
+    }
 }
 
 /// What the nodes of an image change on a device: made at its opening, dropped before the
@@ -679,6 +685,18 @@ pub(crate) mod tests {
     impl Images {
         /// The graph of the images of `device`, on `frame` workers of frame.
         pub(crate) fn new(device: &Arc<GpuDevice>, frame: u32) -> Self {
+            Self::of(device, frame, true)
+        }
+
+        /// The graph of the encoding alone of the images of `device`, on `frame` workers of
+        /// frame: the test submits.
+        pub(crate) fn encoding(device: &Arc<GpuDevice>, frame: u32) -> Self {
+            Self::of(device, frame, false)
+        }
+
+        /// The graph of the images of `device`, on `frame` workers of frame, its submission
+        /// node when `submits`.
+        fn of(device: &Arc<GpuDevice>, frame: u32, submits: bool) -> Self {
             let description = TopologyDescription::of_levels(
                 vec![LevelDescription::cores("Performance", 4)],
                 128,
@@ -702,18 +720,16 @@ pub(crate) mod tests {
                 .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
                 .unwrap_or_else(|error| panic!("attached: {error}"));
             let module = ModuleName("gpu");
-            let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
-            let spec = GraphSpec::new(
-                "image",
-                vec![
-                    NodeSpec::new(
-                        "encode",
-                        module,
-                        NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
-                    ),
-                    NodeSpec::new("submit", module, NodeKind::Exclusive(submit)),
-                ],
-            );
+            let mut nodes = vec![NodeSpec::new(
+                "encode",
+                module,
+                NodeKind::Parallel(Box::new(NativeEncodeTask::new(device))),
+            )];
+            if submits {
+                let submit: Box<dyn ExclusiveTask> = Box::new(SubmitTask::new(device));
+                nodes.push(NodeSpec::new("submit", module, NodeKind::Exclusive(submit)));
+            }
+            let spec = GraphSpec::new("image", nodes);
             let slot = scheduler
                 .reserve_graph_slot()
                 .unwrap_or_else(|error| panic!("a slot: {error}"));
@@ -928,6 +944,42 @@ pub(crate) mod tests {
                 .read_in_order()
                 .all(|case| case.value().is_some_and(|block| block.batch.is_empty()))
         );
+    }
+
+    #[test]
+    fn an_unsubmitted_batch_is_discarded_in_its_image() {
+        use crate::memory::kinds::DeviceObject;
+
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let (last, each) = (buffer(&device, 1), buffer(&device, 2));
+        let mut images = Images::new(&device, 2);
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        lend_ranked(&device, 2, last, each);
+        // The tapes kept borrowed for reading: the encoding runs, the submission cannot take
+        // them, and the image is refused after its batches were encoded.
+        let held = device.image.tapes.try_borrow();
+        assert!(held.is_ok());
+        images.run();
+        drop(held);
+        assert_eq!(refused_images(&device), 1, "the fault counted");
+        assert_eq!(words(&device, each), [0, 0], "nothing submitted");
+        assert!(device.take_back_image_tapes().is_some());
+        let left = |device: &GpuDevice| {
+            device.image.lists.iter().any(|cell| {
+                cell.try_borrow()
+                    .map_or(true, |list| !list.as_slice().is_empty())
+            }) || device
+                .image
+                .blocks
+                .read_in_order()
+                .any(|case| case.value().is_some_and(|block| !block.batch.is_empty()))
+        };
+        assert!(!left(&device), "no batch left after its image");
+        // Its batches discarded in the same image: their epoch closes, and the buffer they
+        // named, destroyed, is given back by the service points that follow.
+        assert_eq!(device.destroy(DeviceObject::Buffer(each)), Ok(()));
+        let released: u32 = (0..3).map(|_| device.serve_objects().released).sum();
+        assert_eq!(released, 1, "the buffer given back");
     }
 
     /// A tape of an empty pass of copies on `role`.

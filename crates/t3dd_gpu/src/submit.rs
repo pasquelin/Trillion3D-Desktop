@@ -281,6 +281,10 @@ impl GpuDevice {
             for list in lists.iter_mut().flatten() {
                 work.discard_list(self, list);
             }
+            // The cell of the tapes borrowed: a fault of construction, counted and said.
+            if work.is_refused() {
+                work.say_refused();
+            }
             return;
         };
         if work.is_refused() {
@@ -812,6 +816,103 @@ mod tests {
             (skipped.stale_handle, skipped.faulty, skipped.path_blocked),
             (0, 0, 0)
         );
+    }
+
+    #[test]
+    fn a_block_never_spans_two_queues() {
+        use crate::encode::ImageTape;
+        use crate::encode::tests::ranked_tape;
+
+        let (device, mut images) = opened();
+        let queues = device.queues();
+        let (main, copy) = (
+            queues.native(QueueRole::Main),
+            queues.native(QueueRole::Copy),
+        );
+        assert_ne!(
+            main, copy,
+            "the reference serves the copies on a queue of their own"
+        );
+        let (main_last, copy_last, each) =
+            (buffer(&device, 1), buffer(&device, 1), buffer(&device, 10));
+        // Ten tapes, the queue changing at each, more times than the two workers; the copy
+        // queue first, so that a tape of the main queue encoded in a batch of the copy queue,
+        // which runs after the main one, would leave its rank in `main_last`.
+        let mut tapes = device.new_image_tapes();
+        for rank in 0..10 {
+            let (role, last) = if rank % 2 == 0 {
+                (QueueRole::Copy, copy_last)
+            } else {
+                (QueueRole::Main, main_last)
+            };
+            let tape: ImageTape = ranked_tape(&device, role, rank, last, each);
+            assert!(tapes.push(tape).is_ok());
+        }
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        assert_eq!(refused_images(&device), 0, "no refusal of place");
+        assert_eq!(words(&device, each), (1..=10).collect::<Vec<u32>>());
+        assert_eq!(
+            words(&device, main_last),
+            [10],
+            "the main queue in its order"
+        );
+        assert_eq!(
+            words(&device, copy_last),
+            [9],
+            "the copy queue in its order"
+        );
+        // Each block holds the tapes of one queue; at most two blocks per queue.
+        let blocks: Vec<NativeQueue> = device
+            .image
+            .blocks
+            .read_in_order()
+            .filter_map(|case| case.value().map(|block| block.queue()))
+            .collect();
+        let of = |queue: NativeQueue| blocks.iter().filter(|block| **block == queue).count();
+        assert!(of(main) <= 2 && of(copy) <= 2, "{blocks:?}");
+        // At most W' + Q − 1 blocks for the image.
+        let (workers, natives) = (2, 2);
+        assert!(blocks.len() < workers + natives, "{blocks:?}");
+    }
+
+    #[test]
+    fn submission_without_allocation() {
+        let device = Arc::new(device(&DeviceOptions::default()));
+        let mut encoding = Images::encoding(&device, 2);
+        let main = main_of(&device);
+        let (last, each) = (buffer(&device, 1), buffer(&device, 4));
+        let mut region = 0;
+        // Encodes one image of four tapes on the next region, its tapes made before.
+        let mut encode = |device: &GpuDevice| {
+            assert_eq!(device.claim_image_cases(region), Ok(()));
+            region = (region + 1) % 2;
+            lend_ranked(device, 4, last, each);
+            encoding.run();
+        };
+        // The first images settle what is made once.
+        for _ in 0..2 {
+            encode(&device);
+            device.submit_image();
+            assert!(device.take_back_image_tapes().is_some());
+        }
+        encode(&device);
+        let counted = allocation_counter::measure(|| device.submit_image());
+        assert_eq!(counted.count_total, 0, "the submission allocates nothing");
+        assert!(device.take_back_image_tapes().is_some());
+        // The token held: the deposit, then its drain, allocate nothing either.
+        reference(&device).hold_token(main, true);
+        encode(&device);
+        let counted = allocation_counter::measure(|| device.submit_image());
+        assert_eq!(counted.count_total, 0, "the deposit allocates nothing");
+        assert!(device.take_back_image_tapes().is_some());
+        reference(&device).hold_token(main, false);
+        let counted = allocation_counter::measure(|| device.drain_every_queue());
+        assert_eq!(counted.count_total, 0, "the drain allocates nothing");
+        assert_eq!(words(&device, each), [1, 2, 3, 4]);
+        assert_eq!(refused_images(&device), 0);
     }
 
     /// Gives the token of `queue` back by a call of the layer, which rereads.
