@@ -979,6 +979,9 @@ pub(crate) enum Label {
     GenSteps,
     GenSeed,
     Generate,
+    /// The line of alert under a field refused once a sending of its form was tried
+    /// (`errors.invalidValue`).
+    InvalidValue,
     // The panel of the game mode.
     GmProject,
     GmThisScene,
@@ -1904,6 +1907,7 @@ impl Label {
             L::GenSteps => ["Étapes", "Steps", "Schritte", "Pasos", "चरण", "Langkah", "Passi", "ステップ", "단계", "Etapas", "Шаги", "Adımlar", "Số bước", "步数", "الخطوات"],
             L::GenSeed => ["Graine", "Seed", "Startwert", "Semilla", "बीज", "Benih", "Seme", "シード", "시드", "Semente", "Зерно", "Tohum", "Hạt giống", "种子", "البذرة"],
             L::Generate => ["Générer", "Generate", "Generieren", "Generar", "जनरेट करें", "Buat", "Genera", "生成", "생성", "Gerar", "Создать", "Üret", "Tạo", "生成", "توليد"],
+            L::InvalidValue => ["Valeur invalide.", "Invalid value.", "Ungültiger Wert.", "Valor no válido.", "मान अमान्य है।", "Nilai tidak valid.", "Valore non valido.", "値が正しくありません。", "값이 올바르지 않습니다.", "Valor inválido.", "Неверное значение.", "Geçersiz değer.", "Giá trị không hợp lệ.", "值无效。", "قيمة غير صالحة."],
             L::GmProject => ["Projet (toutes les scènes)", "Project (every scene)", "Projekt (alle Szenen)", "Proyecto (todas las escenas)", "प्रोजेक्ट (सभी दृश्य)", "Proyek (semua adegan)", "Progetto (tutte le scene)", "プロジェクト（全シーン）", "프로젝트 (모든 장면)", "Projeto (todas as cenas)", "Проект (все сцены)", "Proje (tüm sahneler)", "Dự án (mọi cảnh)", "项目（所有场景）", "المشروع (كل المشاهد)"],
             L::GmThisScene => ["Cette scène", "This scene", "Diese Szene", "Esta escena", "यह दृश्य", "Adegan ini", "Questa scena", "このシーン", "이 장면", "Esta cena", "Эта сцена", "Bu sahne", "Cảnh này", "此场景", "هذا المشهد"],
             L::GmStartScene => ["Scène de départ du jeu", "Game start scene", "Startszene des Spiels", "Escena de inicio del juego", "गेम का शुरुआती सीन", "Adegan awal game", "Scena di partenza del gioco", "ゲームの開始シーン", "게임 시작 씬", "Cena inicial", "Стартовая сцена игры", "Oyunun başlangıç sahnesi", "Cảnh khởi đầu của trò chơi", "游戏起始场景", "مشهد البداية"],

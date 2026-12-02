@@ -42,12 +42,6 @@ pub(crate) struct TextField {
     style: Option<Style>,
     /// Whether it cannot be played.
     pub(crate) disabled: bool,
-    /// Whether what it holds is refused (a field required left empty): its edge in the color of
-    /// danger, once the person has typed in it.
-    pub(crate) alert: bool,
-    /// Whether the person has typed in it: a field never touched shows no refusal, focused or
-    /// not.
-    touched: bool,
 }
 
 impl TextField {
@@ -82,8 +76,6 @@ impl TextField {
             over_clear: false,
             style: None,
             disabled: false,
-            alert: false,
-            touched: false,
         }
     }
 
@@ -144,10 +136,7 @@ impl TextField {
         text: &Text,
     ) -> Intent {
         let inner = self.inner(rect, look);
-        let intent = self.event_in(event, (rect, inner), look, text);
-        // Once the person has typed in it, what it holds may be refused.
-        self.touched |= intent == Intent::Edited;
-        intent
+        self.event_in(event, (rect, inner), look, text)
     }
 
     /// Takes `event` for a field whose whole is `outer` and whose text lies in `inner` (a field
@@ -334,10 +323,9 @@ impl TextField {
     ) {
         let disabled = self.disabled;
         if self.kind != FieldKind::Bare {
-            // Refused, the edge of danger; being edited, the color of text.
-            let edge = (self.alert && self.touched)
-                .then_some(look.danger)
-                .or(self.editing.then_some(look.text));
+            // Being edited, the color of text. A refusal is said by a line under the field, never
+            // by its edge.
+            let edge = self.editing.then_some(look.text);
             paint::field_frame(canvas, look, rect, disabled, edge);
         }
         let inner = self.inner(rect, look);

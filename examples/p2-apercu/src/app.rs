@@ -4672,7 +4672,11 @@ impl Running {
                     .forms
                     .get(usize::from(place))
                     .map_or(Cursor::Default, |form| {
-                        form.cursor_at(&inputs.look, (rect, offset), (&fields[..count], point))
+                        form.cursor_at(
+                            (&self.text, &inputs.look),
+                            (rect, offset),
+                            (&fields[..count], point),
+                        )
                     })
             }
             Hit::Bar(place) => {

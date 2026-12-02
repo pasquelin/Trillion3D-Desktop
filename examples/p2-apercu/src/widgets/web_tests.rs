@@ -688,7 +688,7 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
     let form = Form::new(&fields, &[], &look);
     let area = Rect::new(0, 0, 400, 200);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 400, look.control));
-    let cursor = |point| form.cursor_at(&look, (area, 0), (&fields, point));
+    let cursor = |point| form.cursor_at((&text, &look), (area, 0), (&fields, point));
     assert_eq!(cursor(center(line.control)), Cursor::ResizeHorizontal);
     assert_eq!(cursor(center(line.action(&look, 1))), Cursor::NotAllowed);
     assert_eq!(cursor((200.0, 150.0)), Cursor::Default);

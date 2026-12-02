@@ -4,10 +4,15 @@
 //! switch, a number with its slider when its bounds hold few enough steps, a line of text), and
 //! the button that puts back its default at the end of the line. Nothing of its own: every part
 //! is a control written elsewhere. Only the lines in view are played and drawn.
+//!
+//! A field refused (a field required left empty) says nothing until a sending of the form was
+//! tried; from then on, and while it stays refused, a line of alert stands under it, its control
+//! keeping the edge of any field: the web editor's form, validated on its sending, then again at
+//! each change.
 
 use super::Cursor;
 use super::paint;
-use super::scroll::Rows;
+use super::property::draw_alert;
 use super::{
     ColorField, Event, FieldKind, Intent, Look, NumberField, NumberSpec, PropertyLine, Rect,
     ResetButton, Slider, SliderSpec, Small, TextField, Toggle,
@@ -75,6 +80,10 @@ pub(crate) enum FormIntent {
     /// The field at the index is put back to its value of before (Escape, a value validated
     /// unreadable): read it again; the step of undo opened by its changes closes with no step.
     Cancelled(usize),
+    /// Enter in a line of text made its field final and asked for the form to be sent, and no
+    /// field is refused: the caller sends it. Refused, the field is only final
+    /// ([`FormIntent::Committed`]) and the refused fields say so.
+    Sent,
 }
 
 /// The control of a field, holding its value.
@@ -102,6 +111,27 @@ pub(crate) struct Form {
     resets: Vec<ResetButton>,
     /// The field that takes the keys: the one pressed last.
     focus: Option<usize>,
+    /// Whether a sending was tried: from then on a refused field says so under its line.
+    tried: bool,
+    /// The lines in view as an event found them, kept for the next: room for every field, made
+    /// with the form.
+    seen_lines: Vec<(usize, PropertyLine)>,
+}
+
+/// Where the lines of a form lie in its view: each field a control high, a gap after it, and
+/// under a refused field the room of its line of alert.
+#[derive(Clone, Copy, Debug)]
+struct Lay {
+    /// The view.
+    view: Rect,
+    /// The pixels the view is scrolled down.
+    offset: i64,
+    /// The height of a line.
+    control: i64,
+    /// The space after a line.
+    gap: i64,
+    /// The room a line of alert takes under its line: a line of its words and a gap.
+    under: i64,
 }
 
 /// Whether `value` is of the kind of the field `kind`.
@@ -220,7 +250,25 @@ impl Form {
             controls,
             resets: vec![ResetButton::default(); fields.len()],
             focus: None,
+            tried: false,
+            seen_lines: Vec::with_capacity(fields.len()),
         }
+    }
+
+    /// Tries to send the form of `fields`: whether no field is refused. From now on each refused
+    /// field says so under its line, until what it holds is accepted.
+    pub(crate) fn send(&mut self, fields: &[FormField<'_>]) -> bool {
+        self.tried = true;
+        !(0..self.controls.len()).any(|index| self.refused(fields, index))
+    }
+
+    /// Whether the field at `index` is refused and says so: a sending was tried and it is a
+    /// required field left empty.
+    fn refused(&self, fields: &[FormField<'_>], index: usize) -> bool {
+        self.tried
+            && fields
+                .get(index)
+                .is_some_and(|field| field.left_empty(self.value(index)))
     }
 
     /// The value the field at `index` holds.
@@ -249,20 +297,90 @@ impl Form {
         }
     }
 
-    /// The lines of `fields` (those that have a control) in `rect` scrolled by `offset`.
-    fn rows(&self, look: &Look, (rect, offset): (Rect, i64), fields: &[FormField<'_>]) -> Rows {
-        Rows {
+    /// Where the lines lie in `rect` scrolled by `offset`.
+    fn lay((text, look): (&Text, &Look), (rect, offset): (Rect, i64)) -> Lay {
+        Lay {
             view: rect,
-            pitch: look.control + look.gap,
-            count: fields.len().min(self.controls.len()),
             offset,
+            control: look.control,
+            gap: look.gap,
+            under: text.line_height(look.menu_style) + look.gap,
         }
     }
 
-    /// The line of the field at `index`, its height a control.
-    fn line(look: &Look, rows: &Rows, index: usize) -> PropertyLine {
-        let place = rows.place(index);
-        PropertyLine::at(look, Rect::new(place.x, place.y, place.w, look.control))
+    /// Each field of `fields` that has a control: its index, the top of its line from the top of
+    /// the first and the height it takes with the gap after it (and its line of alert, refused).
+    fn slots<'s>(
+        &'s self,
+        lay: Lay,
+        fields: &'s [FormField<'_>],
+    ) -> impl Iterator<Item = (usize, i64, i64)> + 's {
+        let count = fields.len().min(self.controls.len());
+        (0..count).scan(0_i64, move |top, index| {
+            let alert = if self.refused(fields, index) {
+                lay.under
+            } else {
+                0
+            };
+            let height = lay.control + lay.gap + alert;
+            let at = *top;
+            *top += height;
+            Some((index, at, height))
+        })
+    }
+
+    /// The fields in view, wholly or in part (the only ones to read and draw): each with its line.
+    fn seen<'s>(
+        &'s self,
+        (look, lay): (&'s Look, Lay),
+        fields: &'s [FormField<'_>],
+    ) -> impl Iterator<Item = (usize, PropertyLine)> + 's {
+        let offset = lay.offset.max(0);
+        self.slots(lay, fields)
+            .skip_while(move |(_, top, height)| top + height <= offset)
+            .take_while(move |(_, top, _)| *top < offset + lay.view.h.max(0))
+            .map(move |(index, top, _)| (index, Self::line(look, lay, top)))
+    }
+
+    /// The field under `point` and its line, if the point is in the view and a field is there.
+    fn at(
+        &self,
+        (look, lay): (&Look, Lay),
+        fields: &[FormField<'_>],
+        point: (f32, f32),
+    ) -> Option<(usize, PropertyLine)> {
+        if !lay.view.contains(point) {
+            return None;
+        }
+        let down = f64::from(point.1) - lay.view.y as f64 + lay.offset as f64;
+        self.slots(lay, fields)
+            .find(|(_, top, height)| down >= *top as f64 && down < (top + height) as f64)
+            .map(|(index, top, _)| (index, Self::line(look, lay, top)))
+    }
+
+    /// The line of the field at `index`, if it has one.
+    fn line_of(
+        &self,
+        (look, lay): (&Look, Lay),
+        fields: &[FormField<'_>],
+        index: usize,
+    ) -> Option<PropertyLine> {
+        self.slots(lay, fields)
+            .find(|(at, ..)| *at == index)
+            .map(|(_, top, _)| Self::line(look, lay, top))
+    }
+
+    /// The line whose top lies `top` under the top of the first, its height a control.
+    fn line(look: &Look, lay: Lay, top: i64) -> PropertyLine {
+        let y = lay.view.y + top - lay.offset;
+        PropertyLine::at(look, Rect::new(lay.view.x, y, lay.view.w, lay.control))
+    }
+
+    /// The height of the form of `fields`: its lines, each with its gap, and the lines of alert
+    /// of the refused fields.
+    pub(crate) fn height(&self, setup: (&Text, &Look), fields: &[FormField<'_>]) -> i64 {
+        let lay = Self::lay(setup, (Rect::default(), 0));
+        self.slots(lay, fields).map(|(.., height)| height).sum()
     }
 
     /// The slider and the number of a number with a slider, in `control`: the number at the end,
@@ -285,18 +403,17 @@ impl Form {
     /// (not allowed while the value is its default); the arrow elsewhere.
     pub(crate) fn cursor_at(
         &self,
-        look: &Look,
-        (rect, offset): (Rect, i64),
+        (text, look): (&Text, &Look),
+        view: (Rect, i64),
         (fields, point): (&[FormField<'_>], (f32, f32)),
     ) -> Cursor {
-        let rows = self.rows(look, (rect, offset), fields);
-        let Some((index, field)) = rows
-            .at(point)
-            .and_then(|index| Some((index, fields.get(index)?)))
+        let lay = Self::lay((text, look), view);
+        let Some((index, line, field)) = self
+            .at((look, lay), fields, point)
+            .and_then(|(index, line)| Some((index, line, fields.get(index)?)))
         else {
             return Cursor::Default;
         };
-        let line = Self::line(look, &rows, index);
         if field.unbuilt && point.0 >= line.control.x as f32 {
             return Cursor::NotAllowed;
         }
@@ -340,22 +457,22 @@ impl Form {
         (rect, offset): (Rect, i64),
         fields: &[FormField<'_>],
     ) -> FormIntent {
-        let rows = self.rows(look, (rect, offset), fields);
+        let lay = Self::lay((text, look), (rect, offset));
         // What the field left ends with (a text or a number typed is validated): given when the
         // press on the other line means nothing itself; when it does (a slider that jumps), the
         // field left is final all the same and the caller reads every value at the release.
         let mut left_with = FormIntent::None;
         if let Event::Down(point, _) = event
-            && let Some(index) = rows.at(point)
+            && let Some((index, _)) = self.at((look, lay), fields, point)
         {
             if self.focus != Some(index)
                 && let Some(left) = self.focus
             {
-                left_with = self.play(left, Event::FocusLost, (text, look), (&rows, fields));
+                left_with = self.play_at(left, Event::FocusLost, (text, look, lay), fields);
             }
             self.focus = Some(index);
         }
-        let meant = self.take_focused(event, (text, look), (&rows, fields));
+        let meant = self.take_focused(event, (text, look, lay), fields);
         if meant == FormIntent::None {
             left_with
         } else {
@@ -368,38 +485,56 @@ impl Form {
     fn take_focused(
         &mut self,
         event: Event<'_>,
-        (text, look): (&Text, &Look),
-        (rows, fields): (&Rows, &[FormField<'_>]),
+        (text, look, lay): (&Text, &Look, Lay),
+        fields: &[FormField<'_>],
     ) -> FormIntent {
-        let rows = *rows;
         if !event.is_pointer() {
             return match self.focus {
-                Some(index) => self.play(index, event, (text, look), (&rows, fields)),
+                Some(index) => self.play_at(index, event, (text, look, lay), fields),
                 None => FormIntent::None,
             };
         }
+        // Where each line in view lies before any of them plays: a line of alert that comes or
+        // goes moves the lines under it only at the next event.
+        let mut seen = std::mem::take(&mut self.seen_lines);
+        seen.clear();
+        seen.extend(self.seen((look, lay), fields));
         let mut found = FormIntent::None;
-        for index in rows.seen() {
-            let intent = self.play(index, event, (text, look), (&rows, fields));
+        for (index, line) in seen.iter().copied() {
+            let intent = self.play(index, event, (text, look), (line, fields));
             if intent != FormIntent::None {
                 found = intent;
             }
         }
+        self.seen_lines = seen;
         found
     }
 
-    /// Plays `event` on the field at `index`.
+    /// Plays `event` on the field at `index`, wherever its line lies.
+    fn play_at(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        (text, look, lay): (&Text, &Look, Lay),
+        fields: &[FormField<'_>],
+    ) -> FormIntent {
+        match self.line_of((look, lay), fields, index) {
+            Some(line) => self.play(index, event, (text, look), (line, fields)),
+            None => FormIntent::None,
+        }
+    }
+
+    /// Plays `event` on the field at `index`, its line `line`.
     fn play(
         &mut self,
         index: usize,
         event: Event<'_>,
         (text, look): (&Text, &Look),
-        (rows, fields): (&Rows, &[FormField<'_>]),
+        (line, fields): (PropertyLine, &[FormField<'_>]),
     ) -> FormIntent {
         let Some(field) = fields.get(index).filter(|field| !field.unbuilt) else {
             return FormIntent::None;
         };
-        let line = Self::line(look, rows, index);
         let default = field.default_value();
         let differs = self.value(index) != Some(default);
         if event.is_pointer()
@@ -440,10 +575,10 @@ impl Form {
                 }
                 intent
             }
+            // Enter asks for the form to be sent (below).
             (Control::Text(field), _) => match field.event(event, rect, look, text) {
                 Intent::Edited => Intent::Changed(0.0),
                 Intent::Reverted => Intent::Cancelled(0.0),
-                Intent::Submitted => Intent::Committed(0.0),
                 other => other,
             },
             // Its value in hexadecimal is typed in place; its picker is the host's to open.
@@ -466,6 +601,14 @@ impl Form {
             }
             _ => Intent::None,
         };
+        // Enter, not the field left, which only makes it final.
+        if intent == Intent::Submitted && matches!(event, Event::Key(super::Key::Enter, _)) {
+            return if self.send(fields) {
+                FormIntent::Sent
+            } else {
+                FormIntent::Committed(index)
+            };
+        }
         Self::meant(index, intent)
     }
 
@@ -473,87 +616,104 @@ impl Form {
     fn meant(index: usize, intent: Intent) -> FormIntent {
         match intent {
             Intent::Changed(_) => FormIntent::Changed(index),
-            Intent::Committed(_) => FormIntent::Committed(index),
+            Intent::Committed(_) | Intent::Submitted => FormIntent::Committed(index),
             Intent::Cancelled(_) => FormIntent::Cancelled(index),
             _ => FormIntent::None,
         }
     }
 
-    /// Draws the lines in view of the form at `rect` scrolled by `offset` of `fields`.
+    /// Draws the lines in view of the form at `rect` scrolled by `offset` of `fields`, `refusal`
+    /// the words of the line of alert under a refused field.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         (rect, offset): (Rect, i64),
-        fields: &[FormField<'_>],
+        (fields, refusal): (&[FormField<'_>], &str),
     ) {
-        let rows = self.rows(look, (rect, offset), fields);
+        let lay = Self::lay((text, look), (rect, offset));
         let before = paint::clip(canvas, rect);
-        for index in rows.seen() {
-            let field = fields[index];
-            let line = Self::line(look, &rows, index);
-            let mut name = Small::new();
-            let starred = if field.required {
-                use std::fmt::Write as _;
-                // A name too long for the stack is drawn without its star rather than cut.
-                write!(name, "{} *", field.name).map_or(field.name, |()| name.as_str())
-            } else {
-                field.name
-            };
-            line.draw_label(canvas, text, look, starred, None);
-            let value = self.value(index);
-            let differs = value != Some(field.default_value());
-            if let Some(reset) = self.resets.get(index) {
-                reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
-            }
-            let left_empty = field.left_empty(value);
-            let rect = line.control;
-            match (&mut self.controls[index], field.kind) {
-                (Control::Switch(toggle, on), _) => {
-                    toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
-                }
-                (Control::Number(number, slider), FormKind::Number(spec)) => match slider {
-                    Some((slider, rail_spec)) => {
-                        let (rail, typed) = Self::split(look, rect);
-                        slider.draw(canvas, look, rail, rail_spec, number.value());
-                        number.draw(canvas, text, look, &spec, typed);
-                    }
-                    None => number.draw(canvas, text, look, &spec, rect),
-                },
-                (Control::Text(field), _) => {
-                    // A field required left empty says so, except while it is being typed into.
-                    field.alert = left_empty && !field.is_editing();
-                    field.draw(canvas, text, look, rect, "");
-                }
-                (Control::Colour(field), _) => field.draw(canvas, text, look, rect),
-                (Control::Span(ends), FormKind::Span(spec, words)) => {
-                    for ((end, half), word) in
-                        ends.iter_mut().zip(span_halves(look, rect)).zip(words)
-                    {
-                        end.draw(canvas, text, look, &spec.letter(word), half);
-                    }
-                }
-                _ => {}
-            }
-            if field.unbuilt {
-                // Greyed as what cannot be played, its control and its end: its name stays read.
-                line.grey(canvas, look, look.panel);
-            }
+        let mut seen = std::mem::take(&mut self.seen_lines);
+        seen.clear();
+        seen.extend(self.seen((look, lay), fields));
+        for (index, line) in seen.iter().copied() {
+            self.draw_line(canvas, (text, look), (index, line), (fields, refusal));
         }
+        self.seen_lines = seen;
         canvas.restore(before);
+    }
+
+    /// Draws the field at `index` of `fields` on `line`, and its line of alert (of `refusal`)
+    /// under it while it is refused.
+    fn draw_line(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (index, line): (usize, PropertyLine),
+        (fields, refusal): (&[FormField<'_>], &str),
+    ) {
+        let Some(field) = fields.get(index).copied() else {
+            return;
+        };
+        if self.refused(fields, index) {
+            // Under the whole line, from the start of its name, as the web editor's alert under
+            // a field.
+            let whole = line.whole();
+            let top = whole.bottom() + look.gap;
+            draw_alert(canvas, text, look, (whole.x, top), whole.w, refusal);
+        }
+        let mut name = Small::new();
+        let starred = if field.required {
+            use std::fmt::Write as _;
+            // A name too long for the stack is drawn without its star rather than cut.
+            write!(name, "{} *", field.name).map_or(field.name, |()| name.as_str())
+        } else {
+            field.name
+        };
+        line.draw_label(canvas, text, look, starred, None);
+        let differs = self.value(index) != Some(field.default_value());
+        if let Some(reset) = self.resets.get(index) {
+            reset.draw_kept(canvas, (text, look), line.action(look, 1), differs);
+        }
+        let rect = line.control;
+        match (&mut self.controls[index], field.kind) {
+            (Control::Switch(toggle, on), _) => {
+                toggle.draw(canvas, look, Toggle::at_end(look, rect, 0), *on);
+            }
+            (Control::Number(number, slider), FormKind::Number(spec)) => match slider {
+                Some((slider, rail_spec)) => {
+                    let (rail, typed) = Self::split(look, rect);
+                    slider.draw(canvas, look, rail, rail_spec, number.value());
+                    number.draw(canvas, text, look, &spec, typed);
+                }
+                None => number.draw(canvas, text, look, &spec, rect),
+            },
+            (Control::Text(field), _) => field.draw(canvas, text, look, rect, ""),
+            (Control::Colour(field), _) => field.draw(canvas, text, look, rect),
+            (Control::Span(ends), FormKind::Span(spec, words)) => {
+                for ((end, half), word) in ends.iter_mut().zip(span_halves(look, rect)).zip(words) {
+                    end.draw(canvas, text, look, &spec.letter(word), half);
+                }
+            }
+            _ => {}
+        }
+        if field.unbuilt {
+            // Greyed as what cannot be played, its control and its end: its name stays read.
+            line.grey(canvas, look, look.panel);
+        }
     }
 
     /// The lines in view of the form at `rect` scrolled by `offset` of `fields`, whole (from the
     /// name to the end of the actions), each cut to `rect`: the field's index and its line.
     pub(crate) fn lines_seen<'s>(
         &'s self,
-        look: &'s Look,
+        (text, look): (&Text, &'s Look),
         (rect, offset): (Rect, i64),
         fields: &'s [FormField<'_>],
     ) -> impl Iterator<Item = (usize, Rect)> + 's {
-        let rows = self.rows(look, (rect, offset), fields);
-        rows.seen().map(move |index| {
-            let whole = Self::line(look, &rows, index).whole();
+        let lay = Self::lay((text, look), (rect, offset));
+        self.seen((look, lay), fields).map(move |(index, line)| {
+            let whole = line.whole();
             let top = whole.y.max(rect.y);
             let bottom = whole.bottom().min(rect.bottom());
             (

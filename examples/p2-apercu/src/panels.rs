@@ -1331,10 +1331,17 @@ pub(crate) fn form_fields(
     (fields, rows.len().min(FORM_FIELDS_MOST))
 }
 
-/// The height of the form of place `place`: a line per field.
+/// The height of the form of place `place`: a line per field, and a line of alert under each
+/// field it refuses.
 fn form_height(paint: &Paint<'_>, place: u8) -> i64 {
-    let count = i64::try_from(form_rows(place).len()).unwrap_or(0);
-    count * (paint.p(theme::CONTROL) + paint.p(theme::GAP))
+    let (fields, count) = form_fields(place, paint.language);
+    paint
+        .inputs
+        .forms
+        .get(usize::from(place))
+        .map_or(0, |form| {
+            form.height((paint.text, &paint.inputs.look), &fields[..count])
+        })
 }
 
 /// Draws the form of place `place` in `block`, its lines scrolled up by `offset` (those above the
@@ -1346,6 +1353,7 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
     if let Some(kept) = paint.inputs.form_offsets.get_mut(usize::from(place)) {
         *kept = offset;
     }
+    let refusal = Label::InvalidValue.text(paint.language);
     let Some(form) = paint.inputs.forms.get_mut(usize::from(place)) else {
         return;
     };
@@ -1353,7 +1361,7 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
         paint.canvas,
         (paint.text, &look),
         (block.control(), offset),
-        fields,
+        (fields, refusal),
     );
     // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
     // its own tooltip.
@@ -1364,7 +1372,7 @@ fn form(paint: &mut Paint<'_>, block: Rect, place: u8, offset: i64) {
     let mut seen = [Rect::default(); FORM_FIELDS_MOST];
     let mut count = 0;
     for ((_, line), slot) in form
-        .lines_seen(&look, (block.control(), offset), fields)
+        .lines_seen((paint.text, &look), (block.control(), offset), fields)
         .zip(seen.iter_mut())
     {
         *slot = Rect::new(line.x, line.y, line.w, line.h);

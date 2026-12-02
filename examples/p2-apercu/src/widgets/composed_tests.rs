@@ -1440,6 +1440,9 @@ fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
     assert!(!marked(room..400), "nothing of the mark past the room");
 }
 
+/// The words of the line of alert under a refused field of the forms of these tests.
+const REFUSAL: &str = "Valeur invalide.";
+
 const FIELDS: [FormField<'static>; 4] = [
     FormField {
         name: "Ombres",
@@ -1482,7 +1485,7 @@ fn a_field_not_developed_yet_is_played_by_nothing() {
     let mut form = Form::new(&fields, &[], &look);
     let number = center(form_line(&look, 1).control);
     assert_eq!(
-        form.cursor_at(&look, rect, (&fields, number)),
+        form.cursor_at((&text, &look), rect, (&fields, number)),
         Cursor::NotAllowed
     );
     for event in click(number).into_iter().chain([Event::Text("7")]) {
@@ -1540,26 +1543,54 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
             FormIntent::None
         );
     }
-    // The name required is empty: its field says nothing while the person has not typed in it,
-    // and shows it once typed in and left empty.
+    // The name required is empty: typed in, emptied and left, it says nothing; Enter in it tries
+    // the sending, which it refuses: a line of alert under it; typed in again, the line goes and
+    // Enter sends.
     let name = form_line(&look, 2).control;
-    let mut drawn = canvas(400, 200);
-    form.draw(&mut drawn, (&text, &look), rect, &fields);
-    assert_ne!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
+    let alerted = |form: &mut Form| {
+        let mut drawn = canvas(400, 200);
+        form.draw(&mut drawn, (&text, &look), rect, (&fields, REFUSAL));
+        danger_within(&drawn, &look, Rect::new(0, 0, 400, 200))
+    };
     let typed = [Event::Text("a"), Event::Key(Key::Backspace, NONE)];
     for event in click(center(name)).into_iter().chain(typed) {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     }
     let _ = form.event_form(Event::FocusLost, (&text, &look), rect, &fields);
-    form.draw(&mut drawn, (&text, &look), rect, &fields);
-    assert_eq!(drawn.pixel(name.x + name.w / 2, name.y), Some(look.danger));
+    assert!(!alerted(&mut form), "emptied and left, before any sending");
+    let enter = Event::Key(Key::Enter, NONE);
+    for event in click(center(name)) {
+        let _ = form.event_form(event, (&text, &look), rect, &fields);
+    }
+    assert_eq!(
+        form.event_form(enter, (&text, &look), rect, &fields),
+        FormIntent::Committed(2),
+        "refused: not sent"
+    );
+    assert!(alerted(&mut form), "refused once a sending was tried");
+    for event in click(center(name)).into_iter().chain([Event::Text("Ana")]) {
+        let _ = form.event_form(event, (&text, &look), rect, &fields);
+    }
+    assert!(!alerted(&mut form), "filled: accepted at once");
+    assert_eq!(
+        form.event_form(enter, (&text, &look), rect, &fields),
+        FormIntent::Sent
+    );
 }
 
-/// The prompt of the generation, required and empty, as the form of the panel declares it: shown,
-/// then focused without a key typed, it keeps the edge of a field (the focus, the color of text);
-/// typed in then emptied, it says nothing while it is typed into, and is refused once left.
+/// Whether a pixel of `rect` of `canvas` is in the color of danger.
+fn danger_within(canvas: &Canvas, look: &Look, rect: Rect) -> bool {
+    (rect.y..rect.bottom())
+        .any(|y| (rect.x..rect.right()).any(|x| canvas.pixel(x, y) == Some(look.danger)))
+}
+
+/// The prompt of the generation, required and empty, as the form of the panel declares it, as the
+/// web editor's form: nothing refused before a sending is tried (shown, focused, typed in, emptied
+/// and left, its edge is a field's, no word of alert); a sending tried, a line of alert in the
+/// color of danger under its line, from the start of its name, its edge still a field's and the
+/// lines under it moved down by the room of the alert; typed in, the alert goes at once.
 #[test]
-fn the_prompt_of_the_generation_is_refused_only_once_typed_in_and_left_empty() {
+fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_was_tried() {
     use crate::labels::Language;
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = (Rect::new(0, 0, 400, 600), 0);
@@ -1575,14 +1606,16 @@ fn the_prompt_of_the_generation_is_refused_only_once_typed_in_and_left_empty() {
     let prompt = form_line(&look, 0).control;
     assert!(fields[0].required && fields[0].default == FormValue::Text(""));
     let mut form = Form::new(&fields, &[], &look);
-    let edge = |form: &mut Form| {
+    let drawn = |form: &mut Form| {
         let mut drawn = canvas(400, 600);
-        form.draw(&mut drawn, (&text, &look), rect, &fields);
-        drawn.pixel(prompt.x + prompt.w / 2, prompt.y)
+        form.draw(&mut drawn, (&text, &look), rect, (&fields, REFUSAL));
+        drawn
     };
+    let edge = |form: &mut Form| drawn(form).pixel(prompt.x + prompt.w / 2, prompt.y);
     let play = |form: &mut Form, event| {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     };
+    let whole = Rect::new(0, 0, 400, 600);
     assert_eq!(edge(&mut form), Some(look.field_edge), "shown");
     for event in click(center(prompt)) {
         play(&mut form, event);
@@ -1591,13 +1624,48 @@ fn the_prompt_of_the_generation_is_refused_only_once_typed_in_and_left_empty() {
     play(&mut form, Event::Text("un chat"));
     play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
     play(&mut form, Event::Key(Key::Backspace, NONE));
-    assert_eq!(
-        edge(&mut form),
-        Some(look.text),
-        "emptied, still typed into"
-    );
     play(&mut form, Event::FocusLost);
-    assert_eq!(edge(&mut form), Some(look.danger), "emptied, then left");
+    assert_eq!(edge(&mut form), Some(look.field_edge), "emptied, then left");
+    assert!(
+        !danger_within(&drawn(&mut form), &look, whole),
+        "no alert before a sending"
+    );
+    let height = form.height((&text, &look), &fields);
+    // The sending tried, from the panel's button.
+    assert!(!form.send(&fields));
+    let shown = drawn(&mut form);
+    let under = text.line_height(look.menu_style) + look.gap;
+    let alert = Rect::new(0, prompt.bottom() + look.gap, 200, under - look.gap);
+    assert!(
+        danger_within(&shown, &look, alert),
+        "the line of alert under the prompt"
+    );
+    assert_eq!(
+        shown.pixel(prompt.x + prompt.w / 2, prompt.y),
+        Some(look.field_edge)
+    );
+    assert_eq!(form.height((&text, &look), &fields), height + under);
+    // The second line, moved down by the room of the alert: its number under the pointer there.
+    let second = form_line(&look, 1).control;
+    let number = (
+        (second.right() - 4) as f32,
+        (second.y + under + second.h / 2) as f32,
+    );
+    assert_eq!(
+        form.cursor_at((&text, &look), rect, (&fields, number)),
+        Cursor::ResizeHorizontal
+    );
+    for event in click(center(prompt))
+        .into_iter()
+        .chain([Event::Text("un chat")])
+    {
+        play(&mut form, event);
+    }
+    assert!(
+        !danger_within(&drawn(&mut form), &look, whole),
+        "accepted at once"
+    );
+    assert!(form.send(&fields));
 }
 
 #[test]
@@ -1655,12 +1723,12 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
         FormIntent::Committed(2)
     );
     assert_eq!(form.value(2), Some(FormValue::Number(42.0)));
-    // A line of text.
+    // A line of text: Enter makes it final and, the form accepted, asks for it to be sent.
     clicked(&mut form, center(form_line(&look, 3).control));
     play(&mut form, Event::Text("Sol"));
     assert_eq!(
         play(&mut form, Event::Key(Key::Enter, NONE)),
-        FormIntent::Committed(3)
+        FormIntent::Sent
     );
     assert_eq!(form.value(3), Some(FormValue::Text("Sol")));
 }
@@ -1709,14 +1777,15 @@ fn a_form_draws_again_without_allocating_and_nothing_out_of_its_rect() {
     let values = [FormValue::On(false), FormValue::Number(3.5)];
     let mut form = Form::new(&FIELDS, &values, &look);
     let mut canvas = canvas(800, 900);
-    form.draw(&mut canvas, (&text, &look), rect, &FIELDS);
+    form.draw(&mut canvas, (&text, &look), rect, (&FIELDS, REFUSAL));
     // The fourth line lies out of view: nothing of it shows (the clip hides it; that the lines out
     // of view are not even drawn is not seen here).
     let below = 3 * (look.control + look.gap);
     let drawn = (0..800).any(|x| canvas.pixel(x, below + look.control / 2) != Some([0, 0, 0, 0]));
     assert!(!drawn, "a line out of view shows");
-    let counted =
-        allocation_counter::measure(|| form.draw(&mut canvas, (&text, &look), rect, &FIELDS));
+    let counted = allocation_counter::measure(|| {
+        form.draw(&mut canvas, (&text, &look), rect, (&FIELDS, REFUSAL))
+    });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
@@ -2404,7 +2473,9 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
         ),
         0,
     );
-    state.form.draw(canvas, (text, look), rect, &FIELDS);
+    state
+        .form
+        .draw(canvas, (text, look), rect, (&FIELDS, REFUSAL));
     // The choice of a model, its list open in the canvas of its own window.
     let model = Rect::new(unit / 2, 11 * unit, 8 * unit, unit);
     state.model.draw(
