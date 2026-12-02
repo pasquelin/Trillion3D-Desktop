@@ -11,6 +11,7 @@
 //! again as it is a moment later ([`again_after`]), for every window alike: never composed again
 //! for that.
 
+use crate::readout::MILLI;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::time::Instant;
@@ -57,9 +58,6 @@ pub(crate) const fn layer(opaque: bool) -> LayerDesc {
 /// milliseconds: what the line written at the end says of it.
 const ASSUMED_PERIOD_MS: f32 = 1000.0 / 60.0;
 
-/// Fixed (unit): milliseconds in a second, and millihertz in a hertz.
-const MILLI: f32 = 1000.0;
-
 /// The period of the screen of `window`, in milliseconds.
 pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
     window
@@ -67,7 +65,7 @@ pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
         .and_then(|monitor| monitor.refresh_rate_millihertz())
         .filter(|millihertz| *millihertz > 0)
         .map_or(ASSUMED_PERIOD_MS, |millihertz| {
-            MILLI * MILLI / millihertz as f32
+            (MILLI * MILLI / f64::from(millihertz)) as f32
         })
 }
 
@@ -76,7 +74,7 @@ pub(crate) fn screen_period_ms(window: &winit::window::Window) -> f32 {
 /// period later, its pixels kept as they are.
 pub(crate) fn again_after(shown: Shown, now: Instant, period_ms: f32) -> Option<Instant> {
     (shown != Shown::Presented).then(|| {
-        let wait = f64::from(period_ms) * crate::theme::PRESENT_AGAIN_PERIODS / f64::from(MILLI);
+        let wait = f64::from(period_ms) * crate::theme::PRESENT_AGAIN_PERIODS / MILLI;
         now + Duration::from_secs_f64(wait.max(0.0))
     })
 }

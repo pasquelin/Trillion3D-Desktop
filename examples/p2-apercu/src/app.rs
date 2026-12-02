@@ -108,9 +108,6 @@ fn write_count(room: &mut [u8; COUNT_DIGITS], mut count: u64) -> &str {
 /// sentence a figure and four parts in any of the languages.
 const READOUT_BYTES: usize = 16 * TEXT_BYTES;
 
-/// Fixed (unit): millihertz in a hertz, and milliseconds in a second.
-const MILLI: f32 = 1000.0;
-
 /// Fixed (unit): degrees in a radian.
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;
 
@@ -316,7 +313,7 @@ impl Cadence {
             && period_ms > 0.0
         {
             let seconds = end.saturating_duration_since(since).as_secs_f64();
-            let expected = seconds * f64::from(MILLI) / f64::from(period_ms);
+            let expected = seconds * crate::readout::MILLI / f64::from(period_ms);
             let spun = presented.saturating_sub(before);
             if (spun as f64) < least * expected {
                 return Some(format!(
@@ -5273,7 +5270,7 @@ struct App {
 
 impl App {
     fn new(options: Options, proxy: EventLoopProxy<Wake>, events: EventsLog) -> Self {
-        let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
+        let period = Duration::from_secs_f64(options.readout_period_ms / crate::readout::MILLI);
         Self {
             events,
             options,
@@ -5359,7 +5356,7 @@ impl App {
         let rate_hz = window
             .current_monitor()
             .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
+            .map(|millihertz| (f64::from(millihertz) / crate::readout::MILLI).round() as u32);
         let swarm = Swarm::new(self.options.swarm, rate_hz)?;
         let (host, mut session) = Host::open(
             swarm,
@@ -5456,7 +5453,7 @@ impl App {
             rate_hz,
             period_ms,
             readout: Readout::new(Duration::from_secs_f64(
-                self.options.readout_period_ms / f64::from(MILLI),
+                self.options.readout_period_ms / crate::readout::MILLI,
             )),
             cursor: None,
             pointer_shape: widgets::Cursor::Default,
@@ -5498,13 +5495,14 @@ impl App {
             return Ok(());
         };
         let woken = std::mem::take(&mut running.woken);
-        let cause = match (woken, running.live_reason()) {
+        let live_reason = running.live_reason();
+        let cause = match (woken, live_reason) {
             (true, _) => "asked",
             (false, Some(reason)) => reason,
             (false, None) => "the system",
         };
         // An image the screen did not take, nothing asking a new one: presented again as it is.
-        let live = running.live_reason().is_some() || self.self_test.is_some();
+        let live = live_reason.is_some() || self.self_test.is_some();
         let period_ms = running.period_ms;
         let changed = woken || live || running.layer_stale;
         if running.showing()
@@ -5518,9 +5516,7 @@ impl App {
             if shown == Shown::Presented
                 && let Some(drew_view) = running.kept_counted
             {
-                running
-                    .readout
-                    .presented_later(now, drew_view, running.period_ms);
+                running.readout.presented_later(now, drew_view, period_ms);
             }
             running.events.fact(format_args!(
                 "main: the image kept presented again, {shown:?}"
@@ -9248,7 +9244,7 @@ fn window_apart(detached: &[Detached], panel: Option<PanelId>) -> Option<&Window
 }
 
 fn millis(duration: Duration) -> f64 {
-    duration.as_secs_f64() * f64::from(MILLI)
+    duration.as_secs_f64() * crate::readout::MILLI
 }
 
 fn api_name(api: ApiPath) -> &'static str {
@@ -9519,7 +9515,7 @@ mod tests {
         let Ok(Parsed::Run(options)) = args::parse(std::iter::empty()) else {
             panic!("the default options");
         };
-        let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
+        let period = Duration::from_secs_f64(options.readout_period_ms / crate::readout::MILLI);
         assert_eq!(period, Duration::from_millis(200));
         let mode = crate::session::Editor::new(crate::history::DEPTH).readout;
         let mut readout = Readout::new(period);

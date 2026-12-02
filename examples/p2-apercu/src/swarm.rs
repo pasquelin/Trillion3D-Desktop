@@ -29,9 +29,6 @@ use crate::canvas::{Pixel, rgb};
 /// The entities of the swarm at the start.
 pub(crate) const BASE_ENTITIES: u64 = 400;
 
-/// Fixed (unit): milliseconds in a second.
-const MILLIS_PER_SECOND: f64 = 1000.0;
-
 /// The fastest an entity moves on an axis, in shares of the side of the box per step.
 const MAX_SPEED: f32 = 0.004;
 
@@ -330,6 +327,11 @@ const SCENE: [(EntityKind, Vec3, Vec3, Tint); 5] = [
 ];
 
 impl EntityValues {
+    /// Whether these are the values of a sun: an edit of one makes the light sought again.
+    fn is_sun(&self) -> bool {
+        EntityKind::of(self.kind) == EntityKind::Sun
+    }
+
     /// The values of a box made by a command: still, over the middle of the floor, numbered
     /// `number` after the box of the scene.
     pub(crate) fn newborn(number: u32) -> Self {
@@ -599,8 +601,7 @@ impl Swarm {
 
     /// Whether `entity` is a sun.
     fn is_sun(&mut self, entity: EntityHandle) -> bool {
-        self.read(entity)
-            .is_some_and(|values| EntityKind::of(values.kind) == EntityKind::Sun)
+        self.read(entity).is_some_and(|values| values.is_sun())
     }
 
     /// Whether the world stands still.
@@ -618,8 +619,8 @@ impl Swarm {
     pub(crate) fn mean_times_ms(&self) -> (f64, f64) {
         let count = f64::from(self.all_timed.max(1));
         (
-            self.all_step_time.as_secs_f64() * MILLIS_PER_SECOND / count,
-            self.all_draw_time.as_secs_f64() * MILLIS_PER_SECOND / count,
+            self.all_step_time.as_secs_f64() * crate::readout::MILLI / count,
+            self.all_draw_time.as_secs_f64() * crate::readout::MILLI / count,
         )
     }
 
@@ -776,10 +777,7 @@ impl Swarm {
     /// bounces on.
     pub(crate) fn place(&mut self, entity: EntityHandle, at: Vec3) -> bool {
         let (moves, sun) = self.read(entity).map_or((false, false), |values| {
-            (
-                values.velocity.per_step != Vec3::ZERO,
-                EntityKind::of(values.kind) == EntityKind::Sun,
-            )
+            (values.velocity.per_step != Vec3::ZERO, values.is_sun())
         });
         let kept = if moves {
             at.max(BOX_MIN).min(BOX_MAX)
@@ -831,7 +829,7 @@ impl Swarm {
         self.entities += 1;
         // One with a speed is a box of the swarm: it moves at each step.
         self.swarm += u64::from(values.velocity.per_step != Vec3::ZERO);
-        self.changed(true, EntityKind::of(values.kind) == EntityKind::Sun);
+        self.changed(true, values.is_sun());
         Ok(entity)
     }
 
@@ -847,7 +845,7 @@ impl Swarm {
         self.swarm = self
             .swarm
             .saturating_sub(u64::from(values.velocity.per_step != Vec3::ZERO));
-        self.changed(true, EntityKind::of(values.kind) == EntityKind::Sun);
+        self.changed(true, values.is_sun());
         Ok(Some(values))
     }
 

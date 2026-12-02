@@ -608,11 +608,9 @@ struct ReadoutFigure<'w> {
     ruled: bool,
 }
 
-impl ReadoutFigure<'_> {
-    /// The width its words take, the sum of its parts.
-    fn written(&self) -> i64 {
-        self.parts.iter().map(|(_, width)| width).sum()
-    }
+/// The width words in `parts` take, the sum of their widths.
+fn written_width(parts: &[(&str, i64)]) -> i64 {
+    parts.iter().map(|(_, width)| width).sum()
 }
 
 /// The figures of the readout of the header `words` writes, in their order (one not shown takes
@@ -636,19 +634,15 @@ fn readout_figures<'w>(
         if parted {
             width += crate::widgets::Rule::parting_length(look);
         }
-        let mut figure = ReadoutFigure {
-            parts: readout_parts(text, line),
+        let parts = readout_parts(text, line);
+        let room = written_width(&readout_parts(text, usual)).max(written_width(&parts));
+        laid[index] = ReadoutFigure {
+            parts,
             at: width,
-            room: 0,
+            room,
             ruled: parted && !line.0.is_empty(),
         };
-        let usual = ReadoutFigure {
-            parts: readout_parts(text, usual),
-            ..figure
-        };
-        figure.room = usual.written().max(figure.written());
-        width += figure.room;
-        laid[index] = figure;
+        width += room;
     }
     (laid, width)
 }
@@ -727,7 +721,7 @@ pub(crate) fn draw_readout(
             crate::widgets::Rule::parting(canvas, look, place.control(), crate::widgets::Lay::Row);
         }
         // Its parts as measured once, within its room by its making: nothing to cut.
-        let mut x = at + figure.room - figure.written();
+        let mut x = at + figure.room - written_width(&figure.parts);
         for ((part, width), part_ink) in figure
             .parts
             .into_iter()
@@ -1984,6 +1978,18 @@ mod tests {
         words
     }
 
+    /// The width of words measured as they are written: their number apart from the words around
+    /// it.
+    fn by_parts(
+        text: &crate::text::Text,
+        (line, (start, end)): crate::readout::Numbered<'_>,
+    ) -> i64 {
+        [&line[..start], &line[start..end], &line[end..]]
+            .into_iter()
+            .map(|part| text.width(READOUT_STYLE, part))
+            .sum()
+    }
+
     /// The readout of the header drawn from `words` at the end of a canvas: the canvas, where the
     /// button lies, and the columns from its start where a rule of a bar stands (a run of the
     /// colour of an edge as long as the rule, down the column).
@@ -2049,30 +2055,23 @@ mod tests {
             words
         });
         let wide = |words: &str| text.width(READOUT_STYLE, words);
-        // Words measured as they are written: their number apart from the words around it.
-        let by_parts = |(line, (start, end)): (&str, crate::readout::Number)| -> i64 {
-            [&line[..start], &line[start..end], &line[end..]]
-                .into_iter()
-                .map(wide)
-                .sum()
-        };
         // Digits of one width: a « 1 » as wide as an « 8 ».
         assert_eq!(wide("111"), wide("888"), "digits of one width");
         let (usual, usual_width) = readout_figures((&text, &look), &shown[2]);
         assert_eq!(
             usual[0].room,
-            by_parts(("999 FPS", (0, 3))),
+            by_parts(&text, ("999 FPS", (0, 3))),
             "the room of the images a second"
         );
         assert_eq!(
             usual[1].room,
-            by_parts(("99,9\u{a0}ms", (0, 4))),
+            by_parts(&text, ("99,9\u{a0}ms", (0, 4))),
             "the room of the time"
         );
         let memory = shown[2].figures()[2].0;
         assert_eq!(
             usual[2].room,
-            by_parts(("RAM 999\u{a0}Mio", (4, 7))).max(by_parts(memory)),
+            by_parts(&text, ("RAM 999\u{a0}Mio", (4, 7))).max(by_parts(&text, memory)),
             "the room of the memory"
         );
         let (_, _, usual_rules) = readout_drawn((&text, &look), &shown[2]);
@@ -2102,7 +2101,7 @@ mod tests {
             let (laid, width) = readout_figures((&text, &look), words);
             // Its words, measured part by part as they are written, within its room.
             for (figure, (line, _)) in laid.iter().zip(words.figures()) {
-                let written = by_parts(line);
+                let written = by_parts(&text, line);
                 assert!(written <= figure.room, "{}: {written}", line.0);
             }
             let longer = at == 4;
@@ -2157,17 +2156,11 @@ mod tests {
         for (words, rules) in [(&moving, 2), (&resting, 0)] {
             let (canvas, button, drawn) = readout_drawn((&text, &look), words);
             // Each figure and its usual reading measured as written, its number apart.
-            let by_parts = |(line, (start, end)): (&str, crate::readout::Number)| -> i64 {
-                [&line[..start], &line[start..end], &line[end..]]
-                    .into_iter()
-                    .map(|part| text.width(READOUT_STYLE, part))
-                    .sum()
-            };
             let figures = words
                 .figures()
                 .into_iter()
                 .filter(|(figure, _)| !figure.0.is_empty())
-                .map(|(figure, usual)| by_parts(figure).max(by_parts(usual)))
+                .map(|(figure, usual)| by_parts(&text, figure).max(by_parts(&text, usual)))
                 .sum::<i64>();
             assert_eq!(
                 button.width,

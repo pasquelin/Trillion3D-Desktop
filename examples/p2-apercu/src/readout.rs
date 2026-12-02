@@ -80,8 +80,9 @@ const PARTS: [Label; 4] = [
 /// Fixed (unit): the bytes of a kibibyte, and each unit of a size so many of the one before.
 const KIBI: f64 = 1024.0;
 
-/// Fixed (unit): milliseconds in a second, tenths in one, hundredths in one.
-const MILLI: f64 = 1000.0;
+/// Fixed (unit): milliseconds in a second (and millihertz in a hertz), tenths in one,
+/// hundredths in one. The one writing of the thousand, read by the other modules.
+pub(crate) const MILLI: f64 = 1000.0;
 const TENTHS: f64 = 10.0;
 const PERCENT: f64 = 100.0;
 
