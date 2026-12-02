@@ -1799,6 +1799,46 @@ fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_
     assert_eq!(form.value(1), Some(FormValue::Number(9.0)));
 }
 
+/// In a language written from right to left the box of a slider runs from its right edge, as the
+/// web editor's (`SliderBox`, `insetInlineStart`): its fill grows from there, a drag reads the
+/// value from there, the left arrow grows it.
+#[test]
+fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
+    let (mut look, text) = (Look::chart(1.0), text(1.0));
+    look.right_to_left = true;
+    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let mut form = Form::new(
+        &FIELDS,
+        &[FormValue::On(true), FormValue::Number(2.5)],
+        &look,
+    );
+    let control = form_line(&look, 1).control;
+    let mut drawn = canvas(400, 600);
+    form.draw(&mut drawn, (&text, &look), rect, (&FIELDS, ""));
+    let quarter = control.right() - control.w / 4;
+    let low = control.y + control.h - look.edge - 2;
+    assert_eq!(drawn.pixel(quarter + 4, low), Some(look.elevated), "filled");
+    assert_eq!(drawn.pixel(quarter - 4, low), Some(look.surface), "rest");
+    let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
+    // Focused by a click, its typing given up.
+    for event in click(center(control)) {
+        play(&mut form, event);
+    }
+    play(&mut form, Event::Key(Key::Escape, NONE));
+    play(&mut form, Event::Key(Key::Left, NONE));
+    assert_eq!(form.value(1), Some(FormValue::Number(2.6)), "left grows it");
+    play(&mut form, Event::Key(Key::Right, NONE));
+    assert_eq!(form.value(1), Some(FormValue::Number(2.5)));
+    // A drag to a tenth of the box from its right edge: a tenth of the bounds.
+    let y = center(control).1;
+    let from = ((control.x + control.w / 2) as f32, y);
+    let to = ((control.right() - control.w / 10) as f32, y);
+    for event in drag(from, to, NONE) {
+        play(&mut form, event);
+    }
+    assert_eq!(form.value(1), Some(FormValue::Number(1.0)));
+}
+
 /// The far end of a span a switch opens (the last stage of the HLOD with « At any distance »):
 /// while the switch is on, it reads its word, « infinite », and is typed nowhere; off, its number.
 #[test]

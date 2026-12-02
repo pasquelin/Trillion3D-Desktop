@@ -266,8 +266,14 @@ impl NumberField {
                     self.press = Some(press);
                 }
                 if press.dragging {
-                    // Where the pointer stands across the box, whichever way it went.
-                    let share = f64::from((point.0 - rect.x as f32) / rect.w.max(1) as f32);
+                    // Where the pointer stands across the box from its start edge, whichever way
+                    // it went.
+                    let along = if look.right_to_left {
+                        rect.right() as f32 - point.0
+                    } else {
+                        point.0 - rect.x as f32
+                    };
+                    let share = f64::from(along / rect.w.max(1) as f32);
                     let along = spec.min + share.clamp(0.0, 1.0) * (spec.max - spec.min);
                     self.value = spec.constrain(on_step(along, spec.step, spec.min));
                 }
@@ -552,8 +558,14 @@ impl NumberField {
                 rect.h - 2 * look.edge,
             );
             let filled = (share * inside.w as f64).round() as i64;
+            // From the start edge: the right one in a language written from right to left.
+            let start = if look.right_to_left {
+                inside.right() - filled
+            } else {
+                inside.x
+            };
             // Cut square at the value, rounded only where the box is.
-            let before = paint::clip(canvas, Rect::new(inside.x, inside.y, filled, inside.h));
+            let before = paint::clip(canvas, Rect::new(start, inside.y, filled, inside.h));
             let radius = (look.radius_small - look.edge).max(0);
             let fill = look.faded(look.elevated, disabled);
             paint::rounded(canvas, inside, radius, Some(fill), None);
@@ -591,20 +603,24 @@ impl NumberField {
 }
 
 /// The value a key moves the box of a slider of `spec` holding `value` to, `shift` held, if the key
-/// moves it: an arrow a step (Shift ten), a page key ten steps, Home and End the bounds.
+/// moves it: an arrow a step (Shift ten), a page key ten steps, Home and End the bounds. Left and
+/// right are the sides of the box: in a language written from right to left, the left arrow grows
+/// it.
 fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f64) -> Option<f64> {
     let fast = look.shift_factor;
-    let steps = match key {
+    let sideways = if look.right_to_left { -1.0 } else { 1.0 };
+    let arrow = match key {
         Key::Home => return Some(spec.min),
         Key::End => return Some(spec.max),
-        Key::Right | Key::Up if shift => fast,
-        Key::Left | Key::Down if shift => -fast,
-        Key::Right | Key::Up => 1.0,
-        Key::Left | Key::Down => -1.0,
-        Key::PageUp => fast,
-        Key::PageDown => -fast,
+        Key::PageUp => return Some(spec.constrain(value + fast * spec.step)),
+        Key::PageDown => return Some(spec.constrain(value - fast * spec.step)),
+        Key::Right => sideways,
+        Key::Left => -sideways,
+        Key::Up => 1.0,
+        Key::Down => -1.0,
         _ => return None,
     };
+    let steps = if shift { arrow * fast } else { arrow };
     Some(spec.constrain(value + steps * spec.step))
 }
 

@@ -802,6 +802,7 @@ impl Running {
         let scale = self.scale();
         let mut look = widgets::Look::chart(scale);
         look.decimal = labels::decimal_sign();
+        look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
@@ -3344,6 +3345,7 @@ impl Running {
         // closes, its colour kept.
         self.close_picker();
         self.language = asked;
+        self.inputs.look.right_to_left = asked.runs_right_to_left();
         self.layer_stale = true;
         self.woken = true;
         self.texts.scene_tip.clear();

@@ -72,6 +72,11 @@ const FALLBACK: Language = Language::English;
 const LANGUAGE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
 
 impl Language {
+    /// Whether the language is written from right to left.
+    pub(crate) fn runs_right_to_left(self) -> bool {
+        self == Self::Arabic
+    }
+
     /// The language at `rank` in the order of the table (the order of the list of languages).
     pub(crate) fn of_rank(rank: usize) -> Option<Self> {
         LANGUAGES.get(rank).map(|(language, _)| *language)

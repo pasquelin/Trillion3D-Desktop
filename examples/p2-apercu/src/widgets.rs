@@ -629,6 +629,9 @@ pub(crate) struct Look {
     /// by a field of a number; given by the host after [`Look::chart`], never taken from the
     /// language of the interface.
     pub(crate) decimal: char,
+    /// Whether the language of the interface runs from right to left: the box of a slider then
+    /// fills from its right edge, a drag and the sideways arrows read from there.
+    pub(crate) right_to_left: bool,
     /// The delay before a tooltip opens, in milliseconds.
     pub(crate) tooltip_delay: u64,
     /// The space between a tooltip and what it explains.
@@ -927,6 +930,7 @@ impl Look {
             drag_threshold: (theme::DRAG_SLACK * scale) as f32,
             shift_factor: theme::FAST_STEPS,
             decimal: ',',
+            right_to_left: false,
             tooltip_delay: theme::TOOLTIP_DELAY,
             tooltip_offset: px(theme::TOOLTIP.0),
             tooltip_padding: (px(theme::TOOLTIP.1), px(theme::TOOLTIP.2)),
