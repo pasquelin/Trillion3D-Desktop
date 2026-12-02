@@ -986,6 +986,7 @@ pub(crate) enum Label {
     // The list of the categories of the panel of things to place: its name, shown while no category
     // is chosen, and its first line, which keeps every category.
     PlaceCategory,
+    PlaceCategoryHint,
     // The bar of a collection: its two views, the sizes of its tiles.
     ViewIcons,
     ViewList,
@@ -1775,6 +1776,7 @@ impl Label {
             L::ModeTerrain => ["Paysage", "Landscape", "Landschaft", "Paisaje", "लैंडस्केप", "Lanskap", "Paesaggio", "地形", "랜드스케이프", "Paisagem", "Ландшафт", "Peyzaj", "Cảnh quan", "地形", "منظر طبيعي"],
             L::ModePlants => ["Feuillage", "Foliage", "Blattwerk", "Follaje", "वनस्पति", "Vegetasi", "Fogliame", "フォリッジ", "폴리지", "Folhagem", "Растительность", "Bitki örtüsü", "Thảm thực vật", "植被", "النباتات"],
             L::SurfaceFlat => ["À plat", "Upright", "Aufrecht", "Vertical", "सीधा", "Tegak lurus", "Dritto", "立っている", "수직", "Na vertical", "Вертикально", "Düz", "Thẳng đứng", "直立", "قائم"],
+            L::PlaceCategoryHint => ["Ne montre qu’une famille d’acteurs : lumières, formes, volumes, effets…", "Shows one family of actors only: lights, shapes, volumes, effects…", "Zeigt nur eine Familie von Akteuren: Licht, Formen, Volumen, Effekte…", "Muestra solo una familia de actores: luces, formas, volúmenes, efectos…", "केवल ऐक्टरों का एक परिवार दिखाता है: लाइट, आकृतियां, वॉल्यूम, इफ़ेक्ट…", "Hanya menampilkan satu keluarga aktor: lampu, bentuk, volume, efek…", "Mostra solo una famiglia di attori: luci, forme, volumi, effetti…", "アクターのファミリーのうち 1 つだけを表示します：ライト、シェイプ、ボリューム、エフェクト…", "액터 계열 하나만 보여 줍니다: 조명, 도형, 볼륨, 이펙트…", "Mostra apenas uma família de atores: luzes, formas, volumes, efeitos…", "Показывает только одно семейство акторов: свет, формы, объёмы, эффекты…", "Yalnızca bir aktör ailesini gösterir: ışıklar, şekiller, hacimler, efektler…", "Chỉ hiển thị một nhóm actor: đèn, hình khối, khối, hiệu ứng…", "只显示一类 Actor：灯光、形状、体积、特效……", "يعرض عائلة واحدة فقط من الممثلين: الأضواء والأشكال والأحجام والمؤثرات…"],
             L::PlaceCategory => ["Catégorie", "Category", "Kategorie", "Categoría", "श्रेणी", "Kategori", "Categoria", "カテゴリ", "카테고리", "Categoria", "Категория", "Kategori", "Loại", "类别", "فئة"],
             L::ViewIcons => ["Icônes", "Icons", "Symbole", "Iconos", "आइकन", "Ikon", "Icone", "アイコン", "아이콘", "Ícones", "Значки", "Simgeler", "Biểu tượng", "图标", "أيقونات"],
             L::ViewList => ["Liste", "List", "Liste", "Lista", "सूची", "Daftar", "Elenco", "リスト", "목록", "Lista", "Список", "Liste", "Danh sách", "列表", "قائمة"],

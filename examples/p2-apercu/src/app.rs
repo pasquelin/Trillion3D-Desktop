@@ -2864,6 +2864,7 @@ impl Running {
                 .inputs
                 .documents
                 .recent_tip((&self.text, &self.inputs.look), self.language),
+            categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
         }
     }
 
@@ -7072,6 +7073,21 @@ struct TipSources<'a> {
     scene: &'a str,
     /// The tile of the recent document of the welcome under the pointer, and the name of its kind.
     recent: Option<(widgets::Rect, &'static str)>,
+    /// The list of the categories of the things to place, if under the pointer.
+    categories: Option<widgets::Rect>,
+}
+
+/// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
+/// laid it with `look`, if the pointer at `at` is over it.
+fn categories_under(
+    ui: &Ui,
+    look: &widgets::Look,
+    at: Option<(f64, f64)>,
+) -> Option<widgets::Rect> {
+    let at = at?;
+    let shelves = ui.rect_of(Hit::Shelves)?;
+    let list = widgets::Shelves::categories_rect(look, shelves.control())?;
+    (ui.at(at) == Some(Hit::Shelves) && list.contains((at.0 as f32, at.1 as f32))).then_some(list)
 }
 
 /// The bubble of the search of the bar of place `place`: its name, and what it finds.
@@ -7125,6 +7141,16 @@ fn tip_asked(
             explains: sources.scene,
         };
         return Some((anchor.control(), widgets::Placement::Bottom, tip, false));
+    }
+    // The list of the categories of the things to place: what it keeps, in the web editor's words.
+    if let (Hit::Shelves, Some(list)) = (hit, sources.categories) {
+        let language = sources.language;
+        let tip = widgets::Tip {
+            name: Label::PlaceCategory.text(language),
+            shortcut: "",
+            explains: Label::PlaceCategoryHint.text(language),
+        };
+        return Some((list, widgets::Placement::Bottom, tip, false));
     }
     // A recent document of the welcome: the kind of document it is.
     if hit == Hit::Home {
@@ -8092,6 +8118,43 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_of_the_categories_to_place_has_its_bubble_in_the_web_editors_words() {
+        let scale = 2.0;
+        let text = widgets::test_kit::text(scale);
+        let mut canvas = crate::canvas::Canvas::with_capacity(1200 * 1400);
+        canvas.resize(1200, 1400);
+        let mut ui = Ui::new();
+        let mut inputs = Inputs::new();
+        inputs.look = widgets::Look::chart(scale);
+        let look = inputs.look;
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            text: &text,
+            scale,
+            language: Language::French,
+            ui: &mut ui,
+            inputs: &mut inputs,
+        };
+        panels::palette(&mut paint, Rect::new(0, 0, 1000, 1300));
+        let Some(shelves) = ui.rect_of(Hit::Shelves) else {
+            panic!("the panel of things to place is laid");
+        };
+        let Some(list) = widgets::Shelves::categories_rect(&look, shelves.control()) else {
+            panic!("its list of the categories");
+        };
+        let middle = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
+        assert_eq!(categories_under(&ui, &look, Some(middle)), Some(list));
+        // Beside it, its search: the bubble is the list's alone.
+        let search = ((list.x - look.gap * 2) as f64, middle.1);
+        assert_eq!(categories_under(&ui, &look, Some(search)), None);
+        assert_eq!(categories_under(&ui, &look, None), None);
+        assert_eq!(
+            Label::PlaceCategoryHint.text(Language::French),
+            "Ne montre qu’une famille d’acteurs : lumières, formes, volumes, effets…"
+        );
+    }
 
     #[test]
     fn the_pointer_leaving_the_window_for_an_open_menu_does_not_close_it() {
