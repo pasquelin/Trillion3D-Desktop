@@ -30,6 +30,11 @@ pub(crate) const FLOOR_LINES: i32 = 50;
 pub(crate) const FLOOR_MAJOR: i32 = 10;
 pub(crate) const FLOOR_LINE_POINTS: f64 = 1.0;
 pub(crate) const FLOOR_AXIS_POINTS: f64 = 1.5;
+/// How a line of the floor fades far away, by the space on the screen between it and the next line
+/// of its kind (a line of every metre, or a brighter one of every tenth), in points: drawn whole
+/// while that space is at least the first, faded smoothly towards the ground under it as the space
+/// shrinks, and gone at the second, three of its thicknesses apart, well before the lines touch.
+pub(crate) const FLOOR_FADE: (f64, f64) = (10.0, 3.0);
 
 /// The size the handles that move the entity chosen prefer, the web editor's default: they stand
 /// that share of what a size of 1 stands, unless the entity is small enough to cap them.

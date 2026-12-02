@@ -74,6 +74,13 @@ const GRID_MAJOR_INK: Pixel = theme::VIEWPORT_LINE_MAJOR;
 const GRID_POINTS: f64 = theme::FLOOR_LINE_POINTS;
 const AXIS_POINTS: f64 = theme::FLOOR_AXIS_POINTS;
 
+/// The space on the screen between a line of the floor and the next of its kind, in points, from
+/// which it is drawn whole, and at which it has faded into the ground.
+const FLOOR_FADE: (f64, f64) = theme::FLOOR_FADE;
+
+/// Fixed (math): the factors of a smooth step, `t * t * (3 - 2 t)`.
+const SMOOTH_STEP: (f32, f32) = (3.0, 2.0);
+
 /// The height of the axes above the floor, in metres: above its lines, never mixed with them.
 const AXIS_LIFT: f32 = 0.01;
 
@@ -481,6 +488,133 @@ struct Run {
     depth: f32,
 }
 
+impl Run {
+    /// The middle of the run, in pixels.
+    fn middle(&self) -> (f32, f32) {
+        let (x, y) = if self.across {
+            (
+                self.x as f32 + self.count as f32 * HALF,
+                self.y as f32 + HALF,
+            )
+        } else {
+            (
+                self.x as f32 + HALF,
+                self.y as f32 + self.count as f32 * HALF,
+            )
+        };
+        (x, y)
+    }
+}
+
+/// How a line of the floor fades on the screen, by the space between it and the next line of its
+/// kind: the share of the way that space has gone from where the line is gone (0) to where it is
+/// whole (1), at the pixel `(0, 0)`, and how much it changes a pixel across and a pixel down. Along
+/// a line the space is affine on the screen (two lines of the floor meet at their vanishing point,
+/// and the space between them grows evenly from it), and so is the share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fade {
+    share: f32,
+    change: (f32, f32),
+}
+
+impl Fade {
+    /// The fade of the line from `from` to `to` on the screen, the space at each end `spaces`,
+    /// drawn whole from the first of `limits` and gone at the second.
+    fn along(
+        (from, to): (ScreenPoint, ScreenPoint),
+        spaces: (f32, f32),
+        (whole, gone): (f32, f32),
+    ) -> Self {
+        let room = whole - gone;
+        // Limits the wrong way round: whole wherever it is not gone.
+        let (start, end) = if room > 0.0 {
+            ((spaces.0 - gone) / room, (spaces.1 - gone) / room)
+        } else {
+            let whole_at = |space: f32| if space > gone { 1.0 } else { 0.0 };
+            (whole_at(spaces.0), whole_at(spaces.1))
+        };
+        let (across, down) = (to.x - from.x, to.y - from.y);
+        let length = across * across + down * down;
+        let change = if length > f32::EPSILON {
+            let rate = (end - start) / length;
+            (across * rate, down * rate)
+        } else {
+            (0.0, 0.0)
+        };
+        Self {
+            share: start - change.0 * from.x - change.1 * from.y,
+            change,
+        }
+    }
+
+    /// Its opacity at the point `(x, y)` of the line, from 0 to 1.
+    fn opacity(&self, (x, y): (f32, f32)) -> f32 {
+        fade_opacity(self.share + self.change.0 * x + self.change.1 * y)
+    }
+}
+
+/// The opacity, from 0 to 1, of a line of the floor whose space to the next of its kind has gone
+/// `share` of the way from where it is gone to where it is whole: none at 0 and under, whole at 1
+/// and over, eased between by a smooth step, so that it neither starts nor ends with a jump.
+fn fade_opacity(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    share * share * (SMOOTH_STEP.0 - SMOOTH_STEP.1 * share)
+}
+
+/// The sky of a view, a gradient from its top to its horizon: its colour at the middle of its
+/// first row and how much it changes a row down, channel by channel (blue, green, red), and the
+/// middle of its first row.
+struct Sky {
+    top: [f32; 3],
+    step: [f32; 3],
+    first: f32,
+}
+
+impl Sky {
+    /// The sky of `viewport`.
+    fn of(viewport: Viewport) -> Self {
+        let channels = |color: Pixel| [color[0], color[1], color[2]].map(f32::from);
+        let (top, horizon) = (channels(theme::SKY_TOP), channels(theme::SKY_HORIZON));
+        let rows = viewport.height.max(1) as f32;
+        Self {
+            top,
+            step: [0, 1, 2].map(|k| (horizon[k] - top[k]) / rows),
+            first: viewport.top as f32 + HALF,
+        }
+    }
+
+    /// Its colour at the height `y` of the image, in pixels, channel by channel.
+    fn at(&self, y: f32) -> [f32; 3] {
+        let down = y - self.first;
+        [
+            self.top[0] + self.step[0] * down,
+            self.top[1] + self.step[1] * down,
+            self.top[2] + self.step[2] * down,
+        ]
+    }
+}
+
+/// The pixel of the channels `channels` (blue, green, red), opaque.
+fn to_pixel(channels: [f32; 3]) -> Pixel {
+    let channel = |value: f32| (value + HALF) as u8;
+    [
+        channel(channels[0]),
+        channel(channels[1]),
+        channel(channels[2]),
+        u8::MAX,
+    ]
+}
+
+/// A line of the floor to draw: its two ends on the screen, its ink, its thickness in pixels, and
+/// how it fades; none when it is whole all along.
+#[derive(Debug, Clone, Copy)]
+struct FloorStroke {
+    ends: (ScreenPoint, ScreenPoint),
+    ink: Pixel,
+    size: i64,
+    fade: Option<Fade>,
+}
+
 /// The runs of pixels the segment from `from` to `to`, `size` pixels thick, covers inside
 /// `viewport`, each pixel in one run only: a segment that goes more across than down is a run down
 /// each column it crosses, as long as makes it `size` pixels thick across its own length; one that
@@ -638,6 +772,36 @@ fn shaded(color: Pixel, factor: f32) -> Pixel {
     [scale(blue), scale(green), scale(red), alpha]
 }
 
+/// Writes the pixels of `run` into `pixels` (rows `stride` pixels apart) in `color`, and their
+/// depth into `depths` (those of `viewport`): where nothing nearer is drawn already when `tested`,
+/// else whatever is there.
+fn write_run(
+    (pixels, depths): (&mut [Pixel], &mut [f32]),
+    (stride, viewport): (usize, Viewport),
+    run: Run,
+    tested: bool,
+    color: Pixel,
+) {
+    // From one pixel of the run to the next: a pixel across, or a row down.
+    let (step, depth_step) = if run.across {
+        (1, 1)
+    } else {
+        (stride, viewport.width as usize)
+    };
+    let mut at = run.y as usize * stride + run.x as usize;
+    let mut depth_at = ((run.y - viewport.top) * viewport.width + run.x - viewport.left) as usize;
+    for _ in 0..run.count {
+        if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_at))
+            && (!tested || run.depth >= *depth)
+        {
+            *depth = run.depth;
+            *pixel = color;
+        }
+        at += step;
+        depth_at += depth_step;
+    }
+}
+
 /// What the view draws into: the image, and the depth of each pixel of the view.
 pub(crate) struct Target<'a> {
     canvas: &'a mut Canvas,
@@ -696,19 +860,32 @@ impl<'a> Target<'a> {
     /// The segment from `from` to `to`, `size` pixels thick, cut at the edges of the view: each of
     /// its pixels written once, where nothing nearer is drawn already.
     fn line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
-        self.trace((from, to), color, size, true);
+        self.trace(((from, to), size), color, true, None);
     }
 
-    /// A line of the floor, as [`Self::line`] draws a segment but over whatever is drawn: the
-    /// floor is drawn first, on a depth where nothing is yet, and its lines lie in one plane.
-    fn floor_line(&mut self, from: ScreenPoint, to: ScreenPoint, color: Pixel, size: i64) {
-        self.trace((from, to), color, size, false);
+    /// A line of the floor, as [`Self::line`] draws a segment but over whatever is drawn, laid
+    /// over it at the opacity its fade gives each run: the floor is drawn first, on a depth where
+    /// nothing is yet, and its lines lie in one plane.
+    fn floor_line(&mut self, stroke: &FloorStroke) {
+        self.trace(
+            (stroke.ends, stroke.size),
+            stroke.ink,
+            false,
+            stroke.fade.as_ref(),
+        );
     }
 
     /// The segment `ends`, `size` pixels thick, cut at the edges of the view and to the clip, each
     /// of its pixels written once with its depth: where nothing nearer is drawn already when
-    /// `tested`, else whatever is there.
-    fn trace(&mut self, ends: (ScreenPoint, ScreenPoint), color: Pixel, size: i64, tested: bool) {
+    /// `tested`, else whatever is there; with a `fade`, laid over the ground at the opacity the
+    /// fade gives.
+    fn trace(
+        &mut self,
+        (ends, size): ((ScreenPoint, ScreenPoint), i64),
+        color: Pixel,
+        tested: bool,
+        fade: Option<&Fade>,
+    ) {
         let viewport = self.viewport;
         let area = (viewport.left, viewport.top, viewport.width, viewport.height);
         let Some((left, top, width, height)) = self.canvas.clip_of(area) else {
@@ -722,26 +899,31 @@ impl<'a> Target<'a> {
         };
         let (pixels, stride) = self.canvas.pixels_mut();
         let depths = &mut *self.depth;
+        let sky = Sky::of(viewport);
+        let ink = [color[0], color[1], color[2]].map(f32::from);
         line_runs(within, ends, size, |run| {
-            // From one pixel of the run to the next: a pixel across, or a row down.
-            let (step, depth_step) = if run.across {
-                (1, 1)
-            } else {
-                (stride, viewport.width as usize)
-            };
-            let mut at = run.y as usize * stride + run.x as usize;
-            let mut depth_at =
-                ((run.y - viewport.top) * viewport.width + run.x - viewport.left) as usize;
-            for _ in 0..run.count {
-                if let (Some(pixel), Some(depth)) = (pixels.get_mut(at), depths.get_mut(depth_at))
-                    && (!tested || run.depth >= *depth)
-                {
-                    *depth = run.depth;
-                    *pixel = color;
+            let painted = match fade {
+                None => color,
+                Some(fade) => {
+                    let middle = run.middle();
+                    let opacity = fade.opacity(middle);
+                    if opacity >= 1.0 {
+                        color
+                    } else if opacity > 0.0 {
+                        // Over the ground under it, never read back: a read of each pixel would
+                        // cost as much again as its write.
+                        let ground = sky.at(middle.1);
+                        to_pixel([
+                            ground[0] + (ink[0] - ground[0]) * opacity,
+                            ground[1] + (ink[1] - ground[1]) * opacity,
+                            ground[2] + (ink[2] - ground[2]) * opacity,
+                        ])
+                    } else {
+                        return;
+                    }
                 }
-                at += step;
-                depth_at += depth_step;
-            }
+            };
+            write_run((pixels, depths), (stride, viewport), run, tested, painted);
         });
     }
 
@@ -917,16 +1099,17 @@ impl Scene {
         count
     }
 
-    /// The lines of the floor the view sees, each given to `stroke` as its two ends on the screen,
-    /// its ink and its thickness in pixels at `scale`. A line out of the view is never projected;
-    /// a line seen is cut to the part of the floor seen. Far away, where the lines of a family come
-    /// closer on the screen than half their thickness and would only cover each other, every other
-    /// one stops, then every other one of those, and so on: where it is drawn, a line stands at
-    /// least half its thickness from the next one drawn of its family, and less than its
-    /// thickness, so that the floor is as covered as if all were drawn. Where the lines of the
-    /// first family drawn already cover the floor that way, those of the second are not drawn.
-    /// Its pixels are written about once. A brighter line is always drawn whole.
-    fn floor(&self, scale: f64, mut stroke: impl FnMut((ScreenPoint, ScreenPoint), Pixel, i64)) {
+    /// The lines of the floor the view sees, each given to `stroke` with its two ends on the
+    /// screen, its ink, its thickness in pixels at `scale` and its fade. A line out of the view is
+    /// never projected; a line seen is cut to the part of the floor seen. Far away, as the lines
+    /// of a kind (those of every metre, or the brighter ones of every tenth) come closer on the
+    /// screen, each fades smoothly into the ground under it, by the space between it and the next
+    /// of its kind ([`FLOOR_FADE`]): whole while that space is wide, gone well before the lines
+    /// touch, where it stops. The lines of every metre are gone where the brighter ones, ten times
+    /// as far apart, are still whole; those fade farther away by the same rule. No line is cut
+    /// short while it shows, and lines of a kind never cover each other: the pixels are written
+    /// about once.
+    fn floor(&self, scale: f64, mut stroke: impl FnMut(&FloorStroke)) {
         let mut corners = [Vec3::ZERO; FLOOR_SEEN_MAX];
         let count = self.floor_seen(GRID_LINES as f32 * GRID_STEP, &mut corners);
         let seen = &corners[..count];
@@ -934,32 +1117,45 @@ impl Scene {
             return;
         }
         let size = to_pixels(GRID_POINTS, scale);
-        let families = [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)].map(|(across, along)| Family {
-            seen,
-            across,
-            along,
-        });
-        for (index, family) in families.iter().enumerate() {
-            let before = index.checked_sub(1).and_then(|before| families.get(before));
+        let limits = ((FLOOR_FADE.0 * scale) as f32, (FLOOR_FADE.1 * scale) as f32);
+        for (across, along) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
+            let family = Family {
+                seen,
+                across,
+                along,
+            };
             let (first, last) = family.lines();
             // The line through the origin is the axes' own.
             for line in (first..=last).filter(|line| *line != 0) {
-                let Some((ends, seen)) = self.floor_line(family, line) else {
+                let Some((ends, seen)) = self.floor_line(&family, line) else {
                     continue;
                 };
                 let major = line % GRID_MAJOR == 0;
-                let shares = if major {
-                    Some((0.0, 1.0))
-                } else {
-                    self.floor_shares((family, before), line, (ends, seen), size)
+                let kind = if major { GRID_MAJOR as f32 } else { 1.0 } * GRID_STEP;
+                let (shares, spaces) = match self.floor_spaces(across * kind, ends, seen) {
+                    Some(spaces) => match shares_apart(spaces.0, spaces.1, limits.1) {
+                        Some(shares) => (shares, spaces),
+                        None => continue,
+                    },
+                    // Neither neighbour is before the eye: so near that nothing fades.
+                    None => ((0.0, 1.0), (limits.0, limits.0)),
                 };
-                if let Some((from, to)) = shares.filter(|(from, to)| from < to) {
-                    stroke(
-                        (seen.0.towards(seen.1, from), seen.0.towards(seen.1, to)),
-                        if major { GRID_MAJOR_INK } else { GRID_INK },
-                        size,
-                    );
+                if shares.0 >= shares.1 {
+                    continue;
                 }
+                let drawn = (
+                    seen.0.towards(seen.1, shares.0),
+                    seen.0.towards(seen.1, shares.1),
+                );
+                let space_at = |share: f32| spaces.0 + (spaces.1 - spaces.0) * share;
+                let spaces = (space_at(shares.0), space_at(shares.1));
+                stroke(&FloorStroke {
+                    ends: drawn,
+                    ink: if major { GRID_MAJOR_INK } else { GRID_INK },
+                    size,
+                    fade: (spaces.0.min(spaces.1) < limits.0)
+                        .then(|| Fade::along(drawn, spaces, limits)),
+                });
             }
         }
     }
@@ -978,43 +1174,24 @@ impl Scene {
         Some((ends, self.on_screen(ends)?))
     }
 
-    /// The shares of the way along the line `line` of `family` (its ends `ends` in the world and
-    /// on the screen, `size` pixels thick) where it is drawn, as [`Self::floor`] says: where it
-    /// stands far enough from the next line of its family for one in so many, and where the family
-    /// drawn `before` it does not cover the floor alone.
-    fn floor_shares(
+    /// The space on the screen, in pixels, at each end of a line of the floor (its ends `ends` in
+    /// the world and `seen` on the screen) to the line `next` metres across from it, or as far the
+    /// other way when that one is not before the eye; none when neither is.
+    fn floor_spaces(
         &self,
-        (family, before): (&Family<'_>, Option<&Family<'_>>),
-        line: i32,
-        ((from, to), seen): ((Vec3, Vec3), (ScreenPoint, ScreenPoint)),
-        size: i64,
+        next: Vec3,
+        (from, to): (Vec3, Vec3),
+        seen: (ScreenPoint, ScreenPoint),
     ) -> Option<(f32, f32)> {
         let place = |point: ScreenPoint| (f64::from(point.x), f64::from(point.y));
         let (start, end) = (place(seen.0), place(seen.1));
-        // Every so many lines, this one is the one left where the lines come close.
-        let every = (1_u32 << line.unsigned_abs().trailing_zeros()) as f32;
-        let next = family.across * GRID_STEP;
-        let mut shares = match (self.screen_of(from + next), self.screen_of(to + next)) {
-            (Some(next_from), Some(next_to)) => shares_apart(
-                distance_to_line(start, (next_from, next_to)),
-                distance_to_line(end, (next_from, next_to)),
-                size as f32 * HALF / every,
-            )?,
-            _ => (0.0, 1.0),
-        };
-        if let Some(before) = before {
-            // How far apart the lines of the family before are, on the screen, at `point`.
-            let spacing = |point: Vec3, at: (f64, f64)| {
-                let along = self.screen_of(point + before.along * GRID_STEP)?;
-                let next = self.screen_of(point + before.across * GRID_STEP)?;
-                Some(distance_to_line(next, (at, along)))
-            };
-            if let (Some(at_from), Some(at_to)) = (spacing(from, start), spacing(to, end)) {
-                let open = shares_apart(at_from, at_to, size as f32)?;
-                shares = (shares.0.max(open.0), shares.1.min(open.1));
-            }
-        }
-        Some(shares)
+        [next, -next].into_iter().find_map(|next| {
+            let neighbour = (self.screen_of(from + next)?, self.screen_of(to + next)?);
+            Some((
+                distance_to_line(start, neighbour),
+                distance_to_line(end, neighbour),
+            ))
+        })
     }
 
     /// The outline of the cube of the entity chosen, at `at`, over everything.
@@ -1366,9 +1543,7 @@ impl Space {
         let Some(mut target) = Target::new(canvas, &mut self.depth, viewport) else {
             return Ok(());
         };
-        scene.floor(scale, |(from, to), ink, size| {
-            target.floor_line(from, to, ink, size);
-        });
+        scene.floor(scale, |stroke| target.floor_line(stroke));
         let extent = GRID_LINES as f32 * GRID_STEP;
         let lift = Vec3::new(0.0, AXIS_LIFT * 2.0, 0.0);
         let size = to_pixels(AXIS_POINTS, scale);
@@ -1405,11 +1580,10 @@ impl Space {
 
 /// Paints the sky of the view: a gradient from its top to its horizon, row by row.
 fn sky(canvas: &mut Canvas, viewport: Viewport) {
-    let height = viewport.height.max(1);
-    for row in 0..viewport.height {
-        let share = (row * i64::from(u8::MAX) / height).clamp(0, i64::from(u8::MAX));
-        let color = crate::canvas::mix(theme::SKY_TOP, theme::SKY_HORIZON, share as u8);
-        canvas.fill(viewport.left, viewport.top + row, viewport.width, 1, color);
+    let sky = Sky::of(viewport);
+    for row in viewport.top..viewport.bottom() {
+        let ground = to_pixel(sky.at(row as f32 + HALF));
+        canvas.fill(viewport.left, row, viewport.width, 1, ground);
     }
 }
 
@@ -2031,7 +2205,9 @@ mod tests {
         scale: f64,
     ) -> Vec<((ScreenPoint, ScreenPoint), i64)> {
         let mut strokes = Vec::new();
-        Scene::new(camera, view, None).floor(scale, |ends, _, size| strokes.push((ends, size)));
+        Scene::new(camera, view, None).floor(scale, |stroke| {
+            strokes.push((stroke.ends, stroke.size));
+        });
         strokes
     }
 
@@ -2086,6 +2262,104 @@ mod tests {
                 "{name}: {total} written for {distinct}"
             );
             assert!(most <= 6, "{name}: a pixel written {most} times");
+        }
+    }
+
+    /// The floor alone seen by `camera` on `view` at `scale`, over its ground (the sky of the
+    /// view), and the ground alone.
+    fn floor_and_ground(camera: &Camera, view: Viewport, scale: f64) -> (Canvas, Canvas) {
+        let pixels = (view.width * view.height) as usize;
+        let blank = || {
+            let mut image = Canvas::with_capacity(pixels);
+            image.resize(view.width as u32, view.height as u32);
+            sky(&mut image, view);
+            image
+        };
+        let (mut floor, ground) = (blank(), blank());
+        let mut depth = vec![FAR; pixels];
+        let Some(mut target) = Target::new(&mut floor, &mut depth, view) else {
+            panic!("the view is within the image");
+        };
+        Scene::new(camera, view, None).floor(scale, |stroke| target.floor_line(stroke));
+        (floor, ground)
+    }
+
+    #[test]
+    fn far_away_the_lines_of_the_floor_fade_into_the_ground_with_no_jump_and_no_dash() {
+        let view = Viewport {
+            left: 0,
+            top: 0,
+            width: 1200,
+            height: 800,
+        };
+        let mut grazing = Camera::START;
+        grazing.turn(0.0, -0.36);
+        grazing.approach(-6.0);
+        for (camera, name) in [(Camera::START, "start"), (grazing, "grazing")] {
+            let (floor, ground) = floor_and_ground(&camera, view, 2.0);
+            // How far each row is from the ground under it: the mean over the row of the
+            // difference of its pixels from the ground's, summed over the three channels.
+            let ink = (view.top..view.bottom())
+                .map(|y| {
+                    let sum: u32 = (view.left..view.right())
+                        .map(|x| {
+                            let (drawn, under) = (floor.pixel(x, y), ground.pixel(x, y));
+                            let (Some(drawn), Some(under)) = (drawn, under) else {
+                                return 0;
+                            };
+                            (0..3).map(|k| u32::from(drawn[k].abs_diff(under[k]))).sum()
+                        })
+                        .sum();
+                    f64::from(sum) / view.width as f64
+                })
+                .collect::<Vec<_>>();
+            // Far away: from the far edge of the floor seen down to the origin.
+            let scene = Scene::new(&camera, view, None);
+            let mut seen = [Vec3::ZERO; FLOOR_SEEN_MAX];
+            let count = scene.floor_seen(GRID_LINES as f32 * GRID_STEP, &mut seen);
+            let edge = seen[..count]
+                .iter()
+                .filter_map(|corner| scene.screen_of(*corner))
+                .map(|(_, y)| y)
+                .fold(f64::INFINITY, f64::min)
+                .max(0.0) as usize;
+            let Some((_, origin)) = scene.screen_of(Vec3::ZERO) else {
+                panic!("{name}: the origin is seen");
+            };
+            let far = &ink[edge..(origin as usize).min(ink.len())];
+            // From one band of a point to the next, the floor changes by little: lines drawn
+            // whole to where they stop, or in dashes, change it by twice as much and more (and,
+            // all drawn, by ten times as much); and where the floor ends far away, the lines have
+            // faded into the ground.
+            let bands = far
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[first, second]| (first + second) / 2.0)
+                .collect::<Vec<_>>();
+            let jump = bands
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                jump <= 5.0,
+                "{name}: a jump of {jump} from a band to the next"
+            );
+            assert!(
+                bands.first().is_some_and(|band| *band < 1.0),
+                "{name}: {bands:?}"
+            );
+            // Near the camera nothing changes: every pixel is the ground or a line in its own ink.
+            let near = (origin as i64 + view.bottom()) / 2;
+            for y in near..view.bottom() {
+                for x in view.left..view.right() {
+                    let (drawn, under) = (floor.pixel(x, y), ground.pixel(x, y));
+                    assert!(
+                        drawn == under || drawn == Some(GRID_INK) || drawn == Some(GRID_MAJOR_INK),
+                        "{name}: {x}, {y}: {drawn:?}"
+                    );
+                }
+            }
         }
     }
 
