@@ -239,8 +239,15 @@ pub struct MainServiceLoad {
     /// step not planned when the lot left: its next step at home, the step after its lot in
     /// flight, step 0 for a track born in the lot.
     pub first_unplanned: Vec<TickIndex>,
-    /// The deadline of the settings service, written at node S6.
+    /// The deadline of the service of the main track, written at node S6: the nearer of the
+    /// deadline of the settings service and of the due of service of the modules
+    /// (`modules_due`).
     pub due: ServiceDue,
+    /// The nearest due of service of the modules (`ModuleHost::service_due`): written by node S3
+    /// at each lot of the main track, `None` in a lot that came without the host of the
+    /// modules; read by node S6, which writes `due` at the nearer of the deadline of the
+    /// settings service and it. `None` at creation, and while no node S3 writes it.
+    pub modules_due: Option<Nanos>,
     /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
     /// The swaps of the game code the hook made (for `frame.status`).
@@ -309,6 +316,7 @@ impl MainServiceLoad {
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),
             due: ServiceDue(None),
+            modules_due: None,
             hook: None,
             swaps: 0,
             swaps_failed: 0,

@@ -250,8 +250,9 @@ pub(crate) enum CoreTopic {
     Applied,
     /// `confirmation.requested {token, command}`.
     ConfirmationRequested,
-    /// `confirmation.resolved {token, outcome}`: 1 approved; any other outcome, 0 refused or 2
-    /// expired, or one unknown, is not an approval.
+    /// `confirmation.resolved {token, outcome}`: 1 approved; any other outcome, 0 refused, 2
+    /// expired or 3 withdrawn by the end or the stop of its replay, or one unknown, is not an
+    /// approval.
     ConfirmationResolved,
     /// `gesture.closed {gesture, reason}`: 0 closed, 1 expired.
     GestureClosed,

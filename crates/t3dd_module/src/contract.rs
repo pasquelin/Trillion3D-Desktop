@@ -22,7 +22,7 @@
 //! `ModuleDefinition`; the generated list of the game names it `&<crate>::MODULE`.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName};
+use t3dd_base::{EngineError, HostProfile, HostSet, ModuleName, Nanos};
 use t3dd_settings::{FactSet, FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::declarations::ModuleDeclarations;
@@ -182,6 +182,19 @@ pub trait RunningModule: Send {
     /// since the last call. What a command asked it reads in its state in the world.
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _ = ctx;
+    }
+
+    /// The instant, on the clock of the engine (`PrepareContext::clock`), at which it wants to
+    /// be served again without a request: its due of service; `None` for none. The host reads
+    /// it after each `serve` of this module, in the same guard against a panic — a panic here
+    /// is a panic of `serve` —, and nowhere else. Once that instant has passed, node S3 of the
+    /// next lot of the main track serves it, once: the due is cleared before the `serve` it
+    /// causes, and this call, at the end of that `serve`, gives the next one or none. To disarm
+    /// it, give `None`, or a due further away. A due never outlives the life of the module.
+    /// A due already passed, given back at each service, costs one lot of service at each cycle
+    /// of the conductor, like a service asked at each image.
+    fn service_due(&self) -> Option<Nanos> {
+        None
     }
 
     /// Gives back everything `prepare` and `install` took: its resources, and it asks its own

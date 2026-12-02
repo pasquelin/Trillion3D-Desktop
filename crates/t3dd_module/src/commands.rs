@@ -19,7 +19,7 @@ use crate::output::LeftOver;
 
 pub use set::{
     AccountEntry, BLOCKED, BlockedEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs,
-    HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs,
+    DueEntry, HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords, ModuleList, NameArgs,
     OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER, STOPPED,
     SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
@@ -223,6 +223,17 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
             })
         })
         .collect();
+    let dues = board
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let due = entry.due()?;
+            Some(DueEntry {
+                module: entry.name.0.to_owned(),
+                at: due.0,
+            })
+        })
+        .collect();
     HostStatus {
         wanted_generation: wanted,
         generation_in_force: in_force,
@@ -248,6 +259,7 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         blocked_reasons_not_kept: board.reasons.not_kept(),
         blocked_capabilities_not_kept: board.reasons.capabilities_not_kept(),
         blocked,
+        dues,
     }
 }
 
@@ -1025,6 +1037,19 @@ mod set {
         pub capability_head: u64,
     }
 
+    /// A module that holds a due of service, as `module.status` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.due_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct DueEntry {
+        /// The module.
+        #[reflect(trusted)]
+        pub module: String,
+        /// The instant, in nanoseconds on the clock of the engine, at which it is served again
+        /// without a request (`RunningModule::service_due`).
+        pub at: u64,
+    }
+
     /// What `module.status` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "module.status_result", default)]
@@ -1078,6 +1103,9 @@ mod set {
         pub blocked_capabilities_not_kept: u64,
         /// The modules waiting, blocked, with what they miss.
         pub blocked: Vec<BlockedEntry>,
+        /// The modules running that hold a due of service, each with its instant; empty when
+        /// none holds one.
+        pub dues: Vec<DueEntry>,
     }
 
     /// The state of the host of the modules: generations, graphs in flight or refused, faults.
@@ -1085,9 +1113,10 @@ mod set {
     /// The generations wanted and in force, whether a recipe of graphs is out, the last graphs
     /// refused with their code, the mode of authority waited, the lots that came without the
     /// host, the steps of modules past their share, the drops of values of modules that
-    /// panicked, caught, the threads of stopped modules still watched, and each module blocked
+    /// panicked, caught, the threads of stopped modules still watched, each module blocked
     /// with the name of the capability it misses and the head of its hash, which
-    /// `module.blocked` carries. Read without a lock on the frame path.
+    /// `module.blocked` carries, and each module running that holds a due of service, with its
+    /// instant. Read without a lock on the frame path.
     #[command(
         name = "module.status",
         effect = observe,

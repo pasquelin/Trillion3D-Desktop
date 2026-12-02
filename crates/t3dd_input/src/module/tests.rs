@@ -30,10 +30,10 @@ use t3dd_settings::{
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
 
 use super::*;
-use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
 use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
-use crate::devices::{DeviceKind, InputPath};
+use crate::commands::{INPUT_RESOURCES, Words};
+use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
 use crate::settings::RING_RECORDS_LEAST;
@@ -151,13 +151,6 @@ fn host_facts() -> HostFacts {
     }
 }
 
-/// A frozen registry of the commands with nothing declared.
-fn empty_commands() -> Outcome<Arc<Registry>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
-    Ok(Arc::new(builder.freeze()?))
-}
-
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
 fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
@@ -172,20 +165,19 @@ fn commands_of(host: &ModuleHost) -> Outcome<Arc<Registry>> {
     Ok(Arc::new(builder.freeze()?))
 }
 
-/// Prepares `host` on `scheduler`, each preparation reading `commands` and `settings`; the
-/// modules for which `on` says so start on.
+/// Prepares `host` on `scheduler`, each preparation reading `commands`, `settings` and the clock
+/// of the engine `clock`, the one of the host; the modules `on` names start on.
 fn prepare(
     host: &mut ModuleHost,
     scheduler: &Scheduler,
     commands: &Arc<Registry>,
     settings: &[Box<dyn SettingSetValue>],
-    on: bool,
+    (on, clock): (&dyn Fn(ModuleName) -> bool, MonotonicClock),
 ) -> Result<(), EngineError> {
-    let clock = MonotonicClock::start();
     host.prepare_all(
         &scheduler.job_spawner(),
         &scheduler.task_opener(),
-        &|_| on,
+        on,
         &mut |_| {
             settings.iter().fold(
                 PrepareInputs::new(Arc::clone(commands), FactSet::new(), clock),
@@ -311,11 +303,11 @@ fn types_of(host: &ModuleHost) -> TypeRegistry {
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let scheduler = scheduler()?;
-    let commands = empty_commands()?;
     let threads = scheduler.thread_list().len();
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_INPUT, &P_WINDOW], DIRECTORY, values(), clock)?;
-    prepare(&mut host, &scheduler, &commands, &[], true)?;
+    let commands = commands_of(&host)?;
+    prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
     let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -507,7 +499,13 @@ fn host_with_commands(
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
     let registry = commands_of(&host)?;
-    prepare(&mut host, scheduler, &registry, settings, true)?;
+    prepare(
+        &mut host,
+        scheduler,
+        &registry,
+        settings,
+        (&|_| true, clock),
+    )?;
     Ok((host, registry))
 }
 
@@ -526,7 +524,8 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     };
     install(&mut host, &mut ctx)?;
     let mut gate = Gate::new(&registry)?;
-    // Every producer, the ring of the window and the door of the injection open.
+    // Every producer, the door of the injection open; no module takes the ring of the window:
+    // it stays closed.
     let status: InputStatus = gate.result(ctx.world, "input.status", "{}")?;
     let open: Vec<&str> = status
         .producers
@@ -534,7 +533,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         .filter(|producer| producer.open)
         .map(|producer| producer.producer.as_str())
         .collect();
-    assert_eq!(open, ["window", "injection"]);
+    assert_eq!(open, ["injection"]);
     // The injected device, and only it when the kind is asked.
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let injected: DeviceList =
@@ -865,11 +864,29 @@ struct WithWindow {
 /// Prepares and installs the module and `lender`, which leaves the ring of the window in
 /// `lent`.
 fn running_with_window(lender: &'static PresentModule, lent: &LentWindow) -> Outcome<WithWindow> {
+    running_with_window_of(&P_INPUT, lender, lent, &[])
+}
+
+/// Prepares and installs `input`, the module `input` or a module of the tests over it, and
+/// `lender`, which leaves the ring of the window in `lent`, the preparation of `input` reading
+/// `settings`.
+fn running_with_window_of(
+    input: &'static PresentModule,
+    lender: &'static PresentModule,
+    lent: &LentWindow,
+    settings: &[Box<dyn SettingSetValue>],
+) -> Outcome<WithWindow> {
     let scheduler = scheduler()?;
     let clock = MonotonicClock::start();
-    let mut host = ModuleHost::declare(&[&P_INPUT, lender], DIRECTORY, values(), clock)?;
+    let mut host = ModuleHost::declare(&[input, lender], DIRECTORY, values(), clock)?;
     let commands = commands_of(&host)?;
-    prepare(&mut host, &scheduler, &commands, &[], true)?;
+    prepare(
+        &mut host,
+        &scheduler,
+        &commands,
+        settings,
+        (&|_| true, clock),
+    )?;
     let mut service = input_settings()?;
     let mut world = new_world(types_of(&host))?;
     world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
@@ -997,15 +1014,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         .value_mut()
         .downcast_mut::<ProducerRing>()
         .ok_or("the ring of the window")?;
-    let keyboard = window
-        .attach(
-            DeviceKind::Keyboard,
-            InputPath::WindowEvents,
-            t3dd_collections::intern("keyboard")?,
-            NO_WINDOW,
-            EventTime::received(t3dd_base::Nanos(1)),
-        )
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
     // By default, the time of the system is taken within the skew.
     window.front(
         keyboard,
@@ -1171,13 +1180,13 @@ fn input_off_costs_nothing() -> Outcome {
     let mut absent = ModuleHost::declare(&[&P_WINDOW_ALONE], DIRECTORY, values(), clock)?;
     assert_eq!(absent.board().state_of("input"), None);
     let commands = commands_of(&absent)?;
-    prepare(&mut absent, &scheduler, &commands, &[], false)?;
+    prepare(&mut absent, &scheduler, &commands, &[], (&|_| false, clock))?;
     assert!(commands.find("input.status").is_none());
     // Chosen and switched off: its commands are declared all the same.
     let mut host = ModuleHost::declare(&[&P_STAYS_OFF], DIRECTORY, values(), clock)?;
     let commands = commands_of(&host)?;
     assert!(commands.find("input.status").is_some());
-    prepare(&mut host, &scheduler, &commands, &[], false)?;
+    prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
     let mut world = new_world(types_of(&host))?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -1292,7 +1301,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     // A host that gives more producers than a byte numbers is refused by name.
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(&[&P_WITH_TOO_MANY], DIRECTORY, values(), clock)?;
-    let refused = prepare(&mut host, &scheduler, &registry, &[], true)
+    let refused = prepare(&mut host, &scheduler, &registry, &[], (&|_| true, clock))
         .err()
         .ok_or("a host of too many producers of a kit passes")?;
     // The host names the code of the module, cut to the room of its message.
@@ -1855,6 +1864,661 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
         world: &mut world,
     };
     host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The reading side of the rings of the running module of one test, which its preparation left
+/// there for the test to play the boundary: one per test, so that two tests run at once never
+/// take each other's.
+type RingsOut = Mutex<Option<InputRings>>;
+
+/// The module `input` of the tests that play the boundary: the same module, whose preparation
+/// leaves the reading side of its rings in `out`, the running module keeping an empty one.
+struct InputGivingRings {
+    out: &'static RingsOut,
+}
+
+impl ModuleDefinition for InputGivingRings {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        MODULE.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let mut prepared = MODULE.prepared(context)?;
+        let unread = InputRings::new(
+            Arc::clone(&prepared.state.shared),
+            RingSizes {
+                records: NonZeroUsize::MIN,
+                touch_points: NonZeroU16::MIN,
+            },
+        );
+        let rings = core::mem::replace(&mut prepared.rings, unread);
+        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(rings);
+        Ok(Box::new(prepared))
+    }
+}
+
+/// The reading side of the rings the preparation left in `out`.
+fn rings_left(out: &RingsOut) -> Outcome<InputRings> {
+    out.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| "the rings of the module left to the test".into())
+}
+
+/// The events of some topics of the registry of a test, heard from the moment of `Listener::of`.
+struct Listener {
+    topics: Vec<t3dd_command::TopicId>,
+    sorter: t3dd_command::EventSorter,
+    after: u64,
+}
+
+impl Listener {
+    /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
+    fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
+        let topics = names
+            .iter()
+            .map(|name| commands.topic(name).ok_or(format!("no topic {name}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        commands
+            .subscribe(t3dd_command::SourceId::live(1), &topics)
+            .ok_or("the subscription was refused")?;
+        let sorter = commands.event_sorter().ok_or("the sorter was taken")?;
+        Ok(Self {
+            topics,
+            sorter,
+            after: 0,
+        })
+    }
+
+    /// The events heard since the last call, in order: the rank of each topic among the names
+    /// heard, and its words.
+    fn said(&mut self, commands: &Registry) -> Vec<(usize, Words)> {
+        commands.sort_events(&mut self.sorter);
+        let read = commands.read_events(&self.topics, self.after, usize::MAX);
+        self.after = read.last;
+        read.events
+            .iter()
+            .filter_map(|event| {
+                let rank = self
+                    .topics
+                    .iter()
+                    .position(|topic| topic.0 == event.topic)?;
+                Some((rank, event.payload))
+            })
+            .collect()
+    }
+}
+
+/// Attaches a device of `kind` named `name` to the ring of the window, at `at`.
+fn attach_to_window(
+    window: &mut ProducerRing,
+    kind: DeviceKind,
+    name: &str,
+    at: u64,
+) -> Outcome<AttachedDevice> {
+    window
+        .attach(
+            kind,
+            InputPath::WindowEvents,
+            t3dd_collections::intern(name)?,
+            NO_WINDOW,
+            EventTime::received(t3dd_base::Nanos(at)),
+        )
+        .map_err(|refusal| format!("{refusal:?}").into())
+}
+
+/// The words a device event says of `device`, of the producer of the window, at `at`.
+fn window_device_words(device: AttachedDevice, at: u64, lost: bool) -> Words {
+    let raw = device.raw();
+    [
+        u64::from(raw.index()),
+        u64::from(raw.generation().get()),
+        0,
+        at,
+        u64::from(lost),
+        0,
+    ]
+}
+
+/// The settings of the preparation of the tests that fill the ring of the window: its fewest
+/// records, and the interval of the reports `interval_ms`.
+fn small_rings(interval_ms: u32) -> Vec<Box<dyn SettingSetValue>> {
+    vec![Box::new(InputBaseSettings {
+        ring_records: Some(RING_RECORDS_LEAST),
+        report_interval_ms: interval_ms,
+        ..InputBaseSettings::default()
+    })]
+}
+
+/// Fixed (structure): the most records a test writes to fill a ring of `RING_RECORDS_LEAST`
+/// records, far more than it holds.
+const FILL_MOST: u32 = 4 * RING_RECORDS_LEAST;
+
+/// Presses and releases a key of `keyboard` on `ring`, at `at`, until a record does not fit,
+/// then `more` records more, none of which fits: the records that did not fit, `1 + more`.
+fn overflow(ring: &mut ProducerRing, keyboard: AttachedDevice, at: u64, more: u32) -> Outcome<u64> {
+    let time = EventTime::received(t3dd_base::Nanos(at));
+    let mut down = true;
+    for _ in 0..FILL_MOST {
+        if ring.front(keyboard, NO_WINDOW, InputKind::Key, 4, down, time) == Written::Overflowed {
+            for _ in 0..more {
+                down = !down;
+                ring.front(keyboard, NO_WINDOW, InputKind::Key, 4, down, time);
+            }
+            return Ok(1 + u64::from(more));
+        }
+        down = !down;
+    }
+    Err("the ring of the window fills".into())
+}
+
+/// Plays the boundary on `rings` at `now`: the allocations it made.
+fn boundary(rings: &mut InputRings, now: u64) -> u64 {
+    allocation_counter::measure(|| {
+        rings.drain(t3dd_base::Nanos(now), &mut |_| {});
+    })
+    .count_total
+}
+
+static LENT_TO_DEVICES: LentWindow = Mutex::new(None);
+static DEVICES_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_DEVICES,
+};
+static P_DEVICES_LENDER: PresentModule = present("window", &["input"], &DEVICES_LENDER);
+static DEVICES_RINGS: RingsOut = Mutex::new(None);
+static DEVICES_INPUT: InputGivingRings = InputGivingRings {
+    out: &DEVICES_RINGS,
+};
+static P_DEVICES_INPUT: PresentModule = present("input", &[], &DEVICES_INPUT);
+
+#[test]
+fn device_events_follow_attach_and_detach() -> Outcome {
+    let WithWindow {
+        scheduler,
+        mut host,
+        commands,
+        mut world,
+        mut lease,
+        ..
+    } = running_with_window_of(
+        &P_DEVICES_INPUT,
+        &P_DEVICES_LENDER,
+        &LENT_TO_DEVICES,
+        &small_rings(InputBaseSettings::default().report_interval_ms),
+    )?;
+    let mut rings = rings_left(&DEVICES_RINGS)?;
+    let mut heard = Listener::of(&commands, &["input.device.added", "input.device.removed"])?;
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    // A keyboard attached: said when the boundary hands its attach over, not before; the
+    // boundary allocates nothing.
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 10)?;
+    assert!(heard.said(&commands).is_empty());
+    assert_eq!(boundary(&mut rings, 20), 0);
+    assert_eq!(
+        heard.said(&commands),
+        [(0, window_device_words(keyboard, 10, false))]
+    );
+    // Detached: said when the boundary confirms the detach by its record.
+    window.detach(
+        keyboard,
+        InputKind::Key,
+        EventTime::received(t3dd_base::Nanos(30)),
+    );
+    assert!(heard.said(&commands).is_empty());
+    assert_eq!(boundary(&mut rings, 40), 0);
+    assert_eq!(
+        heard.said(&commands),
+        [(1, window_device_words(keyboard, 30, false))]
+    );
+    // A mouse whose detach record does not fit the full ring: the boundary gives the detach
+    // back itself, at its own instant, and says it was lost.
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 50)?;
+    // It takes the slot the confirmed detach of the keyboard freed, at its next generation.
+    assert_eq!(mouse.slot(), keyboard.slot());
+    assert_eq!(
+        Some(mouse.raw().generation()),
+        keyboard.raw().generation().checked_add(1)
+    );
+    assert_eq!(boundary(&mut rings, 60), 0);
+    assert_eq!(
+        heard.said(&commands),
+        [(0, window_device_words(mouse, 50, false))]
+    );
+    overflow(window, mouse, 70, 0)?;
+    let lost = window.detach(
+        mouse,
+        InputKind::Button,
+        EventTime::received(t3dd_base::Nanos(80)),
+    );
+    assert_eq!(lost, Written::Overflowed);
+    assert_eq!(boundary(&mut rings, 90), 0);
+    assert_eq!(
+        heard.said(&commands),
+        [(1, window_device_words(mouse, 90, true))]
+    );
+    // The slot of the mouse is free: nothing more is said.
+    assert_eq!(boundary(&mut rings, 100), 0);
+    assert!(heard.said(&commands).is_empty());
+    attach_lost_cases(window, &mut rings, &commands, &mut heard)?;
+    drop(lease);
+    drop(rings);
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The attaches a full ring lost, in `device_events_follow_attach_and_detach`: each is said,
+/// lost, at the instant of the boundary, and always before the detach of its device; first
+/// when its detach is handed over before any resynchronisation, then at the resynchronisation.
+fn attach_lost_cases(
+    window: &mut ProducerRing,
+    rings: &mut InputRings,
+    commands: &Registry,
+    heard: &mut Listener,
+) -> Outcome {
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 110)?;
+    assert_eq!(boundary(rings, 120), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(0, window_device_words(keyboard, 110, false))]
+    );
+    // A mouse whose attach does not fit the full ring, detached by its producer while the
+    // boundary reads the ring (played here, on one thread, right after the boundary hands its
+    // first record over): the detach takes the place the boundary just freed and is handed over
+    // before the resynchronisation of the producer. The attach is said before it, lost, at the
+    // instant of the boundary.
+    overflow(window, keyboard, 130, 0)?;
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 140)?;
+    // The boundary allocates nothing, nor does the detach written during it.
+    let mut leaving = Some(mouse);
+    let mut written = None;
+    let allocations = allocation_counter::measure(|| {
+        rings.drain(t3dd_base::Nanos(160), &mut |_| {
+            if let Some(mouse) = leaving.take() {
+                written = Some(window.detach(
+                    mouse,
+                    InputKind::Button,
+                    EventTime::received(t3dd_base::Nanos(150)),
+                ));
+            }
+        });
+    })
+    .count_total;
+    assert_eq!(allocations, 0);
+    assert_eq!(written, Some(Written::Pushed));
+    assert_eq!(
+        heard.said(commands),
+        [
+            (0, window_device_words(mouse, 160, true)),
+            (1, window_device_words(mouse, 150, false)),
+        ]
+    );
+    // A mouse whose attach does not fit the full ring: said at the resynchronisation of its
+    // producer, lost, at the instant of the boundary, and once; its detach after.
+    overflow(window, keyboard, 170, 0)?;
+    let mouse = attach_to_window(window, DeviceKind::Mouse, "mouse", 180)?;
+    assert_eq!(boundary(rings, 190), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(0, window_device_words(mouse, 190, true))]
+    );
+    window.detach(
+        mouse,
+        InputKind::Button,
+        EventTime::received(t3dd_base::Nanos(200)),
+    );
+    assert_eq!(boundary(rings, 210), 0);
+    assert_eq!(
+        heard.said(commands),
+        [(1, window_device_words(mouse, 200, false))]
+    );
+    Ok(())
+}
+
+static LENT_TO_OVERFLOWS: LentWindow = Mutex::new(None);
+static OVERFLOWS_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_OVERFLOWS,
+};
+static P_OVERFLOWS_LENDER: PresentModule = present("window", &["input"], &OVERFLOWS_LENDER);
+static OVERFLOWS_RINGS: RingsOut = Mutex::new(None);
+static OVERFLOWS_INPUT: InputGivingRings = InputGivingRings {
+    out: &OVERFLOWS_RINGS,
+};
+static P_OVERFLOWS_INPUT: PresentModule = present("input", &[], &OVERFLOWS_INPUT);
+
+/// Fixed (structure): the interval of the reports the test starts with, the top bound of
+/// `input.report_interval_ms`: no test lasts it.
+const LONG_INTERVAL_MS: u32 = 60_000;
+
+/// Fixed (structure): the interval the test lowers it to, the low bound of the setting.
+const SHORT_INTERVAL_MS: u32 = 100;
+
+#[test]
+fn ring_overflow_reported_once_per_interval() -> Outcome {
+    let WithWindow {
+        scheduler,
+        mut host,
+        commands,
+        mut service,
+        mut world,
+        mut lease,
+    } = running_with_window_of(
+        &P_OVERFLOWS_INPUT,
+        &P_OVERFLOWS_LENDER,
+        &LENT_TO_OVERFLOWS,
+        &small_rings(LONG_INTERVAL_MS),
+    )?;
+    let mut rings = rings_left(&OVERFLOWS_RINGS)?;
+    let mut heard = Listener::of(&commands, &["input.ring_overflowed"])?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    // An overflow the boundary has not seen yet asks nothing: nothing is said.
+    let first = overflow(window, keyboard, 10, 2)?;
+    host.serve(&mut ctx, unbounded());
+    assert!(heard.said(&commands).is_empty());
+    // Seen, it asks the service of the module, which says it once, with its count; neither
+    // allocates.
+    assert_eq!(boundary(&mut rings, u64::MAX), 0);
+    let served = allocation_counter::measure(|| {
+        host.serve(&mut ctx, unbounded());
+    });
+    assert_eq!(served.count_total, 0);
+    let said = heard.said(&commands);
+    let [(0, [0, since, total, told, 0, 0])] = said.as_slice() else {
+        return Err(format!("one overflow of the window said: {said:?}").into());
+    };
+    assert_eq!((*since, *total), (first, first));
+    // More within the interval: counted, said by nobody.
+    let second = overflow(window, keyboard, 20, 0)?;
+    assert_eq!(boundary(&mut rings, u64::MAX), 0);
+    host.serve(&mut ctx, unbounded());
+    assert!(heard.said(&commands).is_empty());
+    assert_eq!(
+        producer_line(&*ctx.world.resource::<InputState>()?, "window")?.overflowed,
+        first + second
+    );
+    // The interval lowered in operation, then past: the next overflow is said with the one that
+    // waited.
+    let lowered = (
+        "input.report_interval_ms",
+        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
+    );
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, lowered)?,
+        1
+    );
+    std::thread::sleep(std::time::Duration::from_millis(u64::from(
+        SHORT_INTERVAL_MS,
+    )));
+    let third = overflow(window, keyboard, 30, 1)?;
+    assert_eq!(boundary(&mut rings, u64::MAX), 0);
+    host.serve(&mut ctx, unbounded());
+    let said = heard.said(&commands);
+    let [(0, [0, since, total, later, 0, 0])] = said.as_slice() else {
+        return Err(format!("one more overflow of the window said: {said:?}").into());
+    };
+    assert_eq!((*since, *total), (second + third, first + second + third));
+    assert!(*later - *told >= u64::from(SHORT_INTERVAL_MS) * t3dd_base::NS_PER_MS);
+    drop(lease);
+    drop(rings);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+static LENT_TO_DEFERRED: LentWindow = Mutex::new(None);
+static DEFERRED_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_DEFERRED,
+};
+static P_DEFERRED_LENDER: PresentModule = present("window", &["input"], &DEFERRED_LENDER);
+static DEFERRED_RINGS: RingsOut = Mutex::new(None);
+static DEFERRED_INPUT: InputGivingRings = InputGivingRings {
+    out: &DEFERRED_RINGS,
+};
+static P_DEFERRED_INPUT: PresentModule = present("input", &[], &DEFERRED_INPUT);
+
+/// Waits until the clock of the module, which its state in `world` holds, reaches `due`,
+/// sleeping at each look what is left of it, within `LOOKS` looks: whether it did.
+fn clock_reaches(world: &World, due: t3dd_base::Nanos) -> Outcome<bool> {
+    let clock = world.resource::<InputState>()?.clock;
+    let mut looks = 0;
+    while clock.now() < due && looks < LOOKS {
+        std::thread::sleep(std::time::Duration::from_nanos(
+            due.saturating_since(clock.now()).0,
+        ));
+        looks += 1;
+    }
+    Ok(clock.now() >= due)
+}
+
+/// Fixed (structure): the tries of the test at a second overflow served within the interval of
+/// the one said before it. A try misses only when the machine stalls past the interval between
+/// two calls of the test: only a machine that never lets the test run reaches the last.
+const WITHIN_TRIES: u64 = 16;
+
+#[test]
+fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
+    let WithWindow {
+        scheduler,
+        mut host,
+        commands,
+        mut service,
+        mut world,
+        mut lease,
+    } = running_with_window_of(
+        &P_DEFERRED_INPUT,
+        &P_DEFERRED_LENDER,
+        &LENT_TO_DEFERRED,
+        &small_rings(SHORT_INTERVAL_MS),
+    )?;
+    let mut rings = rings_left(&DEFERRED_RINGS)?;
+    let mut heard = Listener::of(&commands, &["input.ring_overflowed"])?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    // The interval the module runs with, lowered in operation before any overflow: the low
+    // bound of the setting, so that the wait for the due is short.
+    let lowered = (
+        "input.report_interval_ms",
+        SettingValue::Unsigned(u64::from(SHORT_INTERVAL_MS)),
+    );
+    assert_eq!(
+        change(&mut host, &mut ctx, &mut service, &commands, lowered)?,
+        1
+    );
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    // A first overflow, said at once: nothing waits, no due.
+    let mut total = overflow(window, keyboard, 10, 0)?;
+    assert_eq!(boundary(&mut rings, u64::MAX), 0);
+    host.serve(&mut ctx, unbounded());
+    let said = heard.said(&commands);
+    let [(0, [0, _, _, told, 0, 0])] = said.as_slice() else {
+        return Err(format!("one overflow of the window said: {said:?}").into());
+    };
+    let mut told = *told;
+    assert_eq!(host.service_due(), None, "nothing waits");
+    // A second within the interval: the service says nothing, and gives the end of the
+    // interval as its due. One served past the interval, on a machine that stalled, is said at
+    // once, with its count: the test tries again from it.
+    let mut second = None;
+    for at in 20..20 + WITHIN_TRIES {
+        let more = overflow(window, keyboard, at, 1)?;
+        assert_eq!(boundary(&mut rings, u64::MAX), 0);
+        host.serve(&mut ctx, unbounded());
+        let said = heard.said(&commands);
+        match said.as_slice() {
+            [] => {
+                second = Some(more);
+                break;
+            }
+            [(0, [0, since, all, later, 0, 0])] if (*since, *all) == (more, total + more) => {
+                total = *all;
+                told = *later;
+            }
+            _ => return Err(format!("an overflow past the interval said: {said:?}").into()),
+        }
+    }
+    let second = second.ok_or("no overflow served within the interval")?;
+    let due = t3dd_base::Nanos(told + u64::from(SHORT_INTERVAL_MS) * t3dd_base::NS_PER_MS);
+    assert_eq!(host.service_due(), Some(due), "the end of the interval");
+    // At its due, the host serves the module without a request: the overflow that waited is
+    // said, with its count, and nothing waits any more.
+    assert!(clock_reaches(ctx.world, due)?, "the clock reaches the due");
+    let served = host.serve(&mut ctx, unbounded());
+    assert_eq!(served.served, 1, "{served:?}");
+    let said = heard.said(&commands);
+    let [(0, [0, since, all, later, 0, 0])] = said.as_slice() else {
+        return Err(format!("the overflow that waited said: {said:?}").into());
+    };
+    assert_eq!((*since, *all), (second, total + second));
+    assert!(*later >= due.0);
+    assert_eq!(host.service_due(), None);
+    drop(lease);
+    drop(rings);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// What tells the overflows of a module of the tests, made by its preparation over the rings of
+/// the module, left there for the test to serve by hand.
+type ReportOut = Mutex<Option<OverflowReport>>;
+
+/// The module `input` of a test that serves what tells the overflows by hand: the same module,
+/// whose preparation leaves in `out` a second report over its rings, at the interval of its
+/// settings.
+struct InputGivingReport {
+    out: &'static ReportOut,
+}
+
+impl ModuleDefinition for InputGivingReport {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        MODULE.declare()
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let prepared = MODULE.prepared(context)?;
+        let values = Values::read(context);
+        let report = OverflowReport::new(context, &values.base, &prepared.state.shared)?;
+        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        Ok(Box::new(prepared))
+    }
+}
+
+static LENT_TO_NO_DUE: LentWindow = Mutex::new(None);
+static NO_DUE_LENDER: WindowLender = WindowLender {
+    lent: &LENT_TO_NO_DUE,
+};
+static P_NO_DUE_LENDER: PresentModule = present("window", &["input"], &NO_DUE_LENDER);
+static NO_DUE_REPORT: ReportOut = Mutex::new(None);
+static NO_DUE_INPUT: InputGivingReport = InputGivingReport {
+    out: &NO_DUE_REPORT,
+};
+static P_NO_DUE_INPUT: PresentModule = present("input", &[], &NO_DUE_INPUT);
+
+#[test]
+fn no_overflow_waiting_no_due() -> Outcome {
+    let WithWindow {
+        scheduler,
+        mut host,
+        mut world,
+        mut lease,
+        ..
+    } = running_with_window_of(
+        &P_NO_DUE_INPUT,
+        &P_NO_DUE_LENDER,
+        &LENT_TO_NO_DUE,
+        &small_rings(LONG_INTERVAL_MS),
+    )?;
+    let mut report = NO_DUE_REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("the report of the module left to the test")?;
+    // No overflow at all: a service gives no due.
+    report.tell();
+    assert_eq!(report.due, None, "no overflow, no due");
+    // An overflow said at its service: nothing waits, no due either.
+    let window = lease
+        .value_mut()
+        .downcast_mut::<ProducerRing>()
+        .ok_or("the ring of the window")?;
+    let keyboard = attach_to_window(window, DeviceKind::Keyboard, "keyboard", 1)?;
+    let overflowed = overflow(window, keyboard, 10, 0)?;
+    report.tell();
+    let window_told = report.told.first().map(|told| told.count);
+    assert_eq!(
+        window_told,
+        Some(overflowed),
+        "the overflow of the window said"
+    );
+    assert_eq!(report.due, None, "the overflow said, nothing waits");
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    drop(report);
+    drop(lease);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn window_ring_opened_only_when_taken() -> Outcome {
+    let scheduler = scheduler()?;
+    // A host without the module `window`: the ring of the window is closed, as `input.status`
+    // says; a host with `window` present and switched off: open, offered for a later life.
+    for (present, window_open) in [
+        ([&P_INPUT].as_slice(), false),
+        ([&P_INPUT, &P_WINDOW].as_slice(), true),
+    ] {
+        let clock = MonotonicClock::start();
+        let mut host = ModuleHost::declare(present, DIRECTORY, values(), clock)?;
+        let commands = commands_of(&host)?;
+        let only_input = |name: ModuleName| name.0 == "input";
+        prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
+        let mut world = new_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+        };
+        install(&mut host, &mut ctx)?;
+        assert_eq!(host.board().state_of("input"), Some(ModuleState::On));
+        if present.len() > 1 {
+            assert_eq!(host.board().state_of("window"), Some(ModuleState::Off));
+        }
+        let line = producer_line(&*ctx.world.resource::<InputState>()?, "window")?;
+        assert_eq!(line.open, window_open, "{} modules present", present.len());
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+    }
     scheduler.stop();
     Ok(())
 }

@@ -223,6 +223,9 @@ pub struct Description {
     /// One value for what: the host, each world, each output, each user profile.
     #[reflect(trusted)]
     pub scope: String,
+    /// Whether it is marked `admin`: a command writes it only with the scope `admin`, or once a
+    /// person confirms each change at the moment it is asked.
+    pub admin: bool,
     /// When a new value takes effect.
     #[reflect(trusted)]
     pub takes_effect: String,

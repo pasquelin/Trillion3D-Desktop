@@ -242,6 +242,25 @@ impl Occupant {
     }
 }
 
+/// The lock of a build directory, held by a run from [`Layout::lock`] until it is dropped.
+///
+/// Dropping it releases the lock explicitly, before the file is closed. Closing alone would not
+/// be enough: a process that another thread of the tool starts at that moment shares the open
+/// file until it runs its program, and the lock would stay held for that instant, refusing the
+/// next run on the same build directory.
+#[derive(Debug)]
+pub(super) struct BuildDirectoryLock {
+    file: File,
+}
+
+impl Drop for BuildDirectoryLock {
+    fn drop(&mut self) {
+        // A lock that cannot be released here is released by the system when the file is
+        // closed, or at the latest when the process ends.
+        let _released = self.file.unlock();
+    }
+}
+
 /// Where a measure works.
 ///
 /// Paths are kept in the form results and command lines write them: relative to the
@@ -411,10 +430,11 @@ impl Layout {
         self.path(tree.workspace.parent().unwrap_or(&tree.workspace))
     }
 
-    /// Locks the build directory for as long as the returned file is open: a second run
-    /// on the same build directory is refused, instead of deleting what the first one is
-    /// building. The system releases the lock when the process ends, however it ends.
-    pub(super) fn lock(&self) -> Result<File> {
+    /// Locks the build directory for as long as the returned lock lives: a second run on the
+    /// same build directory is refused, instead of deleting what the first one is building.
+    /// The lock is released when it is dropped, and by the system when the process ends,
+    /// however it ends.
+    pub(super) fn lock(&self) -> Result<BuildDirectoryLock> {
         let path = self.resolved_build.join(LOCK_FILE);
         let file = OpenOptions::new()
             .read(true)
@@ -424,7 +444,7 @@ impl Layout {
             .open(&path)
             .map_err(Error::io("open", &path))?;
         match file.try_lock() {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(BuildDirectoryLock { file }),
             Err(TryLockError::WouldBlock) => Err(Error::BuildDirectoryInUse { lock: path }),
             Err(TryLockError::Error(error)) => Err(Error::io("lock", &path)(error)),
         }
@@ -779,10 +799,42 @@ mod tests {
             }
             other => panic!("expected the lock to be held, got {other:?}"),
         }
-        // Released explicitly: a process another test is starting at this moment may
-        // share the open file for an instant, and closing it alone would not release it.
-        held.unlock().map_err(Error::io("unlock", LOCK_FILE))?;
+        // Dropped, the lock lets the next run in.
+        drop(held);
         layout.lock().map(drop)
+    }
+
+    /// A lock dropped is released, even while another process shares its open file: what a
+    /// process started by another thread at that moment does, until it runs its program.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_dropped_is_released_while_another_process_shares_its_file() -> Result<()> {
+        use std::process::{Command, Stdio};
+
+        let directory = TemporaryDirectory::create("layout-lock-shared")?;
+        let layout = Layout::locate(
+            &described(&directory)?,
+            directory.path(),
+            &options(Measure::Cold)?,
+        )?;
+        let held = layout.lock()?;
+        let shared = held
+            .file
+            .try_clone()
+            .map_err(Error::io("share", LOCK_FILE))?;
+        // A process whose output is the open file of the lock, and which runs until its input
+        // is closed: it shares the file for as long as the test needs.
+        let mut sharer = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(shared)
+            .spawn()
+            .map_err(Error::io("start", "cat"))?;
+        drop(held);
+        let again = layout.lock().map(drop);
+        // Its input closed, the process ends; it is waited for before the test does.
+        drop(sharer.stdin.take());
+        sharer.wait().map_err(Error::io("wait for", "cat"))?;
+        again
     }
 
     #[test]

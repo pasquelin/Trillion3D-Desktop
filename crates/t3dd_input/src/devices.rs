@@ -251,6 +251,9 @@ struct DeviceSlot {
     /// Whether the detach record of the device did not fit its ring: the boundary that
     /// resynchronises its producer then confirms the detach in its place.
     detach_lost: AtomicBool,
+    /// Whether the attach record of the device did not fit its ring: the boundary says the
+    /// attach in its place, at the resynchronisation of its producer or before its detach.
+    attach_lost: AtomicBool,
 }
 
 /// The table of the devices: `input.devices.max` slots, reserved when the module starts.
@@ -270,6 +273,7 @@ impl DeviceTable {
                     word: AtomicU64::new(first),
                     description: AtomicU64::new(0),
                     detach_lost: AtomicBool::new(false),
+                    attach_lost: AtomicBool::new(false),
                 })
                 .collect(),
             present: AtomicU32::new(0),
@@ -320,6 +324,8 @@ impl DeviceTable {
             {
                 continue;
             }
+            // Relaxed: published with the word attached below, before any record of the device.
+            slot.attach_lost.store(false, Ordering::Relaxed);
             // Release: a reader that sees this description sees the claim before it, so its
             // second look at the word tells a slot taken again from the one it first read.
             slot.description
@@ -391,6 +397,27 @@ impl DeviceTable {
         }
     }
 
+    /// Notes that the attach record of `id`, attached, did not fit its ring.
+    pub(crate) fn note_attach_lost(&self, id: AttachedDevice) {
+        if let Some(slot) = self.slots.get(id.slot()) {
+            slot.attach_lost.store(true, Ordering::Release);
+        }
+    }
+
+    /// Takes the mark of an attach lost from slot `at`: whether the attach record of its device
+    /// did not fit its ring and was not said yet. One load, and an exchange only for a mark
+    /// set, by the boundary only.
+    pub(crate) fn take_attach_lost(&self, at: usize) -> bool {
+        // Relaxed, and nothing lost: the producer sets the mark before it counts the overflow
+        // and before it writes the detach record. A mark set before the count or the record the
+        // boundary acquired is seen here; one set after is followed by its own count, which the
+        // next boundary sees move: its resynchronisation takes the mark then.
+        self.slots.get(at).is_some_and(|slot| {
+            slot.attach_lost.load(Ordering::Relaxed)
+                && slot.attach_lost.swap(false, Ordering::AcqRel)
+        })
+    }
+
     /// Whether the detach record of the device of slot `at` did not fit its ring.
     pub(crate) fn detach_lost(&self, at: usize) -> bool {
         self.slots
@@ -446,13 +473,22 @@ impl DeviceTable {
     /// reader reads nothing the word publishes, and the boundary writes the slot free itself.
     #[inline]
     pub fn holds_compact(&self, compact: u32) -> bool {
-        self.slots
-            .get(AttachedDevice::slot_of_compact(compact))
-            .is_some_and(|slot| {
-                let (state, generation) = split_word(slot.word.load(Ordering::Relaxed));
-                matches!(state, DeviceState::Attached | DeviceState::Detached)
-                    && same_compact_generation(generation, compact)
-            })
+        self.holder_of_compact(compact).is_some()
+    }
+
+    /// The device that holds the slot of the compact device `compact` now, attached or
+    /// detached, with its whole generation, when a record of `compact` belongs to it: the same
+    /// one load as `holds_compact`, for the boundary, which names the device it hands over.
+    #[inline]
+    pub(crate) fn holder_of_compact(&self, compact: u32) -> Option<AttachedDevice> {
+        let at = AttachedDevice::slot_of_compact(compact);
+        let slot = self.slots.get(at)?;
+        let (state, generation) = split_word(slot.word.load(Ordering::Relaxed));
+        let holds = matches!(state, DeviceState::Attached | DeviceState::Detached)
+            && same_compact_generation(generation, compact);
+        // A slot of the table, below its 2^16 slots, always fits a u32.
+        let index = u32::try_from(at).ok()?;
+        holds.then(|| AttachedDevice::from_raw(RawHandle::new(index, generation)))
     }
 }
 

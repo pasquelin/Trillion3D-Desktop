@@ -39,14 +39,14 @@ pub struct RegistrySettings {
     #[setting(default = crate::commands::forms::PATH_BYTES as u32, machine = none,
               origin = "standard: PATH_MAX of Linux, 4096 bytes: the longest path of the systems \
                         aimed at",
-              sources = "project", writer = author)]
+              sources = "project", writer = author, admin)]
     pub max_text_bytes: u32,
 
     /// The longest list a setting holds; a longer list is data, not a setting.
     #[reflect(range(1..=1_048_576), unit = "count(items)")]
     #[setting(default = 1_024, machine = none,
               origin = "reasoning: past a thousand items a list is data, not a setting",
-              sources = "project", writer = author)]
+              sources = "project", writer = author, admin)]
     pub max_list_items: u32,
 
     /// The longest chain of parents of a profile.

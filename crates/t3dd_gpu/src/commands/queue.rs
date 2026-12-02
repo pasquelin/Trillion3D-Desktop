@@ -30,6 +30,16 @@ impl QueuePriority {
     }
 }
 
+/// How `service` serves a logical queue, as `gpu.queue.list` says it (`native`, `folded`,
+/// `off`), and the role of the queue it is folded into, when it is.
+pub(crate) const fn service_text(service: QueueService) -> (&'static str, Option<QueueRole>) {
+    match service {
+        QueueService::Native => ("native", None),
+        QueueService::Folded(into) => ("folded", Some(into)),
+        QueueService::Off => ("off", None),
+    }
+}
+
 /// A logical queue, as `gpu.queue.list` shows it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct QueueEntry {

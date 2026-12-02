@@ -72,6 +72,11 @@ pub mod commands {
     };
 
     use crate::codes;
+    use crate::commands::admin_writes::{
+        MarkedTargets, fact_clear_check, fact_simulate_check, file_clear_check, import_check,
+        names, platform_clear_check, platform_set_check, project_set_check, save_check, saved,
+        session_clear_check, session_set_check, user_set_check, values_admitted_in_a_profile,
+    };
     use crate::commands::answer::{
         catalog, failure, no_service, read_service, search as published_search,
     };
@@ -89,6 +94,7 @@ pub mod commands {
         UserList, UserSaved, Written,
     };
     use crate::commands::service::SettingsService;
+    use crate::commands::session::{GivenValues, MarkedChange};
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
 
@@ -203,12 +209,20 @@ pub mod commands {
         codes::PLATFORM_NOT_LISTED,
         codes::FACT_UNKNOWN
     ];
+    /// The refusals of a write of a profile, those of a file of the author, then `$more`.
+    macro_rules! profile_codes {
+        ($($more:path),* $(,)?) => {
+            author_codes![
+                codes::PROFILE_EXISTS, codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE,
+                $($more),*
+            ]
+        };
+    }
+
     /// A write of a profile.
-    const AUTHOR_PROFILE: &[&ErrorCode] = author_codes![
-        codes::PROFILE_EXISTS,
-        codes::PROFILE_OUTSIDE_GROUP,
-        codes::PROFILE_IN_USE
-    ];
+    const AUTHOR_PROFILE: &[&ErrorCode] = profile_codes![];
+    /// A write of the values of a profile, which refuses a setting kept out of the profiles.
+    const AUTHOR_PROFILE_VALUES: &[&ErrorCode] = profile_codes![codes::PROFILE_ADMIN_SETTING];
 
     /// The answer of the `persist` handlers of `setting.user.set`, `user.clear` and
     /// `user.create`, which are never called: the macro asks a handler of a `persist` command,
@@ -559,6 +573,7 @@ pub mod commands {
     /// plain text (`fast`, `24000/1001`), or `auto` for the rule of a derived default. Answers
     /// the state read back and the version the change goes out in.
     #[command(name = "setting.set", effect = control, scope = global,
+              checked_by = session_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
     pub fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
@@ -582,13 +597,17 @@ pub mod commands {
     /// The value before and after, the consumers told, what they redo, the reload awaited.
     #[plan]
     fn set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::write_plan(service.registry(), args, Source::Session)
-        })
+        session::plan_of_write(
+            ctx,
+            one_write(&args.name, &args.value, Source::Session),
+            |service| session::write_plan(service.registry(), args, Source::Session),
+            || format!("{}: to {} in the session", args.name, args.value),
+        )
     }
 
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
     #[command(name = "setting.clear", effect = control, scope = global,
+              checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
@@ -608,13 +627,17 @@ pub mod commands {
     /// The entries each clear would remove.
     #[plan]
     fn clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::clear_plan(service.registry(), args, Source::Session)
-        })
+        session::plan_of_write(
+            ctx,
+            (names(args), MarkedChange::Clear(Source::Session)),
+            |service| session::clear_plan(service.registry(), args, Source::Session),
+            || format!("{} removed from the session", names_text(args)),
+        )
     }
 
     /// Replace facts of the machine for the session, to try another machine (development).
     #[command(name = "setting.fact.simulate", effect = control, scope = global,
+              checked_by = fact_simulate_check,
               example(args = r#"{"facts":[{"name":"memory.total_bytes","value":"4294967296"}]}"#),
               errors = FACTS)]
     fn fact_simulate(
@@ -637,13 +660,23 @@ pub mod commands {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::simulate_plan(service.registry(), &args.facts)
-        })
+        session::plan_of_write(
+            ctx,
+            (
+                MarkedTargets::Facts(&args.facts),
+                MarkedChange::Facts(&args.facts),
+            ),
+            |service| session::simulate_plan(service.registry(), &args.facts),
+            || {
+                let facts: Vec<&str> = args.facts.iter().map(|fact| fact.name.as_str()).collect();
+                format!("facts simulated: {}", facts.join(", "))
+            },
+        )
     }
 
     /// Give simulated facts back to the machine: those named, or all.
     #[command(name = "setting.fact.clear", effect = control, scope = global,
+              checked_by = fact_clear_check,
               example(args = "{}"))]
     fn fact_clear(
         args: &FactClearArgs,
@@ -662,9 +695,18 @@ pub mod commands {
     /// The facts given back and the settings that read them.
     #[plan]
     fn fact_clear_plan(args: &FactClearArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            Ok(session::clear_facts_plan(service, &args.names))
-        })
+        session::plan_of_write(
+            ctx,
+            (
+                MarkedTargets::FactNames(&args.names),
+                MarkedChange::FactsBack(&args.names),
+            ),
+            |service| Ok(session::clear_facts_plan(service, &args.names)),
+            || match args.names.as_slice() {
+                [] => String::from("every simulated fact given back to the machine"),
+                names => format!("facts given back to the machine: {}", names.join(", ")),
+            },
+        )
     }
 
     // ----- S2, in the pass, the file of the player -----------------------------------------
@@ -674,7 +716,7 @@ pub mod commands {
     /// The file is written `setting.user_save_delay_ms` after the last change of the profile,
     /// its former version kept; `name@user:<profile>` writes a user profile.
     #[command(name = "setting.user.set", effect = persist, scope = global,
-              prepared_at_boundary = user_set_prepare,
+              prepared_at_boundary = user_set_prepare, checked_by = user_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
     fn user_set(_args: &SetArgs, _ctx: &mut PersistCtx<'_>) -> Result<Written, CommandError> {
@@ -684,9 +726,12 @@ pub mod commands {
     /// The value before and after in the player's file.
     #[plan]
     fn user_set_plan(args: &SetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::write_plan(service.registry(), args, Source::User)
-        })
+        session::plan_of_write(
+            ctx,
+            one_write(&args.name, &args.value, Source::User),
+            |service| session::write_plan(service.registry(), args, Source::User),
+            || format!("{}: to {} in the player's file", args.name, args.value),
+        )
     }
 
     fn user_set_prepare(
@@ -699,7 +744,7 @@ pub mod commands {
 
     /// Remove settings from the player's file: by name, by prefix, or all.
     #[command(name = "setting.user.clear", effect = persist, scope = global,
-              prepared_at_boundary = user_clear_prepare,
+              prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ)]
     fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
@@ -709,9 +754,12 @@ pub mod commands {
     /// The entries each clear would remove from the player's file.
     #[plan]
     fn user_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        read_service(ctx, |service| {
-            session::clear_plan(service.registry(), args, Source::User)
-        })
+        session::plan_of_write(
+            ctx,
+            (names(args), MarkedChange::Clear(Source::User)),
+            |service| session::clear_plan(service.registry(), args, Source::User),
+            || format!("{} removed from the player's file", names_text(args)),
+        )
     }
 
     fn user_clear_prepare(
@@ -840,6 +888,7 @@ pub mod commands {
     #[command(name = "setting.project.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_set_prepare, applied_at_boundary = written_apply,
+              checked_by = project_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = AUTHOR_PROFILE)]
     fn project_set(
@@ -852,14 +901,14 @@ pub mod commands {
 
     /// The value written in the project.
     #[plan]
-    fn project_set_plan(
-        args: &ProjectSetArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn project_set_plan(args: &ProjectSetArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = file_plan(format!(
             "settings/project.toml: {} = {}",
             args.name, args.value
-        ))
+        ))?;
+        let (targets, change) = one_write(&args.name, &args.value, Source::Project);
+        session::mark_plan(&mut plan, ctx, targets, change);
+        Ok(plan)
     }
 
     fn project_set_prepare(
@@ -882,7 +931,7 @@ pub mod commands {
     #[command(name = "setting.project.clear", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_clear_prepare,
-              applied_at_boundary = project_clear_apply,
+              applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = AUTHOR)]
     fn project_clear(
@@ -895,11 +944,18 @@ pub mod commands {
 
     /// The values removed from the project.
     #[plan]
-    fn project_clear_plan(args: &NamesArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn project_clear_plan(args: &NamesArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = file_plan(format!(
             "settings/project.toml: {} removed",
             names_text(args)
-        ))
+        ))?;
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            names(args),
+            MarkedChange::Clear(Source::Project),
+        );
+        Ok(plan)
     }
 
     fn project_clear_prepare(
@@ -916,6 +972,20 @@ pub mod commands {
         ctx: &mut EditCtx<'_>,
     ) -> Result<JobStep, CommandError> {
         files::written_apply(result, ctx)
+    }
+
+    /// The setting a write of `value` to `name` in `source` names, and what it does to it, for a
+    /// plan.
+    fn one_write<'a>(
+        name: &'a str,
+        value: &'a str,
+        source: Source,
+    ) -> (MarkedTargets<'a>, MarkedChange<'a>) {
+        let values = GivenValues::One { name, value };
+        (
+            MarkedTargets::Name(name),
+            MarkedChange::Write { source, values },
+        )
     }
 
     /// What a clear names, for a plan.
@@ -937,7 +1007,7 @@ pub mod commands {
     #[command(name = "setting.platform.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_set_prepare,
-              applied_at_boundary = platform_set_apply,
+              applied_at_boundary = platform_set_apply, checked_by = platform_set_check,
               example(args = r#"{"platform":"small","name":"setting.list_page_size","value":"20"}"#),
               errors = AUTHOR_PLATFORM)]
     fn platform_set(
@@ -952,9 +1022,16 @@ pub mod commands {
     #[plan]
     fn platform_set_plan(
         args: &PlatformSetArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!("platform {}: {} written", args.platform, args.name))
+        let mut plan = file_plan(format!("platform {}: {} written", args.platform, args.name))?;
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            MarkedTargets::Name(&args.name),
+            MarkedChange::Named,
+        );
+        Ok(plan)
     }
 
     fn platform_set_prepare(
@@ -977,7 +1054,7 @@ pub mod commands {
     #[command(name = "setting.platform.clear", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_clear_prepare,
-              applied_at_boundary = platform_clear_apply,
+              applied_at_boundary = platform_clear_apply, checked_by = platform_clear_check,
               example(args = r#"{"platform":"small","names":["setting.list_page_size"]}"#),
               errors = AUTHOR_PLATFORM)]
     fn platform_clear(
@@ -992,9 +1069,16 @@ pub mod commands {
     #[plan]
     fn platform_clear_plan(
         args: &PlatformClearArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!("platform {}: entries removed", args.platform))
+        let mut plan = file_plan(format!("platform {}: entries removed", args.platform))?;
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            MarkedTargets::PlatformClear(args),
+            MarkedChange::Named,
+        );
+        Ok(plan)
     }
 
     fn platform_clear_prepare(
@@ -1211,7 +1295,7 @@ pub mod commands {
               prepared_at_boundary = profile_create_prepare,
               applied_at_boundary = profile_create_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra","extends":"high"}"#),
-              errors = AUTHOR_PROFILE)]
+              errors = AUTHOR_PROFILE_VALUES)]
     fn profile_create(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1224,12 +1308,30 @@ pub mod commands {
     #[plan]
     fn profile_create_plan(
         args: &ProfileWriteArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "creates the profile {} of {}",
-            args.profile, args.selector
-        ))
+        profile_plan(
+            args,
+            ctx,
+            format!("creates the profile {} of {}", args.profile, args.selector),
+        )
+    }
+
+    /// The plan of a write of the values of a profile: refused as the call refuses a value
+    /// whose setting is kept out of the profiles, read on the service the lot lends at S2 (a
+    /// dry run); `summary` otherwise, and at the gate, where no service is lent (the call is
+    /// checked again when it runs).
+    fn profile_plan(
+        args: &ProfileWriteArgs,
+        ctx: &ObserveCtx<'_>,
+        summary: String,
+    ) -> Result<Plan, CommandError> {
+        if let Ok(admitted) = ctx.with_module_state::<SettingsService, _>(|service| {
+            values_admitted_in_a_profile(service.registry(), &args.values)
+        }) {
+            admitted?;
+        }
+        file_plan(summary)
     }
 
     fn profile_create_prepare(
@@ -1254,7 +1356,7 @@ pub mod commands {
               prepared_at_boundary = profile_set_prepare,
               applied_at_boundary = profile_set_apply,
               example(args = r#"{"selector":"render.level","profile":"high","values":[{"name":"setting.list_page_size","value":"20"}]}"#),
-              errors = AUTHOR_PROFILE)]
+              errors = AUTHOR_PROFILE_VALUES)]
     fn profile_set(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1267,12 +1369,13 @@ pub mod commands {
     #[plan]
     fn profile_set_plan(
         args: &ProfileWriteArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "changes the profile {} of {}",
-            args.profile, args.selector
-        ))
+        profile_plan(
+            args,
+            ctx,
+            format!("changes the profile {} of {}", args.profile, args.selector),
+        )
     }
 
     fn profile_set_prepare(
@@ -1385,6 +1488,7 @@ pub mod commands {
     #[command(name = "setting.save", effect = persist, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
+              checked_by = save_check,
               example(args = r#"{"all":true,"to":"user"}"#),
               errors = AUTHOR_PLATFORM)]
     fn save(
@@ -1397,13 +1501,15 @@ pub mod commands {
 
     /// The values moved and the file written.
     #[plan]
-    fn save_plan(args: &SaveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn save_plan(args: &SaveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let to = match args.to {
             SaveTarget::User => "user",
             SaveTarget::Project => "project",
             SaveTarget::Platform => "platform",
         };
-        file_plan(format!("moves values of the session to the {to} file"))
+        let mut plan = file_plan(format!("moves values of the session to the {to} file"))?;
+        session::mark_plan(&mut plan, ctx, saved(args), MarkedChange::Save(args));
+        Ok(plan)
     }
 
     fn save_prepare(
@@ -1522,6 +1628,7 @@ pub mod commands {
     #[command(name = "setting.import", effect = control, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = import_prepare, applied_at_boundary = import_apply,
+              checked_by = import_check,
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               example(args = r#"{"path":"project:exports/settings.json"}"#),
               errors = WRITE_FROM_FILE)]
@@ -1535,14 +1642,24 @@ pub mod commands {
 
     /// The values posed in the session.
     #[plan]
-    fn import_plan(args: &ImportArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        Ok(Plan {
+    fn import_plan(args: &ImportArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = Plan {
             summary: match &args.path {
                 Some(path) => format!("poses the values of {path} in the session"),
                 None => format!("poses {} values in the session", args.values.len()),
             },
             ..Plan::default()
-        })
+        };
+        session::mark_plan(
+            &mut plan,
+            ctx,
+            MarkedTargets::Values(&args.values),
+            MarkedChange::Write {
+                source: Source::Session,
+                values: GivenValues::Many(&args.values),
+            },
+        );
+        Ok(plan)
     }
 
     fn import_prepare(

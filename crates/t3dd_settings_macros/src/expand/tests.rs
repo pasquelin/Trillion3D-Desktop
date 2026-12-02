@@ -90,6 +90,7 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         "writer : :: t3dd_settings :: Writer :: Player",
         "scope : :: t3dd_settings :: Scope :: Track",
         "simulation : false",
+        "admin : false",
         "takes_effect : :: t3dd_settings :: TakesEffect :: Reload { target : :: t3dd_settings :: \
          ReloadTarget :: Resource (\"shadow_atlas\") , reason : \"the atlas is made at start\" }",
         "group : :: core :: option :: Option :: None",
@@ -531,6 +532,62 @@ fn simulation_setting_is_per_track() -> Result<(), String> {
         sources = "project", writer = author, simulation
     }))?;
     holds(&code, "simulation : true")
+}
+
+#[test]
+fn admin_off_the_global_scope_is_refused() -> Result<(), String> {
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a right", scope = track,
+            sources = "project", writer = author, admin
+        }))?,
+        "the setting `shadow.cascades` is marked `admin` without `scope = global`: a setting \
+         marked admin is global: one value for the host",
+    )?;
+    // Global, in no group: accepted, and the declaration says the mark.
+    let code = written(&in_domain(
+        "grant",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: a right",
+            sources = "user, session", writer = author, admin
+        },
+    ))?;
+    holds(&code, "admin : true")
+}
+
+#[test]
+fn admin_in_a_named_group_is_refused() -> Result<(), String> {
+    // The group of its set.
+    holds(
+        &refused(&one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a right",
+            sources = "project", writer = author, admin
+        }))?,
+        "the setting `shadow.cascades` is marked `admin` in a named group: a setting marked \
+         admin has group = none: no profile of a group may set it",
+    )?;
+    // Its own group, in a set of none.
+    holds(
+        &refused(&in_domain(
+            "grant",
+            quote::quote! {
+                default = false, machine = none, origin = "reasoning: a right",
+                sources = "user, session", writer = author, group = "grant_level", admin
+            },
+        ))?,
+        "the setting `grant.enabled` is marked `admin` in a named group",
+    )?;
+    // Its own `group = none` in a set of a group: accepted.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "grant", group = "grant_level")]
+        struct GrantSettings {
+            /// A right.
+            #[setting(default = false, machine = none, origin = "reasoning: a right",
+                      sources = "user, session", writer = author, group = none, admin)]
+            enabled: bool,
+        }
+    };
+    holds(&written(&input)?, "admin : true")
 }
 
 /// A set of the domain `domain`, its one setting declared by `setting`.

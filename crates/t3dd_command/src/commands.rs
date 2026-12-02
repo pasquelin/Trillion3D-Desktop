@@ -812,6 +812,10 @@ mod declared {
         /// For `job.cancel`: whether the job stopped (`false`: it had ended, or its end
         /// was already posted).
         pub stopped: bool,
+        /// For a replay of `script.run` paused on a line that waits for a person: the token of
+        /// that request, hexadecimal (`confirmation.list`); empty otherwise.
+        #[reflect(trusted)]
+        pub waits_for_person: String,
     }
 
     fn job_id(text: &str) -> Result<JobId, CommandError> {
@@ -922,7 +926,14 @@ mod declared {
     )]
     fn job_resume(args: &JobArgs, out: &mut JobReport, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let text = &args.id;
-        let registry = ctx.site.registry;
+        let crate::context::CallSite {
+            registry,
+            source,
+            spawned,
+            files,
+            ..
+        } = &mut ctx.site;
+        let registry = *registry;
         if let Ok(id) = JobId::parse(text) {
             registry.resume_job(id)?;
             *out = registry.job_report(id);
@@ -932,13 +943,22 @@ mod declared {
         let path = registry.checkpoint_asked(text)?;
         // The job resumed is the caller's (its origin, its author, its scopes) under an
         // invocation of its own, drawn on the caller's thread before the files are reached and
-        // kept when this call goes on as a job: its end answers the caller.
-        let mut caller = match ctx.site.spawned.take() {
+        // kept when this call goes on as a job: its end answers the caller. Where the resume
+        // stands lives in the case lent by whoever runs this call (the job's own envelope, in a
+        // job), never here: a panic of the command resumed leaves it there, for the end of the
+        // job to give back. Without a case lent (a batch, a boundary), the files are missing
+        // and nothing is taken yet: a case of this call holds the origin.
+        let mut own_case = None;
+        let case: &mut Option<crate::envelope::SpawnedCall> = match spawned {
+            Some(lent) => lent,
+            None => &mut own_case,
+        };
+        let caller = match case {
             Some(caller) => caller,
             None => {
-                let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+                let source = source.as_deref_mut().ok_or_else(no_source)?;
                 let (origin, author, grants) = (source.origin, source.author, source.grants);
-                crate::envelope::SpawnedCall {
+                case.insert(crate::envelope::SpawnedCall {
                     invocation: registry.job_invocation(Some(source)),
                     origin,
                     author,
@@ -946,7 +966,7 @@ mod declared {
                     resume: crate::envelope::ResumeStep::Start,
                     marked: None,
                     giving_back: None,
-                }
+                })
             }
         };
         let mut envelope = crate::envelope::Envelope::new(
@@ -956,16 +976,8 @@ mod declared {
             caller.author,
         );
         envelope.grants = caller.grants;
-        let resumed = match ctx.site.files() {
-            Ok(mut files) => {
-                registry.resume_checkpoint(&mut files, &path, &mut envelope, &mut caller)
-            }
-            Err(error) => Err(error),
-        };
-        // Where the resume stands, kept for the next run of this call (and for the job this
-        // call goes on as, when it reaches its files there).
-        ctx.site.spawned = Some(caller);
-        resumed?;
+        let mut files = crate::context::storage_calls(registry, files.as_deref_mut())?;
+        registry.resume_checkpoint(&mut files, &path, &mut envelope, caller)?;
         // What the resume says of itself (a point it could not erase) goes with the call.
         for code in envelope.warnings.codes() {
             ctx.site.warn(*code);
@@ -1414,6 +1426,14 @@ mod declared {
         /// What it would do.
         #[reflect(untrusted)]
         pub plan: String,
+        /// The job of the replay of `script.run` whose line made the call; empty for a call of
+        /// another source.
+        #[reflect(trusted)]
+        pub job: String,
+        /// The line of that script that waits for the person, from 1; 0 for a call of another
+        /// source, or while the step of its replay that made the request has not ended (`job`
+        /// is given already).
+        pub line: u32,
     }
 
     /// List the confirmations that wait for a person.
@@ -1433,13 +1453,22 @@ mod declared {
             .confirmations
             .waiting(registry.clock.now().0)
             .into_iter()
-            .map(|parked| ConfirmationEntry {
-                token: format!("{:x}", parked.token),
-                command: parked
-                    .command
-                    .and_then(|id| registry.decl(id))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
-                plan: parked.plan,
+            .filter_map(|parked| {
+                let replay = registry.replay_request(parked.source, parked.token);
+                // A replay whose stop was asked waits for no one: its request is refused.
+                if replay.is_some_and(|(job, _)| registry.job_cancel_asked(job)) {
+                    return None;
+                }
+                Some(ConfirmationEntry {
+                    token: format!("{:x}", parked.token),
+                    command: parked
+                        .command
+                        .and_then(|id| registry.decl(id))
+                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    plan: parked.plan,
+                    job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
+                    line: replay.map_or(0, |(_, line)| u32::try_from(line).unwrap_or(u32::MAX)),
+                })
             })
             .collect();
         Ok(Applied::Done)
@@ -2482,6 +2511,8 @@ mod declared {
     type ConfirmationRequested = WordsPayload;
 
     /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
+    ///
+    /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
     type ConfirmationResolved = WordsPayload;
 

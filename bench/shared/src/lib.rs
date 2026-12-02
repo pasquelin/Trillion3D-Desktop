@@ -1376,8 +1376,12 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 /// run stopped by Ctrl-C or killed leaves it until the next run, which writes it again as soon
 /// as it takes the lock. A run refused in the instant between the two may still read the old
 /// number.
+///
+/// At a normal end the lock is released explicitly, before its file is closed. Closing alone would
+/// not be enough: a process that another thread starts at that moment shares the open file until
+/// it runs its program, and the lock would stay held for that instant, refusing the next run.
 struct MachineLock {
-    _file: File,
+    file: File,
     holder: PathBuf,
 }
 
@@ -1417,17 +1421,20 @@ impl MachineLock {
         fs::write(&holder, std::process::id().to_string())
             .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
         Ok(MachineLock {
-            _file: handle,
+            file: handle,
             holder,
         })
     }
 }
 
 impl Drop for MachineLock {
-    /// Removes the file that names the holder while the lock is still held (the lock goes
-    /// with the file handle, after this): never the file of the next holder.
+    /// Removes the file that names the holder while the lock is still held, never the file of
+    /// the next holder; then releases the lock.
     fn drop(&mut self) {
         let _gone = fs::remove_file(&self.holder);
+        // A lock that cannot be released here is released by the system when the file is
+        // closed, or at the latest when the process ends.
+        let _released = self.file.unlock();
     }
 }
 
@@ -2678,9 +2685,6 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn the_replayed_temporary_folder_is_the_one_the_system_takes() {
-        let _alone = NO_SHELL_BESIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expand = |tmpdir: Option<&str>| {
             let mut shell = Command::new("sh");
             shell.args(["-c", &format!("printf %s \"{TEMP_IN_A_SHELL}\"")]);
@@ -3093,16 +3097,8 @@ mod tests {
         let _cleaned = fs::remove_dir_all(&folder);
     }
 
-    /// Held by the tests that must not run beside a shell started by another test: a process
-    /// started while a lock file is open can keep that lock for a moment (seen: the take-over of
-    /// a dead holder refused about one run in four).
-    pub(crate) static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn the_lock_is_taken_once_and_released() {
-        let _alone = NO_SHELL_BESIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = scratch("lock");
         let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
@@ -3126,6 +3122,39 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
+        let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// A lock dropped is released, even while another process shares its open file: what a
+    /// process started by another thread at that moment does, until it runs its program.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_dropped_is_released_while_another_process_shares_its_file() {
+        use std::process::Stdio;
+
+        let folder = scratch("lock-shared");
+        let file = folder.join("bench.flock");
+        let Ok(held) = MachineLock::take(&file) else {
+            panic!("the lock is taken");
+        };
+        // A process whose output is the open file of the lock, and which runs until its input
+        // is closed: it shares the file for as long as the test needs.
+        let sharer = held.file.try_clone().and_then(|shared| {
+            Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(shared)
+                .spawn()
+        });
+        let Ok(mut sharer) = sharer else {
+            panic!("the process that shares the file of the lock starts");
+        };
+        drop(held);
+        let again = MachineLock::take(&file);
+        // Its input closed, the process ends; it is waited for before the test does.
+        drop(sharer.stdin.take());
+        assert!(sharer.wait().is_ok());
+        assert!(again.is_ok(), "the lock dropped is taken again");
+        drop(again);
         let _cleaned = fs::remove_dir_all(&folder);
     }
 

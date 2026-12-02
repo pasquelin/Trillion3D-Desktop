@@ -35,7 +35,10 @@ use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::module::GPU_CHANNEL;
-use crate::retire::{Backing, HeapInfo, ObjectSlots, ResourceInfo, RetiredKind, widen};
+use crate::retire::{
+    Backing, BufferInfo, HeapInfo, KeptResource, ObjectSlots, ResourceInfo, RetiredKind,
+    TextureInfo, TextureShape, widen,
+};
 use crate::settings::memory::ObjectSizes;
 #[cfg(test)]
 use crate::test_support::OnceStep;
@@ -70,7 +73,15 @@ pub(crate) struct HeapBlocks {
     pub(crate) refuse_new_take: AtomicBool,
 }
 
-/// What a trim gave back.
+#[cfg(test)]
+thread_local! {
+    /// For the tests: the locks of the blocks this thread took.
+    pub(crate) static BLOCK_LOCKS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// What a trim gave back: what `gpu.memory.trim` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.trim_report", default)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct TrimReport {
     /// The bytes of the empty blocks destroyed: given back once the counters pass them.
@@ -234,6 +245,8 @@ impl HeapBlocks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BlockSet> {
+        #[cfg(test)]
+        BLOCK_LOCKS.with(|count| count.set(count.get() + 1));
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -356,13 +369,16 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
-        self.publish_resource(buffers, index, made, |backing, taken| ResourceInfo {
-            bytes: desc.bytes,
-            kind: desc.kind,
-            account: desc.account,
-            name: desc.name,
-            backing,
-            taken,
+        self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
+            resource: ResourceInfo {
+                bytes: desc.bytes,
+                kind: desc.kind,
+                account: desc.account,
+                name: desc.name,
+                backing,
+                taken,
+            },
+            usage: desc.usage,
         })
         .map(BufferId::from_raw)
     }
@@ -383,26 +399,42 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
-        self.publish_resource(textures, index, made, |backing, taken| ResourceInfo {
-            bytes: desc.packed_bytes(),
-            kind: desc.kind,
-            account: desc.account,
-            name: desc.name,
-            backing,
-            taken,
+        let shape = TextureShape {
+            width: desc.width,
+            height: desc.height,
+            mips: desc.mips,
+            layers: desc.layers,
+            samples: desc.samples,
+            usage: desc.usage,
+            format: desc.format,
+        };
+        self.publish_resource(textures, index, made, |backing, taken| {
+            TextureInfo::new(
+                ResourceInfo {
+                    bytes: desc.packed_bytes(),
+                    kind: desc.kind,
+                    account: desc.account,
+                    name: desc.name,
+                    backing,
+                    taken,
+                },
+                shape,
+            )
         })
         .map(TextureId::from_raw)
     }
 
-    /// Publishes in the slot `index` of `slots` the resource `made` gave, described by `info`
-    /// from its backing and what the engine took for it, which is counted (one atomic add,
-    /// only for an allocation of its own); a refusal gives the slot back.
-    fn publish_resource(
+    /// Publishes in the slot `index` of `slots` the resource `made` gave, kept as `info` makes
+    /// it from its backing and what the engine took for it, which is counted (one atomic add,
+    /// only for an allocation of its own); a refusal gives the slot back. What the slot keeps,
+    /// its shape included, is written under the lock of the information of the table, already
+    /// taken by the publication, without allocating.
+    fn publish_resource<I: KeptResource>(
         &self,
-        slots: &ObjectSlots<ResourceInfo>,
+        slots: &ObjectSlots<I>,
         index: u32,
         made: Result<(NativeSlot, Backing, u64), GpuError>,
-        info: impl FnOnce(Backing, u64) -> ResourceInfo,
+        info: impl FnOnce(Backing, u64) -> I,
     ) -> Result<RawHandle, GpuError> {
         match made {
             Ok((native, backing, taken)) => {
@@ -591,14 +623,24 @@ impl GpuDevice {
             // it from happening), or a resource the block does not hold after all. As a trim
             // does: the block, open and empty, is destroyed under the lock, so that no
             // creation takes a range of it in between, and closed only once that is taken;
-            // refused, it stays open and empty for a later trim.
+            // refused, it stays open and empty for a later trim. Taken, it asks the service of
+            // the module once the lock is given back, which gives it back.
             set.empty.insert(number);
-            match self.retire_object(DeviceObject::Heap(heap)) {
-                Ok(()) => set.close(number, block_number, kind),
-                Err(error) => blocks.refused(&error, block_number),
-            }
+            let queued = match self.retire_object(DeviceObject::Heap(heap)) {
+                Ok(()) => {
+                    set.close(number, block_number, kind);
+                    true
+                }
+                Err(error) => {
+                    blocks.refused(&error, block_number);
+                    false
+                }
+            };
             let capacity = set.ranges.node_capacity();
             drop(set);
+            if queued {
+                self.objects.ask_service();
+            }
             return Err(if opened {
                 GpuError::OutOfBounds {
                     what: "a resource in a block",

@@ -11,14 +11,14 @@ use t3dd_reflect::{Reflect, value_as};
 
 use crate::codes;
 use crate::context::{JobCtx, ObserveCtx, PersistCtx};
-use crate::decl::{Applied, CommandDecl, Entry, HandlerResult, JobStep};
+use crate::decl::{Applied, CommandDecl, Effect, Entry, HandlerResult, JobStep};
 use crate::endpoint::Grants;
 use crate::envelope::Envelope;
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
-use crate::ids::JobId;
+use crate::ids::{JobId, SourceId};
 use crate::persist::{self, StoragePath};
-use crate::record::{Script, ScriptLine, ScriptRun};
+use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
@@ -42,6 +42,9 @@ struct ScriptInbox {
         reason = "the box of a call moves from the outbound queue to its script, never copied"
     )]
     answers: Vec<Box<Envelope>>,
+    /// The line that waits for a person, as the replay last wrote it: the token of its request
+    /// and the line, from 1. Read by `confirmation.list` and `job.status`.
+    waits_for_person: Option<(u64, usize)>,
 }
 
 impl ScriptInboxes {
@@ -51,23 +54,38 @@ impl ScriptInboxes {
                 run,
                 job,
                 answers: Vec::new(),
+                waits_for_person: None,
             });
             self.active.fetch_add(1, Ordering::AcqRel);
         }
     }
 
-    /// Closes the inbox of the job `job`, at its end, whatever the end.
-    pub(crate) fn close_job(&self, job: JobId) {
+    /// Closes the inbox of the job `job`, at its end, whatever the end: the number of its
+    /// replay, when it had one open.
+    fn close_job(&self, job: JobId) -> Option<u32> {
         if self.active.load(Ordering::Acquire) == 0 {
-            return;
+            return None;
         }
-        if let Ok(mut inboxes) = self.inboxes.lock() {
-            let before = inboxes.len();
-            inboxes.retain(|inbox| inbox.job != job);
-            let closed = before - inboxes.len();
-            self.active
-                .fetch_sub(u32::try_from(closed).unwrap_or(u32::MAX), Ordering::AcqRel);
+        let mut inboxes = self.inboxes.lock().ok()?;
+        let at = inboxes.iter().position(|inbox| inbox.job == job)?;
+        let run = inboxes.swap_remove(at).run;
+        self.active.fetch_sub(1, Ordering::AcqRel);
+        Some(run)
+    }
+
+    /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock, for a
+    /// number no replay of `script.run` draws, or when none runs.
+    fn of_run<R>(&self, run: u32, read: impl FnOnce(&mut ScriptInbox) -> R) -> Option<R> {
+        if run < SCRIPT_RUN_BASE || self.active.load(Ordering::Acquire) == 0 {
+            return None;
         }
+        let mut inboxes = self.inboxes.lock().ok()?;
+        inboxes.iter_mut().find(|inbox| inbox.run == run).map(read)
+    }
+
+    /// Writes the line the replay `run` waits a person for, when it changed.
+    fn publish_wait(&self, run: u32, wait: Option<(u64, usize)>) {
+        self.of_run(run, |inbox| inbox.waits_for_person = wait);
     }
 
     /// The inboxes open.
@@ -134,6 +152,81 @@ impl Registry {
             self.wake_job(job);
         }
     }
+
+    /// Wakes the replay of `script.run` whose source is `source`: a person approved one of
+    /// its calls, which it takes again at its next step. Nothing for a live source, or when no
+    /// replay runs.
+    pub(crate) fn wake_replay(&self, source: SourceId) {
+        if let Some(job) = self.scripts.of_run(source.run, |inbox| inbox.job) {
+            self.wake_job(job);
+        }
+    }
+
+    /// The end of the job `job`, whatever the end: its inbox closed, then, out of the lock of
+    /// the inboxes, what the table of confirmations keeps of its replay taken out. Nothing but
+    /// one atomic read for a job that is no replay of `script.run`.
+    pub(crate) fn close_script_job(&self, job: JobId) {
+        if let Some(run) = self.scripts.close_job(job) {
+            self.withdraw_replay(SourceId::replay(run, REPLAYED_SOURCE));
+        }
+    }
+
+    /// Takes the calls of the replay `source` out of the table of confirmations: a request
+    /// that still waited for a person is said withdrawn (`confirmation.resolved`, outcome 3;
+    /// expired, 2, once past its time), and the endpoint woken to carry it. The approved calls
+    /// taken out.
+    pub(crate) fn withdraw_replay(&self, source: SourceId) -> u32 {
+        let mut withdrawn = Vec::new();
+        let approved = self.confirmations.withdraw(source, &mut withdrawn);
+        if withdrawn.is_empty() {
+            return approved;
+        }
+        let now = self.clock.now().0;
+        for call in withdrawn {
+            self.emit_core(
+                crate::events::CoreTopic::ConfirmationResolved,
+                call.track,
+                TickIndex(0),
+                call.invocation,
+                [call.token, call.outcome(now), 0],
+            );
+        }
+        self.wake();
+        approved
+    }
+
+    /// Whether a stop of the job of the replay of `script.run` whose source is `source` was
+    /// asked (`job.cancel`): it ends at its next step, which plays nothing more.
+    pub(crate) fn replay_cancel_asked(&self, source: SourceId) -> bool {
+        self.scripts
+            .of_run(source.run, |inbox| inbox.job)
+            .is_some_and(|job| self.job_cancel_asked(job))
+    }
+
+    /// The job of the replay of `script.run` whose source made the request `token`, and the
+    /// line of the script that waits for it (0 when the replay has not said it yet): what
+    /// `confirmation.list` gives of a request. `None` for another source.
+    pub(crate) fn replay_request(&self, source: SourceId, token: u64) -> Option<(JobId, usize)> {
+        self.scripts.of_run(source.run, |inbox| {
+            let line = inbox
+                .waits_for_person
+                .filter(|(waited, _)| *waited == token)
+                .map_or(0, |(_, line)| line);
+            (inbox.job, line)
+        })
+    }
+
+    /// The token of the request the replay of `script.run` of the job `job` waits a person
+    /// for: what `job.status` gives. `None` for any other job, or a replay that waits for no
+    /// one.
+    pub(crate) fn replay_waits_for(&self, job: JobId) -> Option<u64> {
+        if self.scripts.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let inboxes = self.scripts.inboxes.lock().ok()?;
+        let inbox = inboxes.iter().find(|inbox| inbox.job == job)?;
+        inbox.waits_for_person.map(|(token, _)| token)
+    }
 }
 
 /// When the calls of a replayed script are given.
@@ -194,12 +287,18 @@ struct ScriptJob {
     run: ScriptRun,
     number: u32,
     unchecked: u32,
+    /// The line that waits for a person, as last written in the inbox.
+    published: Option<(u64, usize)>,
 }
 
-/// The scopes of a replay: those of its caller, never more. Each call of the script is
-/// checked against them; a class under confirmation is granted only when a person
-/// confirmed the script, given whole at the gate (`confirmed`); a script read from a path
-/// was not seen by that person, so such a line refuses the run.
+/// The scopes of a replay: those of its caller, never more. Each call of the script, read as
+/// the gate will play it, is checked against them; a class under confirmation is granted only
+/// when a person confirmed the script, given whole at the gate (`confirmed`); a script read
+/// from a path was not seen by that person, so such a line refuses the run. A line that waits
+/// gets the classes its check asks (`classes_asked`), or its class when it declares no check;
+/// the replay holds them all, for every line. A script that plays another read from a path, at
+/// any depth, gives each line that waits its class alone: the lines of that file, which nobody
+/// saw, get no class a check would have asked.
 fn replay_grants(
     registry: &Registry,
     script: &Script,
@@ -207,32 +306,89 @@ fn replay_grants(
     confirmed: bool,
 ) -> Result<Grants, CommandError> {
     let mut grants = caller.without_approve();
+    // Read once, at the first line that waits: nothing for a script where none does.
+    let mut from_path = None;
     for line in &script.lines {
         let ScriptLine::Call(call) = line else {
             continue;
         };
-        let decl = registry
-            .find(&call.name)
-            .and_then(|id| registry.decl(id))
-            .ok_or_else(|| registry.unknown(&call.name))?;
-        // The class and `admin` only: the availability is checked when the line is called
-        // (a module the script switches on is off before it starts).
-        let waits = Registry::admit_scopes(decl, caller, decl.gate_check.is_none())
-            .map_err(|error| built(error.code(), format!("line {}: {}", call.line, error.0)))?;
-        if waits {
-            if !confirmed {
-                return Err(built(
-                    codes::PERMISSION_DENIED,
-                    format!(
-                        "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
-                        call.line, decl.name
-                    ),
-                ));
-            }
-            grants = grants.grant(decl.effect());
+        let played = played_line(registry, call)?;
+        if !line_waits(registry, &played, caller)? {
+            continue;
         }
+        if !confirmed {
+            return Err(built(
+                codes::PERMISSION_DENIED,
+                format!(
+                    "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
+                    played.line, played.decl.name
+                ),
+            ));
+        }
+        let plays_a_file = match from_path {
+            Some(plays_a_file) => plays_a_file,
+            None => *from_path.insert(plays_a_script_from_a_path(registry, script)?),
+        };
+        if plays_a_file || played.decl.gate_check.is_none() {
+            grants = grants.grant(played.decl.effect());
+            continue;
+        }
+        let asked = classes_asked(caller.without_approve(), |grants| {
+            played.check(registry, grants).unwrap_or(Ok(true))
+        })
+        .map_err(|error| played.at_command(&error))?;
+        grants = Effect::ALL
+            .into_iter()
+            .filter(|effect| asked.grants(*effect))
+            .fold(grants, Grants::grant);
     }
     Ok(grants)
+}
+
+/// The grants of a line whose check is `waits`, for `caller`: its classes under confirmation
+/// that the line asks, granted. Every class under confirmation is granted first, and a line
+/// that still waits is refused; then, from the strongest class to the weakest, each is put
+/// back under confirmation when the line does not wait without it. When several sets of
+/// classes content the line, it gets the weakest.
+fn classes_asked(
+    caller: Grants,
+    waits: impl Fn(Grants) -> Result<bool, CommandError>,
+) -> Result<Grants, CommandError> {
+    let confirmed = Effect::ALL
+        .into_iter()
+        .filter(|effect| caller.confirms(*effect));
+    let mut asked = confirmed.clone().fold(caller, Grants::grant);
+    if waits(asked)? {
+        return Err(waits_whatever_granted());
+    }
+    for effect in confirmed.rev() {
+        let without = asked.under_confirmation(effect);
+        if !waits(without)? {
+            asked = without;
+        }
+    }
+    Ok(asked)
+}
+
+/// Whether `script` plays a script read from a path, at any depth: `script.run` with a path,
+/// on a line of its own or called by `command.call`, in this script or in a script given
+/// whole that one of its lines plays.
+fn plays_a_script_from_a_path(registry: &Registry, script: &Script) -> Result<bool, CommandError> {
+    for line in &script.lines {
+        let ScriptLine::Call(call) = line else {
+            continue;
+        };
+        let played = played_line(registry, call)?;
+        let Some(args) = played.args.as_deref().and_then(value_as::<ScriptRunArgs>) else {
+            continue;
+        };
+        if args.script.is_empty()
+            || plays_a_script_from_a_path(registry, &Script::parse(&args.script)?)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The check of the scopes of `script.run`: every call of a script given whole, against
@@ -255,15 +411,130 @@ pub(crate) fn check_script(
     let mut confirm = false;
     for line in &script.lines {
         if let ScriptLine::Call(call) = line {
-            let decl = registry
-                .find(&call.name)
-                .and_then(|id| registry.decl(id))
-                .ok_or_else(|| registry.unknown(&call.name))?;
-            // The class and `admin` only, as before a replay from a path.
-            confirm |= Registry::admit_scopes(decl, grants, true)?;
+            // As before a replay from a path, each line as the gate will play it.
+            confirm |= line_waits(registry, &played_line(registry, call)?, grants)?;
         }
     }
     Ok(confirm)
+}
+
+/// A line of a script as the gate will play it: a line `command.call` unwrapped once, into the
+/// command it names.
+struct PlayedLine {
+    /// The command played: the one the line names, or the one its `command.call` names.
+    decl: &'static CommandDecl,
+    /// Its arguments, read once, when it declares a check of its scopes.
+    args: Option<Box<dyn Reflect>>,
+    /// A dry run asked by `command.call`: it never waits for a person.
+    dry_run: bool,
+    /// The line, from 1.
+    line: usize,
+}
+
+impl PlayedLine {
+    /// `error`, said with the line.
+    fn at_line(&self, error: &CommandError) -> CommandError {
+        built(error.code(), format!("line {}: {}", self.line, error.0))
+    }
+
+    /// `error`, said with the line and the command played.
+    fn at_command(&self, error: &CommandError) -> CommandError {
+        built(
+            error.code(),
+            format!("line {}: {} {}", self.line, self.decl.name, error.0),
+        )
+    }
+
+    /// The check of its scopes on `grants`, when it declares one: whether it waits for a
+    /// person.
+    fn check(&self, registry: &Registry, grants: Grants) -> Option<Result<bool, CommandError>> {
+        let check = self.decl.gate_check?;
+        let args = self.args.as_deref()?;
+        Some(check(registry, args, grants))
+    }
+}
+
+/// The line `call` of a script as the gate will play it: the declaration of the command played
+/// and its arguments, read once when it declares a check; a line `command.call` read as the
+/// gate reads it, the command it names in its place, with its dry run. A name unknown, a
+/// `command.call` that names itself or arguments that do not read are refused, as the gate
+/// refuses them.
+fn played_line(
+    registry: &Registry,
+    call: &crate::record::ScriptCall,
+) -> Result<PlayedLine, CommandError> {
+    let decl = |name: &str| {
+        registry
+            .find(name)
+            .and_then(|id| registry.decl(id))
+            .ok_or_else(|| registry.unknown(name))
+    };
+    let mut played = PlayedLine {
+        decl: decl(&call.name)?,
+        args: None,
+        dry_run: false,
+        line: call.line,
+    };
+    let mut text = call.args.as_str();
+    let read;
+    if played.decl.name == crate::batch::CALL_BY_NAME {
+        read = crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?;
+        let inner =
+            crate::batch::named_call(read.as_ref()).map_err(|error| played.at_line(&error))?;
+        played.decl = decl(&inner.name)?;
+        played.dry_run = inner.dry_run;
+        text = &inner.args;
+    }
+    if played.decl.gate_check.is_some() {
+        played.args = Some(
+            crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?,
+        );
+    }
+    Ok(played)
+}
+
+/// The refusal of a call that waits for a person whatever the classes granted: a write marked
+/// `admin`, which a person confirms alone, at its own call, never within a script.
+fn waits_whatever_granted() -> CommandError {
+    built(
+        codes::PERMISSION_DENIED,
+        "waits for a person whatever the classes granted; call it alone: a person confirms it"
+            .to_owned(),
+    )
+}
+
+/// Whether the line `played` of a script waits for a person for `grants`: its class and
+/// `admin`, or, for a command whose class follows from its arguments, the check it declares,
+/// on its arguments read. The availability is checked when the line is called (a module the
+/// script switches on is off before it starts). A call that would still wait with every class
+/// granted (`admin` kept as the caller holds it) waits for a forced confirmation, a write
+/// marked `admin`: a person confirms it alone, at its own call, never within a script, which
+/// is refused before anything plays. A dry run never waits, as at the gate: its class or its
+/// check refuses it all the same, the check of the lines of a script or the steps of a batch
+/// included.
+fn line_waits(
+    registry: &Registry,
+    played: &PlayedLine,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    let Some(waits) = played.check(registry, grants) else {
+        let waits = Registry::admit_scopes(played.decl, grants, true)
+            .map_err(|error| played.at_line(&error))?;
+        return Ok(waits && !played.dry_run);
+    };
+    Registry::admit_scopes(played.decl, grants, false).map_err(|error| played.at_line(&error))?;
+    let waits = waits.map_err(|error| played.at_line(&error))?;
+    if !waits || played.dry_run {
+        return Ok(false);
+    }
+    let forced = played
+        .check(registry, grants.grant_all())
+        .transpose()
+        .map_err(|error| played.at_line(&error))?;
+    if forced == Some(true) {
+        return Err(played.at_command(&waits_whatever_granted()));
+    }
+    Ok(true)
 }
 
 /// The check of the scopes of `script.validate`: `observe` for a script given whole; a
@@ -350,11 +621,14 @@ pub(crate) fn script_run(
             run,
             number,
             unchecked: 0,
+            published: None,
         })
     })?;
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
+    // A line that waits for a person: the call approved is taken again, with this source.
+    state.run.take_approved(registry);
     let tick = registry
         .track(MAIN_TRACK)
         .map_or(0, |track| track.next_tick.load(Ordering::Acquire));
@@ -364,9 +638,16 @@ pub(crate) fn script_run(
     for envelope in registry.scripts.take(state.number) {
         state.run.collect(registry, &envelope);
     }
+    // The pause said where `confirmation.list` and `job.status` read it, when it changed.
+    let wait = state.run.waits_for_person();
+    if wait != state.published {
+        registry.scripts.publish_wait(state.number, wait);
+        state.published = wait;
+    }
     if !state.run.is_done() {
         if state.run.answers_awaited() {
-            // Its answers wake it.
+            // Its answers wake it, and so does the approval of the line that waits for a
+            // person.
             ctx.sleep();
         } else if let Some(due) = state.run.next_due() {
             // Nothing to wait for but the step of the next line: the boundary of the main
@@ -377,7 +658,7 @@ pub(crate) fn script_run(
         }
         return Ok(JobStep::Continue);
     }
-    registry.scripts.close_job(job);
+    registry.close_script_job(job);
     let report = ScriptReport {
         status: if state.run.stopped().is_some() {
             "stopped"
@@ -538,4 +819,62 @@ fn write_text(
         .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
     ctx.replace_file(&path, args.text.as_bytes())?;
     Ok(Applied::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A caller granted `observe`, with `classes` under confirmation.
+    fn confirming(classes: &[Effect]) -> Grants {
+        classes
+            .iter()
+            .fold(Grants::NONE.grant(Effect::Observe), |grants, class| {
+                grants.under_confirmation(*class)
+            })
+    }
+
+    /// The classes `grants` grants.
+    fn granted(grants: Grants) -> Vec<Effect> {
+        Effect::ALL
+            .into_iter()
+            .filter(|class| grants.grants(*class))
+            .collect()
+    }
+
+    #[test]
+    fn the_replay_grants_only_the_classes_a_line_asks() -> Result<(), CommandError> {
+        let caller = confirming(&[Effect::Persist, Effect::Destroy, Effect::External]);
+        let waits = |grants: Grants| {
+            Ok(!(grants.grants(Effect::Persist) && grants.grants(Effect::Destroy)))
+        };
+        let asked = classes_asked(caller, waits)?;
+        assert_eq!(
+            granted(asked),
+            [Effect::Observe, Effect::Persist, Effect::Destroy]
+        );
+        assert!(asked.confirms(Effect::External));
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_asking_one_class_of_two_gets_one() -> Result<(), CommandError> {
+        let caller = confirming(&[Effect::Edit, Effect::Persist]);
+        let waits =
+            |grants: Grants| Ok(!(grants.grants(Effect::Edit) || grants.grants(Effect::Persist)));
+        let asked = classes_asked(caller, waits)?;
+        assert_eq!(granted(asked), [Effect::Observe, Effect::Edit]);
+        assert!(!waits(asked)?, "the line waits no more with it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_waiting_whatever_is_granted_is_refused() {
+        let caller = confirming(&[Effect::Control, Effect::Persist]);
+        let refused = classes_asked(caller, |_| Ok(true));
+        assert_eq!(
+            refused.err().map(|error| error.code()),
+            Some(codes::PERMISSION_DENIED)
+        );
+    }
 }

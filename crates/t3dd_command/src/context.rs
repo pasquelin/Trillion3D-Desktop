@@ -186,6 +186,19 @@ fn world_or_refuse<'s>(
     }
 }
 
+/// The files of a site, through its log in a job; on a thread of a frame there are none
+/// (`files_in_job`). Read by `CallSite::files`, and by a handler that borrows the fields of
+/// its site one by one.
+pub(crate) fn storage_calls<'s>(
+    registry: &'s Registry,
+    files: Option<&'s mut StorageLog>,
+) -> Result<StorageCalls<'s>, CommandError> {
+    match files {
+        Some(log) => Ok(StorageCalls::new(registry.storage(), log)),
+        None => Err(files_in_job()),
+    }
+}
+
 /// What every context shares: the registry, the track, the step, the warnings.
 pub struct CallSite<'a> {
     pub(crate) registry: &'a Registry,
@@ -201,8 +214,12 @@ pub struct CallSite<'a> {
     /// subscription, a job it starts).
     pub(crate) invocation: crate::ids::InvocationId,
     /// The caller of a job this call starts, drawn on the caller's thread and kept when the
-    /// call goes on as a job (`files_in_job`): the job answers the caller then.
-    pub(crate) spawned: Option<crate::envelope::SpawnedCall>,
+    /// call goes on as a job (`files_in_job`): the job answers the caller then. A case lent
+    /// by whoever runs the call (the job's own envelope, in a job), never moved out of it:
+    /// what a resume takes (the mark of its point, its place reserved, its folder adopted)
+    /// stays there through a panic of the command resumed, for the end of the job to give
+    /// back. `None` where nothing lends one (a batch, a boundary).
+    pub(crate) spawned: Option<&'a mut Option<crate::envelope::SpawnedCall>>,
     /// Whether the call is a dry run: read by the preparation of a prepared command, its job
     /// and the end applied at the boundary, which change nothing then.
     pub(crate) dry_run: bool,
@@ -217,11 +234,7 @@ impl<'a> CallSite<'a> {
     /// handler runs again from its start. A handler therefore reaches its files before it
     /// changes anything or writes its result.
     pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
-        let registry = self.registry;
-        match self.files.as_deref_mut() {
-            Some(log) => Ok(StorageCalls::new(registry.storage(), log)),
-            None => Err(files_in_job()),
-        }
+        storage_calls(self.registry, self.files.as_deref_mut())
     }
 
     /// The registry, for the commands of the registry itself: for the whole life of the

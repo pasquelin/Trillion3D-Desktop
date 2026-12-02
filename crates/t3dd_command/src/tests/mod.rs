@@ -18,6 +18,7 @@ mod history;
 mod jobs;
 mod lot;
 mod play;
+mod replay_confirmation;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;

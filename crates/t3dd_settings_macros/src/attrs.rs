@@ -187,6 +187,9 @@ pub(crate) struct SettingAttrs {
     pub(crate) writer: Option<WriterWord>,
     pub(crate) scope: Option<At<ScopeWord>>,
     pub(crate) simulation: Option<Span>,
+    /// `admin`: writing the setting by a command needs the scope `admin` of the caller, or a
+    /// person who confirms it at the moment.
+    pub(crate) admin: Option<Span>,
     pub(crate) takes_effect: Option<At<TakesEffectAttr>>,
     pub(crate) group: Option<GroupAttr>,
     pub(crate) selects: Option<SelectsAttr>,
@@ -607,6 +610,8 @@ impl SettingAttrs {
             set_once(&mut self.scope, At { value: scope, span }, meta)
         } else if path.is_ident("simulation") {
             set_once(&mut self.simulation, span, meta)
+        } else if path.is_ident("admin") {
+            set_once(&mut self.admin, span, meta)
         } else if path.is_ident("takes_effect") {
             set_once(&mut self.takes_effect, takes_effect_value(meta)?, meta)
         } else if path.is_ident("group") {
@@ -631,7 +636,7 @@ impl SettingAttrs {
         } else {
             Err(meta.error(
                 "a setting takes `default`, `machine`, `origin`, `sources`, `writer`, `scope`, \
-                 `simulation`, `takes_effect`, `group`, `selects`, `keys`, `name`, `rebuilds`, \
+                 `simulation`, `admin`, `takes_effect`, `group`, `selects`, `keys`, `name`, `rebuilds`, \
                  `since`, `renamed_from`, `deprecated` and `only_in`",
             ))
         }

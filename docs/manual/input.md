@@ -18,10 +18,10 @@ The module is written; some of what this page describes waits for other parts of
   `input.ring_records` injections, each call answers that nothing passed, with the warning
   `input.ring_full`. Restarting the module empties it. The same reading of the rings at the
   boundary of a step wires it.
-- **No event `input.*` is sent.** A ring that overflows, a device attached or detached, says
-  nothing to a subscriber: `input.status` gives the overflows of each producer, and
-  `input.device.list` the devices. `input.report_interval_ms` changes nothing yet. The events
-  come once a running module can send its own.
+- **The events wait for the same reading.** `input.device.added`, `input.device.removed` and
+  `input.ring_overflowed` are sent from the boundary of a step (see [Events](#events)), which
+  nothing runs yet: until then none is sent. `input.status` gives the overflows of each
+  producer, and `input.device.list` the devices.
 - **There is no window yet.** The keyboard, the mouse and the touches of the window system
   arrive with the module `window`, and so does the loss of the focus of the process: until
   then, only the injected input exists, and the process keeps the focus.
@@ -37,8 +37,11 @@ device, no command `input.*`. Chosen and switched off (`module.disable input`), 
 nothing: no ring, no thread, nothing in the world, and its service points cost nothing.
 
 The module `window` requires it: the window writes the events of the system into the ring
-`input` offers it. A tool without a window still has the module: it injects input by
-command, and will read the gamepads once their producers come.
+`input` offers it. That ring is made only when the module `window` is present, switched on or
+not: a tool without a window still has the module, but neither the ring of the window
+(`input.ring_records` records) nor its places of fingers; `input.status` says that ring
+closed. Such a tool injects input by command, and will read the gamepads once their
+producers come.
 
 ## Reading the input from a terminal
 
@@ -49,8 +52,44 @@ command, and will read the gamepads once their producers come.
 | `input.device.get` | one device: what it is, and what it holds now |
 | `input.state.get` | what one device, or every attached device, holds now |
 
-A ring is said open while it exists: the ring of the window stays open while the module
-`window` is switched off, and keeps what it holds, even though nothing writes in it.
+A ring is said open while it exists: the ring of the window, made when the module `window` is
+present, stays open while that module is switched off, and keeps what it holds, even though
+nothing writes in it.
+
+## Events
+
+A client that subscribes to the topics of the module (`event.subscribe`, or a resource of
+the MCP server, see [Following the engine from an AI agent](mcp.md)) is told when a device
+comes and goes, and when a ring overflows, without reading the lists again. Each event
+carries six numbers.
+
+| Topic | When | Its numbers |
+|-------|------|-------------|
+| `input.device.added` | the boundary of a step hands the attach of a device over, or says it itself when the attach did not fit a full ring; always before the detach of the device | its slot and its generation (its identifier in `input.device.list` is `<slot>v<generation>`), its producer, the instant of its attach, then 1 when its attach did not fit a full ring and the boundary said it itself, at its own instant, 0 otherwise; then 0 |
+| `input.device.removed` | the boundary confirms the detach of a device: its slot is free | its slot and its generation, its producer, the instant of its detach, then 1 when its detach did not fit a full ring and the boundary gave it back itself, at its own instant, 0 otherwise; then 0 |
+| `input.ring_overflowed` | records of a producer did not fit its ring, at most once per producer and per `input.report_interval_ms` | the producer, the records that did not fit since its last event, all those since the module started, the instant the module told it, 0, 0 |
+
+A producer is a number: 0 the window, 1 GameController, 2 the gamepads, 3 the raw input,
+5 onwards the producers of a console's kit. An instant is in nanoseconds on the clock of the
+engine. An injected device is opened with the module and never detached: no event says it.
+The injection queue never enters `input.ring_overflowed`: a full queue refuses its caller,
+who reads it in the answer (`input.ring_full`), and `input.status` counts what it did not
+take.
+
+A client always sees the attach of a device before its detach. A client that subscribes
+after a device came is not told that attach: it reads `input.device.list` first, then
+follows the events. It may then be told the detach of a device the list showed it, never of
+a device that neither the list nor an event showed it.
+
+A ring that overflows loses no button: the boundary puts the held buttons right. The event
+says how much was lost, and the boundary asks the module to say it only when it sees an
+overflow: a module whose rings never overflow does nothing for it. A ring that overflows
+again within `input.report_interval_ms` after the event of its producer is said at the end
+of that interval, with all that did not fit meanwhile: the module asks to be served again at
+that instant (its due of service, which `module.status` shows in `dues`), and at most a
+service lot later the event comes. A changed interval counts from the next service of the
+module; an end already given stays. While nobody subscribes,
+the event of a device costs two atomic reads, and only when a device comes or goes.
 
 ## Injecting input
 
@@ -114,6 +153,7 @@ of a console's kit, and at the next change of the focus for the window and the r
 | `input.inject.time_window_ms`, `input.inject.max_motion` | the next service point | how far from its call an injected event may be dated, and how far a motion or a wheel of one event may move |
 | `input.os_timestamp`, `input.timestamp.max_skew_ms` | the next service point | whether an event takes the time of the system, and how far it may be from its receipt |
 | `input.read_retries` | the next service point | how many times a read of the axes tries again when it crosses a write |
+| `input.report_interval_ms` | the next service point | the least time between two events `input.ring_overflowed` of one producer |
 
 The reference of every setting is generated from the registry of the settings: see
 [Settings](settings.md).

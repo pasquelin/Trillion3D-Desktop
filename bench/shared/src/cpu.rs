@@ -364,14 +364,6 @@ mod tests {
         assert_eq!(arch_in("target_os=\"macos\"\n"), None);
     }
 
-    /// Held by the tests here that start the compiler: a process started beside the test of the
-    /// locks can keep its lock file for a moment (`NO_SHELL_BESIDE` of the tests of `lib.rs`).
-    fn beside_no_lock() -> std::sync::MutexGuard<'static, ()> {
-        crate::tests::NO_SHELL_BESIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     fn level(host: &str, level: &str) -> CpuLevel {
         CpuLevel {
             version: String::new(),
@@ -574,7 +566,6 @@ mod tests {
     /// refuses one it cannot.
     #[test]
     fn cargo_takes_the_config_as_written() {
-        let _alone = beside_no_lock();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let read = machine_cpu(here);
         assert!(read.is_ok(), "{read:?}");
@@ -618,7 +609,6 @@ mod tests {
     /// for one.
     #[test]
     fn the_level_of_this_machine_is_read() {
-        let _alone = beside_no_lock();
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };

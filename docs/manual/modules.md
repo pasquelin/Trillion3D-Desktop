@@ -16,7 +16,7 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `install` | at the service point of the frame | places in the world what `prepare` built |
 | `settings_changed` | at the service point | one of its sets of settings changed |
 | `facts_changed` | at the service point | a fact it reads changed; a family is told by the pattern declared (`platform.a11y.*`), never by the name of a member |
-| `serve` | at the service point | its service was asked, by one of its threads or one of its commands |
+| `serve` | at the service point | its service was asked, by one of its threads or one of its commands, or the instant it gave to be served again has passed (`service_due`) |
 | `trim` | at the service point | gives back what it keeps in reserve |
 | `stop` | at the service point | gives back what it took; it never waits |
 
@@ -48,7 +48,10 @@ The preparation also gives, on demand:
 - `emitter(topic)`, a `TopicEmitter` for one of the topics your sets of commands declare (see
   below);
 - `keep_for_host` and `kept_for_host`, a value the host holds for you from one life to the next
-  (see below).
+  (see below);
+- `offer_taken(name)`, whether a module present — switched on or not — takes the offer `name`
+  you declared: skip building an offer nobody takes; a name you did not declare is refused with
+  `module.offer_undeclared`.
 
 ## Emitting your own topics
 
@@ -239,6 +242,20 @@ service (`request_service`), `serve` is called. The service point takes a share 
 rest at the next one. A step of yours that lasts past that share is said
 (`module.service_overran`): keep long work on your threads.
 
+**Being served again at an instant.** To be served again later without anyone asking — to say
+at the end of an interval what happened during it, for one — give that instant from
+`service_due`, on the clock of the engine your preparation gives (`PrepareContext::clock`):
+the host reads it after each of your `serve`, and nowhere else. Once that instant has passed,
+the next service lot of the main track serves you, once; the conductor sleeps until the
+nearest of these instants, so nothing polls and no timer is armed. To disarm it, give `None`,
+or an instant further away, at the end of a `serve`; the one that passed is already cleared
+before the `serve` it causes. A due never outlives your life: a stop, a failure or the stop of
+the host clears it, and a new life starts without one. It costs nothing while no module holds
+one; while one is held, one reading of the clock per service lot of the main track. Beware of
+giving an instant already passed at each service: you are then served at each cycle of the
+conductor, as if you asked your service at each image. `module.status` says each due held
+(`dues`: the module and its instant, in nanoseconds on the clock of the engine).
+
 **If your code panics** at the service point — in `install`, `settings_changed`,
 `facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that
 require it. Your value is dropped without `stop`; what it wrote in the world before the panic
@@ -265,8 +282,9 @@ causes, from the history (`module.history_records` changes are kept). `module.st
 the generations of the set of modules wanted and in force, whether graphs are being compiled,
 the last graphs refused and why, the mode of authority awaited with the track and the lots
 its graphs were carried over, the lots that came without the host, the steps past their
-share, the drops of your values that panicked, the threads still watched, and each module
-blocked with the capability it misses.
+share, the drops of your values that panicked, the threads still watched, each module
+blocked with the capability it misses, and each module that holds a due of service with its
+instant (`dues`).
 `task.thread.list` gives, for each thread a module opened, the module, its life and its
 index. A preparation that lasts past `engine.module_prepare_warn_ms` is said in the journal;
 nothing is stopped.
