@@ -137,8 +137,13 @@ pub(crate) struct TaskSignals {
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
-    /// pushed after a panic only, never on the path of a task.
+    /// written after a panic only, never on the path of a task. At most one per place, the
+    /// last: its room, one per place, is reserved at the creation, so that a panic never
+    /// allocates in it.
     worker_stacks: Mutex<Vec<WorkerStack>>,
+    /// The list the pump exchanges for the stacks kept, of the same room, reserved at the
+    /// creation: given back empty once written. None while a pump writes the stacks it took.
+    spare_worker_stacks: Mutex<Option<Vec<WorkerStack>>>,
     /// The panics the frontier of each worker caught, by place: of the application, of the
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
@@ -173,7 +178,8 @@ impl TaskSignals {
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
             stacks_kept: AtomicU64::new(0),
-            worker_stacks: Mutex::new(Vec::new()),
+            worker_stacks: Mutex::new(Vec::with_capacity(places)),
+            spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
@@ -219,16 +225,34 @@ impl TaskSignals {
         self.stacks_kept.load(Ordering::Acquire)
     }
 
-    /// Keeps the stack of a panic the frontier of a worker caught, for the pump. After a
-    /// panic only.
+    /// Keeps the stack of a panic the frontier of a worker caught, for the pump: in place of the
+    /// one its place still keeps, so that the list never passes one per place, nor grows, nor
+    /// allocates. After a panic only.
     pub(crate) fn keep_worker_stack(&self, kept: WorkerStack) {
-        lock(&self.worker_stacks).push(kept);
+        {
+            let mut stacks = lock(&self.worker_stacks);
+            match stacks.iter_mut().find(|stack| stack.place == kept.place) {
+                Some(stack) => *stack = kept,
+                None => stacks.push(kept),
+            }
+        }
         self.stack_kept();
     }
 
-    /// The stacks of the panics of the workers kept since the last call.
-    pub(crate) fn take_worker_stacks(&self) -> Vec<WorkerStack> {
-        core::mem::take(&mut *lock(&self.worker_stacks))
+    /// The stacks of the panics of the workers kept since the last call, exchanged for the
+    /// spare list, so that the room of the list stays: to give back to
+    /// `give_back_worker_stacks` once written. None while another pump writes the ones it
+    /// took: they wait for the next call.
+    pub(crate) fn take_worker_stacks(&self) -> Option<Vec<WorkerStack>> {
+        let mut taken = lock(&self.spare_worker_stacks).take()?;
+        core::mem::swap(&mut taken, &mut *lock(&self.worker_stacks));
+        Some(taken)
+    }
+
+    /// The list `take_worker_stacks` gave, written: emptied, it is the spare list again.
+    pub(crate) fn give_back_worker_stacks(&self, mut written: Vec<WorkerStack>) {
+        written.clear();
+        *lock(&self.spare_worker_stacks) = Some(written);
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
@@ -2134,5 +2158,40 @@ mod tests {
     fn a_word_holds_two_numbers() {
         assert_eq!(word_pair(pair_word(7, 9)), (7, 9));
         assert_eq!(word_pair(pair_word(u32::MAX, 0)), (u32::MAX, 0));
+    }
+
+    /// Three stacks kept for the same place, no pump between them: one stays, the last, in the
+    /// room reserved at the creation; the pump takes it and gives the list back empty, its room
+    /// kept.
+    #[test]
+    fn a_place_keeps_one_stack_for_the_pump() {
+        const PLACES: usize = 2;
+        let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
+        let kept = |stack| WorkerStack {
+            place: 1,
+            family: Family::Frame,
+            stack,
+        };
+        signals.keep_worker_stack(kept(Backtrace::disabled()));
+        signals.keep_worker_stack(kept(Backtrace::disabled()));
+        signals.keep_worker_stack(kept(Backtrace::force_capture()));
+        let Some(taken) = signals.take_worker_stacks() else {
+            panic!("the spare list was not there");
+        };
+        let statuses: Vec<_> = taken.iter().map(|kept| kept.stack.status()).collect();
+        assert_eq!(statuses, [std::backtrace::BacktraceStatus::Captured]);
+        assert_eq!(taken.capacity(), PLACES, "the list grew");
+        signals.give_back_worker_stacks(taken);
+        // A second exchange: the list given back is the one that keeps the stacks now.
+        let Some(again) = signals.take_worker_stacks() else {
+            panic!("the list was not given back");
+        };
+        assert!(again.is_empty(), "the list was given back full");
+        signals.give_back_worker_stacks(again);
+        assert_eq!(
+            lock(&signals.worker_stacks).capacity(),
+            PLACES,
+            "the list that keeps the stacks lost its room"
+        );
     }
 }

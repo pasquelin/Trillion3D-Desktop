@@ -356,18 +356,23 @@ fn priming_words(
 /// service point, off the frame; only when a stack was kept since the last call.
 /// Whether every body was read: a body an installation held is read at the next call.
 fn write_panic_stacks(scheduler: &Scheduler) -> bool {
-    // The stacks of the panics the frontier of a worker caught.
-    for kept in scheduler.shared.signals.take_worker_stacks() {
-        for line in kept.stack.to_string().lines() {
-            t3dd_journal::journal!(
-                error,
-                "task",
-                "the stack of the panic caught by the worker {} of the family {}: {}",
-                kept.place,
-                kept.family.name(),
-                line
-            );
+    // The stacks of the panics the frontier of a worker caught; their list given back empty,
+    // its room kept.
+    let signals = &scheduler.shared.signals;
+    if let Some(taken) = signals.take_worker_stacks() {
+        for kept in &taken {
+            for line in kept.stack.to_string().lines() {
+                t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the stack of the panic caught by the worker {} of the family {}: {}",
+                    kept.place,
+                    kept.family.name(),
+                    line
+                );
+            }
         }
+        signals.give_back_worker_stacks(taken);
     }
     let graphs = &scheduler.shared.graphs;
     // The stacks of the bodies replaced since, kept by the table.
