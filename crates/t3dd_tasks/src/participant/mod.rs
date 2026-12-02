@@ -32,6 +32,7 @@ use t3dd_topology::{
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
+pub use caller::{CallingThread, calling_thread};
 pub use config::{
     Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
     WakePolicy, probe_age_rule_ms,

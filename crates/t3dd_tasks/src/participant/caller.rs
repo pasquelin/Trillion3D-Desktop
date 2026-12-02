@@ -1,7 +1,8 @@
-//! What the calling thread is to the schedulers of the process, read only where a thread asks
-//! to be attached or to wait (§3.10, EX-9): a task never waits nor attaches its thread — it
+//! What the calling thread is to the schedulers of the process, read where a thread asks to
+//! be attached or to wait (§3.10, EX-9): a task never waits nor attaches its thread — it
 //! declares a dependency, a child or a milestone instead — and a worker never does either. The
-//! refusal comes at once, by its code, never as a wait.
+//! refusal comes at once, by its code, never as a wait. The same marks tell any caller what
+//! the thread is to the image (`calling_thread`, §3.11), by reads only.
 //!
 //! Nothing is written on the path of a task nor of a rest. A worker marks its thread once, at
 //! its birth, and the mark leaves with it: every code of the application a worker runs is a
@@ -17,7 +18,118 @@ use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use super::{Shared, TaskError};
+use super::{Family, Shared, TaskError};
+use crate::queue::Band;
+
+/// What the calling thread is to the image (§3.11), as `calling_thread` reads it: each caller
+/// chooses which of these it refuses — a wait for the card, a submission outside the image.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CallingThread {
+    /// A worker of the frame family, whatever it runs: a task of the image, a step of a job
+    /// between two runs, nothing.
+    FrameWorker,
+    /// A thread that holds a live attachment of role `Conductor` (`AttachedRole::Conductor`).
+    Conductor,
+    /// A thread that runs now a task of a band of the image (`Band::Urgent`, `Band::Frame`)
+    /// without being a frame worker: a worker of service that helps the frame, an attached
+    /// `Main` or `Participant` that runs a task of these bands, bound or stolen. A task run on
+    /// the spot inside it reads by its own band: only the innermost task is told.
+    FrameTask,
+    /// Any other thread: a dedicated thread, a worker of service outside the bands of the image,
+    /// an attached thread outside a task of these bands, a thread the scheduler does not know,
+    /// a thread whose marks are already destroyed as it ends.
+    Other,
+}
+
+impl CallingThread {
+    /// Whether the thread holds an image: true for every answer but `Other`.
+    pub const fn holds_an_image(self) -> bool {
+        !matches!(self, Self::Other)
+    }
+
+    /// What it is, as a refusal cites it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FrameWorker => "a frame worker",
+            Self::Conductor => "the conductor",
+            Self::FrameTask => "a task of the frame bands",
+            Self::Other => "another thread",
+        }
+    }
+}
+
+/// What the calling thread is to the image (§3.11), the first that holds in this order: a
+/// worker of the frame family; a thread attached as the conductor; a thread that runs a task of
+/// a band of the image; anything else. Reads only: at most one borrow of the mark of a worker
+/// and one atomic read of the band its place runs, then one borrow of the attachments of the
+/// thread and, per attachment, one comparison and at most one atomic read. No write, no lock,
+/// no allocation, no call to the system once the thread touched its marks.
+pub fn calling_thread() -> CallingThread {
+    let worker = WORKER_AT
+        .try_with(|at| {
+            at.try_borrow().ok().and_then(|at| {
+                at.as_ref().map(|at| match at.family {
+                    Family::Frame => CallingThread::FrameWorker,
+                    Family::Service if runs_band_of_image(&at.shared, at.place) => {
+                        CallingThread::FrameTask
+                    }
+                    Family::Service => CallingThread::Other,
+                })
+            })
+        })
+        .ok()
+        .flatten();
+    // A worker is never attached (`attach` refuses it): its answer is whole.
+    if let Some(worker) = worker {
+        return worker;
+    }
+    ATTACHMENTS
+        .try_with(|attachments| {
+            attachments
+                .try_borrow()
+                .ok()
+                .map_or(CallingThread::Other, |attachments| {
+                    let mut reading = CallingThread::Other;
+                    for at in attachments.iter() {
+                        if at.conductor {
+                            return CallingThread::Conductor;
+                        }
+                        if reading == CallingThread::Other
+                            && at
+                                .runs_at
+                                .as_ref()
+                                .is_some_and(|(shared, place)| runs_band_of_image(shared, *place))
+                        {
+                            reading = CallingThread::FrameTask;
+                        }
+                    }
+                    reading
+                })
+        })
+        .unwrap_or(CallingThread::Other)
+}
+
+/// Whether the participant of `place` runs a task of a band of the image: its mark `running`,
+/// the band of its task plus one, written by this thread only around each task it runs, so
+/// that a relaxed read sees its own write.
+fn runs_band_of_image(shared: &Shared, place: usize) -> bool {
+    shared.slots.get(place).is_some_and(|slot| {
+        usize::from(slot.state.running.load(Ordering::Relaxed))
+            .checked_sub(1)
+            .and_then(|band| Band::ALL.get(band))
+            .is_some_and(|band| band.is_frame())
+    })
+}
+
+/// The worker a thread is, for `calling_thread`: its family, its scheduler and its place.
+struct WorkerAt {
+    /// Its family.
+    family: Family,
+    /// Its scheduler.
+    shared: Arc<Shared>,
+    /// Its place of participant.
+    place: usize,
+}
 
 /// What the thread of a worker runs, as far as a wait is concerned.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,12 +151,16 @@ struct Attachment {
     turns_found: u32,
     /// Its scheduler and its place of participant, once it runs tasks.
     runs_at: Option<(Arc<Shared>, usize)>,
+    /// Whether its role is `Conductor`: written at its attach only.
+    conductor: bool,
 }
 
 thread_local! {
     /// Whether this thread is a worker, and whether it runs a task: written at the birth and
     /// the departure of a worker, and around the sink of the performance hint.
     static WORKER: Cell<WorkerMark> = const { Cell::new(WorkerMark::None) };
+    /// The worker this thread is: written at the birth and the departure of a worker only.
+    static WORKER_AT: RefCell<Option<WorkerAt>> = const { RefCell::new(None) };
     /// The attachments of this thread, in the order they attached: written at an attach and a
     /// detach only, never in a wait.
     static ATTACHMENTS: RefCell<Vec<Attachment>> = const { RefCell::new(Vec::new()) };
@@ -62,9 +178,21 @@ thread_local! {
 pub(crate) struct WorkerThread(());
 
 impl WorkerThread {
-    /// Marks the calling thread as a worker.
-    pub(crate) fn mark() -> Self {
+    /// Marks the calling thread as the worker of `family` at `place` of `shared`. The clone of
+    /// `shared` is one atomic increment, at the birth of the worker, which holds its own for
+    /// its life anyway.
+    pub(crate) fn mark(family: Family, shared: &Arc<Shared>, place: usize) -> Self {
         WORKER.set(WorkerMark::InTasks);
+        let worker = WorkerAt {
+            family,
+            shared: Arc::clone(shared),
+            place,
+        };
+        let _ = WORKER_AT.try_with(|at| {
+            if let Ok(mut at) = at.try_borrow_mut() {
+                *at = Some(worker);
+            }
+        });
         Self(())
     }
 }
@@ -73,6 +201,12 @@ impl Drop for WorkerThread {
     fn drop(&mut self) {
         // A thread that ends has no mark left to take off.
         let _ = WORKER.try_with(|mark| mark.set(WorkerMark::None));
+        let gone = WORKER_AT
+            .try_with(|at| at.try_borrow_mut().ok().and_then(|mut at| at.take()))
+            .ok()
+            .flatten();
+        // Its hold of the scheduler goes once the mark is free again.
+        drop(gone);
     }
 }
 
@@ -118,9 +252,10 @@ pub(crate) fn unmarked_task<R>(run: impl FnOnce() -> R) -> R {
 }
 
 /// An attachment of this thread begins, and takes `spins` turns of spinning; the turns the
-/// thread had are kept, to be given back when it leaves (`forget_attached`). Its name in the
-/// thread. Where the thread already destroyed its list, nothing is kept, and nothing panics.
-pub(crate) fn note_attachment(spins: u32) -> u64 {
+/// thread had are kept, to be given back when it leaves (`forget_attached`). `conductor`: its
+/// role is `Conductor`, which `calling_thread` tells while it lives. Its name in the thread.
+/// Where the thread already destroyed its list, nothing is kept, and nothing panics.
+pub(crate) fn note_attachment(spins: u32, conductor: bool) -> u64 {
     let name = ATTACHMENT_NAMES.get();
     ATTACHMENT_NAMES.set(name.wrapping_add(1));
     let _ = ATTACHMENTS.try_with(|attachments| {
@@ -129,6 +264,7 @@ pub(crate) fn note_attachment(spins: u32) -> u64 {
                 name,
                 turns_found: crate::atomics::spins_taken(),
                 runs_at: None,
+                conductor,
             });
         }
     });
