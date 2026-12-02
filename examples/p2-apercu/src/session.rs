@@ -214,6 +214,24 @@ impl PanelZone {
         Self::LowEnd,
     ];
 
+    /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].
+    pub(crate) const NAMES: [&'static str; ZONE_COUNT] = [
+        "left-top",
+        "left-bottom",
+        "low-start",
+        "right-top",
+        "right-bottom",
+        "low-end",
+    ];
+
+    /// The zone named `name`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .position(|known| *known == name)
+            .map(|place| Self::ALL[place])
+    }
+
     /// The part of the frame it lies in, that takes the focus as one: the left column, the right
     /// column, the low band.
     pub(crate) const fn part(self) -> u8 {

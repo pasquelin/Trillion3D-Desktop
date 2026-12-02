@@ -277,6 +277,8 @@ pub(crate) enum Label {
     ZoneLowEnd,
     PanelHide,
     PanelUnrail,
+    /// The log: the layout kept could not be read, the opening's is taken.
+    LayoutUnread,
     MenuPlay,
     MenuStop,
     MenuMcp,
@@ -1126,6 +1128,7 @@ impl Label {
             L::ZoneLowEnd => ["Bas, à droite", "Bottom Right", "Unten rechts", "Abajo, a la derecha", "नीचे, दाएँ", "Bawah kanan", "In basso, a destra", "下部の右", "아래 오른쪽", "Em baixo, à direita", "Снизу справа", "Alt sağ", "Dưới, phải", "底部右侧", "أسفل، يمين"],
             L::PanelHide => ["Masquer", "Hide", "Ausblenden", "Ocultar", "छिपाएँ", "Sembunyikan", "Nascondi", "隠す", "숨기기", "Ocultar", "Скрыть", "Gizle", "Ẩn", "隐藏", "إخفاء"],
             L::PanelUnrail => ["Retirer du rail", "Remove from Rail", "Aus der Leiste entfernen", "Quitar de la barra", "पट्टी से हटाएँ", "Hapus dari bilah", "Rimuovi dalla barra", "バーから外す", "막대에서 제거", "Remover da barra", "Убрать с панели", "Çubuktan kaldır", "Gỡ khỏi thanh", "从栏中移除", "إزالة من الشريط"],
+            L::LayoutUnread => ["Disposition gardée illisible : celle par défaut est prise", "Saved layout unreadable: the default layout is used", "Gespeicherte Anordnung unlesbar: die Standardanordnung wird verwendet", "Disposición guardada ilegible: se usa la predeterminada", "सहेजा गया लेआउट पढ़ा नहीं जा सका: डिफ़ॉल्ट लेआउट लिया गया", "Tata letak tersimpan tidak terbaca: tata letak bawaan dipakai", "Disposizione salvata illeggibile: si usa quella predefinita", "保存されたレイアウトを読めません：既定のレイアウトを使います", "저장된 레이아웃을 읽을 수 없음: 기본 레이아웃 사용", "Disposição guardada ilegível: usa-se a predefinida", "Сохранённое расположение не читается: взято расположение по умолчанию", "Kayıtlı düzen okunamadı: varsayılan düzen kullanılıyor", "Không đọc được bố cục đã lưu: dùng bố cục mặc định", "无法读取保存的布局：使用默认布局", "تعذّرت قراءة التخطيط المحفوظ: يُستخدم التخطيط الافتراضي"],
             L::MenuResetLayout => ["Réinitialiser la disposition", "Reset Layout", "Anordnung zurücksetzen", "Restablecer la disposición", "लेआउट रीसेट करें", "Atur ulang tata letak", "Reimposta la disposizione", "レイアウトをリセット", "레이아웃 초기화", "Redefinir a disposição", "Сбросить расположение панелей", "Düzeni sıfırla", "Đặt lại bố cục", "重置布局", "إعادة تعيين التخطيط"],
             L::MenuPlay => ["Jouer", "Play", "Spielen", "Jugar", "चलाएं", "Mainkan", "Gioca", "再生", "플레이", "Reproduzir", "Играть", "Oynat", "Chạy", "运行", "تشغيل"],
             L::MenuStop => ["Arrêter", "Stop", "Stoppen", "Detener", "रोकें", "Hentikan", "Arresta", "停止", "정지", "Parar", "Остановить", "Durdur", "Dừng", "停止", "إيقاف"],

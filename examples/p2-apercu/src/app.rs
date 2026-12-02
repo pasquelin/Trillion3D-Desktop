@@ -4924,11 +4924,17 @@ impl App {
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .map(|millihertz| (millihertz as f32 / MILLI).round() as u32);
         let swarm = Swarm::new(self.options.swarm, rate_hz)?;
-        let (host, session) = Host::open(
+        let (host, mut session) = Host::open(
             swarm,
             rate_hz.filter(|hz| *hz > 0).unwrap_or(ASSUMED_RATE_HZ),
             self.options.history,
         )?;
+        // The layout the person left, unless the self-test or a snapshot wants the opening's.
+        let mut log = Log::new();
+        if let Some(path) = self.layout_file() {
+            let log = (&mut log, language);
+            restore_layout(&path, &mut session.editor, log, &mut self.events);
+        }
         let system_menu = SystemMenu::install(language, &session.editor)?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
@@ -4998,7 +5004,7 @@ impl App {
                 scene_tip: text_bytes(),
             },
             project: Project::read(&self.options.project),
-            log: Log::new(),
+            log,
             language,
             opening_language: language,
             zoom: self.options.zoom,
@@ -7230,6 +7236,21 @@ impl App {
             return;
         };
         running.events.fact(format_args!("the editor closes"));
+        // The layout kept for the next session, where the person's preferences lie.
+        if let Some(path) = self.layout_file() {
+            let editor = &running.session.editor;
+            let words = crate::layout::written(&editor.layout, &editor.panels);
+            let kept = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, words));
+            match kept {
+                Ok(()) => running
+                    .events
+                    .fact(format_args!("the layout kept in {}", path.display())),
+                Err(error) => eprintln!("p2-apercu: the layout not kept: {error}"),
+            }
+        }
         running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
@@ -8337,6 +8358,57 @@ fn bring_front(window: &Window, quiet: bool) {
     }
 }
 
+impl App {
+    /// The file the layout is kept in from one session to the next, in the folder of the
+    /// program's own files of the person (`~/Library/Application Support/<program>/`); none while
+    /// the self-test runs or a snapshot is asked, which want the layout of the opening.
+    fn layout_file(&self) -> Option<std::path::PathBuf> {
+        if self.options.self_test || self.options.snapshot.is_some() {
+            return None;
+        }
+        let home = std::env::var_os("HOME")?;
+        let mut path = std::path::PathBuf::from(home);
+        path.push(crate::layout::PREFERENCES_FOLDER);
+        path.push(crate::labels::PROGRAM_NAME);
+        path.push(crate::layout::FILE_NAME);
+        Some(path)
+    }
+}
+
+/// Reads the layout kept at `path` into `editor`. No file: the layout of the opening. A file that
+/// cannot be read, of another version or wrong: the layout of the opening too, and the log says
+/// it (the events log says why).
+fn restore_layout(
+    path: &std::path::Path,
+    editor: &mut crate::session::Editor,
+    (log, language): (&mut Log, Language),
+    events: &mut EventsLog,
+) {
+    let read = match std::fs::read_to_string(path) {
+        Ok(text) => crate::layout::read(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => Err(error.to_string()),
+    };
+    match read {
+        Ok((layout, open)) => {
+            editor.layout = layout;
+            editor.panels = open;
+            events.fact(format_args!("the layout read from {}", path.display()));
+        }
+        Err(why) => {
+            events.fact(format_args!(
+                "the layout of {} unread: {why}",
+                path.display()
+            ));
+            let shown = path.display().to_string();
+            log.noted(
+                [Label::LayoutUnread.text(language), &why, &shown],
+                (command::LogLevel::Warning, command::LogTopic::Shell),
+            );
+        }
+    }
+}
+
 /// The path of the snapshot of another window beside `path`: `-` and `what` after its name.
 fn beside(path: &std::path::Path, what: &str) -> std::path::PathBuf {
     let stem = path
@@ -8418,6 +8490,52 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
+        let folder = std::env::temp_dir().join(format!("p2-apercu-layout-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&folder);
+        let path = folder.join(crate::layout::FILE_NAME);
+        let mut events = EventsLog::default();
+        let mut moved = crate::session::Editor::new(crate::history::DEPTH);
+        moved
+            .layout
+            .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
+        let words = crate::layout::written(&moved.layout, &moved.panels);
+        let written = std::fs::write(&path, &words);
+        assert!(written.is_ok(), "{written:?}");
+        let mut log = Log::new();
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(editor.layout, moved.layout, "taken back");
+        let quiet = log.version;
+        // Unreadable: the opening's, and a line of the log.
+        let written = std::fs::write(&path, words.replacen("layout 1", "layout 9", 1));
+        assert!(written.is_ok(), "{written:?}");
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(editor.layout, crate::layout::Layout::OPENING);
+        assert_eq!(log.version, quiet + 1, "the log says it");
+        // No file: the opening's, said nowhere.
+        let _ = std::fs::remove_dir_all(&folder);
+        restore_layout(
+            &path,
+            &mut editor,
+            (&mut log, Language::French),
+            &mut events,
+        );
+        assert_eq!(log.version, quiet + 1);
+    }
 
     #[test]
     fn the_list_of_the_categories_to_place_has_its_bubble_in_the_web_editors_words() {

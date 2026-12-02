@@ -113,6 +113,120 @@ impl Layout {
     }
 }
 
+/// The first line of the file of the layout: what it is and the version of its writing. A file
+/// of another version is not read.
+const FILE_HEAD: &str = "trillion3d-editor-layout 1";
+
+/// The name of the file of the layout, in the folder of the person's preferences of the program.
+pub(crate) const FILE_NAME: &str = "layout.txt";
+
+/// Where the system keeps the files each program writes for the person, from the person's home.
+pub(crate) const PREFERENCES_FOLDER: &str = "Library/Application Support";
+
+/// The words of `layout` and of the panels `open` in the file of the layout: its head, a line a
+/// panel in the order of the rails (its name, its zone, on its rail or not, open or not), then
+/// the sizes of the zones.
+pub(crate) fn written(layout: &Layout, open: &[bool; PANEL_COUNT]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "{FILE_HEAD}");
+    for panel in layout.order {
+        let zone = PanelZone::NAMES[layout.zone(panel).index()];
+        let flag = |on: bool| u8::from(on);
+        let _ = writeln!(
+            out,
+            "panel {} {zone} {} {}",
+            PanelId::NAMES[panel.index()],
+            flag(layout.railed(panel)),
+            flag(open[panel.index()]),
+        );
+    }
+    let sizes = layout.sizes;
+    let _ = writeln!(
+        out,
+        "sizes {} {} {} {} {} {}",
+        sizes.left, sizes.right, sizes.low, sizes.split, sizes.low_split, sizes.left_split
+    );
+    out
+}
+
+/// The layout and the panels open the file of the layout `text` says, or what is wrong with it:
+/// a head of another version, a panel unknown, missing or twice, a zone unknown, a size not a
+/// number, a share out of its range. Nothing is half read.
+pub(crate) fn read(text: &str) -> Result<(Layout, [bool; PANEL_COUNT]), String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(FILE_HEAD) {
+        return Err(format!("its first line is not « {FILE_HEAD} »"));
+    }
+    let mut layout = Layout::OPENING;
+    let mut open = [false; PANEL_COUNT];
+    let mut seen = [false; PANEL_COUNT];
+    let mut placed = 0;
+    let mut sized = false;
+    let flag = |word: Option<&str>| match word {
+        Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err("a switch is neither 0 nor 1".to_owned()),
+    };
+    for line in lines {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("panel") => {
+                let name = words.next().unwrap_or_default();
+                let panel = PanelId::named(name).ok_or_else(|| format!("no panel « {name} »"))?;
+                let place = words.next().unwrap_or_default();
+                let zone = PanelZone::named(place).ok_or_else(|| format!("no zone « {place} »"))?;
+                if std::mem::replace(&mut seen[panel.index()], true) || placed >= PANEL_COUNT {
+                    return Err(format!("the panel « {name} » twice"));
+                }
+                layout.order[placed] = panel;
+                placed += 1;
+                layout.zones[panel.index()] = zone;
+                layout.railed[panel.index()] = flag(words.next())?;
+                open[panel.index()] = flag(words.next())?;
+            }
+            Some("sizes") => {
+                let mut number = || -> Result<f64, String> {
+                    words
+                        .next()
+                        .and_then(|word| word.parse::<f64>().ok())
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or_else(|| "a size is no number above zero".to_owned())
+                };
+                let sizes = &mut layout.sizes;
+                (sizes.left, sizes.right, sizes.low) = (number()?, number()?, number()?);
+                (sizes.split, sizes.low_split, sizes.left_split) =
+                    (number()?, number()?, number()?);
+                if [sizes.split, sizes.low_split, sizes.left_split]
+                    .iter()
+                    .any(|share| *share >= 1.0)
+                {
+                    return Err("a share of a zone is not under one".to_owned());
+                }
+                sized = true;
+            }
+            Some(other) => return Err(format!("a line of « {other} »")),
+            None => {}
+        }
+    }
+    if placed != PANEL_COUNT {
+        return Err(format!("{placed} panels of {PANEL_COUNT}"));
+    }
+    if !sized {
+        return Err("no sizes".to_owned());
+    }
+    // The panels of one zone take it in turn: one open at most in each.
+    for zone in PanelZone::ALL {
+        let mut opened = PanelId::ALL
+            .into_iter()
+            .filter(|panel| layout.zone(*panel) == zone && open[panel.index()]);
+        if opened.nth(1).is_some() {
+            return Err("two panels open in one zone".to_owned());
+        }
+    }
+    Ok((layout, open))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +285,44 @@ mod tests {
         assert_eq!(layout.zone(PanelId::Quality), PanelZone::RightBottom);
         layout.set_railed(PanelId::Quality, true);
         assert_eq!(layout, Layout::OPENING);
+    }
+
+    #[test]
+    fn the_layout_written_is_read_back_whole_and_a_file_wrong_or_old_is_refused() {
+        let mut layout = Layout::OPENING;
+        layout.place(PanelId::Log, PanelZone::LeftBottom, 0);
+        layout.place(PanelId::Quality, PanelZone::RightTop, 0);
+        layout.set_railed(PanelId::History, false);
+        layout.sizes.left = 412.5;
+        layout.sizes.left_split = 0.3;
+        let mut open = crate::session::OPENING_PANELS;
+        open[PanelId::Log.index()] = true;
+        let text = written(&layout, &open);
+        assert_eq!(read(&text), Ok((layout, open)));
+        // Another version, a panel missing, a zone unknown, a share too large, two open in one
+        // zone: refused, nothing half read.
+        let old = text.replacen("layout 1", "layout 0", 1);
+        assert!(read(&old).is_err(), "another version");
+        let missing: String = text
+            .lines()
+            .filter(|line| !line.starts_with("panel history"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(read(&missing).is_err(), "a panel missing");
+        assert!(
+            read(&text.replace("left-bottom", "middle")).is_err(),
+            "a zone unknown"
+        );
+        assert!(
+            read(&text.replace(" 0.3\n", " 1.5\n")).is_err(),
+            "a share too large"
+        );
+        let both = text.replace(
+            "panel generation left-top 1 0",
+            "panel generation left-top 1 1",
+        );
+        assert!(read(&both).is_err(), "two open in one zone");
+        assert!(read("not a layout").is_err());
+        assert!(read("").is_err());
     }
 }
