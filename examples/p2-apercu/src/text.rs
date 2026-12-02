@@ -634,8 +634,7 @@ impl Text {
         self.scale
     }
 
-    /// The scale of the text: the tests read it.
-    #[cfg(test)]
+    /// The scale of the text: what is laid with it is laid again when it changes.
     pub(crate) fn text_scale(&self) -> f32 {
         self.text_scale
     }

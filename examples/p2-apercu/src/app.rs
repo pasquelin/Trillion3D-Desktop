@@ -3168,7 +3168,7 @@ impl Running {
             language: self.language,
             tool: self.tool_tip.map(|(bar, index, rect)| {
                 let chosen = self.session.editor.chosen.is_some();
-                (ViewTools::tip_of(bar, index, chosen), rect)
+                (self.tools.tip_of(bar, index, chosen), rect)
             }),
             log: self.log_tip(),
             bar: self.bar_tip(),

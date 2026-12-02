@@ -543,10 +543,29 @@ pub(crate) struct ViewTools {
     chosen: Chosen,
     /// The top left of each bar's frame, and its size, where it was last drawn (none: not drawn).
     frames: [Option<Rect>; 2],
-    /// The items of the bar kept before those that end it, where it was last drawn.
+    /// The items of the bar kept before those that end it, where it was last drawn; and as many
+    /// as are drawn (the rules a list that gave way leaves at their end dropped).
     keep: usize,
+    kept: usize,
     /// Whether the column was last laid with an entity chosen (its tools that act on it).
     laid_chosen: bool,
+    /// What the bars were last laid for: laid again only when it changes.
+    laid_for: Option<LaidFor>,
+    /// For the tests: the times the bars were laid (measured).
+    #[cfg(test)]
+    layings: u32,
+}
+
+/// What the places and sizes of the bars hang on: the view and its inset, whether an entity is
+/// chosen (the tools that act on it), the language and the scales of the drawing and of the text.
+/// What the lists chose does not: each list is as wide as its widest line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LaidFor {
+    view: Rect,
+    inset: i64,
+    chosen: bool,
+    language: Language,
+    scales: (f64, f32),
 }
 
 impl ViewTools {
@@ -572,7 +591,11 @@ impl ViewTools {
             },
             frames: [None; 2],
             keep: ROW_ITEMS - ENDING,
+            kept: ROW_ITEMS - ENDING,
             laid_chosen: false,
+            laid_for: None,
+            #[cfg(test)]
+            layings: 0,
         }
     }
 
@@ -743,10 +766,15 @@ impl ViewTools {
         })
     }
 
-    /// What the tooltip of the item `index` of the bar `bar` says, an entity `chosen` or not: its
-    /// name, and for a tool that acts on what is chosen what it does (and the shortcut of its
-    /// command, if it plays one); else that the engine has it not yet.
-    pub(crate) fn tip_of(bar: Bar, index: usize, chosen: bool) -> ToolTip {
+    /// What the tooltip of the item `index` of the bar `bar` as last drawn says, an entity
+    /// `chosen` or not: its name, and for a tool that acts on what is chosen what it does (and the
+    /// shortcut of its command, if it plays one); else that the engine has it not yet. An item that
+    /// ends the bar is named by its place in the whole bar, whatever gave way before it.
+    pub(crate) fn tip_of(&self, bar: Bar, drawn: usize, chosen: bool) -> ToolTip {
+        let index = match bar {
+            Bar::Row if drawn >= self.kept => drawn - self.kept + ROW_ITEMS - ENDING,
+            _ => drawn,
+        };
         let acts = |name, explains, action: Option<Action>| ToolTip {
             name,
             explains: Some(explains),
@@ -793,6 +821,50 @@ impl ViewTools {
         (view, inset): (Rect, i64),
         state: (Held, Language),
     ) {
+        // Measured again only when what their sizes hang on changed.
+        let key = LaidFor {
+            view,
+            inset,
+            chosen: state.0.chosen.is_some(),
+            language: state.1,
+            scales: (look.scale, text.text_scale()),
+        };
+        if self.laid_for != Some(key) {
+            self.lay((text, look), (view, inset), state);
+            self.laid_for = Some(key);
+        }
+        let (held, language) = state;
+        self.words.write(language);
+        let Self {
+            bars,
+            words,
+            chosen,
+            frames,
+            keep,
+            ..
+        } = self;
+        let lines = Lines::new(words, *chosen, language);
+        for bar in Bar::ALL {
+            if let Some(frame) = frames[bar.index()] {
+                let (items, count) = lines.items(bar, held, *keep);
+                bars[bar.index()].draw(canvas, (text, look), (frame.x, frame.y), &items[..count]);
+            }
+        }
+    }
+
+    /// Lays the bars over `view`: the column at its top left, wrapped if the view is too low, the
+    /// bar beside it keeping as many of its items as the room holds; where each lies (none when
+    /// it does not fit).
+    fn lay(
+        &mut self,
+        (text, look): (&Text, &Look),
+        (view, inset): (Rect, i64),
+        state: (Held, Language),
+    ) {
+        #[cfg(test)]
+        {
+            self.layings += 1;
+        }
         let column_at = (view.x + inset, view.y + inset);
         // A view too low for the column wraps it into a second column, within its inset.
         self.bars[Bar::Column.index()].wrap_at(Some(view.h - 2 * inset));
@@ -808,10 +880,11 @@ impl ViewTools {
         let before = self.keep;
         self.keep = ROW_ITEMS - ENDING;
         let (row_w, row_h) = loop {
-            let size = self.with(Bar::Row, state, |toolbar, items, _| {
-                toolbar.size((text, look), items)
+            let (size, count) = self.with(Bar::Row, state, |toolbar, items, _| {
+                (toolbar.size((text, look), items), items.len())
             });
             if size.0 <= room || self.keep == 0 {
+                self.kept = count.saturating_sub(ENDING);
                 break size;
             }
             self.keep -= 1;
@@ -823,13 +896,6 @@ impl ViewTools {
         let row_fits = fits && row_w <= room && row_h <= view.h - 2 * inset;
         self.frames[Bar::Row.index()] =
             row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
-        for bar in Bar::ALL {
-            if self.frames[bar.index()].is_some() {
-                self.with(bar, state, |toolbar, items, at| {
-                    toolbar.draw(canvas, (text, look), at, items);
-                });
-            }
-        }
     }
 
     /// What the intent `intent` of the bar `bar` asks, as `held` holds: a tool armed, a box
@@ -1048,8 +1114,8 @@ mod tests {
 
     #[test]
     fn the_tool_that_places_an_object_lists_every_thing_to_place_but_shapes_and_lights() {
-        // The web editor's `add:objects`: what Place Actors offers that is neither a shape nor a
-        // light, in its order; greyed, the engine places none yet.
+        // The web editor's `add:objects`: what the tool that places an object offers that is
+        // neither a shape nor a light, in its order; greyed, the engine places none yet.
         let mut words = Words::new();
         words.write(Language::French);
         let lines = Lines::new(&words, ViewTools::new().chosen, Language::French);
@@ -1123,7 +1189,8 @@ mod tests {
     #[test]
     fn the_tools_that_act_on_what_is_chosen_say_their_name_and_what_they_do_in_their_bubbles() {
         let at = |slot| COLUMN_CHOSEN.iter().position(|s| *s == slot).unwrap_or(0);
-        let tip = |slot| ViewTools::tip_of(Bar::Column, at(slot), true);
+        let tools = ViewTools::new();
+        let tip = |slot| tools.tip_of(Bar::Column, at(slot), true);
         let french = |label: Option<Label>| label.map(|label| label.text(Language::French));
         let delete = tip(Slot::Delete);
         assert_eq!(
@@ -1154,9 +1221,75 @@ mod tests {
         }
         // The menu of the views at the foot of either column.
         for chosen in [false, true] {
-            let foot = ViewTools::tip_of(Bar::Column, views(chosen), chosen);
+            let foot = tools.tip_of(Bar::Column, views(chosen), chosen);
             assert_eq!(foot.name, Label::EngineViews);
         }
+    }
+
+    /// The bars are measured and laid again only when what their sizes hang on changes (the view,
+    /// whether an entity is chosen, the language, the scales): never at each image.
+    #[test]
+    fn the_bars_are_laid_again_only_when_what_their_sizes_hang_on_changes() {
+        use crate::widgets::test_kit::text;
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let mut tools = ViewTools::new();
+        let mut canvas = Canvas::with_capacity(1);
+        canvas.resize(1, 1);
+        let view = Rect::new(0, 0, 1600, 900);
+        let held = Held {
+            moving: false,
+            chosen: None,
+        };
+        let mut draw = |tools: &mut ViewTools, view, state| {
+            tools.draw(&mut canvas, (&text, &look), (view, 8), state);
+        };
+        for _ in 0..5 {
+            draw(&mut tools, view, (held, Language::French));
+        }
+        // The tool that moves armed: drawn otherwise, the same sizes.
+        let moving = Held {
+            moving: true,
+            ..held
+        };
+        draw(&mut tools, view, (moving, Language::French));
+        assert_eq!(tools.layings, 1, "laid once");
+        let narrower = Rect::new(0, 0, 900, 900);
+        draw(&mut tools, narrower, (held, Language::French));
+        draw(&mut tools, narrower, (CHOSEN, Language::French));
+        draw(&mut tools, narrower, (CHOSEN, Language::English));
+        assert_eq!(tools.layings, 4, "laid again at each change");
+    }
+
+    /// In a bar narrowed so that its lists give way, the items that end it (Play, Stop) say their
+    /// own bubble, never that of the list whose place they took.
+    #[test]
+    fn the_items_that_end_a_narrowed_bar_say_their_own_bubble() {
+        use crate::widgets::test_kit::text;
+        let (text, look) = (text(1.0), Look::chart(1.0));
+        let mut canvas = Canvas::with_capacity(1);
+        canvas.resize(1, 1);
+        let mut narrowed = 0;
+        for width in (200..1600).step_by(20) {
+            let mut tools = ViewTools::new();
+            let view = Rect::new(0, 0, width, 900);
+            let state = (CHOSEN, Language::French);
+            tools.draw(&mut canvas, (&text, &look), (view, 8), state);
+            if tools.frame(Bar::Row).is_none() {
+                continue;
+            }
+            narrowed += usize::from(tools.kept <= SURFACE);
+            for drawn in tools.kept..tools.kept + ENDING {
+                assert_eq!(
+                    tools.tip_of(Bar::Row, drawn, true).name,
+                    Label::NotYet,
+                    "{width}: the item {drawn} that ends the bar"
+                );
+            }
+            if tools.kept > MODE {
+                assert_eq!(tools.tip_of(Bar::Row, MODE, true).name, Label::ModeSelect);
+            }
+        }
+        assert!(narrowed > 0, "a bar narrowed past the surface list");
     }
 
     #[test]
