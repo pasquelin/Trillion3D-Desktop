@@ -3,9 +3,11 @@
 //!
 //! Under macOS, the close, minimize and zoom buttons of a window are moved into a row of the
 //! window's own header: the container of the title bar grows to the row, its top staying the
-//! window's, its width unchanged; the buttons are centred in the row, the first at the margin, the
-//! gaps the system put between them kept. Nothing of the engine lives here: the row, the tolerance,
-//! the moment of the call and the place kept between calls are the caller's.
+//! window's, its width unchanged, never past the window's height; the buttons are centred in the
+//! row, the first at the margin, the gaps the system put between them kept. The window never
+//! refuses a row: a row that ends below the window, or a margin wider than it, is placed, and what
+//! falls outside the window is cut by it, as the header is. Nothing of the engine lives here: the
+//! row, the tolerance, the moment of the call and the place kept between calls are the caller's.
 //!
 //! **All or nothing**: every read and every refusal comes before the first write; once written,
 //! the frames are read back, and a place off the target is put back as it was read before the
@@ -32,21 +34,21 @@ use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSButton, NSView, NSWindowButton, NSWindowStyleMask};
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 
 #[cfg(target_os = "macos")]
-use crate::surface::view_of;
+use crate::surface::{appkit_view, view_of};
 
 /// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
 #[cfg(target_os = "macos")]
-const BUTTONS: usize = 3;
+pub(crate) const BUTTONS: usize = 3;
 
 /// Fixed (format): the parts of a rectangle given out, in this order: left, top, width, height.
-const RECT_PARTS: usize = 4;
+pub(crate) const RECT_PARTS: usize = 4;
 
 /// Fixed (math): half of a length; a button is centred in its row by half the room left.
 #[cfg(target_os = "macos")]
-const HALF: f64 = 0.5;
+pub(crate) const HALF: f64 = 0.5;
 
 /// The row of a header the buttons are placed in: points, from the window's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,12 +150,16 @@ pub enum ButtonsPlacement {
 /// The view of the handle, its window, the window's style (full screen: [`SystemPlaced`]; no title
 /// bar: [`NoButtons`]), its three standard buttons (one missing, or close hidden: [`NoButtons`]),
 /// the container of its title bar; then the target, nothing written if the buttons are already at
-/// it; else the container grown to the row and the buttons centred in it, read back; off the
-/// target, the place read before is put back (rule R) and the answer is [`Unplaced`].
+/// it; else the parent of the buttons checked (a bar of another form: [`Unplaced`], nothing
+/// written), the container grown to the row but never past the window's height, and the buttons
+/// centred in it, read back; off the target, the place read before is put back (rule R) and the
+/// answer is [`Unplaced`].
 ///
-/// Refused, before anything is written: a row not finite, negative, of no height or lower than a
-/// button, or a tolerance of zero or less (`gpu.surface.button_row_invalid`); a handle of another
-/// kind than AppKit or UIKit, or a view of another class (`gpu.surface.window_kind_unsupported`).
+/// Refused, before anything is written: a row not finite, negative, of no height, whose bottom is
+/// not finite, or lower than a button, or a tolerance not finite, of zero or less
+/// (`gpu.surface.button_row_invalid`); a handle of another kind than AppKit or UIKit, or a view of
+/// another class (`gpu.surface.window_kind_unsupported`). Never refused for the size of the
+/// window: a row that ends below it, or a margin wider than it, is placed, cut by the window.
 ///
 /// [`SystemPlaced`]: ButtonsPlacement::SystemPlaced
 /// [`NoButtons`]: ButtonsPlacement::NoButtons
@@ -168,10 +174,12 @@ pub fn place_system_buttons(
         #[cfg(target_os = "macos")]
         RawWindowHandle::AppKit(handle) => {
             let view = appkit_view(view_of(handle.ns_view, window))?;
-            match TitleBar::find(view, main, row.tolerance_pt) {
-                Found::Bar(mut bar) => place_on(&mut bar, row).map(ButtonsPlacement::from),
-                Found::Answer(answer) => Ok(answer),
-            }
+            Ok(
+                match TitleBar::find(view, main, row.tolerance_pt, Some(row.height_pt))? {
+                    Found::Bar(mut bar) => ButtonsPlacement::from(place_on(&mut bar, row)),
+                    Found::Answer(answer) => answer,
+                },
+            )
         }
         #[cfg(not(target_os = "macos"))]
         RawWindowHandle::UiKit(_) => {
@@ -209,14 +217,13 @@ pub fn restore_system_buttons(
         #[cfg(target_os = "macos")]
         RawWindowHandle::AppKit(handle) => {
             let view = appkit_view(view_of(handle.ns_view, window))?;
-            Ok(match TitleBar::find(view, main, tolerance_pt) {
-                Found::Bar(mut bar) => {
-                    let held = Held {
-                        bar: place.bar.clone(),
-                        place: place.place,
-                    };
-                    ButtonsPlacement::from(restore_on(&mut bar, &held, tolerance_pt))
-                }
+            Ok(match TitleBar::find(view, main, tolerance_pt, None)? {
+                Found::Bar(mut bar) => ButtonsPlacement::from(restore_on(
+                    &mut bar,
+                    &place.bar,
+                    &place.place,
+                    tolerance_pt,
+                )),
                 Found::Answer(answer) => answer,
             })
         }
@@ -229,14 +236,16 @@ pub fn restore_system_buttons(
     }
 }
 
-/// A row every value of which is finite and not negative, of some height, with a tolerance above
-/// zero; else `gpu.surface.button_row_invalid`.
-fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
+/// A row every value of which is finite and not negative, of some height, its bottom (the height
+/// the container grows to) finite too, with a tolerance above zero; else
+/// `gpu.surface.button_row_invalid`.
+pub(crate) fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
     let placed = [row.top_pt, row.height_pt, row.left_pt];
     if placed
         .iter()
         .any(|value| !value.is_finite() || *value < 0.0)
         || row.height_pt <= 0.0
+        || !(row.top_pt + row.height_pt).is_finite()
     {
         return Err(BridgeError::ButtonRowInvalid);
     }
@@ -252,19 +261,32 @@ fn check_tolerance(tolerance_pt: f64) -> Result<(), BridgeError> {
     }
 }
 
+/// A row at least as high as each button read; else `gpu.surface.button_row_invalid`.
+#[cfg(target_os = "macos")]
+pub(crate) fn check_fits(
+    row_height_pt: f64,
+    button_heights: [f64; BUTTONS],
+) -> Result<(), BridgeError> {
+    if button_heights.iter().any(|height| row_height_pt < *height) {
+        Err(BridgeError::ButtonRowInvalid)
+    } else {
+        Ok(())
+    }
+}
+
 /// A rectangle in points, from the window's top-left corner, `top` going down.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
+pub(crate) struct Rect {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 #[cfg(target_os = "macos")]
 impl Rect {
-    fn right(&self) -> f64 {
+    pub(crate) fn right(&self) -> f64 {
         self.left + self.width
     }
 }
@@ -273,7 +295,7 @@ impl Rect {
 /// left (close is then the rightmost).
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
+pub(crate) enum Side {
     Left,
     Right,
 }
@@ -346,17 +368,30 @@ impl From<Answer<Weak<NSView>>> for ButtonsPlacement {
 trait BarFrames {
     /// What keeps the container between calls.
     type Bar;
+    /// The view the three buttons are direct children of: the origins of the buttons are written
+    /// in it.
+    type Parent;
     /// The width of the window: where the margin is counted from in a language written from right
     /// to left.
     fn window_width(&self) -> f64;
-    /// The frame of the container.
+    /// The height of the window: the container never grows past it.
+    fn window_height(&self) -> f64;
+    /// The frame of the container as the search of the title bar read it: the first read of the
+    /// call, nothing being written before it.
+    fn bar_as_found(&self) -> Rect;
+    /// The frame of the container, read again: after a write.
     fn bar(&self) -> Rect;
-    /// The frames of close, minimize and zoom.
+    /// The frames of close, minimize and zoom, each read by the button itself.
     fn buttons(&self) -> [Rect; BUTTONS];
+    /// The parent of the three buttons, taken and checked only just before the first write (a
+    /// call that only reads never needs it): `None` for a bar of another form, where nothing is
+    /// written.
+    fn parent_of_buttons(&self) -> Option<Self::Parent>;
     /// Writes the frame of the container.
     fn set_bar(&mut self, frame: Rect);
-    /// Writes the origin of a button (its top-left corner), never its size.
-    fn set_button_origin(&mut self, button: usize, left: f64, top: f64);
+    /// Writes the origin of a button, in `parent`, so that it lies at `frame`, whose size is the
+    /// one read: the size is never written.
+    fn set_button_origin(&mut self, parent: &Self::Parent, button: usize, frame: Rect);
     /// Whether the container is the one `bar` keeps.
     fn holds(&self, bar: &Self::Bar) -> bool;
     /// A keeper of the container, made only when a call wrote.
@@ -365,7 +400,7 @@ trait BarFrames {
 
 /// The side the buttons start from, read from their frames.
 #[cfg(target_os = "macos")]
-fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
+pub(crate) fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
     if buttons[0].left > buttons[2].left {
         Side::Right
     } else {
@@ -389,8 +424,10 @@ fn read_place(bar: &Rect, buttons: &[Rect; BUTTONS], side: Side) -> BarPlace {
     }
 }
 
-/// The target of `row`: the container grown to the row if it is lower (its top the window's),
-/// each button centred in the row, the first at the margin, the others at the gaps read.
+/// The target of `row`: the container grown to the row if it is lower (its top the window's), but
+/// never past the window's height; each button centred in the row, the first at the margin, the
+/// others at the gaps read. The window never refuses a row: a button whose place falls outside the
+/// window is cut by it, as the header is.
 #[cfg(target_os = "macos")]
 fn target_place(
     bar: &Rect,
@@ -398,6 +435,7 @@ fn target_place(
     side: Side,
     row: &ButtonRow,
     window_width: f64,
+    window_height: f64,
 ) -> BarPlace {
     let read = read_place(bar, buttons, side);
     let first = match side {
@@ -405,7 +443,9 @@ fn target_place(
         Side::Right => row.left_pt - (window_width - bar.right()),
     };
     let mut target = read;
-    target.height = bar.height.max(row.top_pt + row.height_pt);
+    target.height = bar
+        .height
+        .max((row.top_pt + row.height_pt).min(window_height));
     for (offset, (button, was)) in target
         .offsets
         .iter_mut()
@@ -419,7 +459,7 @@ fn target_place(
 
 /// Whether `a` is within `tolerance` of `b`.
 #[cfg(target_os = "macos")]
-fn near(a: f64, b: f64, tolerance: f64) -> bool {
+pub(crate) fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
 }
 
@@ -450,7 +490,7 @@ fn at_place(
 
 /// The rectangle of the three buttons.
 #[cfg(target_os = "macos")]
-fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
+pub(crate) fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
     let left = buttons.iter().map(|b| b.left).fold(f64::INFINITY, f64::min);
     let top = buttons.iter().map(|b| b.top).fold(f64::INFINITY, f64::min);
     let right = buttons
@@ -469,15 +509,20 @@ fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
     }
 }
 
-/// Writes `place` into the container whose edges are `edges`: its frame with those edges and the
-/// height of `place`, then each button at its offsets, its size untouched.
+/// Writes `place` into the container whose edges are `edges` (its frame with those edges and the
+/// height of `place`, then each button, as read in `buttons`, at its offsets, its size untouched),
+/// then reads back: the container and the buttons read back, and whether they are at `place`, the
+/// container's edges at `edges`, to `tolerance`. The one write of the placement, of rule R and of
+/// the putting back.
 #[cfg(target_os = "macos")]
-fn write_place(
-    frames: &mut impl BarFrames,
+fn write_and_read_back<F: BarFrames>(
+    frames: &mut F,
+    parent: &F::Parent,
     edges: &Rect,
     buttons: &[Rect; BUTTONS],
     place: &BarPlace,
-) {
+    tolerance: f64,
+) -> (Rect, [Rect; BUTTONS], bool) {
     frames.set_bar(Rect {
         height: place.height,
         ..*edges
@@ -487,107 +532,122 @@ fn write_place(
             Side::Left => edges.left + offset.across,
             Side::Right => edges.right() - offset.across - button.width,
         };
-        frames.set_button_origin(index, left, edges.top + offset.down);
+        frames.set_button_origin(
+            parent,
+            index,
+            Rect {
+                left,
+                top: edges.top + offset.down,
+                ..*button
+            },
+        );
     }
-}
-
-/// Rule R: puts `place` back into the container as it is now; the edges read at its start, and
-/// whether the place holds once read back.
-#[cfg(target_os = "macos")]
-fn put_back(frames: &mut impl BarFrames, place: &BarPlace, tolerance: f64) -> (Rect, bool) {
-    let edges = frames.bar();
-    let buttons = frames.buttons();
-    write_place(frames, &edges, &buttons, place);
-    let holds = at_place(&frames.bar(), &frames.buttons(), &edges, place, tolerance);
-    (edges, holds)
-}
-
-/// The placement of `row` (presentation.md 15.3, steps 4 and 6 to 10), on frames already found.
-#[cfg(target_os = "macos")]
-fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Result<Answer<F::Bar>, BridgeError> {
-    let tolerance = row.tolerance_pt;
+    let read_back = frames.buttons();
     let bar = frames.bar();
-    let buttons = frames.buttons();
-    if buttons.iter().any(|button| row.height_pt < button.height) {
-        return Err(BridgeError::ButtonRowInvalid);
-    }
-    let side = side_of(&buttons);
-    let target = target_place(&bar, &buttons, side, row, frames.window_width());
-    if at_place(&bar, &buttons, &bar, &target, tolerance) {
-        return Ok(Answer::Placed {
-            group: group_of(&buttons),
+    let holds = at_place(&bar, &read_back, edges, place, tolerance);
+    (bar, read_back, holds)
+}
+
+/// Steps 7 to 10 of presentation.md 15.3, the same for the placement and the putting back, on the
+/// container and the buttons as read at the start of the call: nothing written if they are already
+/// at `target`; else the parent of the buttons taken and checked (a bar of another form: nothing
+/// written, `Unplaced`), `target` written and read back; off it, the place read before put back by
+/// rule R, into the container as it is then.
+#[cfg(target_os = "macos")]
+fn move_to<F: BarFrames>(
+    frames: &mut F,
+    bar: &Rect,
+    buttons: &[Rect; BUTTONS],
+    target: &BarPlace,
+    tolerance: f64,
+) -> Answer<F::Bar> {
+    if at_place(bar, buttons, bar, target, tolerance) {
+        return Answer::Placed {
+            group: group_of(buttons),
             moved: false,
             before: None,
-        });
+        };
     }
-    let before = read_place(&bar, &buttons, side);
-    write_place(frames, &bar, &buttons, &target);
-    let read_back = frames.buttons();
-    if at_place(&frames.bar(), &read_back, &bar, &target, tolerance) {
-        return Ok(Answer::Placed {
+    // Step 8: the parent of the buttons, after every read and before the first write
+    // (presentation.md 15.13 (g)); a call that only reads never takes it.
+    let Some(parent) = frames.parent_of_buttons() else {
+        return Answer::Unplaced { as_before: true };
+    };
+    let before = read_place(bar, buttons, target.side);
+    let (bar_back, read_back, holds) =
+        write_and_read_back(frames, &parent, bar, buttons, target, tolerance);
+    if holds {
+        return Answer::Placed {
             group: group_of(&read_back),
             moved: true,
             before: Some(Held {
                 bar: frames.keep(),
                 place: before,
             }),
-        });
+        };
     }
-    let (edges, holds) = put_back(frames, &before, tolerance);
-    Ok(Answer::Unplaced {
-        as_before: holds && same_edges(&edges, &bar, tolerance),
-    })
+    // Rule R: AppKit may have laid the bar out since the write; the read back, made after the
+    // write and with none since, is the container and the buttons as they are now
+    // (presentation.md 15.13 (h)).
+    let (_, _, holds) =
+        write_and_read_back(frames, &parent, &bar_back, &read_back, &before, tolerance);
+    Answer::Unplaced {
+        as_before: holds && same_edges(&bar_back, bar, tolerance),
+    }
 }
 
-/// The putting back of `held` (presentation.md 15.3, `restore_system_buttons`), on frames already
-/// found.
+/// The placement of `row` (presentation.md 15.3, steps 6 to 10), on frames already found. The
+/// target keeps the container's top at the window's, its height counted from there (step 6): a
+/// container that starts lower is a bar of another form, `Unplaced`, nothing written.
 #[cfg(target_os = "macos")]
-fn restore_on<F: BarFrames>(frames: &mut F, held: &Held<F::Bar>, tolerance: f64) -> Answer<F::Bar> {
-    if !frames.holds(&held.bar) {
+fn place_on<F: BarFrames>(frames: &mut F, row: &ButtonRow) -> Answer<F::Bar> {
+    let bar = frames.bar_as_found();
+    if !near(bar.top, 0.0, row.tolerance_pt) {
+        return Answer::Unplaced { as_before: true };
+    }
+    let buttons = frames.buttons();
+    let side = side_of(&buttons);
+    let target = target_place(
+        &bar,
+        &buttons,
+        side,
+        row,
+        frames.window_width(),
+        frames.window_height(),
+    );
+    move_to(frames, &bar, &buttons, &target, row.tolerance_pt)
+}
+
+/// The putting back of `place`, read in the container `kept` keeps (presentation.md 15.3,
+/// `restore_system_buttons`), on frames already found; both borrowed, so that a call that only
+/// reads makes no weak reference. The container and the buttons read at the start of the call are
+/// those of rule R: nothing is written between.
+#[cfg(target_os = "macos")]
+fn restore_on<F: BarFrames>(
+    frames: &mut F,
+    kept: &F::Bar,
+    place: &BarPlace,
+    tolerance: f64,
+) -> Answer<F::Bar> {
+    if !frames.holds(kept) {
         return Answer::SystemPlaced;
     }
-    let bar = frames.bar();
+    let bar = frames.bar_as_found();
     let buttons = frames.buttons();
-    if at_place(&bar, &buttons, &bar, &held.place, tolerance) {
-        return Answer::Placed {
-            group: group_of(&buttons),
-            moved: false,
-            before: None,
-        };
-    }
-    let before = read_place(&bar, &buttons, held.place.side);
-    let (_, holds) = put_back(frames, &held.place, tolerance);
-    if holds {
-        return Answer::Placed {
-            group: group_of(&frames.buttons()),
-            moved: true,
-            before: Some(Held {
-                bar: frames.keep(),
-                place: before,
-            }),
-        };
-    }
-    let (edges, holds) = put_back(frames, &before, tolerance);
-    Answer::Unplaced {
-        as_before: holds && same_edges(&edges, &bar, tolerance),
-    }
+    move_to(frames, &bar, &buttons, place, tolerance)
 }
 
-/// The view of an AppKit handle, checked by its class before any message (P170).
-#[cfg(target_os = "macos")]
-fn appkit_view(view: &objc2::runtime::AnyObject) -> Result<&NSView, BridgeError> {
-    view.downcast_ref::<NSView>()
-        .ok_or(BridgeError::WindowKindUnsupported)
-}
-
-/// The title bar of a window, found: the frame of the window (whose coordinates are the window's),
-/// the container, the three buttons and the view each is a direct child of.
+/// The title bar of a window, found: the frame of the window (whose coordinates are the window's)
+/// and its size, read once (nothing a call writes changes it), the container and its frame as the
+/// search read it, and the three buttons. The parent of the buttons is not part of it: only a call
+/// that writes takes it.
 #[cfg(target_os = "macos")]
 struct TitleBar {
     frame_view: Retained<NSView>,
+    window_size: NSSize,
     container: Retained<NSView>,
+    container_found: NSRect,
     buttons: [Retained<NSButton>; BUTTONS],
-    parents: [Retained<NSView>; BUTTONS],
 }
 
 /// A title bar found, or the answer of a window that has none to place.
@@ -599,36 +659,51 @@ enum Found {
 
 #[cfg(target_os = "macos")]
 impl TitleBar {
-    /// Steps 2 to 5 of presentation.md 15.3: the window of `view`, its style, its three buttons,
-    /// the container of its title bar, found without `superview`: the child, holding close, of the
-    /// view close shares with `view` (the frame of the window). Only reads; the marker proves the
-    /// main thread (P154).
-    fn find(view: &NSView, _main: MainThreadMarker, tolerance: f64) -> Found {
+    /// Steps 2 to 5 of presentation.md 15.3: the window of `view`, its style, its three buttons
+    /// (and, for a placement, the refusal of a row of `row_height_pt` lower than one of them:
+    /// step 4, before the container is looked for), the container of its title bar, found without
+    /// `superview`: the child, holding close, of the view close shares with `view` (the frame of
+    /// the window); the one copy of a list of children a call that only reads makes. Only reads;
+    /// the marker proves the main thread (P154).
+    fn find(
+        view: &NSView,
+        _main: MainThreadMarker,
+        tolerance: f64,
+        row_height_pt: Option<f64>,
+    ) -> Result<Found, BridgeError> {
         let Some(window) = view.window() else {
-            return Found::Answer(ButtonsPlacement::NoButtons);
+            return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         };
         let style = window.styleMask();
         if style.contains(NSWindowStyleMask::FullScreen) {
-            return Found::Answer(ButtonsPlacement::SystemPlaced);
+            return Ok(Found::Answer(ButtonsPlacement::SystemPlaced));
         }
         if !style.contains(NSWindowStyleMask::Titled) {
-            return Found::Answer(ButtonsPlacement::NoButtons);
+            return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         }
         let (Some(close), Some(minimize), Some(zoom)) = (
             window.standardWindowButton(NSWindowButton::CloseButton),
             window.standardWindowButton(NSWindowButton::MiniaturizeButton),
             window.standardWindowButton(NSWindowButton::ZoomButton),
         ) else {
-            return Found::Answer(ButtonsPlacement::NoButtons);
+            return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         };
         if close.isHidden() {
-            return Found::Answer(ButtonsPlacement::NoButtons);
+            return Ok(Found::Answer(ButtonsPlacement::NoButtons));
         }
-        let unbuilt = Found::Answer(ButtonsPlacement::Unplaced { as_before: true });
+        if let Some(row_height_pt) = row_height_pt {
+            check_fits(
+                row_height_pt,
+                [&close, &minimize, &zoom].map(|button| button.frame().size.height),
+            )?;
+        }
+        let unbuilt = Ok(Found::Answer(ButtonsPlacement::Unplaced {
+            as_before: true,
+        }));
         let Some(frame_view) = close.ancestorSharedWithView(view) else {
             return unbuilt;
         };
-        let Some(container) = child_holding(&frame_view, &close) else {
+        let Some(container) = child_holding(&frame_view.subviews(), &close) else {
             return unbuilt;
         };
         // The frame of the window is drawn at the window's origin, unflipped: its coordinates are
@@ -638,41 +713,20 @@ impl TitleBar {
         if !same_rect(&frame, &in_window, tolerance) {
             return unbuilt;
         }
-        let Some(close_parent) = parent_in(&container, &close) else {
-            return unbuilt;
-        };
-        // The three buttons share their parent in the bars AppKit builds: its children, read
-        // once, say so; a button elsewhere is looked for from the container.
-        let siblings = close_parent.subviews();
-        let parent_of = |button: &NSView| {
-            if siblings.iter().any(|child| core::ptr::eq(&*child, button)) {
-                Some(close_parent.clone())
-            } else {
-                parent_in(&container, button)
-            }
-        };
-        let (Some(minimize_parent), Some(zoom_parent)) = (parent_of(&minimize), parent_of(&zoom))
-        else {
-            return unbuilt;
-        };
-        Found::Bar(TitleBar {
+        Ok(Found::Bar(TitleBar {
+            window_size: frame_view.frame().size,
             frame_view,
             container,
+            container_found: frame,
             buttons: [close, minimize, zoom],
-            parents: [close_parent, minimize_parent, zoom_parent],
-        })
-    }
-
-    /// The height of the window, in its coordinates (the frame of the window covers it).
-    fn window_height(&self) -> f64 {
-        self.frame_view.frame().size.height
+        }))
     }
 
     /// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner.
     fn top_left(&self, rect: NSRect) -> Rect {
         Rect {
             left: rect.origin.x,
-            top: self.window_height() - (rect.origin.y + rect.size.height),
+            top: self.window_size.height - (rect.origin.y + rect.size.height),
             width: rect.size.width,
             height: rect.size.height,
         }
@@ -681,7 +735,7 @@ impl TitleBar {
     /// A rectangle from the window's top-left corner, in the window's coordinates.
     fn window_rect(&self, rect: Rect) -> NSRect {
         NSRect::new(
-            NSPoint::new(rect.left, self.window_height() - rect.top - rect.height),
+            NSPoint::new(rect.left, self.window_size.height - rect.top - rect.height),
             NSSize::new(rect.width, rect.height),
         )
     }
@@ -690,9 +744,18 @@ impl TitleBar {
 #[cfg(target_os = "macos")]
 impl BarFrames for TitleBar {
     type Bar = Weak<NSView>;
+    type Parent = Retained<NSView>;
 
     fn window_width(&self) -> f64 {
-        self.frame_view.frame().size.width
+        self.window_size.width
+    }
+
+    fn window_height(&self) -> f64 {
+        self.window_size.height
+    }
+
+    fn bar_as_found(&self) -> Rect {
+        self.top_left(self.container_found)
     }
 
     fn bar(&self) -> Rect {
@@ -700,29 +763,43 @@ impl BarFrames for TitleBar {
     }
 
     fn buttons(&self) -> [Rect; BUTTONS] {
-        core::array::from_fn(|index| {
-            let in_window =
-                self.parents[index].convertRect_toView(self.buttons[index].frame(), None);
-            self.top_left(in_window)
-        })
+        self.buttons
+            .each_ref()
+            .map(|button| self.top_left(button.convertRect_toView(button.bounds(), None)))
+    }
+
+    /// The view close shares with minimize, a view of the container (or the container itself),
+    /// whose children hold the three buttons, compared by address: the second copy of a list of
+    /// children, made only by a call that writes. No search further down: a bar where the three
+    /// are not its direct children is of another form.
+    fn parent_of_buttons(&self) -> Option<Retained<NSView>> {
+        let [close, minimize, _] = &self.buttons;
+        let parent = close.ancestorSharedWithView(minimize)?;
+        if !parent.isDescendantOf(&self.container) {
+            return None;
+        }
+        let children = parent.subviews();
+        let buttons_among = children
+            .iter()
+            .filter(|child| {
+                let child: &NSView = child;
+                self.buttons.iter().any(|button| {
+                    let button: &NSView = button;
+                    core::ptr::eq(child, button)
+                })
+            })
+            .count();
+        (buttons_among == BUTTONS).then_some(parent)
     }
 
     fn set_bar(&mut self, frame: Rect) {
         self.container.setFrame(self.window_rect(frame));
     }
 
-    fn set_button_origin(&mut self, button: usize, left: f64, top: f64) {
-        let size = self.buttons[button].frame().size;
-        let target = self.window_rect(Rect {
-            left,
-            top,
-            width: size.width,
-            height: size.height,
-        });
+    fn set_button_origin(&mut self, parent: &Retained<NSView>, button: usize, frame: Rect) {
+        let target = self.window_rect(frame);
         // Converted after the container is written: the parent may have moved with it.
-        let in_parent = self
-            .frame_view
-            .convertRect_toView(target, Some(&self.parents[button]));
+        let in_parent = self.frame_view.convertRect_toView(target, Some(parent));
         self.buttons[button].setFrameOrigin(in_parent.origin);
     }
 
@@ -745,33 +822,18 @@ fn same_rect(a: &NSRect, b: &NSRect, tolerance: f64) -> bool {
         && near(a.size.height, b.size.height, tolerance)
 }
 
-/// The child of `view` that holds `inner` (or is it).
+/// The one of `children` that holds `inner` (or is it).
 #[cfg(target_os = "macos")]
-fn child_holding(view: &NSView, inner: &NSView) -> Option<Retained<NSView>> {
-    view.subviews()
-        .iter()
-        .find(|child| inner.isDescendantOf(child))
-}
-
-/// The view, `top` or one under it, that `inner` is a direct child of, found by going down from
-/// `top` through the children that hold `inner`; each step goes one level down a finite tree.
-#[cfg(target_os = "macos")]
-fn parent_in(top: &Retained<NSView>, inner: &NSView) -> Option<Retained<NSView>> {
-    let mut level = top.clone();
-    loop {
-        let child = child_holding(&level, inner)?;
-        if core::ptr::eq(&*child, inner) {
-            return Some(level);
-        }
-        level = child;
-    }
+fn child_holding(children: &NSArray<NSView>, inner: &NSView) -> Option<Retained<NSView>> {
+    children.iter().find(|child| inner.isDescendantOf(child))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A row every bound of which is refused, value by value, before anything is read.
+    /// A row every bound of which is refused, value by value and by the bottom of the row, before
+    /// anything is read.
     #[test]
     fn row_out_of_bounds_is_refused() {
         let row = ButtonRow {
@@ -800,6 +862,12 @@ mod tests {
             },
             ButtonRow {
                 height_pt: 0.0,
+                ..row
+            },
+            // Each value finite, their sum not: the container would grow to an infinite height.
+            ButtonRow {
+                top_pt: f64::MAX,
+                height_pt: f64::MAX,
                 ..row
             },
             ButtonRow {
@@ -833,8 +901,9 @@ mod tests {
     mod on_a_double {
         use super::super::*;
 
-        /// The width of the window of the double, in points.
+        /// The width and the height of the window of the double, in points.
         const WIDTH: f64 = 800.0;
+        const HEIGHT: f64 = 500.0;
 
         /// The tolerance of the tests, in points.
         const TOLERANCE: f64 = 0.5;
@@ -885,14 +954,23 @@ mod tests {
         }
 
         /// A title bar that may refuse to move: its buttons stay where they are, or, after a given
-        /// count of writes, it lays the bar and the buttons out itself, as AppKit may.
+        /// count of writes, it lays the bar and the buttons out itself, as AppKit may; or it is of
+        /// another form, the three buttons not the direct children of one view of the container.
         struct Double {
             width: f64,
+            height: f64,
             bar: Rect,
+            /// The frame of the container as the search of a call read it: frozen at the start of
+            /// each call ([`Double::search`]), as AppKit's title bar keeps the one `find` read.
+            found: Rect,
             buttons: [Rect; BUTTONS],
             bar_id: u32,
             buttons_stay: bool,
             relaid: Option<(usize, Rect, [Rect; BUTTONS])>,
+            another_form: bool,
+            /// How many times the parent of the buttons was taken: what stands, in the double, for
+            /// the second copy of a list of children.
+            parents_taken: core::cell::Cell<usize>,
             writes: Vec<Write>,
         }
 
@@ -900,13 +978,24 @@ mod tests {
             fn new(side: Side) -> Self {
                 Double {
                     width: WIDTH,
+                    height: HEIGHT,
                     bar: SYSTEM_BAR,
+                    found: SYSTEM_BAR,
                     buttons: system_buttons(&SYSTEM_BAR, side),
                     bar_id: 1,
                     buttons_stay: false,
                     relaid: None,
+                    another_form: false,
+                    parents_taken: core::cell::Cell::new(0),
                     writes: Vec::new(),
                 }
+            }
+
+            /// The search of the title bar, at the start of a call: the frame of the container is
+            /// read once and frozen for the call.
+            fn search(&mut self) -> &mut Self {
+                self.found = self.bar;
+                self
             }
 
             fn wrote(&mut self, write: Write) {
@@ -922,9 +1011,18 @@ mod tests {
 
         impl BarFrames for Double {
             type Bar = u32;
+            type Parent = ();
 
             fn window_width(&self) -> f64 {
                 self.width
+            }
+
+            fn window_height(&self) -> f64 {
+                self.height
+            }
+
+            fn bar_as_found(&self) -> Rect {
+                self.found
             }
 
             fn bar(&self) -> Rect {
@@ -935,17 +1033,22 @@ mod tests {
                 self.buttons
             }
 
+            fn parent_of_buttons(&self) -> Option<()> {
+                self.parents_taken.set(self.parents_taken.get() + 1);
+                (!self.another_form).then_some(())
+            }
+
             fn set_bar(&mut self, frame: Rect) {
                 self.bar = frame;
                 self.wrote(Write::Bar(frame));
             }
 
-            fn set_button_origin(&mut self, button: usize, left: f64, top: f64) {
+            fn set_button_origin(&mut self, _parent: &(), button: usize, frame: Rect) {
                 if !self.buttons_stay {
-                    self.buttons[button].left = left;
-                    self.buttons[button].top = top;
+                    self.buttons[button].left = frame.left;
+                    self.buttons[button].top = frame.top;
                 }
-                self.wrote(Write::Button(button, left, top));
+                self.wrote(Write::Button(button, frame.left, frame.top));
             }
 
             fn holds(&self, bar: &u32) -> bool {
@@ -995,9 +1098,7 @@ mod tests {
         fn buttons_centred_in_the_row_from_their_starting_side() {
             for side in [Side::Left, Side::Right] {
                 let mut double = Double::new(side);
-                let (group, moved, before) = placed(
-                    place_on(&mut double, &ROW).unwrap_or_else(|error| panic!("{side:?}: {error}")),
-                );
+                let (group, moved, before) = placed(place_on(double.search(), &ROW));
                 assert!(
                     moved && before.is_some(),
                     "{side:?}: a placement that wrote"
@@ -1031,32 +1132,153 @@ mod tests {
             }
         }
 
-        /// A second call finds the buttons in place and writes nothing; it gives no place.
+        /// A row whose bottom passes the bottom of the window, then a margin larger than its width:
+        /// neither is refused, both are placed; the container never grows past the window, the
+        /// buttons stay on the row. Red if a row is refused or not `Placed`, if the container is
+        /// written higher than the window, or if a button is off its place in the row.
+        #[test]
+        fn row_outside_the_window_is_placed_not_refused() {
+            let rows = [
+                ButtonRow {
+                    top_pt: HEIGHT - 20.0,
+                    ..ROW
+                },
+                ButtonRow {
+                    left_pt: WIDTH + 100.0,
+                    ..ROW
+                },
+            ];
+            for row in rows {
+                assert_eq!(check_row(&row), Ok(()), "{row:?} refused");
+                let mut double = Double::new(Side::Left);
+                let (_, moved, _) = placed(place_on(double.search(), &row));
+                assert!(moved, "{row:?}: the placement wrote nothing");
+                let wanted = (row.top_pt + row.height_pt).min(HEIGHT);
+                assert_near(double.bar.height, wanted, "the container's height");
+                for write in &double.writes {
+                    if let Write::Bar(frame) = write {
+                        assert!(
+                            frame.top + frame.height <= HEIGHT,
+                            "{row:?}: the container written past the window: {frame:?}"
+                        );
+                    }
+                }
+                let centre = row.top_pt + row.height_pt / 2.0;
+                for (index, button) in double.buttons.iter().enumerate() {
+                    assert_near(button.top + button.height / 2.0, centre, "centred");
+                    assert_near(
+                        button.left,
+                        row.left_pt + SYSTEM_ACROSS[index] - SYSTEM_ACROSS[0],
+                        "the margin and the gaps of the system",
+                    );
+                }
+            }
+        }
+
+        /// A second call finds the buttons in place and writes nothing; it gives no place, and
+        /// never takes the parent of the buttons (the second copy of a list of children is made
+        /// only by a call that writes). Red if the second call writes, gives a place, or takes the
+        /// parent.
         #[test]
         fn second_call_writes_nothing() {
             let mut double = Double::new(Side::Left);
-            let _ = placed(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+            let _ = placed(place_on(double.search(), &ROW));
+            assert_eq!(
+                double.parents_taken.get(),
+                1,
+                "the call that wrote took the parent once"
+            );
             double.writes.clear();
-            let (_, moved, before) =
-                placed(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+            double.parents_taken.set(0);
+            let (_, moved, before) = placed(place_on(double.search(), &ROW));
             assert!(!moved, "the second call moved");
             assert!(before.is_none(), "a call that only reads gave a place");
             assert!(double.writes.is_empty(), "the second call wrote");
+            assert_eq!(
+                double.parents_taken.get(),
+                0,
+                "a call that only reads took the parent of the buttons"
+            );
         }
 
-        /// A row lower than a button is refused before anything is written.
+        /// A bar of another form (the three buttons not the direct children of one view of the
+        /// container): a placement or a putting back that would write answers
+        /// `Unplaced { as_before: true }`, nothing written; a call where all is in place answers
+        /// `Placed { moved: false }`. Red if anything is written on such a bar, if a call that
+        /// would write answers otherwise, or if a call in place is refused for the form of a bar it
+        /// does not write.
         #[test]
-        fn row_lower_than_a_button_is_refused_before_any_write() {
+        fn bar_of_another_form_is_never_written() {
             let mut double = Double::new(Side::Left);
-            let low = ButtonRow {
-                height_pt: BUTTON.1 - 1.0,
-                ..ROW
+            double.another_form = true;
+            let (bar, buttons) = (double.bar, double.buttons);
+            assert!(
+                unplaced(place_on(double.search(), &ROW)),
+                "the answer says the buttons are not as before"
+            );
+            assert!(double.writes.is_empty(), "a placement wrote on it");
+            assert_eq!((double.bar, double.buttons), (bar, buttons));
+
+            let mut double = Double::new(Side::Left);
+            let (_, _, before) = placed(place_on(double.search(), &ROW));
+            let Some(before) = before else {
+                panic!("the placement gave no place");
             };
-            assert!(matches!(
-                place_on(&mut double, &low),
+            double.another_form = true;
+            double.writes.clear();
+            let (_, moved, _) = placed(place_on(double.search(), &ROW));
+            assert!(!moved && double.writes.is_empty(), "a call in place wrote");
+            assert!(
+                unplaced(restore_on(
+                    double.search(),
+                    &before.bar,
+                    &before.place,
+                    TOLERANCE
+                )),
+                "the answer says the buttons are not as before"
+            );
+            assert!(double.writes.is_empty(), "a putting back wrote on it");
+        }
+
+        /// A container whose top is not the window's (2 points lower): the height of the target
+        /// counts from the window's top, so its bottom would pass the row by 2 points, under the
+        /// header. A placement answers `Unplaced { as_before: true }`, nothing written, on both
+        /// sides. Red if anything is written on such a bar, or if the answer is another. (A putting
+        /// back follows rule R, the top read again: `system_buttons_restore_keeps_the_current_width`.)
+        #[test]
+        fn bar_below_the_window_top_is_never_placed() {
+            let lower = Rect {
+                top: 2.0,
+                ..SYSTEM_BAR
+            };
+            for side in [Side::Left, Side::Right] {
+                let mut double = Double::new(side);
+                double.bar = lower;
+                double.buttons = system_buttons(&lower, side);
+                let (bar, buttons) = (double.bar, double.buttons);
+                assert!(
+                    unplaced(place_on(double.search(), &ROW)),
+                    "{side:?}: the answer says the buttons are not as before"
+                );
+                assert!(
+                    double.writes.is_empty(),
+                    "{side:?}: a placement wrote on it"
+                );
+                assert_eq!((double.bar, double.buttons), (bar, buttons));
+            }
+        }
+
+        /// A row lower than one of the buttons read is refused (step 4, checked by the search of the
+        /// title bar before the container is looked for); one as high as the highest is not. Red if
+        /// a single button lower than the row is let through, or a row exactly as high refused.
+        #[test]
+        fn row_lower_than_a_button_is_refused() {
+            let heights = [BUTTON.1, BUTTON.1, BUTTON.1 + 2.0];
+            assert_eq!(
+                check_fits(BUTTON.1 + 1.0, heights),
                 Err(BridgeError::ButtonRowInvalid)
-            ));
-            assert!(double.writes.is_empty(), "a refusal wrote");
+            );
+            assert_eq!(check_fits(BUTTON.1 + 2.0, heights), Ok(()));
         }
 
         /// `system_buttons_restored_when_unplaced`: buttons that refuse to move are read back off
@@ -1067,7 +1289,7 @@ mod tests {
             let mut double = Double::new(Side::Left);
             double.buttons_stay = true;
             let buttons = double.buttons;
-            let as_before = unplaced(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+            let as_before = unplaced(place_on(double.search(), &ROW));
             assert!(as_before, "the answer says the buttons are not as before");
             assert_eq!(
                 double.bar, SYSTEM_BAR,
@@ -1093,14 +1315,27 @@ mod tests {
             let mut double = Double::new(Side::Left);
             double.buttons_stay = true;
             let own = Rect {
+                left: 3.0,
+                top: 2.0,
                 width: WIDTH - 100.0,
-                ..SYSTEM_BAR
+                height: SYSTEM_BAR.height + 2.0,
             };
-            double.relaid = Some((4, own, system_buttons(&own, Side::Left)));
-            let as_before = unplaced(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+            // The placement writes the container and the three buttons; AppKit lays the bar out
+            // after the fourth write.
+            let placement_writes = 1 + BUTTONS;
+            double.relaid = Some((placement_writes, own, system_buttons(&own, Side::Left)));
+            let as_before = unplaced(place_on(double.search(), &ROW));
             assert!(
                 !as_before,
                 "a bar laid out by AppKit meanwhile said as before"
+            );
+            assert_eq!(
+                double.writes.get(placement_writes),
+                Some(&Write::Bar(Rect {
+                    height: SYSTEM_BAR.height,
+                    ..own
+                })),
+                "the putting back did not write the container read back, at the height read before"
             );
         }
 
@@ -1113,8 +1348,7 @@ mod tests {
         fn system_buttons_restore_keeps_the_current_width() {
             for side in [Side::Left, Side::Right] {
                 let mut double = Double::new(side);
-                let (_, _, before) =
-                    placed(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+                let (_, _, before) = placed(place_on(double.search(), &ROW));
                 let Some(before) = before else {
                     panic!("{side:?}: the placement gave no place");
                 };
@@ -1131,7 +1365,12 @@ mod tests {
                     ..button
                 });
                 double.writes.clear();
-                let (_, moved, _) = placed(restore_on(&mut double, &before, TOLERANCE));
+                let (_, moved, _) = placed(restore_on(
+                    double.search(),
+                    &before.bar,
+                    &before.place,
+                    TOLERANCE,
+                ));
                 assert!(moved, "{side:?}: the putting back wrote nothing");
                 assert_eq!(
                     double.writes.first(),
@@ -1160,15 +1399,14 @@ mod tests {
         #[test]
         fn system_buttons_restore_on_a_rebuilt_bar_writes_nothing() {
             let mut double = Double::new(Side::Left);
-            let (_, _, before) =
-                placed(place_on(&mut double, &ROW).unwrap_or_else(|e| panic!("{e}")));
+            let (_, _, before) = placed(place_on(double.search(), &ROW));
             let Some(before) = before else {
                 panic!("the placement gave no place");
             };
             double.bar_id += 1;
             double.writes.clear();
             assert!(matches!(
-                restore_on(&mut double, &before, TOLERANCE),
+                restore_on(double.search(), &before.bar, &before.place, TOLERANCE),
                 Answer::SystemPlaced
             ));
             assert!(

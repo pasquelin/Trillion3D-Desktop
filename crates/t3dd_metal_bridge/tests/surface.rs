@@ -1,12 +1,9 @@
 //! The tests of the surface, without the harness (`docs/design/gpu.md` §12).
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
-//! test on a thread of its own: this binary's `main` runs on the main thread of the process. It
-//! says the name and the result of each test, then the counts passed and skipped; it ends in
-//! failure at the first failure. It takes the arguments the steps of `tools/check.sh` give it
-//! (`--ignored`: the tests of allocation only, else only the others) and those of a run by hand
-//! (a filter of names, `--exact`, `--include-ignored`, `--list`; `--nocapture`, `--test-threads`
-//! and `--quiet` taken without effect); any other argument is refused by its name. Without an
+//! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
+//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
+//! and reports the tests; the context of a test here is the marker of the main thread. Without an
 //! adapter at the floor, a test of a device says "skipped", with the reason, and passes.
 //!
 //! Nothing is left on the screen: the views are never in a window, so nothing is shown; every
@@ -21,13 +18,16 @@ use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSiz
 #[cfg(target_os = "macos")]
 mod common;
 
+/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+#[cfg(target_os = "macos")]
+mod main_thread_runner;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
     use core::num::NonZeroUsize;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
-    use std::panic::AssertUnwindSafe;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -48,6 +48,7 @@ mod apple {
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
+    use super::main_thread_runner::{self, Outcome, Ran, Test};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -60,6 +61,10 @@ mod apple {
 
     /// The rounds an allocation test counts, once primed.
     const ROUNDS: usize = 16;
+
+    /// The batches of a submission that a batch which presents cuts: one before it, itself, one
+    /// after it.
+    const CUT_SUBMISSION: usize = 3;
 
     /// A description of a layer on the path of the copy.
     const COPY_LAYER: LayerDesc = LayerDesc {
@@ -124,24 +129,11 @@ mod apple {
         },
     };
 
-    /// What a test gives: passed, or skipped with its reason.
-    enum Outcome {
-        Passed,
-        Skipped(&'static str),
-    }
-
-    /// The result of a test: its outcome, or the message of its failure.
-    type Ran = Result<Outcome, String>;
-
-    /// A test: its name, whether it is a test of allocation (run under `--ignored`), its body.
-    struct Test {
-        name: &'static str,
-        allocation: bool,
-        body: fn(MainThreadMarker) -> Ran,
-    }
+    /// The body of a test of this binary: it receives the marker of the main thread.
+    type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test; 29] = [
+    const TESTS: [Test<Body>; 29] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -289,104 +281,21 @@ mod apple {
         },
     ];
 
-    /// Which tests a run takes.
-    struct Choice {
-        ignored: bool,
-        include_ignored: bool,
-        exact: bool,
-        list: bool,
-        filter: Option<String>,
-    }
-
-    impl Choice {
-        fn takes(&self, test: &Test) -> bool {
-            let kind = self.include_ignored || test.allocation == self.ignored;
-            let named = match &self.filter {
-                None => true,
-                Some(filter) if self.exact => test.name == filter,
-                Some(filter) => test.name.contains(filter.as_str()),
-            };
-            kind && named
-        }
-    }
-
-    /// The arguments, or the name of the one refused.
-    fn choice(arguments: impl Iterator<Item = String>) -> Result<Choice, String> {
-        let mut choice = Choice {
-            ignored: false,
-            include_ignored: false,
-            exact: false,
-            list: false,
-            filter: None,
-        };
-        let mut arguments = arguments.peekable();
-        while let Some(argument) = arguments.next() {
-            match argument.as_str() {
-                "--ignored" => choice.ignored = true,
-                "--include-ignored" => choice.include_ignored = true,
-                "--exact" => choice.exact = true,
-                "--list" => choice.list = true,
-                "--nocapture" | "--quiet" | "-q" => {}
-                "--test-threads" => {
-                    arguments.next();
-                }
-                other if other.starts_with("--test-threads=") => {}
-                other if other.starts_with('-') => return Err(other.to_owned()),
-                other if choice.filter.is_none() => choice.filter = Some(other.to_owned()),
-                other => return Err(other.to_owned()),
-            }
-        }
-        Ok(choice)
-    }
-
-    /// Runs the tests the arguments choose; the code of the process.
+    /// Runs the tests the arguments choose, each with the marker of the main thread; the code of
+    /// the process.
     pub(crate) fn run() -> i32 {
-        let Some(main) = MainThreadMarker::new() else {
-            eprintln!("error: the tests of the surface run on the main thread");
-            return 1;
-        };
-        let choice = match choice(std::env::args().skip(1)) {
-            Ok(choice) => choice,
-            Err(refused) => {
-                eprintln!("error: unknown argument `{refused}`");
-                return 1;
-            }
-        };
-        if choice.list {
-            for test in TESTS.iter().filter(|test| choice.takes(test)) {
-                println!("{}: test", test.name);
-            }
-            return 0;
-        }
-        let (mut passed, mut skipped) = (0, 0);
-        for test in TESTS.iter().filter(|test| choice.takes(test)) {
-            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| (test.body)(main)));
-            match ran {
-                Ok(Ok(Outcome::Passed)) => {
-                    passed += 1;
-                    println!("test {} ... ok", test.name);
-                }
-                Ok(Ok(Outcome::Skipped(reason))) => {
-                    skipped += 1;
-                    println!("test {} ... skipped: {reason}", test.name);
-                }
-                Ok(Err(message)) => {
-                    println!("test {} ... FAILED: {message}", test.name);
-                    return 1;
-                }
-                Err(_) => {
-                    println!("test {} ... FAILED (panicked)", test.name);
-                    return 1;
-                }
-            }
-        }
-        println!("test result: ok. {passed} passed; {skipped} skipped");
-        0
+        main_thread_runner::run(
+            "the tests of the surface",
+            &TESTS,
+            [],
+            |main, []| Ok(main),
+            |main, body| body(*main),
+        )
     }
 
-    /// A failure of a test, with what came instead, unless `holds`.
+    /// A failure of a test, with the fixed text `what`, unless `holds`.
     fn check(holds: bool, what: &str) -> Result<(), String> {
-        if holds { Ok(()) } else { Err(what.to_owned()) }
+        main_thread_runner::check(holds, || what.to_owned())
     }
 
     /// The value, or the failure of the test with what came instead.
@@ -564,8 +473,8 @@ mod apple {
             Ok(Self {
                 pool: must(opened.device.create_pool(queue), "a pool")?,
                 texture,
-                batches: Vec::with_capacity(1),
-                spent: Vec::with_capacity(1),
+                batches: Vec::with_capacity(CUT_SUBMISSION),
+                spent: Vec::with_capacity(CUT_SUBMISSION),
             })
         }
 
@@ -584,12 +493,13 @@ mod apple {
             Ok(presented)
         }
 
-        /// A batch that clears the output image, then a cut before the copy.
+        /// A batch that clears the output image, then a cut before the copy. Under Metal 4, the
+        /// pool is busy from the GPU's end of its last batch until Metal's feedback of its commit:
+        /// the opening is tried again, yielding the core, the delay bounding a fault alone. Under
+        /// Metal 3, the pool is free once the value is reached, which the submission waited for:
+        /// a refusal fails at once.
         fn open(&mut self, device: &BridgeDevice) -> Result<NativeBatch, String> {
-            let mut batch = must(
-                device.open_batch(&mut self.pool, BatchKind::Frame),
-                "a batch",
-            )?;
+            let mut batch = open_in(device, &mut self.pool)?;
             must(batch.clear(device, self.texture, CLEAR), "the clear")?;
             let cut = Cut {
                 before: PassStages::RENDER,
@@ -602,6 +512,16 @@ mod apple {
         /// Submits `batch`, waits for the GPU at most `FAULT_DELAY`, and takes its parts back.
         fn submit(&mut self, device: &BridgeDevice, batch: NativeBatch) -> Result<(), String> {
             self.batches.push(batch);
+            self.submit_and_wait(device)?;
+            while let Some(parts) = self.spent.pop() {
+                must(self.pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(())
+        }
+
+        /// Submits the batches of the list, and waits for the GPU at most `FAULT_DELAY`; their
+        /// parts are left in the list of the spent batches.
+        fn submit_and_wait(&mut self, device: &BridgeDevice) -> Result<(), String> {
             let value = must(
                 device.submit(&mut self.batches, &[], &mut self.spent),
                 "the submission",
@@ -615,10 +535,48 @@ mod apple {
                 )?;
                 std::thread::yield_now();
             }
-            while let Some(parts) = self.spent.pop() {
-                must(self.pool.recycle(parts), "the parts back to their pool")?;
-            }
             Ok(())
+        }
+
+        /// Presents `image` in one submission of three batches that the batch which presents
+        /// cuts: an empty batch of `pools[0]`, the presenter's, an empty batch of `pools[1]`
+        /// (under Metal 4, the run before it, its own commit, the run after it); waits for the GPU
+        /// and gives each set of parts back to its pool. Gives the refusal of `present`, if any.
+        fn present_between(
+            &mut self,
+            device: &BridgeDevice,
+            surface: &mut BridgeSurface,
+            image: SurfaceImage,
+            pools: &mut [CommandPool; 2],
+        ) -> Result<Result<(), BridgeError>, String> {
+            let [before, after] = pools;
+            let first = open_in(device, before)?;
+            let mut shown = self.open(device)?;
+            let presented = shown.present(device, surface, self.texture, image, None);
+            let last = open_in(device, after)?;
+            self.batches.extend([first, shown, last]);
+            self.submit_and_wait(device)?;
+            for (parts, pool) in self.spent.drain(..).zip([before, &mut self.pool, after]) {
+                must(pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(presented)
+        }
+    }
+
+    /// A batch of `pool`. Under Metal 4, the pool is busy from the GPU's end of its last batch
+    /// until Metal's feedback of its commit: the opening is tried again, yielding the core, the
+    /// delay bounding a fault alone. Under Metal 3, the pool is free once the value is reached,
+    /// which the submission waited for: a refusal fails at once.
+    fn open_in(device: &BridgeDevice, pool: &mut CommandPool) -> Result<NativeBatch, String> {
+        let start = Instant::now();
+        let feedback = device.api() == ApiPath::Metal4;
+        loop {
+            match device.open_batch(pool, BatchKind::Frame) {
+                Err(BridgeError::PoolBusy) if feedback && start.elapsed() < FAULT_DELAY => {
+                    std::thread::yield_now();
+                }
+                opened => return must(opened, "a batch"),
+            }
         }
     }
 
@@ -1797,9 +1755,10 @@ mod apple {
     }
 
     /// Every branch of `acquire`, and a presentation after each, counted once primed: without a
-    /// link, a new image of the layer (`nextDrawable`), then the image held; with a link, the image
-    /// `link_update` took, then the one waiting in the sink. The delegate runs on the counted
-    /// thread.
+    /// link, a new image of the layer (`nextDrawable`), then the image held; a presentation in a
+    /// submission of several batches that it cuts (under Metal 4, the run before it, its own
+    /// commit, the run after it); with a link, the image `link_update` took, then the one waiting
+    /// in the sink. The delegate runs on the counted thread.
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -1822,6 +1781,30 @@ mod apple {
         });
         outcome?;
         check(counted == 0, "acquire or present allocated, without a link")?;
+        // A submission that a batch which presents cuts, primed once, then counted.
+        let queue = must(device.queue(0), "the queue")?;
+        let mut pools = [
+            must(device.create_pool(queue), "a pool")?,
+            must(device.create_pool(queue), "a pool")?,
+        ];
+        let mut cut_by_a_presentation = || -> Result<(), String> {
+            let surface = some(made.surface.as_mut(), "the surface")?;
+            let image = some(surface.acquire(), "an image")?;
+            must(
+                presenter.present_between(device, surface, image, &mut pools)?,
+                "present between two batches",
+            )
+        };
+        cut_by_a_presentation()?;
+        let mut outcome = Ok(());
+        let (counted, ()) = allocations(|| {
+            outcome = (0..ROUNDS).try_for_each(|_| cut_by_a_presentation());
+        });
+        outcome?;
+        check(
+            counted == 0,
+            "a submission cut by a batch that presents allocated",
+        )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         check(
             surface

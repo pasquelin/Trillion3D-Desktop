@@ -32,7 +32,9 @@
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
 //! submission, and the presentation layer of a window; under macOS, the place of the three buttons
-//! of the system of that window, in a row of its own header (F35).
+//! of the system of that window, in a row of its own header (F35), and, in the full screen of the
+//! system, the head of that window held whole: the detached title bar hidden, three buttons made by
+//! AppKit on the row and their signs, the band of the menu bar read (F36).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -54,6 +56,7 @@ mod device;
 mod encode;
 mod epoch;
 mod event;
+mod full_screen_head;
 mod memory;
 mod pool;
 mod queue;
@@ -65,7 +68,7 @@ mod times;
 mod upload;
 mod window_buttons;
 
-// The surface of the crate: the functions of the audit it holds (F1 to F35) and the types
+// The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
 pub use cut::{Cut, PassStages};
 pub use device::{
@@ -77,9 +80,13 @@ pub use encode::{
 };
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};
+pub use full_screen_head::{
+    BarState, FullScreenHead, HeadAnswer, HeadGivenBack, MenuBand, UnheldWhy,
+    hold_full_screen_head, read_menu_band, release_full_screen_head, show_full_screen_signs,
+};
 pub use memory::{
-    BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
-    TextureFormat, TextureUsage, ViewDesc,
+    BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
+    TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
     BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,
@@ -94,7 +101,7 @@ pub use surface::{
 };
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
 pub use window_buttons::{
     ButtonRow, ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
 };
@@ -258,7 +265,7 @@ pub(crate) mod common;
 
 /// What the tests share: a result taken whole, or the test fails with what it held; a flag
 /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
-/// too rather than spin.
+/// too rather than spin; a wait for a fact, bounded only by the delay of a fault.
 #[cfg(test)]
 pub(crate) mod test_support {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -274,6 +281,15 @@ pub(crate) mod test_support {
             eprintln!("skipped: no adapter of this machine takes Metal 4");
         }
         found
+    }
+
+    /// Waits until `fact` holds, yielding the core; the delay only bounds a fault.
+    pub(crate) fn wait_until(what: &str, mut fact: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !fact() {
+            assert!(start.elapsed() < crate::common::FAULT_DELAY, "{what}");
+            std::thread::yield_now();
+        }
     }
 
     /// Raises its flag when it dies, at the end of its thread or during a failure.
