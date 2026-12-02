@@ -2501,8 +2501,9 @@ mod declared {
     #[event_topic(name = "confirmation.requested")]
     type ConfirmationRequested = WordsPayload;
 
-    /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired,
-    /// 3 withdrawn by the end or the stop of its replay.
+    /// A confirmation was resolved, `{token, outcome}`: only 1 approves; 0 refused, 2 expired.
+    ///
+    /// Outcome 3: withdrawn by the end or the stop of the replay that made the request.
     #[event_topic(name = "confirmation.resolved")]
     type ConfirmationResolved = WordsPayload;
 
