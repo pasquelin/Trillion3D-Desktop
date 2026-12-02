@@ -213,35 +213,45 @@ struct Stats {
     no_image: u64,
     first: Option<Instant>,
     latest: Option<Instant>,
-    /// When the last image was presented, while images follow one another: the start of the
-    /// next time between two images. At rest, none: a pause is not the time of an image.
-    last: Option<Instant>,
+    /// The longest time between two images presented that is the time of an image, the readout's
+    /// period: a longer one is a pause (the editor draws nothing at rest), not counted.
+    period: Duration,
     intervals: u64,
     total: Duration,
     worst: Duration,
 }
 
 impl Stats {
+    /// The counts of no image yet, a time longer than `period` between two images a pause.
+    fn new(period: Duration) -> Self {
+        Self {
+            period,
+            ..Self::default()
+        }
+    }
+
+    /// An image composed at `now`, presented or skipped as `shown` says. The time since the image
+    /// presented before is counted whatever asked them (a command that moves the camera, something
+    /// that plays), as the readout of the header counts it.
     fn count(&mut self, shown: Shown, now: Instant) {
         match shown {
             Shown::Presented => {
                 self.presented += 1;
-                if let Some(interval) = self.last.map(|last| now - last) {
+                if let Some(interval) = self
+                    .latest
+                    .map(|last| now.saturating_duration_since(last))
+                    .filter(|interval| *interval <= self.period)
+                {
                     self.intervals += 1;
                     self.total += interval;
                     self.worst = self.worst.max(interval);
                 }
                 self.first.get_or_insert(now);
                 self.latest = Some(now);
-                self.last = Some(now);
             }
             Shown::InFlight => self.in_flight += 1,
             Shown::NoImage => self.no_image += 1,
         }
-    }
-
-    fn pause(&mut self) {
-        self.last = None;
     }
 
     fn mean(&self) -> Duration {
@@ -4636,12 +4646,13 @@ struct App {
 
 impl App {
     fn new(options: Options, proxy: EventLoopProxy<Wake>, events: EventsLog) -> Self {
+        let period = Duration::from_secs_f64(options.readout_period_ms / f64::from(MILLI));
         Self {
             events,
             options,
             proxy,
             running: None,
-            stats: Stats::default(),
+            stats: Stats::new(period),
             cadence: Cadence::default(),
             deadline: None,
             failure: None,
@@ -7773,9 +7784,6 @@ impl ApplicationHandler<Wake> for App {
                 // the image the test checks is composed here.
                 self.draw_or_fail(event_loop);
             }
-            if !live {
-                self.stats.pause();
-            }
         } else {
             // The window shows nothing (covered, put away, hidden): no image is composed, but the
             // commands called are applied all the same: a row of a menu of the system, a key held
@@ -7792,7 +7800,6 @@ impl ApplicationHandler<Wake> for App {
                     self.fail(event_loop, message);
                 }
             }
-            self.stats.pause();
             let until = match (wake, self.deadline) {
                 (Some(wake), Some(deadline)) => Some(wake.min(deadline)),
                 (wake, deadline) => wake.or(deadline),
@@ -8452,6 +8459,41 @@ mod tests {
     /// word of the rate, nor a separator before the memory.
     fn no_rate(text: &str) -> bool {
         !text.contains("FPS") && !text.contains('–') && !text.contains('·')
+    }
+
+    #[test]
+    fn the_counts_say_the_rate_of_the_images_presented_whatever_asks_them_a_pause_left_out() {
+        let period = Duration::from_millis(200);
+        let mut stats = Stats::new(period);
+        let start = Instant::now();
+        let step = Duration::from_micros(8_333);
+        // A camera moved by the pointer, an image an event: 120 a second; then a rest of a second,
+        // and ten more, one of them skipped while the GPU still reads.
+        let mut at = start;
+        for _ in 0..120 {
+            stats.count(Shown::Presented, at);
+            at += step;
+        }
+        at += Duration::from_secs(1);
+        for index in 0..10 {
+            let shown = if index == 5 {
+                Shown::InFlight
+            } else {
+                Shown::Presented
+            };
+            stats.count(shown, at);
+            at += step;
+        }
+        assert_eq!(stats.presented, 129);
+        assert_eq!(stats.in_flight, 1);
+        // The times between two images presented that follow one another: the rest left out, the
+        // skipped image making one of them twice as long.
+        assert_eq!(stats.intervals, 119 + 8);
+        assert_eq!(stats.worst, 2 * step, "the worst is the skipped image's");
+        let rate = stats.per_second();
+        assert!((115.0..121.0).contains(&rate), "{rate}");
+        let mean = millis(stats.mean());
+        assert!((8.3..8.7).contains(&mean), "{mean}");
     }
 
     #[test]
