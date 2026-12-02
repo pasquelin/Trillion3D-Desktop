@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
-use t3dd_reflect::{ValueToSerde, value_as};
+use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
@@ -217,6 +217,25 @@ pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Val
     }
 }
 
+/// The call that the arguments `args` of `command.call` name, as the gate unwraps it: refused
+/// when they are not those of `command.call`, or when it names itself. The one place of these
+/// two refusals, for the gate and for the check of a script.
+pub(crate) fn named_call(args: &dyn Reflect) -> Result<&CallByNameArgs, CommandError> {
+    let inner = value_as::<CallByNameArgs>(args).ok_or_else(|| {
+        built(
+            codes::INVALID_ARGUMENTS,
+            "command.call takes {\"name\", \"args\"}".to_owned(),
+        )
+    })?;
+    if inner.name == CALL_BY_NAME {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            "command.call does not call itself".to_owned(),
+        ));
+    }
+    Ok(inner)
+}
+
 impl Registry {
     /// `command.call`: the command it names, through every step of the gate.
     pub(crate) fn call_by_name(
@@ -224,17 +243,6 @@ impl Registry {
         source: &mut CallSource,
         request: &CallRequest<'_>,
     ) -> CallTicket {
-        let inner = match &request.args {
-            crate::gate::CallArgs::Json(text) => self
-                .find(CALL_BY_NAME)
-                .and_then(|id| self.decl(id))
-                .ok_or_else(crate::gate::internal)
-                .and_then(|decl| crate::gate::read_args(decl, text))
-                .map(|args| value_as::<CallByNameArgs>(args.as_ref()).cloned()),
-            crate::gate::CallArgs::Value(value) => {
-                Ok(value_as::<CallByNameArgs>(value.as_ref()).cloned())
-            }
-        };
         let mut refused = |error: CommandError| {
             let mut envelope = Box::new(Envelope::new(
                 source.next_invocation(),
@@ -247,22 +255,26 @@ impl Registry {
             envelope.fail(error);
             CallTicket::Ready(envelope)
         };
-        let inner = match inner {
-            Ok(Some(inner)) => inner,
-            Ok(None) => {
-                return refused(built(
-                    codes::INVALID_ARGUMENTS,
-                    "command.call takes {\"name\", \"args\"}".to_owned(),
-                ));
+        let read;
+        let args = match &request.args {
+            crate::gate::CallArgs::Json(text) => {
+                let outcome = self
+                    .find(CALL_BY_NAME)
+                    .and_then(|id| self.decl(id))
+                    .ok_or_else(crate::gate::internal)
+                    .and_then(|decl| crate::gate::read_args(decl, text));
+                read = match outcome {
+                    Ok(read) => read,
+                    Err(error) => return refused(error),
+                };
+                read.as_ref()
             }
+            crate::gate::CallArgs::Value(value) => value.as_ref(),
+        };
+        let inner = match named_call(args) {
+            Ok(inner) => inner,
             Err(error) => return refused(error),
         };
-        if inner.name == CALL_BY_NAME {
-            return refused(built(
-                codes::INVALID_ARGUMENTS,
-                "command.call does not call itself".to_owned(),
-            ));
-        }
         let mut call =
             CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms.max(request.wait_ms));
         call.at = request.at;

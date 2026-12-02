@@ -196,8 +196,8 @@ struct ScriptJob {
     unchecked: u32,
 }
 
-/// The scopes of a replay: those of its caller, never more. Each call of the script is
-/// checked against them; a class under confirmation is granted only when a person
+/// The scopes of a replay: those of its caller, never more. Each call of the script, read as
+/// the gate will play it, is checked against them; a class under confirmation is granted only when a person
 /// confirmed the script, given whole at the gate (`confirmed`); a script read from a path
 /// was not seen by that person, so such a line refuses the run.
 fn replay_grants(
@@ -211,18 +211,18 @@ fn replay_grants(
         let ScriptLine::Call(call) = line else {
             continue;
         };
-        let (decl, waits) = line_waits(registry, call, caller)?;
-        if waits {
+        let played = played_line(registry, call)?;
+        if line_waits(registry, &played, caller)? {
             if !confirmed {
                 return Err(built(
                     codes::PERMISSION_DENIED,
                     format!(
                         "line {}: {} waits for a person, who did not see a script read from a path; give the script whole to have it confirmed",
-                        call.line, decl.name
+                        played.line, played.decl.name
                     ),
                 ));
             }
-            grants = grants.grant(decl.effect());
+            grants = grants.grant(played.decl.effect());
         }
     }
     Ok(grants)
@@ -248,48 +248,130 @@ pub(crate) fn check_script(
     let mut confirm = false;
     for line in &script.lines {
         if let ScriptLine::Call(call) = line {
-            // As before a replay from a path.
-            confirm |= line_waits(registry, call, grants)?.1;
+            // As before a replay from a path, each line as the gate will play it.
+            confirm |= line_waits(registry, &played_line(registry, call)?, grants)?;
         }
     }
     Ok(confirm)
 }
 
-/// Whether the call `call` of a script waits for a person for `grants`, with its declaration:
-/// its class and `admin`, or, for a command whose class follows from its arguments, the check
-/// it declares, on its arguments read. The availability is checked when the line is called (a
-/// module the script switches on is off before it starts). A call that would still wait with
-/// every class granted (`admin` kept as the caller holds it) waits for a forced confirmation,
-/// a write marked `admin`: a person confirms it alone, at its own call, never within a
-/// script, which is refused before anything plays.
-fn line_waits(
+/// A line of a script as the gate will play it: a line `command.call` unwrapped once, into the
+/// command it names.
+struct PlayedLine {
+    /// The command played: the one the line names, or the one its `command.call` names.
+    decl: &'static CommandDecl,
+    /// Its arguments, read once, when it declares a check of its scopes.
+    args: Option<Box<dyn Reflect>>,
+    /// A dry run asked by `command.call`: it never waits for a person.
+    dry_run: bool,
+    /// The line, from 1.
+    line: usize,
+}
+
+impl PlayedLine {
+    /// `error`, said with the line.
+    fn at_line(&self, error: &CommandError) -> CommandError {
+        built(error.code(), format!("line {}: {}", self.line, error.0))
+    }
+
+    /// `error`, said with the line and the command played.
+    fn at_command(&self, error: &CommandError) -> CommandError {
+        built(
+            error.code(),
+            format!("line {}: {} {}", self.line, self.decl.name, error.0),
+        )
+    }
+
+    /// The check of its scopes on `grants`, when it declares one: whether it waits for a
+    /// person.
+    fn check(&self, registry: &Registry, grants: Grants) -> Option<Result<bool, CommandError>> {
+        let check = self.decl.gate_check?;
+        let args = self.args.as_deref()?;
+        Some(check(registry, args, grants))
+    }
+}
+
+/// The line `call` of a script as the gate will play it: the declaration of the command played
+/// and its arguments, read once when it declares a check; a line `command.call` read as the
+/// gate reads it, the command it names in its place, with its dry run. A name unknown, a
+/// `command.call` that names itself or arguments that do not read are refused, as the gate
+/// refuses them.
+fn played_line(
     registry: &Registry,
     call: &crate::record::ScriptCall,
-    grants: Grants,
-) -> Result<(&'static CommandDecl, bool), CommandError> {
-    let at_line =
-        |error: CommandError| built(error.code(), format!("line {}: {}", call.line, error.0));
-    let decl = registry
-        .find(&call.name)
-        .and_then(|id| registry.decl(id))
-        .ok_or_else(|| registry.unknown(&call.name))?;
-    let Some(check) = decl.gate_check else {
-        let waits = Registry::admit_scopes(decl, grants, true).map_err(at_line)?;
-        return Ok((decl, waits));
+) -> Result<PlayedLine, CommandError> {
+    let decl = |name: &str| {
+        registry
+            .find(name)
+            .and_then(|id| registry.decl(id))
+            .ok_or_else(|| registry.unknown(name))
     };
-    Registry::admit_scopes(decl, grants, false).map_err(at_line)?;
-    let args = crate::gate::read_args(decl, &call.args).map_err(at_line)?;
-    let waits = check(registry, args.as_ref(), grants).map_err(at_line)?;
-    if waits && check(registry, args.as_ref(), grants.grant_all()).map_err(at_line)? {
-        return Err(built(
-            codes::PERMISSION_DENIED,
-            format!(
-                "line {}: {} waits for a person whatever the classes granted; call it alone: a person confirms it",
-                call.line, decl.name
-            ),
-        ));
+    let mut played = PlayedLine {
+        decl: decl(&call.name)?,
+        args: None,
+        dry_run: false,
+        line: call.line,
+    };
+    let mut text = call.args.as_str();
+    let read;
+    if played.decl.name == crate::batch::CALL_BY_NAME {
+        read = crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?;
+        let inner =
+            crate::batch::named_call(read.as_ref()).map_err(|error| played.at_line(&error))?;
+        played.decl = decl(&inner.name)?;
+        played.dry_run = inner.dry_run;
+        text = &inner.args;
     }
-    Ok((decl, waits))
+    if played.decl.gate_check.is_some() {
+        played.args = Some(
+            crate::gate::read_args(played.decl, text).map_err(|error| played.at_line(&error))?,
+        );
+    }
+    Ok(played)
+}
+
+/// The refusal of a call that waits for a person whatever the classes granted: a write marked
+/// `admin`, which a person confirms alone, at its own call, never within a script.
+fn waits_whatever_granted() -> CommandError {
+    built(
+        codes::PERMISSION_DENIED,
+        "waits for a person whatever the classes granted; call it alone: a person confirms it"
+            .to_owned(),
+    )
+}
+
+/// Whether the line `played` of a script waits for a person for `grants`: its class and
+/// `admin`, or, for a command whose class follows from its arguments, the check it declares,
+/// on its arguments read. The availability is checked when the line is called (a module the
+/// script switches on is off before it starts). A call that would still wait with every class
+/// granted (`admin` kept as the caller holds it) waits for a forced confirmation, a write
+/// marked `admin`: a person confirms it alone, at its own call, never within a script, which
+/// is refused before anything plays. A dry run never waits, as at the gate: its class or its
+/// check refuses it all the same, the check of the lines of a script or the steps of a batch
+/// included.
+fn line_waits(
+    registry: &Registry,
+    played: &PlayedLine,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    let Some(waits) = played.check(registry, grants) else {
+        let waits = Registry::admit_scopes(played.decl, grants, true)
+            .map_err(|error| played.at_line(&error))?;
+        return Ok(waits && !played.dry_run);
+    };
+    Registry::admit_scopes(played.decl, grants, false).map_err(|error| played.at_line(&error))?;
+    let waits = waits.map_err(|error| played.at_line(&error))?;
+    if !waits || played.dry_run {
+        return Ok(false);
+    }
+    let forced = played
+        .check(registry, grants.grant_all())
+        .transpose()
+        .map_err(|error| played.at_line(&error))?;
+    if forced == Some(true) {
+        return Err(played.at_command(&waits_whatever_granted()));
+    }
+    Ok(true)
 }
 
 /// The check of the scopes of `script.validate`: `observe` for a script given whole; a

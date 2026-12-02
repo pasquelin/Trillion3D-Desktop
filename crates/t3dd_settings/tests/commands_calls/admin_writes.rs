@@ -9,10 +9,10 @@
 use serde_json::{Value, json};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSettingsValues, Effect,
-    Envelope, EventSorter, Grants, InvocationId, Plan, Registry, RegistryBuilder, Status, TopicId,
-    codes,
+    Envelope, EventSorter, Grants, InvocationId, Plan, Registry, RegistryBuilder, ScriptReport,
+    Status, StoragePath, StorageRoot, TopicId, codes,
 };
-use t3dd_settings::commands::forms::{Description, GetResult};
+use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
     SETTING_CHANGED, SETTING_COMMANDS, SettingChangedEvent, SettingsCatalog, settings_manual,
 };
@@ -585,14 +585,250 @@ fn an_admin_caller_writes_a_marked_setting() -> Outcome {
     Ok(())
 }
 
-/// A script `t3dd.script.v1` of the calls `calls`, each a command and its arguments.
-fn script(calls: &[(&str, Value)]) -> String {
+/// The text of a script `t3dd.script.v1` of the calls `calls`, each a command and its
+/// arguments: its header is its line 1.
+fn script_text(calls: &[(&str, Value)]) -> String {
     let mut text = String::from("{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n");
     for (name, args) in calls {
         text.push_str(&json!({"call": name, "args": args}).to_string());
         text.push('\n');
     }
-    json!({"script": text}).to_string()
+    text
+}
+
+/// The arguments of `script.run` given the script of the calls `calls` whole.
+fn script(calls: &[(&str, Value)]) -> String {
+    json!({"script": script_text(calls)}).to_string()
+}
+
+/// A line of a script that calls `name` with `args` by `command.call`.
+fn called(name: &str, args: Value) -> (&'static str, Value) {
+    ("command.call", json!({"name": name, "args": args}))
+}
+
+/// The value `name` holds in the position `position` (`session`, `user`), as
+/// `setting.source.list` reads it back for the common value; `None` when it holds none.
+fn held_in(host: &mut Host, name: &str, position: &str) -> Result<Option<String>, Failure> {
+    let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
+    let provenance = envelope
+        .result_as::<ProvenanceResult>()
+        .ok_or_else(|| format!("the provenance of {name}: {envelope:?}"))?;
+    let row = provenance.rows.first().ok_or("the common row")?;
+    Ok(row
+        .candidates
+        .iter()
+        .find(|candidate| candidate.position == position)
+        .map(|candidate| candidate.value.clone()))
+}
+
+/// The report of the replay `envelope` answered.
+fn report(envelope: &Envelope) -> Result<ScriptReport, Failure> {
+    envelope
+        .result_as::<ScriptReport>()
+        .cloned()
+        .ok_or_else(|| format!("a report: {envelope:?}").into())
+}
+
+/// The arguments of `script.run` that name the script of the calls `calls`, written in the
+/// files of the project.
+fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Result<String, Failure> {
+    let path = StoragePath::new(StorageRoot::Project, "scripts/replayed.jsonl").ok_or("a path")?;
+    host.storage
+        .write(&path, script_text(calls).as_bytes())
+        .map_err(|error| format!("the script written: {error:?}"))?;
+    Ok(json!({ "path": path.to_text() }).to_string())
+}
+
+/// `script.run` of `run` asked of a person by `caller`, approved, played and settled: its
+/// final answer.
+fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Result<Envelope, Failure> {
+    let asked = asked(host, caller, "script.run", run)?;
+    let approved = host.run(
+        "confirmation.approve",
+        &json!({"token": asked.token}).to_string(),
+    );
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    host.service_waits(caller);
+    host.settle();
+    Ok(host.answer(asked.invocation))
+}
+
+#[test]
+fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outcome {
+    let mut host = host();
+    let before = state(&mut host, COUNT)?;
+    let ordinary = ("setting.set", json!({"name": COUNT, "value": "9"}));
+    let marked = json!({"name": SCOPES, "value": "[\"admin\"]"});
+    // The marked write called by name, then within a script that `command.call` names.
+    let direct = script(&[ordinary.clone(), called("setting.user.set", marked.clone())]);
+    let nested = script(&[
+        ordinary.clone(),
+        called(
+            "script.run",
+            json!({"script": script_text(&[("setting.user.set", marked)])}),
+        ),
+    ]);
+    let mut caller = agent();
+    for run in [&direct, &nested] {
+        let ticket = host.call_from(&mut caller, "script.run", run);
+        let refused = host.settled(ticket);
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::PERMISSION_DENIED),
+            "{refused:?}"
+        );
+        let text = json_of(&host, &refused)?.to_string();
+        assert!(text.contains("line 3"), "{text}");
+        assert!(text.contains("setting.user.set"), "{text}");
+        assert!(
+            text.contains("call it alone: a person confirms it"),
+            "{text}"
+        );
+        host.settle();
+        assert_eq!(
+            state(&mut host, COUNT)?,
+            before,
+            "the first line never played"
+        );
+        assert_eq!(
+            host.commands.confirmations_time_left(),
+            None,
+            "no person asked"
+        );
+    }
+    // With `admin`, both play.
+    for run in [&direct, &nested] {
+        let started = host.run("script.run", run);
+        assert_eq!(started.error_code(), None, "{started:?}");
+        host.settle();
+        let played = host.answer(started.invocation);
+        assert_eq!(report(&played)?.status, "done", "{played:?}");
+        assert_eq!(value(&mut host, COUNT)?, "9");
+        assert!(value(&mut host, SCOPES)?.contains("admin"));
+        let cleared = host.run("setting.clear", &json!({"names": [COUNT]}).to_string());
+        assert_eq!(cleared.error_code(), None, "{cleared:?}");
+        host.settle();
+    }
+    // Read from a path by a caller granted `control` with `persist` under confirmation, the
+    // reading confirmed: the line that waits refuses the replay before anything plays.
+    let mut host = self::host();
+    let before = state(&mut host, COUNT)?;
+    let run = script_at_path(
+        &host,
+        &[
+            ("setting.set", json!({"name": COUNT, "value": "9"})),
+            called("setting.user.set", json!({"name": COUNT, "value": "5"})),
+        ],
+    )?;
+    let mut reader = agent_with(
+        22,
+        Grants::NONE
+            .grant(Effect::Observe)
+            .grant(Effect::Control)
+            .under_confirmation(Effect::Persist),
+    );
+    let refused = confirmed_run(&mut host, &mut reader, &run)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::PERMISSION_DENIED),
+        "{refused:?}"
+    );
+    let text = json_of(&host, &refused)?.to_string();
+    assert!(
+        text.contains("line 3") && text.contains("setting.user.set"),
+        "{text}"
+    );
+    assert_eq!(
+        state(&mut host, COUNT)?,
+        before,
+        "the first line never played"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_dry_run_called_by_name_in_a_script_plays() -> Outcome {
+    let mut host = host();
+    let before = state(&mut host, SCOPES)?;
+    let run = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "9"})),
+        (
+            "command.call",
+            json!({
+                "name": "setting.user.set",
+                "args": {"name": SCOPES, "value": "[\"admin\"]"},
+                "dry_run": true,
+            }),
+        ),
+    ]);
+    let mut caller = agent();
+    let ticket = host.call_from(&mut caller, "script.run", &run);
+    let started = host.settled(ticket);
+    assert_eq!(started.error_code(), None, "{started:?}");
+    host.settle();
+    let played = host.answer(started.invocation);
+    assert_eq!(report(&played)?.status, "done", "{played:?}");
+    assert_eq!(value(&mut host, COUNT)?, "9");
+    assert_eq!(
+        state(&mut host, SCOPES)?,
+        before,
+        "a dry run writes nothing"
+    );
+    assert_eq!(
+        host.commands.confirmations_time_left(),
+        None,
+        "no person asked"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_script_calling_command_call_by_itself_is_refused_before_it_runs() -> Outcome {
+    let mut host = host();
+    let before = state(&mut host, COUNT)?;
+    let run = script(&[
+        ("setting.set", json!({"name": COUNT, "value": "9"})),
+        called("command.call", json!({"name": "command.list", "args": {}})),
+    ]);
+    let mut caller = agent();
+    let ticket = host.call_from(&mut caller, "script.run", &run);
+    let refused = host.settled(ticket);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    let text = json_of(&host, &refused)?.to_string();
+    assert!(
+        text.contains("line 3") && text.contains("command.call does not call itself"),
+        "{text}"
+    );
+    host.settle();
+    assert_eq!(
+        state(&mut host, COUNT)?,
+        before,
+        "the first line never played"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_confirmed_script_grants_the_class_of_a_command_called_by_name() -> Outcome {
+    let mut host = host();
+    let mut caller = mcp();
+    let run = script(&[called(
+        "setting.user.set",
+        json!({"name": COUNT, "value": "5"}),
+    )]);
+    let replayed = confirmed_run(&mut host, &mut caller, &run)?;
+    assert_eq!(report(&replayed)?.status, "done", "{replayed:?}");
+    assert_eq!(
+        host.commands.confirmations_time_left(),
+        None,
+        "no second person asked"
+    );
+    assert_eq!(held_in(&mut host, COUNT, "user")?.as_deref(), Some("5"));
+    Ok(())
 }
 
 #[test]
