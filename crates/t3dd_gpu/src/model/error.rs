@@ -224,6 +224,12 @@ pub mod codes {
         /// wait for a value the queue was given (`gpu.queue.list` says the last).
         pub WAIT_NOT_SUBMITTED = "gpu.wait_not_submitted"
     );
+    t3dd_base::error_code!(
+        /// Every background region of the upload ring is leased or waits for its value; nothing
+        /// taken, counted. What to do: try again after the next service point, or raise
+        /// `gpu.upload.background_regions`.
+        pub UPLOAD_REGION_BUSY = "gpu.upload_region_busy"
+    );
 
     /// Every code of this list, in the order above.
     pub static ALL: &[&ErrorCode] = &[
@@ -263,6 +269,7 @@ pub mod codes {
         &WAIT_TIMED_OUT,
         &UNKNOWN_QUEUE,
         &WAIT_NOT_SUBMITTED,
+        &UPLOAD_REGION_BUSY,
     ];
 }
 
@@ -458,6 +465,11 @@ pub enum GpuError {
         /// The last value submitted on the queue.
         submitted: u64,
     },
+    /// `gpu.upload_region_busy`: every background region is leased or waits for its value.
+    UploadRegionBusy {
+        /// The background regions of the ring, `gpu.upload.background_regions`.
+        regions: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -499,6 +511,7 @@ impl HasErrorCode for GpuError {
             Self::WaitTimedOut { .. } => codes::WAIT_TIMED_OUT,
             Self::UnknownQueue { .. } => codes::UNKNOWN_QUEUE,
             Self::WaitNotSubmitted { .. } => codes::WAIT_NOT_SUBMITTED,
+            Self::UploadRegionBusy { .. } => codes::UPLOAD_REGION_BUSY,
         }
     }
 }
@@ -655,6 +668,10 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
             ),
+            Self::UploadRegionBusy { regions } => write!(
+                f,
+                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise gpu.upload.background_regions"
+            ),
         }
     }
 }
@@ -754,6 +771,7 @@ mod tests {
                 value: 5,
                 submitted: 4,
             },
+            GpuError::UploadRegionBusy { regions: 1 },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

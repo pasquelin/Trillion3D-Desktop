@@ -27,13 +27,13 @@
 //! lock on the path of an image.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{
-    CreateRequest, NativeSlot, NativeWait, RegionOutcome, Released, ResourceDesc,
+    CreateRequest, NativeQueue, NativeSlot, NativeWait, RegionOutcome, Released, ResourceDesc,
 };
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
@@ -43,6 +43,8 @@ use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::settings::memory::{ObjectSizes, UPLOAD_BACKGROUND_HIGHEST, UPLOAD_BYTES_HIGHEST};
+use crate::tape::recorder::PassRegion;
+use crate::watch::image_thread;
 
 /// Fixed (structure): a region not open yet, or never opened in the current buffer.
 const IDLE: u8 = 0;
@@ -53,6 +55,11 @@ const SEALED: u8 = 2;
 /// Fixed (structure): a background region the realization opened, in the queue of the ready
 /// ones.
 const READY: u8 = 3;
+/// Fixed (structure): a background region a lease holds, until the submission that seals it.
+pub(crate) const LEASED: u8 = 4;
+/// Fixed (structure): the queue of the seal of a region sealed on the main queue only, or never
+/// sealed (at its value zero).
+const ON_MAIN: u32 = u32::MAX;
 /// Fixed (structure): the word of a buffer waiting for its return: none.
 const NO_BUFFER: u64 = u64::MAX;
 /// Fixed (structure): the state a pass without a region expects; no region is ever in it.
@@ -71,8 +78,10 @@ pub struct UploadChunk {
 /// One region of the ring.
 struct Region {
     state: AtomicU8,
-    /// The value of the main queue its last image was submitted at.
+    /// The value its last image, or its last background submission, was submitted at.
     after: AtomicU64,
+    /// The native queue of that submission; `ON_MAIN` for the main queue.
+    queue: AtomicU32,
     /// The bytes refused for want of room since its opening: raised on the path of a refusal
     /// only.
     refused_bytes: AtomicU64,
@@ -86,8 +95,22 @@ impl Region {
         Self {
             state: AtomicU8::new(IDLE),
             after: AtomicU64::new(0),
+            queue: AtomicU32::new(ON_MAIN),
             refused_bytes: AtomicU64::new(0),
             refused_slices: AtomicU64::new(0),
+        }
+    }
+
+    /// What its opening waits for: the value of its last seal, on its queue.
+    fn seal_wait(&self, main: NativeQueue) -> NativeWait {
+        // Relaxed: read after the acquire load of the seal, written before it.
+        let queue = match self.queue.load(Ordering::Relaxed) {
+            ON_MAIN => main,
+            queue => NativeQueue(queue),
+        };
+        NativeWait {
+            queue,
+            value: self.after.load(Ordering::Relaxed),
         }
     }
 
@@ -136,6 +159,8 @@ pub struct UploadRing {
     regions: Box<[Region]>,
     /// The background regions the realization opened, ready to be leased.
     ready: BoundedQueue<u32>,
+    /// The leases refused since the opening because no background region was ready.
+    background_refused: AtomicU64,
     /// The buffer the ring left last, until its return; one at a time.
     leaving: Leaving,
     /// The slices refused for want of room.
@@ -208,6 +233,7 @@ impl UploadRing {
             images: sizes.images_in_flight,
             regions: (0..regions).map(|_| Region::idle()).collect(),
             ready: BoundedQueue::new(NonZeroUsize::new(background).unwrap_or(NonZeroUsize::MIN)),
+            background_refused: AtomicU64::new(0),
             leaving: Leaving {
                 slot: AtomicU64::new(NO_BUFFER),
                 bytes: AtomicU64::new(0),
@@ -236,18 +262,29 @@ impl UploadRing {
         )
     }
 
-    /// Opens, in the current buffer, each background region not open there yet, and puts it in
-    /// the queue of the ready ones; one the realization did not open waits for the next
-    /// service point. At the service point, by one thread.
-    fn open_background(&self, backend: &dyn DeviceBackend) {
+    /// Opens, in the current buffer, each background region never opened there, or sealed once
+    /// the card reached its seal (`main` is the main queue, that of a seal at zero), and puts it
+    /// in the queue of the ready ones; one the realization did not open waits for the next
+    /// service point. What a sealed one took in its turn is read for
+    /// [`UploadRing::high_bytes`]. At the service point, by one thread.
+    fn open_background(&self, backend: &dyn DeviceBackend, main: NativeQueue) {
         for (index, held) in self.regions.iter().enumerate().skip(widen(self.images)) {
             let Ok(region) = u32::try_from(index) else {
                 break;
             };
-            // Acquire: the state stored last by this same thread, or at the opening.
-            if held.state.load(Ordering::Acquire) != IDLE
-                || backend.open_upload_region(region, None) != Ok(RegionOutcome::Opened)
-            {
+            // Acquire: a seal read shows the value and the queue written before it (release).
+            let after = match held.state.load(Ordering::Acquire) {
+                IDLE => None,
+                SEALED => {
+                    // What its turn took, before the opening sets it back to zero.
+                    if let Ok(taken) = backend.upload_taken(region) {
+                        self.high.fetch_max(taken, Ordering::Relaxed);
+                    }
+                    Some(held.seal_wait(main))
+                }
+                _ => continue,
+            };
+            if backend.open_upload_region(region, after) != Ok(RegionOutcome::Opened) {
                 continue;
             }
             held.forget_refusals();
@@ -329,6 +366,18 @@ impl UploadRing {
         self.region_bytes()
             .saturating_sub(self.set_bytes)
             .saturating_mul(regions)
+    }
+
+    /// The background regions ready to be leased now: `upload.background_ready` of
+    /// `gpu.memory.status`.
+    pub fn background_ready(&self) -> u32 {
+        u32::try_from(self.ready.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The leases refused since the opening because no background region was ready
+    /// (`gpu.upload_region_busy`): `upload.background_refused` of `gpu.memory.status`.
+    pub fn background_refused(&self) -> u64 {
+        self.background_refused.load(Ordering::Relaxed)
     }
 
     /// The slices refused for want of room since the opening.
@@ -540,7 +589,7 @@ impl GpuDevice {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
         let none_leaving = self.give_back_left_buffer();
-        ring.open_background(backend);
+        ring.open_background(backend, self.objects.queues.native(QueueRole::Main));
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
         let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
@@ -670,12 +719,94 @@ impl GpuDevice {
         for held in &ring.regions {
             held.forget_refusals();
             held.after.store(0, Ordering::Relaxed);
+            held.queue.store(ON_MAIN, Ordering::Relaxed);
             // Release: published after the size and the buffer above.
             held.state.store(IDLE, Ordering::Release);
         }
         ring.switched.fetch_add(1, Ordering::Relaxed);
-        ring.open_background(backend);
+        ring.open_background(backend, objects.queues.native(QueueRole::Main));
         true
+    }
+}
+
+/// The lease of a background region of the upload ring, for the passes of a submission outside
+/// an image: its passes upload into it, and the submission that receives it seals it on its
+/// queue. Dropped without a submission, its region is sealed at its seal before, reached
+/// already, and opens again at the next service point, its position back at zero, no batch
+/// having read it. Neither `Copy` nor `Clone`.
+pub struct BackgroundRegion<'d> {
+    device: &'d GpuDevice,
+    region: u32,
+}
+
+impl BackgroundRegion<'_> {
+    /// The region of the passes of this lease, expected leased: once the submission sealed
+    /// it, an upload into it is refused (`gpu.usage_mismatch`).
+    pub fn pass_region(&self) -> PassRegion {
+        PassRegion::leased(self.region)
+    }
+}
+
+impl core::fmt::Debug for BackgroundRegion<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BackgroundRegion")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for BackgroundRegion<'_> {
+    fn drop(&mut self) {
+        let Ok(held) = self.device.objects.upload.region(self.region) else {
+            return;
+        };
+        // Still leased: no submission sealed it. Its seal before stays, reached already: the
+        // next service point opens it again.
+        let unsealed =
+            held.state
+                .compare_exchange(LEASED, SEALED, Ordering::AcqRel, Ordering::Acquire);
+        if unsealed.is_ok() {
+            self.device.objects.ask_service();
+        }
+    }
+}
+
+impl GpuDevice {
+    /// Leases a background region of the upload ring ready now, for the passes of a
+    /// submission outside an image: one take from the queue of the ready regions, no wait.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.background_in_frame` on a thread of the image, before anything else;
+    /// `gpu.path_blocked` when `gpu.upload.background_regions` is 0; `gpu.upload_region_busy`
+    /// when none is ready (each leased, or waiting for its value), counted, and the service of
+    /// the module asked.
+    pub fn begin_background_region(&self) -> Result<BackgroundRegion<'_>, GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::BackgroundInFrame { thread });
+        }
+        let ring = &self.objects.upload;
+        let regions = ring.background_regions();
+        if regions == 0 {
+            return Err(GpuError::PathBlocked {
+                capability: "background_upload",
+                reason: "gpu.upload.background_regions is 0",
+            });
+        }
+        let Some(region) = ring.ready.pop() else {
+            // Relaxed: a count read by the commands.
+            ring.background_refused.fetch_add(1, Ordering::Relaxed);
+            self.objects.ask_service();
+            return Err(GpuError::UploadRegionBusy { regions });
+        };
+        let held = ring.region(region)?;
+        // Release: an upload that reads it leased (acquire) finds it open in the realization,
+        // as the opening that made it ready stored.
+        held.state.store(LEASED, Ordering::Release);
+        Ok(BackgroundRegion {
+            device: self,
+            region,
+        })
     }
 }
 
@@ -695,6 +826,68 @@ impl core::fmt::Debug for UploadRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::retire::tests::device;
+    use crate::settings::memory::GpuUploadSettings;
+
+    /// A writer that sends nothing.
+    fn write_nothing(_: &mut UploadBytes<'_>) {}
+
+    /// Takes 16 bytes from the region of `lease`, as a pass of the lease does.
+    fn upload_into(device: &GpuDevice, lease: &BackgroundRegion<'_>) -> Result<(), GpuError> {
+        device
+            .take_upload_slice(lease.region, LEASED, 16, 16, &mut write_nothing)
+            .map(|_| ())
+    }
+
+    #[test]
+    fn a_dropped_lease_opens_again_at_the_next_service_point() {
+        let device = device(&DeviceOptions::default());
+        let busy = |device: &GpuDevice| {
+            matches!(
+                device.begin_background_region(),
+                Err(GpuError::UploadRegionBusy { regions: 1 })
+            )
+        };
+        // Before the first service point, no background region is ready.
+        assert!(busy(&device));
+        device.serve_upload_ring(false);
+        assert_eq!(device.upload_ring().background_ready(), 1);
+        let Ok(lease) = device.begin_background_region() else {
+            panic!("the background region opened by the service point is leased");
+        };
+        assert_eq!(upload_into(&device, &lease), Ok(()));
+        // Leased: a second lease is refused, counted.
+        assert!(busy(&device));
+        assert_eq!(device.upload_ring().background_refused(), 2);
+        let region = lease.region;
+        drop(lease);
+        // Dropped without a submission: nothing uploads into it any more, and the next service
+        // point opens it again.
+        assert!(matches!(
+            device.take_upload_slice(region, LEASED, 16, 16, &mut write_nothing),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        device.serve_upload_ring(false);
+        let Ok(again) = device.begin_background_region() else {
+            panic!("the region of the dropped lease opens again");
+        };
+        assert_eq!(upload_into(&device, &again), Ok(()));
+        drop(again);
+        // Without background regions, no upload outside an image.
+        let mut options = DeviceOptions::default();
+        options.objects.upload = GpuUploadSettings {
+            background_regions: 0,
+            ..options.objects.upload
+        };
+        assert!(matches!(
+            crate::retire::tests::device(&options).begin_background_region(),
+            Err(GpuError::PathBlocked {
+                capability: "background_upload",
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn the_grown_size_stays_under_its_bound() {

@@ -25,7 +25,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{NO_REGION, OPEN};
+use crate::memory::upload_ring::{LEASED, NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId};
 use crate::queue::QueueRole;
@@ -130,6 +130,14 @@ impl PassRegion {
         Self {
             index: region,
             expected: OPEN,
+        }
+    }
+
+    /// The background region `region` of a lease, expected leased.
+    pub(crate) const fn leased(region: u32) -> Self {
+        Self {
+            index: region,
+            expected: LEASED,
         }
     }
 

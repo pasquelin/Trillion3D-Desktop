@@ -101,7 +101,7 @@ pub use memory::kinds::{
 };
 pub use memory::range_buffer::{RangeBuffer, RangeId, SendSpan};
 pub use memory::upload_bytes::UploadBytes;
-pub use memory::upload_ring::{UploadChunk, UploadRing};
+pub use memory::upload_ring::{BackgroundRegion, UploadChunk, UploadRing};
 pub use model::capability::{AdapterMemory, CapabilityProfile, GpuCapabilities, GpuLimits};
 pub use model::error::{GpuError, codes};
 pub use model::handles::{
