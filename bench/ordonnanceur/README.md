@@ -1,0 +1,315 @@
+# Banc — ordonnanceur (partie « tir »)
+
+Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_tasks`. Il naît du
+lot `ordonnanceur-banc-tir` (`docs/plan/P1-lots.md`), qui avance une partie
+d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
+écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
+la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendement 34, **point 30**
+(qui précise le point 19 et reprend le cadre du point 10 (2)) ; la fiche n'y ajoute rien.
+
+| | |
+|---|---|
+| **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la promesse du point 19 (« les mêmes instructions au retour » d'un tir de minuteur), lue « pas plus lent, mesuré » par la règle du point 30 (e), et la fusion de `tasks-fin-sans-blocage` qui en dépend |
+| **Chantier d'introduction** | P1 (avant la porte, par la décision « Mesurer d'abord ») ; `ordonnanceur-L6` le reprend et le garde |
+| **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_ORDONNANCEUR_HEAD=<révision> cargo run --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --` (voir « Jouer la mesure ») |
+| **Sortie** | `bench/resultats/P1/ordonnanceur-tir.json` avec les réglages par défaut ; une variante prend un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/ordonnanceur/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
+| **Durée** | voir « Durée » |
+
+**Aucun résultat n'est publié.** Le banc est écrit et a passé une seule passe courte d'essai
+(`--trial`, trois lots), qui prouve qu'il tourne et ne mesure rien. Sa mesure se joue sur la
+tête finale de `tasks-fin-sans-blocage`, après la relecture complète du banc (DEC-078) et sa
+conformité. Ses chiffres ne vaudront que pour la machine de mesure de ce jour-là : elle n'est
+pas une machine de référence (DEC-148), et un chiffre d'une plateforme ne vaut pas pour une
+autre.
+
+## La question que le banc tranche
+
+Le code d'un tir de minuteur de la tête d'un lot est-il plus lent que celui de sa référence,
+au-delà du bruit, au p50 ou au p99, sur l'un des trois chemins que la lecture du code machine
+a comptés ? Pour `tasks-fin-sans-blocage`, la lecture (aarch64, `game-release`) a compté par
+tir 81, 66 et 92 instructions contre 82, 67 et 101 pour la base — comptées, pas mesurées
+(`.claude/worktrees/comptes-rendus/tasks-fin-sans-blocage-relais-3-compte-rendu-2026-12-01.md`).
+Le banc mesure ; la règle (point 30 (e)) décide.
+
+## Ce que le banc mesure
+
+**La ronde de la table des minuteurs** (`fire`, ses tirs `fire_case`, la fin de ronde), sur le
+retour : aucun minuteur ne panique. Elle est jouée par `pump` sur un fil attaché de rôle
+`Participant` d'un ordonnanceur **sans worker** (`task.frame_workers` et
+`task.service_workers` à 0, sonde éteinte) : ce fil garde le temps, et un appel de `pump` y
+joue une ronde au plus (l'échéance du gardien, puis une recherche qui ne trouve rien). Chaque
+ronde tire **K** minuteurs dus ; la table a K cases (`task.max_timers` posé à K). Chaque
+minuteur joue une fonction qui n'ajoute qu'un au compte des tirs du banc (une addition
+atomique relâchée, la même dans les deux bâtis).
+
+**Trois chemins, mesurés et jugés chacun à part** :
+
+| Chemin | Nom dans le résultat | Minuteurs | Instructions par tir lues (base, lot) |
+|--------|----------------------|-----------|----------------------------------------|
+| périodique, tolérance donnée | `periodic-given` | période `T3DD_ORDONNANCEUR_FIRE_PERIOD_NS`, tolérance `T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS` | 82, 81 |
+| à un coup | `one-shot` | une seule échéance, sans tolérance donnée (la table en dérive 0 : l'échéance est déjà passée) | 67, 66 |
+| périodique, tolérance calculée | `periodic-derived` | période `T3DD_ORDONNANCEUR_FIRE_PERIOD_NS`, sans tolérance : la table prend `task.timer.tolerance_fraction` (défaut 1/8) de la période | 101, 92 |
+
+Un minuteur périodique est armé une fois, dû tout de suite, et se retrouve dû à la ronde
+suivante dès que l'horloge a avancé d'un pas : sa période par défaut est 1 ns. Les minuteurs
+à un coup sont armés avant chaque lot, dus tout de suite, **hors du temps chronométré** : le
+temps d'armer n'est jamais mesuré.
+
+**Le grain** (point 30 (b)). Un lot est **R** rondes jouées d'affilée (R appels de `pump` ; R
+vaut 1 pour « à un coup », un tel minuteur ne tirant qu'une fois), chronométré d'un bloc :
+une lecture de l'horloge (`Instant`) avant, une après, rien entre elles que les appels. Sa
+valeur est le temps du lot divisé par **N = R × K** tirs. Ce que coûtent l'appel de `pump` (et
+le refus que la tête y ajoute, par appel), la recherche vide, le repos de fin de `pump` et la
+fin de ronde se divise ainsi par K ; le parcours des cases et le tri des échéances, les mêmes
+dans les deux bâtis, laissent jusqu'à log K par tir. Les tirs sont comptés **par les minuteurs
+eux-mêmes**, jamais par `PumpReport::ran`, et **un lot qui ne les a pas tous joués est
+refusé** : le chemin s'arrête sur lui, et la règle dit « ne tranche pas ».
+
+**Ce que le banc ne mesure pas** : un minuteur qui panique (le chemin froid, hors du retour) ;
+le réveil d'un worker endormi par une échéance (aucun worker ici) ; armer, désarmer, changer
+une période ; plusieurs fils ; « poser puis reprendre » une tâche de la réserve (la partie à
+venir du lot `ordonnanceur-banc-reprise`).
+
+## Le cadre commun des deux bâtis
+
+Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où seule la crate
+`t3dd_tasks` change** (point 10 (2), point 30 (c)) :
+
+1. Le commit du banc est lu (`HEAD` de l'arbre qui lance la commande ; l'arbre doit être propre
+   pour une mesure).
+2. Dans le dossier de travail (`T3DD_ORDONNANCEUR_WORK`, hors du dépôt), un dossier de
+   lancement marqué ; deux copies y sont faites par `git archive` du commit du banc lu par
+   `tar` : rien n'est écrit dans le dépôt, pas même son index.
+3. Dans chaque copie, `crates/t3dd_tasks` est retiré puis remis tel qu'au commit de son bâti :
+   celui de la tête (`T3DD_ORDONNANCEUR_HEAD`) dans l'une, celui de la référence dans l'autre.
+   Toutes les autres crates, le programme mesuré et son `Cargo.lock`, le manifeste du
+   workspace, `.cargo/config.toml` et `rust-toolchain.toml` sont ceux du commit du banc, les
+   mêmes dans les deux copies.
+4. **La référence** est, par défaut, la base commune de la tête et de `develop`
+   (`git merge-base`) : le dernier commit de `develop` que la tête a repris. Elle se donne aussi
+   par `T3DD_ORDONNANCEUR_REFERENCE`.
+5. **Le seul écart d'interface** entre les deux crates, le retour de `pump` (`PumpReport` à la
+   référence, `Result<PumpReport, TaskError>` à la tête, point 24), se comble par **un petit
+   trait privé du banc, `PumpOutcome`** (`timed/src/pump.rs`), implémenté pour les deux formes :
+   la même source compile telle quelle contre l'une et l'autre crate, chaque bâti n'employant
+   que l'implémentation de sa forme ; une erreur est rendue à l'appelant, qui la refuse, jamais
+   avalée. Aucune option Cargo ne choisit un corps.
+6. Les deux bâtis : même profil `game-release` (celui qui déroule, DEC-204 : c'est là que
+   vivent les pavés de nettoyage dont parle le point 19), redonné par `--config` pour qu'aucun
+   fichier de configuration ne le change ; même niveau de CPU, celui de la machine lu sur elle
+   (`bench_runner::machine_cpu`, `apple-m2` sur la machine du moment, ajouté après le plancher
+   de `.cargo/config.toml`) ; même commande ; `--locked`. Chaque programme bâti dit pour quoi il
+   a été compilé (`--describe`) : l'architecture et les extensions du niveau (le contrôle commun
+   de `bench/shared`), aucune assertion de débogage, et une stratégie de panique `unwind` ; un
+   bâti qui n'est pas celui demandé arrête le banc.
+7. Les deux bâtis sont lancés **en alternance**, dans la même séance : la référence puis la
+   tête, puis la tête puis la référence, et ainsi de suite (l'ordre de chaque paire inversé
+   d'une paire à l'autre, pour qu'une lente dérive de la machine ne favorise aucun des deux).
+8. Les copies et leurs dossiers de build s'effacent avec le dossier de lancement, quelle que
+   soit la fin du lancement (`RunFolder` de `bench/shared`) ; un dossier de lancement laissé par
+   un lancement interrompu est effacé au lancement suivant (DEC-131).
+
+Le banc ne dépend que de `t3dd_tasks`, des crates qu'elle tire elle-même (`t3dd_base`,
+`t3dd_topology`, et `t3dd_alloc` pour la ligne et la page avec lesquelles la topologie se lit),
+de `bench/shared` et de `serde_json` : jamais d'une crate qui emploie l'interface neuve de la
+tête (`t3dd_engine`).
+
+**Si la tête change ensuite `src/timer.rs` ou ce que la ronde joue, la mesure se rejoue.** Le
+résultat écrit l'arbre de `crates/t3dd_tasks` de chaque bâti (`t3dd_tasks_tree`), qui le dit.
+
+## Protocole
+
+- **Build** : profil `game-release` (celui de `release` du moteur, T-BUILD-1, qui déroule) ;
+  niveau de CPU de la machine ; commit du banc et commits des deux bâtis écrits dans le
+  résultat ; sans instrumentation (règle de mesure 8, DEC-094 : aucune option du profileur).
+- **Machine** (point 30 (d)) : la machine de mesure **au calme** ; **`uptime` lu d'abord** ;
+  secteur, mode d'énergie le plus performant, applications fermées ; **un seul banc à la fois,
+  aucun agent qui compile** ; **aucun commit dans l'arbre mesuré** pendant la mesure (DEC-124 :
+  `bench/shared` range le résultat en échec si le commit change). La partie « machine » de
+  `bench/shared` attend une machine calme et relève les conditions avant et après le lancement ;
+  le banc relève en plus les conditions **avant et après chaque lancement** du programme mesuré
+  et juge chacun « au repos » par les mêmes limites (`T3DD_BENCH_LOAD_LIMIT_PERCENT`,
+  `T3DD_BENCH_THERMAL_PRESSURE_LIMIT`), aucun compilateur ni autre banc n'y tournant. **Un
+  lancement pas au repos ne tranche rien** : l'issue est 3, et la mesure se rejoue.
+- **Échauffement** : `T3DD_ORDONNANCEUR_WARMUP_LOTS` lots (50 par défaut) joués puis écartés,
+  pour chaque chemin de chaque lancement ; ils sont comptés et refusés comme les autres.
+- **Répétitions** : `T3DD_ORDONNANCEUR_EXECUTIONS` lancements de chaque bâti (10 par défaut),
+  chacun de `T3DD_ORDONNANCEUR_LOTS` lots gardés (500 par défaut) par chemin. Chaque chemin
+  part d'un ordonnanceur neuf, arrêté après lui.
+- **Statistique** : pour chaque bâti et chaque chemin, **les valeurs de tous ses lots gardés,
+  sur tous ses lancements**, leur p50 et leur p99, chacun avec l'écart interquartile des valeurs
+  (quantiles interpolés entre les deux rangs voisins, comme les autres bancs de P1). Le
+  résultat donne aussi le résumé de chaque lancement, et le minimum et le maximum.
+- **Comparer les deux bâtis** : la règle commune du bruit (règle de mesure 9, DEC-103 :
+  `noise_gap` de `bench/shared/src/noise.rs`, deux fois le plus grand des deux écarts
+  interquartiles), **avec pour pas de l'horloge le pas lu divisé par N** : la valeur d'un lot
+  est une seule différence de deux lectures en nanosecondes entières, divisée par N, et tombe à
+  l'arrondi près sur des multiples de ce pas réduit, si bien que le cas « sous la résolution de
+  l'horloge » ne s'y lit qu'à cette échelle. Le pas pris est **le plus grand** de ceux que les
+  lancements ont lus (`clock_step_ns` de `bench/shared`, une fois par lancement, hors des lots) :
+  le plus prudent. Aucun seuil relatif (DEC-130).
+- **Affichage** : sans objet (aucune fenêtre).
+
+## La règle qui décide (point 30 (e)), écrite avant la mesure
+
+Chemin par chemin, au p50 et au p99, la tête d'abord, la référence ensuite :
+
+| Issue | Quand | Ce qui suit (le design) |
+|-------|-------|--------------------------|
+| **3 — le banc ne tranche pas** | un lancement pas au repos, un lot refusé, un chemin sans valeur d'un côté, le pas de l'horloge non lu ; ou, sans perte ailleurs, un écart « sous la résolution de l'horloge » | la mesure se rejoue, N relevé si c'est l'horloge (K si une ronde est plus courte qu'un pas) ; aucune lecture par défaut ; s'il ne tranche toujours pas après une reprise, la question va au mainteneur, et le lot ne fusionne pas d'ici là |
+| **2 — plus lent au-delà du bruit** | sur un chemin au moins, au p50 ou au p99, la tête plus lente que la référence au-delà du bruit | une perte (DEC-080) ; le lot ne fusionne pas ; l'auteur restructure `fire`, `fire_case` et leurs gardes, relit le code machine, et le banc se rejoue ; une perte qui reste va au mainteneur |
+| **1 — pas plus lent** | aucun des trois chemins plus lent au-delà du bruit, ni au p50 ni au p99 (dans le bruit, ou plus rapide) | le code reste ; « les mêmes instructions au retour » du point 19 se lit « pas plus lent, mesuré » ; le lot peut fusionner sur ce point (x86-64 : point 31 (iii)) |
+
+L'issue 3 pour un lancement pas au repos ou un lot refusé passe avant tout : même une perte n'y
+est pas lue. De même, un résultat dont l'enveloppe dit `"machine_at_rest": false`, ou qui est
+rangé en échec par `bench/shared` (`failed.json`), ne tranche rien, quelle que soit l'issue
+qu'il écrit : la mesure se rejoue. Le résultat écrit l'issue (`decision.issue`, `decision.words`) et, par chemin, les
+deux médianes, les deux p99, leurs écarts interquartiles, le seuil du bruit, le pas réduit et la
+lecture (`paths[].p50`, `paths[].p99`). Un essai (`--trial`) n'est jamais au repos : son issue
+est toujours 3.
+
+## Réglages
+
+Chaque paramètre de l'expérience est un réglage du banc, avec son défaut et sa provenance
+(règle n°4, DEC-254) ; ses sources passent le contrôle des nombres en dur
+(`cargo xtask call dev.hardcoded.check --args '{"paths": ["bench/ordonnanceur/src",
+"bench/ordonnanceur/timed/src"]}'`). Un réglage non compris arrête le banc (sortie 2) avant le
+verrou et tout build. Le programme mesuré n'a aucun défaut à lui : la commande lui donne tout.
+
+| Variable | Clé | Défaut | Bornes | Provenance |
+|----------|-----|--------|--------|------------|
+| `T3DD_ORDONNANCEUR_HEAD` | `bench.ordonnanceur.head` | **aucun : à donner** | une révision de ce dépôt qui a `crates/t3dd_tasks` | le bâti mesuré change à chaque emploi : un défaut serait faux |
+| `T3DD_ORDONNANCEUR_REFERENCE` | `bench.ordonnanceur.reference` | la base commune de la tête et de `T3DD_ORDONNANCEUR_MAINLINE` | une révision de ce dépôt | point 30 (c) : le commit de `develop` que la tête a repris en dernier |
+| `T3DD_ORDONNANCEUR_MAINLINE` | `bench.ordonnanceur.mainline` | `develop` | une révision | la branche d'où partent et où fusionnent les lots |
+| `T3DD_ORDONNANCEUR_WORK` | `bench.ordonnanceur.work` | le dossier temporaire du système | hors du dépôt (refusé dedans) | les copies et leurs builds, effacés à la fin ; le banc y prend son dossier `t3dd-ordonnanceur` |
+| `T3DD_ORDONNANCEUR_FIRE_PATHS` | `bench.ordonnanceur.fire.paths` | les trois chemins | `periodic-given`, `one-shot`, `periodic-derived` | point 30 (a) : les trois sont jugés |
+| `T3DD_ORDONNANCEUR_FIRE_TIMERS` | `bench.ordonnanceur.fire.timers` | 1 024 (K) | 1 à 1 024 (`task.max_timers`) | la borne de `task.max_timers`, le plus qu'une ronde tienne : elle divise au plus le coût de `pump` autour de la ronde, et fait N le plus grand sur « à un coup », où N = K |
+| `T3DD_ORDONNANCEUR_FIRE_ROUNDS` | `bench.ordonnanceur.fire.rounds` | 16 (R) | au moins 1 | un lot de 16 × 1 024 tirs, assez long pour que N mette le pas de l'horloge loin sous un cycle, assez court pour que peu de lots soient coupés par le système |
+| `T3DD_ORDONNANCEUR_FIRE_PERIOD_NS` | `bench.ordonnanceur.fire.period_ns` | 1 | au moins 1 | point 30 (a) : le plus petit pas qui rend chaque minuteur dû à la ronde suivante dès que l'horloge a avancé d'un pas ; une ronde plus courte qu'un pas laisse l'appel suivant sans ronde, et le lot est refusé : K est alors relevé |
+| `T3DD_ORDONNANCEUR_FIRE_TOLERANCE_NS` | `bench.ordonnanceur.fire.tolerance_ns` | 0 | au moins 0 | point 30 (a) : l'échéance du gardien est posée à l'échéance plus la tolérance ; une tolérance plus longue qu'une ronde laisserait des appels de `pump` sans ronde |
+| `T3DD_ORDONNANCEUR_LOTS` | `bench.ordonnanceur.lots` | 500 | au moins 50 en mesure, 1 en essai | sur les lancements d'un bâti, assez de valeurs pour que le 1 % le plus lent tienne des dizaines de lots ; 50 au moins, pour qu'au moins cent valeurs encadrent le p99 |
+| `T3DD_ORDONNANCEUR_WARMUP_LOTS` | `bench.ordonnanceur.warmup_lots` | 50 | au moins 1 en mesure, 0 en essai | un dixième des lots gardés ; la table, l'arène et les caches sont chauds bien avant |
+| `T3DD_ORDONNANCEUR_EXECUTIONS` | `bench.ordonnanceur.executions` | 10 | au moins 2 en mesure, 1 en essai | le même nombre pour les deux bâtis, en alternance ; la médiane de plusieurs exécutions (règle de mesure 5) |
+| `T3DD_ORDONNANCEUR_PUMP_BUDGET_NS` | `bench.ordonnanceur.pump_budget_ns` | 1 000 000 000 (1 s) | au moins 1 | bien plus long qu'une ronde : un appel ne s'arrête jamais sur lui ici, sa recherche ne trouvant rien après la ronde |
+| `T3DD_ORDONNANCEUR_CYCLE_MHZ` | `bench.ordonnanceur.cycle_mhz` | 3 490 | au moins 1 | voir ci-dessous |
+
+Et ceux de la partie « machine » (`bench/shared/README.md`), dont
+`T3DD_BENCH_CLOCK_STEP_CHANGES` (les changements de l'horloge lus pour son pas, dans chaque
+lancement) et `T3DD_BENCH_NOISE_IQR_PERMILLE` (le facteur de la règle du bruit).
+
+**N face au pas de l'horloge** (point 30 (b)). N doit être assez grand pour que 1,5 fois
+(`ONE_STEP_FACTOR`, `bench/shared/src/clock.rs`) le pas de l'horloge, divisé par N, reste sous
+l'écart d'une instruction, comptée pour un cycle. La fréquence prise est celle des cœurs rapides
+de la machine de mesure du moment, un M2 Max : **3,49 GHz**, la valeur publique couramment
+donnée pour ses cœurs de performance (page « Apple M2 » de Wikipédia,
+https://en.wikipedia.org/wiki/Apple_M2, lue de mémoire pour cette fiche et à revérifier) ;
+macOS ne la donne pas sur une puce d'Apple, et elle n'est jamais supposée ailleurs : sur une autre
+machine, `T3DD_ORDONNANCEUR_CYCLE_MHZ` se donne. Un cycle y vaut 0,287 ns. Le banc lit le pas de
+l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin ne tient pas la
+condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
+41,67 ns de l'horloge de 24 MHz de la machine du moment :
+
+| Chemin | N | 1,5 pas ÷ N | Un cycle à 3,49 GHz |
+|--------|---|-------------|---------------------|
+| `periodic-given`, `periodic-derived` | 16 × 1 024 = 16 384 | 0,0038 ns | 0,287 ns |
+| `one-shot` | 1 024 | 0,061 ns (environ un cinquième de cycle : le rapport atteint sur ce chemin, où N = K est au plus 1 024) | 0,287 ns |
+
+**Le nom d'une variante.** Un lancement qui ne joue pas les trois chemins, ou qui change K, R,
+la période ou la tolérance, prend un autre nom que le nom publié
+(`ordonnanceur-tir-<chemins>-timers-rounds….json`) : une mesure plus étroite ne prend jamais le
+nom publié. Pour rejouer la mesure publiée sur une autre tête, donner `--output`.
+
+## Métriques
+
+| Métrique | Unité | Définition exacte |
+|----------|-------|-------------------|
+| valeur d'un lot | ns par tir | temps du lot (une lecture d'`Instant` avant, une après) divisé par N = R × K |
+| `p50_ns`, `p99_ns` | ns par tir | 50ᵉ et 99ᵉ centiles des valeurs de tous les lots gardés de tous les lancements d'un bâti, pour un chemin |
+| `iqr_ns` | ns par tir | écart interquartile des mêmes valeurs (3ᵉ moins 1ᵉʳ quartile) |
+| `threshold_ns` | ns par tir | seuil de la règle du bruit entre les deux bâtis (`noise_threshold`) |
+| `tick_ns` | ns par tir | le pas de l'horloge (le plus grand lu) divisé par N |
+| `decision.issue` | 1, 2 ou 3 | l'issue du point 30 (e) |
+| `launches[].paths[].table` | nombres | ce que la table a compté après le chemin (rondes, tirs, périodes sautées) : un contrôle, pas une mesure |
+
+## Comparaison avec Unreal
+
+Sans objet : le banc compare deux états du code du moteur.
+
+## Format du résultat
+
+L'enveloppe commune de `bench/shared` (`t3dd.bench-run.v1` : machine, système, commit,
+commande, date, réglages, `machine_at_rest`, conditions avant et après), et le résultat du banc :
+`decision`, `paths` (par chemin : `head`, `reference`, `p50`, `p99`, ou `not_read_because`),
+`noise_rule`, `clock_step_ns`, `bench_commit`, `toolchain`, `cpu_level`, `build` (la ligne de
+build, à rejouer depuis la racine d'une copie), `profile`, `compiled` (ce que chaque bâti dit
+avoir reçu), `launch_order`, `launches` (rang, bâti, au repos ou pourquoi pas, résumé de chaque
+chemin, lot refusé), `designed_not_measured_here`. Les réglages (`settings`) écrivent les deux
+révisions (nom, commit, arbre de `crates/t3dd_tasks`), et si les deux bâtis ont la même crate
+(`same_crate_both_sides` : un lancement A contre A, qui ne doit lire que du bruit).
+
+## Seuils
+
+Aucun seuil chiffré : la règle du bruit (DEC-103) et aucun seuil relatif (DEC-130). Le budget du
+§5 du design (≤ 15 ns la paire, sur la file) ne porte pas sur ce banc.
+
+## Conçu, non mesurable ici (DEC-142, DEC-148)
+
+- **x86-64** : le même banc, lancé sur une machine x86-64, la mesure ; la machine du moment est
+  un Mac à puce d'Apple. La lecture du code machine sur x86-64 (point 31) n'est pas une mesure et
+  ne la remplace pas. Le résultat le dit (`designed_not_measured_here`).
+- **Windows** : le banc emploie `git` et `tar` (présent depuis Windows 10) ; il n'y a pas été
+  lancé.
+
+## Jouer la mesure
+
+Sur la tête finale de `tasks-fin-sans-blocage` (après sa reprise de `develop` et ses
+corrections des points 33 et 35), **avant sa fusion** : une fois la tête fusionnée dans
+`develop`, la base commune de la tête et de `develop` serait la tête elle-même, et la
+référence par défaut ne serait plus la bonne. Depuis la racine d'un arbre propre au commit du
+banc, la machine au calme :
+
+```
+uptime
+T3DD_ORDONNANCEUR_HEAD=lot/P1-tasks-fin-sans-blocage \
+T3DD_ORDONNANCEUR_REFERENCE="$(git merge-base lot/P1-tasks-fin-sans-blocage develop)" \
+  cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --
+```
+
+La référence est donnée par la même règle que son défaut, pour qu'elle reste écrite telle
+quelle dans les variables du résultat (`environment`) ; son commit est de toute façon écrit dans
+les réglages (`bench_settings.reference.commit`). Les deux bâtis (référence et tête) sont faits
+et joués par cette seule commande. Après le résultat versé : effacer `bench/resultats/brut/ordonnanceur/` et
+`target/bench/ordonnanceur/` (DEC-131) ; les copies et leurs builds sont déjà effacés.
+
+## Durée
+
+Estimée, pas mesurée. Les deux builds (`game-release`, LTO entière, chacun dans son dossier) ont
+pris environ 80 s ensemble pendant la passe courte d'essai, sur une machine chargée (charge des
+autres programmes vers 950 %) et sous `nice -n 19` : sur une machine au calme, sans doute moins.
+Puis la pause de `bench/shared` (60 s), l'attente d'une machine calme (au plus 10 min par
+défaut), et les 20 lancements : chacun joue 550 lots par chemin, un lot périodique d'environ
+16 384 tirs, un lot « à un coup » de 1 024 tirs après avoir armé ses 1 024 minuteurs, soit de
+l'ordre d'une à deux secondes par lancement, plus la lecture des conditions de la machine
+autour de chacun. **En tout, de l'ordre de 4 à 5 minutes sur une machine au calme, jusqu'à
+15 minutes si elle doit attendre le calme.**
+
+## Pièges connus
+
+- **Un lancement dans un arbre modifié** : en mesure, `bench/shared` refuse ; en essai, les copies
+  prennent le **commit** du banc, pas les fichiers modifiés de l'arbre : un changement non
+  committé du programme mesuré n'est pas essayé.
+- **La ronde plus courte qu'un pas de l'horloge** : l'appel suivant de `pump` n'a pas de ronde,
+  le lot est refusé (issue 3) ; relever K.
+- **Une tolérance donnée ou une période plus longue qu'une ronde** : même effet.
+- **Le système qui coupe un lot** (une interruption, un autre programme) : il allonge ce lot,
+  que le p99 voit ; c'est pourquoi la machine doit être au calme et chaque lancement jugé au
+  repos.
+- **La dérive thermique** : l'alternance, l'ordre inversé de paire en paire, et la pression
+  thermique relevée autour de chaque lancement.
+- **La référence après la fusion de la tête** : voir « Jouer la mesure ».
+
+## Essai à blanc
+
+`--trial` prouve que le banc tourne ; ce n'est pas une mesure. Il accepte un arbre modifié et un
+compilateur en cours, abaisse les nombres minimaux (1 lot, 0 lot d'échauffement, 1 lancement par
+bâti), ne refuse pas un N trop petit (il l'écrit), et n'est jamais au repos : son issue est 3.
