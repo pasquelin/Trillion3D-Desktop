@@ -41,14 +41,14 @@ use crate::surface::{appkit_view, view_of};
 
 /// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
 #[cfg(target_os = "macos")]
-const BUTTONS: usize = 3;
+pub(crate) const BUTTONS: usize = 3;
 
 /// Fixed (format): the parts of a rectangle given out, in this order: left, top, width, height.
-const RECT_PARTS: usize = 4;
+pub(crate) const RECT_PARTS: usize = 4;
 
 /// Fixed (math): half of a length; a button is centred in its row by half the room left.
 #[cfg(target_os = "macos")]
-const HALF: f64 = 0.5;
+pub(crate) const HALF: f64 = 0.5;
 
 /// The row of a header the buttons are placed in: points, from the window's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -239,7 +239,7 @@ pub fn restore_system_buttons(
 /// A row every value of which is finite and not negative, of some height, its bottom (the height
 /// the container grows to) finite too, with a tolerance above zero; else
 /// `gpu.surface.button_row_invalid`.
-fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
+pub(crate) fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
     let placed = [row.top_pt, row.height_pt, row.left_pt];
     if placed
         .iter()
@@ -263,7 +263,10 @@ fn check_tolerance(tolerance_pt: f64) -> Result<(), BridgeError> {
 
 /// A row at least as high as each button read; else `gpu.surface.button_row_invalid`.
 #[cfg(target_os = "macos")]
-fn check_fits(row_height_pt: f64, button_heights: [f64; BUTTONS]) -> Result<(), BridgeError> {
+pub(crate) fn check_fits(
+    row_height_pt: f64,
+    button_heights: [f64; BUTTONS],
+) -> Result<(), BridgeError> {
     if button_heights.iter().any(|height| row_height_pt < *height) {
         Err(BridgeError::ButtonRowInvalid)
     } else {
@@ -274,16 +277,16 @@ fn check_fits(row_height_pt: f64, button_heights: [f64; BUTTONS]) -> Result<(), 
 /// A rectangle in points, from the window's top-left corner, `top` going down.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
+pub(crate) struct Rect {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 #[cfg(target_os = "macos")]
 impl Rect {
-    fn right(&self) -> f64 {
+    pub(crate) fn right(&self) -> f64 {
         self.left + self.width
     }
 }
@@ -292,7 +295,7 @@ impl Rect {
 /// left (close is then the rightmost).
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
+pub(crate) enum Side {
     Left,
     Right,
 }
@@ -397,7 +400,7 @@ trait BarFrames {
 
 /// The side the buttons start from, read from their frames.
 #[cfg(target_os = "macos")]
-fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
+pub(crate) fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
     if buttons[0].left > buttons[2].left {
         Side::Right
     } else {
@@ -456,7 +459,7 @@ fn target_place(
 
 /// Whether `a` is within `tolerance` of `b`.
 #[cfg(target_os = "macos")]
-fn near(a: f64, b: f64, tolerance: f64) -> bool {
+pub(crate) fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
 }
 
@@ -487,7 +490,7 @@ fn at_place(
 
 /// The rectangle of the three buttons.
 #[cfg(target_os = "macos")]
-fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
+pub(crate) fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
     let left = buttons.iter().map(|b| b.left).fold(f64::INFINITY, f64::min);
     let top = buttons.iter().map(|b| b.top).fold(f64::INFINITY, f64::min);
     let right = buttons
