@@ -483,6 +483,33 @@ impl ReferenceReadback {
             }
         }
     }
+
+    /// The service point: frees the abandoned cases whose writer is done, and releases the
+    /// native objects of the rings given back that the card has reached. Nothing is visited
+    /// while nothing is abandoned nor waits for its release: two words read.
+    pub(super) fn service(&self, objects: &ReferenceObjects) {
+        let dropped = self.dropped.load(Ordering::Relaxed) != 0;
+        if !dropped && self.retiring.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        for place in &self.places {
+            let mut held = place.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(native) = held.retiring
+                && objects.release(native) != Err(NotYet)
+            {
+                held.retiring = None;
+                self.retiring.fetch_sub(1, Ordering::Relaxed);
+            }
+            let ring = held.ring.clone().filter(|_| dropped);
+            drop(held);
+            let Some(ring) = ring.filter(|ring| ring.dropped.load(Ordering::Relaxed) != 0) else {
+                continue;
+            };
+            for case in &ring.cases {
+                self.free_dropped(objects, &ring, case);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -697,5 +724,32 @@ mod tests {
         let (again, _) = read_tape(&device, &first, buffer);
         let (_, report) = encoded(&device, &[&again]);
         assert_eq!(report.commands, 1, "a writer takes the case again");
+    }
+
+    #[test]
+    fn an_abandoned_slot_is_freed_at_the_service_point() {
+        let device = device(&DeviceOptions::default());
+        let buffer = source(&device);
+        let ring = ring(&device, 1);
+        reference(&device).hold_queue(MAIN, true);
+        let (copy, ticket) = read_tape(&device, &ring, buffer);
+        let (batch, _) = encoded(&device, &[&copy]);
+        let value = submitted(&device, batch).unwrap_or_else(|error| panic!("{error}"));
+        assert!(ring.abandon(&device, ticket).is_ok());
+        let state = || reference(&device).read_slot(ring.id(), ticket.slot(), &mut |_| ());
+        device.serve_objects();
+        assert_eq!(
+            state(),
+            Err(GpuError::ReadbackAbandoned),
+            "abandoned while its copy runs"
+        );
+        reference(&device).simulate_progress(MAIN, value);
+        device.serve_objects();
+        assert_eq!(
+            state(),
+            Err(GpuError::ReadbackNotRequested),
+            "free once its writer is done"
+        );
+        assert!(device.release_readback_ring(&ring).is_ok());
     }
 }

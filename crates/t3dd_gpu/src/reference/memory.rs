@@ -391,7 +391,9 @@ impl ObjectBackend for ReferenceDevice {
             .inspect(|released| self.execution.note_released(slot, *released))
     }
 
-    fn service(&self) {}
+    fn service(&self) {
+        self.readback.service(&self.objects);
+    }
 
     fn is_ready(&self, _slot: NativeSlot) -> bool {
         true
