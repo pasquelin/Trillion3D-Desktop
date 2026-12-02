@@ -902,6 +902,15 @@ impl GraphRuntime {
         }
     }
 
+    /// Tests only: the installation participant `place` last said its cache clean up to;
+    /// `u64::MAX` once it left by `at_rest(.., true)`.
+    #[cfg(test)]
+    pub(crate) fn announced_at(&self, place: usize) -> Option<u64> {
+        self.announced
+            .get(place)
+            .map(|announced| announced.load(Ordering::Acquire))
+    }
+
     /// The task of retirement, `task.graph.retire`: frees the bodies every occupied participant
     /// has said its cache is clean of; the others wait for the next rest. A body is out of the
     /// list while it is looked at, and a participant that announces its cache clean then finds

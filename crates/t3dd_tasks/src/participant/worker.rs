@@ -1857,6 +1857,38 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// A worker that leaves after a panic not taken up says its cache of the graphs clean, as on
+    /// its ordinary way out: its place announces the mark of a participant gone, so that no body
+    /// retired waits for it.
+    #[test]
+    fn a_worker_that_leaves_after_a_panic_not_taken_up_says_its_cache_clean()
+    -> Result<(), TaskError> {
+        let _alone = FAULTS_ALONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (scheduler, me) = one_frame_worker()?;
+        let shared = &scheduler.shared;
+        let Some(place) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+        else {
+            panic!("no worker of frame");
+        };
+        assert_ne!(
+            shared.graphs.announced_at(place),
+            Some(u64::MAX),
+            "the worker of frame is said gone before it left"
+        );
+        engine_fault_ends_the_worker(&scheduler)?;
+        assert_eq!(
+            shared.graphs.announced_at(place),
+            Some(u64::MAX),
+            "the worker left after a panic not taken up with its cache not said clean"
+        );
+        drop(me);
+        assert_eq!(scheduler.stop().workers_left, 0);
+        Ok(())
+    }
+
     /// A task of the reserve catches itself a panic of its code that crossed a guard of the
     /// crate; a fault of the engine on the same worker then is not taken up: the mark the guard
     /// left holds the number of the panic caught, not of this one.
