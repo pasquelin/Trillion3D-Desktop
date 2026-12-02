@@ -496,7 +496,10 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
                 u64::from(place),
                 u64::from(family),
                 u64::from(origin),
-                scheduler.shared.signals.worker_panic_head(),
+                scheduler
+                    .shared
+                    .signals
+                    .worker_panic_head(usize::try_from(place).unwrap_or(usize::MAX)),
                 count,
                 0,
             ]
@@ -511,5 +514,46 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             0,
             0,
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StateTopic, state_words};
+    use crate::diagnostics::{PanicSource, Signal, name_head};
+    use crate::participant::{Count, Family, Scheduler, SchedulerConfig, TaskError, given_machine};
+
+    /// Two panics caught on two places cross: the event of the first, its words read after the
+    /// second was counted, tells the head of its own message, never of the other's.
+    #[test]
+    fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 4)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let signals = &scheduler.shared.signals;
+        signals.worker_panicked(
+            0,
+            Family::Frame,
+            PanicSource::Application,
+            "the first panic",
+        );
+        let (_, first) = signals.read(Signal::WorkerPanicked);
+        signals.worker_panicked(1, Family::Service, PanicSource::Engine, "the second panic");
+        let words = state_words(
+            &scheduler,
+            StateTopic::Signal(Signal::WorkerPanicked),
+            2,
+            first,
+        );
+        assert_eq!(words[0], 0, "the place of the first panic");
+        assert_eq!(
+            words[3],
+            name_head("the first panic"),
+            "the head of the message of another panic"
+        );
+        Ok(())
     }
 }

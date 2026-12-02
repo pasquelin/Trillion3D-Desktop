@@ -143,8 +143,10 @@ pub(crate) struct TaskSignals {
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
     worker_panics: Box<[[AtomicU64; PanicSource::ALL.len()]]>,
-    /// The head of the hash of the message of the last panic a frontier caught, for its topic.
-    worker_panic_head: AtomicU64,
+    /// The head of the hash of the message of the last panic the frontier of each worker caught,
+    /// by place, for its topic: read for the place its word names, it is of a panic of that
+    /// place, whatever panics of other places cross it.
+    worker_panic_heads: Box<[AtomicU64]>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -175,7 +177,7 @@ impl TaskSignals {
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
-            worker_panic_head: AtomicU64::new(0),
+            worker_panic_heads: (0..places).map(|_| AtomicU64::new(0)).collect(),
         };
         signals.configure(config);
         signals
@@ -242,8 +244,10 @@ impl TaskSignals {
         if let Some(counts) = self.worker_panics.get(place) {
             counts[source.index()].fetch_add(1, Ordering::Relaxed);
         }
-        self.worker_panic_head
-            .store(name_head(message), Ordering::Relaxed);
+        // Published by the raise below, as the word is.
+        if let Some(head) = self.worker_panic_heads.get(place) {
+            head.store(name_head(message), Ordering::Relaxed);
+        }
         let origin = u32::try_from(source.index()).unwrap_or(u32::MAX);
         let family = u32::try_from(family.index()).unwrap_or(u32::MAX);
         self.raise(
@@ -276,9 +280,12 @@ impl TaskSignals {
         sum
     }
 
-    /// The head of the hash of the message of the last panic a frontier caught.
-    pub(crate) fn worker_panic_head(&self) -> u64 {
-        self.worker_panic_head.load(Ordering::Relaxed)
+    /// The head of the hash of the message of the last panic the frontier of the worker of
+    /// `place` caught; 0 when none.
+    pub(crate) fn worker_panic_head(&self, place: usize) -> u64 {
+        self.worker_panic_heads
+            .get(place)
+            .map_or(0, |head| head.load(Ordering::Relaxed))
     }
 }
 

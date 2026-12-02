@@ -677,9 +677,9 @@ mod set {
     /// A panic of the application is taken up and the worker goes on; one of the engine or of a
     /// site no guard covers — or any under `task.panic.on_system = stop` — is not, and the worker
     /// leaves. Its place, its family (0 frame, 1 service), the origin (0 the application, 1 the
-    /// engine), the head of the hash of the message of the last panic, and the panics the
-    /// frontiers caught so far; changes that come together are told once, with the last one's
-    /// words.
+    /// engine), the head of the hash of the message of the last panic of that place, and the
+    /// panics the frontiers caught so far; changes that come together are told once, with the
+    /// last one's words.
     #[event_topic(name = "task.worker_panicked")]
     pub type WorkerPanicked = TaskEventWords;
 }
