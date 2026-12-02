@@ -8,7 +8,7 @@ use t3dd_base::{
 };
 use t3dd_collections::NameId;
 
-use super::reflect_scalar;
+use super::{ChosenVariant, reflect_scalar};
 use crate::cell::CellCoords;
 use crate::desc::{
     FieldDesc, PROVIDED_TYPE_VERSION, TimecodeFormatSource, TypeDesc, ValueKind, VariantDesc,
@@ -295,7 +295,11 @@ impl Reflected for PhotometricUnit {
         Some(PhotometricUnit::ALL[0])
     }
 
+    /// From a unit, or from the rank of one chosen by its text.
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        if let Some(chosen) = value_as::<ChosenVariant>(value) {
+            return PhotometricUnit::ALL.get(chosen.rank).copied();
+        }
         value_as::<Self>(value).copied()
     }
 }
@@ -389,7 +393,12 @@ impl Reflected for ColorSpace {
         Some(ColorSpace::KNOWN[0])
     }
 
+    /// From a space, or from the rank of a known one chosen by its text; `named` has a field,
+    /// and is never chosen so.
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        if let Some(chosen) = value_as::<ChosenVariant>(value) {
+            return ColorSpace::KNOWN.get(chosen.rank).copied();
+        }
         value_as::<Self>(value).copied()
     }
 }

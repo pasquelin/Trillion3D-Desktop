@@ -33,8 +33,10 @@
 //! time codes the document does not give are checked against the format it gives.
 //!
 //! A list starts empty and grows by its items: an item read whole is made from the value
-//! read (`Reflected::from_reflected`), any other from its starting value. A read-only field
-//! is loaded like any other: only a write by path refuses it.
+//! read (`Reflected::from_reflected`), any other from its starting value. An enumeration
+//! given by the text of a variant without fields is read whole too, as the rank of that
+//! variant (`ChosenVariant`): in a list or an empty optional value, it needs no starting
+//! value. A read-only field is loaded like any other: only a write by path refuses it.
 //!
 //! A name read follows the rule of the caller (`NameRule`): looked up only, for the
 //! arguments of a command, or interned, for a scene and the settings, once the whole value
@@ -65,7 +67,7 @@ use crate::desc::{
 use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
 use crate::pattern::TextPattern;
-use crate::provided::{BITS_32, BITS_64};
+use crate::provided::{BITS_32, BITS_64, ChosenVariant};
 use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
 
 /// The form of a 64-bit integer given as a text.
@@ -324,6 +326,12 @@ impl Slot {
                 (self.desc.kind, self.desc.value_kind),
                 (TypeKind::Opaque, ValueKind::WorldPosition)
             )
+    }
+
+    /// Whether `event` names a variant of this enumeration by a text: the value is then
+    /// read whole too, made from the rank of the variant (`ChosenVariant`).
+    fn names_variant(&self, event: ValueEvent<'_>) -> bool {
+        matches!(self.desc.kind, TypeKind::Enum) && matches!(event, ValueEvent::Text(_))
     }
 
     fn ranges(&self) -> Ranges {
@@ -1264,7 +1272,7 @@ impl<'a> ReflectReader<'a> {
                     }
                     let inside = slot.inside(desc.item().ok_or(mismatch)?);
                     let empty = self.target(slot.peel).map_err(bare)?.item_count() == 0;
-                    if empty && inside.reads_whole() {
+                    if empty && (inside.reads_whole() || inside.names_variant(event)) {
                         // Made from the value read by the `set_from` of the optional value,
                         // only once accepted.
                         slot = inside;
@@ -1315,8 +1323,7 @@ impl<'a> ReflectReader<'a> {
                 TypeKind::Enum => match event {
                     ValueEvent::Text(name) => match desc.variant_rank(name) {
                         Some(rank) if desc.variants[rank].fields.is_empty() => {
-                            self.write(slot.peel, |target| target.select_variant(rank))
-                                .map_err(bare)?;
+                            self.choose_variant(slot, rank).map_err(bare)?;
                             Ok(None)
                         }
                         Some(_) => Err(mismatch),
@@ -2005,10 +2012,10 @@ impl<'a> ReflectReader<'a> {
             self.push_step(next);
             return self.begin_value(slot, event, span, 1);
         }
-        // An item read whole (a scalar, a world position) is made from the value read and
-        // added once accepted; any other is made from its starting value, and removed again
-        // when refused.
-        let made = if slot.reads_whole() {
+        // An item read whole (a scalar, a world position, a variant named by a text) is made
+        // from the value read and added once accepted; any other is made from its starting
+        // value, and removed again when refused.
+        let made = if slot.reads_whole() || slot.names_variant(event) {
             slot.append = Some(self.path);
             slot.peel = peel;
             false
@@ -2325,6 +2332,27 @@ impl<'a> ReflectReader<'a> {
             end,
             span,
         });
+    }
+
+    /// Chooses the variant without fields `rank` of the enumeration a text named: added at the
+    /// end of its list, made by the `set_from` of the empty optional value at the path, or
+    /// selected in place. Made from its rank alone (`ChosenVariant`), it needs no starting
+    /// value.
+    fn choose_variant(&mut self, slot: Slot, rank: usize) -> Result<(), ReflectError> {
+        let chosen = ChosenVariant { rank };
+        match slot.append {
+            _ if self.overflow > 0 => Err(ReflectError::PathTooLong),
+            Some(list) => self
+                .target_at(&list, slot.peel)
+                .and_then(|list| list.push_item(&chosen)),
+            None => self.write(slot.peel, |target| {
+                if matches!(target.type_desc().value_kind, ValueKind::Optional) {
+                    target.set_from(&chosen)
+                } else {
+                    target.select_variant(rank)
+                }
+            }),
+        }
     }
 
     /// Writes a scalar into the value at the path; or, for an item to make, through the
