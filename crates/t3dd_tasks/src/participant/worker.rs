@@ -769,10 +769,11 @@ impl Drop for ReturningKeeper<'_> {
 }
 
 /// Runs the task `found` of the worker of `place`, then takes the look of the next turn, its band
-/// in hand: whether it leaves. Always put in line in the loop of the turns (`run_turns`), so that
-/// a turn runs its task and takes the look of the next one without a call, as a loop written in
-/// one piece would: the frontier that takes the turns up past a panic (§3.24) costs no call.
-#[inline(always)]
+/// in hand: whether it leaves. The compiler puts it in line in the loop of the turns (`run_turns`)
+/// on its own — read in the machine code, without any attribute (amendment 34, points 31 and
+/// 35 (b)) — so a turn runs its task and takes the look of the next one without a call, as a loop
+/// written in one piece would: the frontier that takes the turns up past a panic (§3.24) costs no
+/// call.
 fn runs_then_looks(
     shared: &Shared,
     slot: &super::ParticipantSlot,
