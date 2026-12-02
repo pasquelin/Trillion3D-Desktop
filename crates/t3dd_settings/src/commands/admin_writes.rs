@@ -136,8 +136,10 @@ fn under(catalog: &SettingsCatalog, prefix: &str) -> bool {
 
 /// The check of a write that may be marked: the class `effect` of the command for `grants`
 /// first (granted, under confirmation, or refused), then, for a caller without `admin`, a
-/// person for a write marked `admin`. `Ok(true)` when a person must confirm. Without a
-/// catalogue published, the check refuses: it never lets pass what it cannot read.
+/// person for a write marked `admin`. `Ok(true)` when a person must confirm. A caller with
+/// `admin` is answered by its class alone: the catalogue is not looked up for it. Without a
+/// catalogue published, the check refuses a caller without `admin`: it never lets pass what
+/// it cannot read.
 pub(crate) fn admin_writes_check(
     commands: &Registry,
     effect: Effect,
@@ -145,8 +147,11 @@ pub(crate) fn admin_writes_check(
     grants: Grants,
 ) -> Result<bool, CommandError> {
     let confirm = class_admits(effect, grants)?;
+    if grants.admin() {
+        return Ok(confirm);
+    }
     let catalog = catalog(commands)?;
-    Ok(confirm || (!grants.admin() && targets.touch_a_marked_setting(catalog)))
+    Ok(confirm || targets.touch_a_marked_setting(catalog))
 }
 
 // ----- the checks the commands declare (`checked_by`) -------------------------------------
@@ -340,8 +345,9 @@ mod tests {
     use crate::SettingsBuilder;
     use crate::commands::declared::declare_sets;
 
-    /// A registry of commands with the catalogue of the settings `setting.*` published.
-    fn published() -> Registry {
+    /// A registry of commands, with the catalogue of the settings `setting.*` published when
+    /// `catalogue`.
+    fn commands(catalogue: bool) -> Registry {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         let built = declare_sets(&mut builder).map_err(|error| error.to_string());
         assert_eq!(built, Ok(()));
@@ -361,19 +367,37 @@ mod tests {
             project_fingerprint: 0xad,
         };
         let mut commands = RegistryBuilder::new(&[], &settings, facts);
-        let catalog = SettingsCatalog::freeze(&registry);
-        assert!(commands.publish(Box::new(catalog)).is_ok());
+        if catalogue {
+            let catalog = SettingsCatalog::freeze(&registry);
+            assert!(commands.publish(Box::new(catalog)).is_ok());
+        }
         match commands.freeze() {
             Ok(commands) => commands,
             Err(error) => panic!("the commands freeze: {error}"),
         }
     }
 
+    /// A caller with `admin` is answered by its class alone, the catalogue never looked up: it
+    /// passes where none is published; a caller without `admin` is refused there.
+    #[test]
+    fn an_admin_caller_needs_no_catalogue() {
+        let commands = commands(false);
+        let marked = SetArgs {
+            name: String::from("setting.user_file"),
+            value: String::from("\"elsewhere.json\""),
+        };
+        let every_class = Grants::NONE.grant_all();
+        let admin = session_set_check(&commands, &marked, every_class.grant_admin());
+        assert!(matches!(admin, Ok(false)), "{admin:?}");
+        let agent = session_set_check(&commands, &marked, every_class);
+        assert!(agent.is_err(), "{agent:?}");
+    }
+
     /// The check at the gate, by name, by prefix, for all and for a fact, takes nothing from
     /// the heap: a lookup in the frozen index, a pass over the lists made at the freeze.
     #[test]
     fn the_check_of_the_gate_allocates_nothing() {
-        let commands = published();
+        let commands = commands(true);
         let agent = Grants::NONE.grant_all();
         let by_name = SetArgs {
             name: String::from("setting.user_file"),
