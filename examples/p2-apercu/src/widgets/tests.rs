@@ -509,6 +509,25 @@ fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
 }
 
 #[test]
+fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_after_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 1).within(0.0, 10.0);
+    let rect = Rect::new(10, 10, 120, look.control);
+    for (closing, typed) in [
+        (Event::Key(Key::Enter, NONE), true),
+        (Event::Key(Key::Rename, NONE), true),
+        (Event::Down((40.0, 20.0), NONE), false),
+    ] {
+        let mut field = NumberField::new(2.5);
+        let mut play = |event| field.event_box(event, rect, &spec, &look, &text);
+        play(Event::Key(Key::Right, NONE));
+        play(Event::Key(Key::Right, NONE));
+        assert_eq!(play(closing), Intent::Committed(2.7), "{closing:?}");
+        assert_eq!(field.is_editing(), typed, "{closing:?}");
+    }
+}
+
+#[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);

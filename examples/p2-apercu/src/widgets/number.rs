@@ -224,10 +224,12 @@ impl NumberField {
             return Intent::Changed(next);
         }
         let closed = self.run && !matches!(event, Event::Move(..) | Event::Tick(_));
+        // Read before the event: a press or a typing it starts takes the value as its own start.
+        let moved = self.value != self.before;
         let meant = self.box_pointer(event, rect, spec, look);
         if closed {
             self.run = false;
-            if meant == Intent::None && self.value != self.before {
+            if meant == Intent::None && moved {
                 return Intent::Committed(self.value);
             }
         }
