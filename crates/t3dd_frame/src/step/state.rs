@@ -75,7 +75,9 @@ pub struct TrackBoundary {
     clock: TrackClockSettings,
     /// Whether node 1 read them again since the conductor last took them.
     clock_read: bool,
-    /// The times node 1 read them: what a test and `frame.status` count.
+    /// The times node 1 read them, since the boundary was made: what `clock_reads` gives, which
+    /// the tests of the boundary read to see they are read again only when a set of the clock
+    /// moved.
     clock_reads: u64,
     /// The keys of the table of the reads and of their deadline, when node 1 wrote a deadline
     /// since it last saw that table empty: reads that deadline left may still wait.
@@ -185,7 +187,8 @@ impl TrackBoundary {
         self.clock
     }
 
-    /// The times node 1 read the settings of the clock in the copies of the world.
+    /// The times node 1 read the settings of the clock in the copies of the world, since the
+    /// boundary was made.
     pub fn clock_reads(&self) -> u64 {
         self.clock_reads
     }
