@@ -48,7 +48,7 @@ mod apple {
     use std::time::Instant;
 
     use objc2::MainThreadOnly;
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, Weak};
     use objc2::runtime::NSObjectProtocol;
     use objc2_app_kit::{
         NSAlert, NSApplication, NSButton, NSControl, NSMenu, NSScreen, NSView, NSWindow,
@@ -736,23 +736,56 @@ mod apple {
             release_full_screen_head(self.main, head)
         }
 
+        /// The window taken to full screen, `before` read there, its head held, `inside` run with
+        /// the head, the answer of the first call and what `before` read, the head given back, then
+        /// the window taken out of full screen; the first failure is given back.
+        fn with_head_after<B, T>(
+            &mut self,
+            made: &Made,
+            before: impl FnOnce(&Made) -> Result<B, String>,
+            inside: impl FnOnce(
+                &mut Self,
+                &mut Option<FullScreenHead>,
+                HeadAnswer,
+                B,
+            ) -> Result<T, String>,
+        ) -> Result<T, String> {
+            self.through_full_screen(made, |session| {
+                let read = before(made)?;
+                let mut head = None;
+                let ran = session
+                    .hold(made, &mut head)
+                    .and_then(|answer| inside(session, &mut head, answer, read));
+                if let Some(head) = head.take() {
+                    session.release(head);
+                }
+                ran
+            })
+        }
+
         /// The window taken to full screen, its head held, `inside` run with the head and the
         /// answer of the first call, the head given back, then the window taken out of full
-        /// screen; the first failure is given back.
+        /// screen; the first failure is given back. The window's own buttons are not read: the
+        /// test holds none of them.
         fn with_head<T>(
             &mut self,
             made: &Made,
             inside: impl FnOnce(&mut Self, &mut Option<FullScreenHead>, HeadAnswer) -> Result<T, String>,
         ) -> Result<T, String> {
-            self.with_head_and_originals(made, |session, head, answer, _| {
-                inside(session, head, answer)
-            })
+            self.with_head_after(
+                made,
+                |_| Ok(()),
+                |session, head, answer, ()| inside(session, head, answer),
+            )
         }
 
-        /// As [`Session::with_head`], `inside` given also the window's own close, minimize and
-        /// zoom, read in full screen before the first call, while the head holds none of its own:
-        /// once its buttons are in the content view, the search by kind gives one of them
-        /// (presentation.md 16.16 (a), the original buttons kept by the head).
+        /// As [`Session::with_head`], `inside` given also weak references to the window's own
+        /// close, minimize and zoom, read in full screen before the first call, while the head
+        /// holds none of its own: once its buttons are in the content view, the search by kind
+        /// gives one of them (presentation.md 16.16 (a), the original buttons kept by the head).
+        /// Weak, so that the test never keeps them alive: a head whose references give nothing
+        /// says so (`SystemButtonsGone`), the test does not hide it; `inside` loads them with
+        /// [`loaded`] when it judges.
         fn with_head_and_originals<T>(
             &mut self,
             made: &Made,
@@ -760,20 +793,18 @@ mod apple {
                 &mut Self,
                 &mut Option<FullScreenHead>,
                 HeadAnswer,
-                [Retained<NSButton>; 3],
+                [Weak<NSButton>; 3],
             ) -> Result<T, String>,
         ) -> Result<T, String> {
-            self.through_full_screen(made, |session| {
-                let originals = buttons_of(&made.appkit)?;
-                let mut head = None;
-                let ran = session
-                    .hold(made, &mut head)
-                    .and_then(|answer| inside(session, &mut head, answer, originals));
-                if let Some(head) = head.take() {
-                    session.release(head);
-                }
-                ran
-            })
+            self.with_head_after(
+                made,
+                |made| {
+                    Ok(buttons_of(&made.appkit)?
+                        .each_ref()
+                        .map(Weak::from_retained))
+                },
+                inside,
+            )
         }
 
         /// A moment of a caller (presentation.md 16.6) on the window of `made`: the band read; out
@@ -1010,6 +1041,15 @@ mod apple {
             return Err("a standard button is missing".to_owned());
         };
         Ok([close, minimize, zoom])
+    }
+
+    /// The window's own button behind `kept`, or the failure if AppKit let it go: the head's
+    /// reference then gives nothing too, and the first call to see it answers
+    /// `Unheld { SystemButtonsGone }` (presentation.md 16.16 (a)). A test keeps only the weak
+    /// reference and loads it when it judges, so that it never keeps the button alive.
+    fn loaded(kept: &Weak<NSButton>) -> Result<Retained<NSButton>, String> {
+        kept.load()
+            .ok_or_else(|| "a button of the window, read before the first call, is gone".to_owned())
     }
 
     /// The frame of the window: the view a button of its title bar shares with the content view.
@@ -2009,7 +2049,8 @@ mod apple {
             check(bar == BarState::Hidden, || {
                 format!("the state of the bar is {bar:?}")
             })?;
-            let (window, content) = bar_of(&made.appkit, &originals[CLOSE])?;
+            let close = loaded(&originals[CLOSE])?;
+            let (window, content) = bar_of(&made.appkit, &close)?;
             check(content.isHidden(), || {
                 "the content view of the bar is not hidden".to_owned()
             })?;
@@ -2231,13 +2272,13 @@ mod apple {
 
     /// presentation.md 16.10: the head held, the window out of full screen, then the head given
     /// back and the buttons of the system placed (F35). The window's own close is read in full
-    /// screen before the first call, while the head holds no button, and the bar through it
-    /// (presentation.md 16.16 (a)). Red if the bar is not found while the head holds (what is read
-    /// said, presentation.md 16.12 (a)), if a button made is still in a window, if the content
-    /// view of the bar given back is still hidden, if a button of the window has a hidden
-    /// ancestor, or if they are not at the row. Notes say whether, out of full screen and before
-    /// the giving back, the hidden view came back with the bar into our window (presentation.md
-    /// 16.12 (f)).
+    /// screen before the first call, while the head holds no button, kept by a weak reference
+    /// only, and the bar through it (presentation.md 16.16 (a)). Red if the bar is not found while
+    /// the head holds (what is read said, presentation.md 16.12 (a)), if a button made is still in
+    /// a window, if the content view of the bar given back is still hidden, if a button of the
+    /// window has a hidden ancestor, or if they are not at the row. Notes say whether, out of full
+    /// screen and before the giving back, the hidden view came back with the bar into our window
+    /// (presentation.md 16.12 (f)), and whether close is still there.
     fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2245,22 +2286,28 @@ mod apple {
         let PlacedWindow { made, system, .. } = placed_window(session)?;
         let (head, buttons, close, bar_content) =
             session.through_full_screen(&made, |session| {
-                let [close, ..] = buttons_of(&made.appkit)?;
+                let [close, ..] = buttons_of(&made.appkit)?
+                    .each_ref()
+                    .map(Weak::from_retained);
                 let mut head = None;
                 let _ = held(session.hold(&made, &mut head)?)?;
                 let buttons = made_buttons(&made.appkit, system.side())?;
-                let (_, bar_content) = bar_of(&made.appkit, &close)
+                let read = loaded(&close)?;
+                let (_, bar_content) = bar_of(&made.appkit, &read)
                     .map_err(|read| format!("the head held, the bar not found: {read}"))?;
                 Ok((head, buttons, close, bar_content))
             })?;
         let head = head.ok_or("no head held")?;
-        let back_in_ours = close
-            .window()
-            .is_some_and(|window| Retained::as_ptr(&window) == Retained::as_ptr(&made.appkit));
+        let close_is = match close.load().map(|close| close.window()) {
+            None => "gone",
+            Some(Some(window)) if Retained::as_ptr(&window) == Retained::as_ptr(&made.appkit) => {
+                "in our window"
+            }
+            Some(_) => "out of our window",
+        };
         println!(
-            "    note: out of full screen, before the giving back: close is {} our window; the \
+            "    note: out of full screen, before the giving back: close is {close_is}; the \
              content view of the bar {}",
-            if back_in_ours { "in" } else { "out of" },
             if bar_content.isHidden() {
                 "still hidden"
             } else {
@@ -2537,10 +2584,11 @@ mod apple {
             let _ = held(answer)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
             for (rank, original) in originals.iter().enumerate() {
+                let original = loaded(original)?;
                 check(
                     buttons
                         .iter()
-                        .all(|button| Retained::as_ptr(button) != Retained::as_ptr(original)),
+                        .all(|button| Retained::as_ptr(button) != Retained::as_ptr(&original)),
                     || format!("button {rank} of the window read is one of the head's"),
                 )?;
             }
@@ -2548,7 +2596,7 @@ mod apple {
                 let action = buttons[rank]
                     .action()
                     .ok_or_else(|| format!("button {rank} made has no action"))?;
-                let original = originals[rank].action();
+                let original = loaded(&originals[rank])?.action();
                 println!(
                     "    note: button {rank} made: action {:?}, a target given by the factory: \
                      {}; the action of the button of the window: {:?} (the same: {})",
