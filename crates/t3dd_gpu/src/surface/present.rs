@@ -1,0 +1,321 @@
+//! The present of a surface (§3.20): its device lent for the call, a small submission of its
+//! own on the main queue, after the deposits of the image. Each refusal comes before any native
+//! call, the image held: dropped, the `SurfaceImage` marks its case, and the next acquisition
+//! gives it again. No allocation: the list of one place is the surface's, reserved at its
+//! creation.
+
+use t3dd_base::{FrameIndex, Nanos};
+
+use crate::backend::submit::{BatchKind, NativeBatch};
+use crate::backend::surface::FinalPath;
+use crate::device::GpuDevice;
+use crate::handle_table::Resolved;
+use crate::model::error::GpuError;
+use crate::model::handles::TextureId;
+use crate::queue::QueueRole;
+use crate::queue::timeline::TimelinePoint;
+use crate::surface::times::PresentTicket;
+use crate::surface::{GpuSurface, SurfaceImage};
+use crate::tape::format::{HandleKind, HandleWord};
+use crate::tape::recorder::CommandTape;
+use crate::watch::image_thread;
+
+/// Fixed (format): the capability the paths that need the acquired image as a target name,
+/// refused by their name until it is written.
+pub(crate) const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
+
+impl GpuSurface {
+    /// Presents `image`: on `copy`, the entry of `output` into the acquired image, in a small
+    /// submission of its own on the main queue of `device`, lent for the call, after the
+    /// deposits of the image; `frame` is the number of the image of the engine the ticket and
+    /// the time of presentation carry; `target`, the time aimed at.
+    ///
+    /// # Errors
+    ///
+    /// Before any native call, the image held (`present` consumed it: acquire again, which gives
+    /// it back at once, then present): `gpu.background_in_frame` on a thread of the image;
+    /// `gpu.wrong_device` for another device; `gpu.stale_handle` for an image of another
+    /// surface or an output gone; `gpu.usage_mismatch` for a `compose` given on `copy`;
+    /// `gpu.path_blocked` on `compose` and `direct`, whose acquired image as a target is not
+    /// written yet; `gpu.queue_busy` when the token or the flag of the main queue is held while
+    /// images are deposited; what the encoding refused. What the realization refused, the image
+    /// held by it, but `gpu.surface.image_stale` (let go) and an image of a chain passed
+    /// (retired); `gpu.queue_busy` at the submission, the list thrown away, the image held.
+    pub fn present(
+        &mut self,
+        device: &GpuDevice,
+        frame: FrameIndex,
+        output: TextureId,
+        image: SurfaceImage,
+        compose: Option<&CommandTape>,
+        target: Option<Nanos>,
+    ) -> Result<PresentTicket, GpuError> {
+        if let Some(thread) = image_thread() {
+            return Err(GpuError::BackgroundInFrame { thread });
+        }
+        self.check_device(device)?;
+        if !image.is_of(&self.marks) {
+            return Err(GpuError::StaleHandle {
+                object: "image of another surface",
+            });
+        }
+        match (self.path, compose) {
+            (FinalPath::Copy, None) => {}
+            (FinalPath::Copy, Some(_)) => {
+                return Err(GpuError::UsageMismatch {
+                    what: "a pass of composition given to a surface on the path copy",
+                });
+            }
+            (FinalPath::Compose | FinalPath::Direct, _) => {
+                return Err(GpuError::PathBlocked {
+                    capability: ACQUIRED_IMAGE_TARGET,
+                    reason: "the acquired image as a target is not written yet",
+                });
+            }
+        }
+        let word = HandleWord::of(HandleKind::Texture, output.raw());
+        let Resolved::Live(slot) = device.handles().resolve(word) else {
+            return Err(GpuError::StaleHandle {
+                object: "output texture",
+            });
+        };
+        let main = device.queues().native(QueueRole::Main);
+        device.drain_before_own(main)?;
+        let backend = device.backend_ref();
+        let mut batch = NativeBatch::empty(BatchKind::Background, main);
+        let report = backend.encode(&[], &device.handles(), 0, &mut batch);
+        if let Some(error) = report.refused {
+            self.throw_away(device, batch);
+            return Err(error);
+        }
+        let chain_image = image.disarm();
+        let kept = self.backend.present(
+            &self.target,
+            &mut batch,
+            frame,
+            chain_image,
+            Some(slot),
+            target,
+        );
+        let target = match kept {
+            Ok(target) => target,
+            Err(error) => {
+                self.throw_away(device, batch);
+                return Err(error);
+            }
+        };
+        if let Err(batch) = self.list.push(batch) {
+            // Never: the list of one place is emptied by each submission and each throwing.
+            self.throw_away(device, batch);
+            return Err(GpuError::QueueBusy);
+        }
+        let submitted = backend.submit(main, &mut self.list, &[]);
+        if matches!(submitted, Err(GpuError::QueueBusy)) {
+            // The list left as it was: thrown away, which gives the image back, held.
+            let _ = backend.discard(&mut self.list);
+        }
+        // Whoever gave the token back rereads the deposits of the queue.
+        device.reread_after_token(main);
+        let value = submitted?;
+        device.arm_submitted(main, value);
+        let counters = self.backend.counters();
+        self.table
+            .write_present(self.record, (word.index, word.generation), frame, &counters);
+        Ok(PresentTicket {
+            frame,
+            point: TimelinePoint {
+                role: QueueRole::Main,
+                value,
+            },
+            target,
+        })
+    }
+
+    /// Throws `batch` away, unsubmitted, through the list of one place: its native batch
+    /// closed, its case given back.
+    fn throw_away(&mut self, device: &GpuDevice, batch: NativeBatch) {
+        if batch.is_empty() {
+            return;
+        }
+        if self.list.push(batch).is_ok() {
+            let _ = device.backend_ref().discard(&mut self.list);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode};
+    use t3dd_tasks::{
+        AttachedRole, Band, CoreOccupancy, TaskContext, TaskKind, TaskPayload, TaskTraits,
+    };
+
+    use crate::backend::DeviceOptions;
+    use crate::device::GpuDevice;
+    use crate::model::error::codes;
+    use crate::model::handles::TextureId;
+    use crate::retire::tests::{SurfaceProbe, device_probing_surfaces};
+    use crate::surface::tests::{NO_WAIT, acquired, desc, output, surface};
+    use crate::surface::{GpuSurface, SurfaceImage};
+    use crate::watch::tests::{Outcome, scheduler};
+
+    /// Fixed (test): the bound of a step of a test.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// What a thread of the image gets of a surface: the codes of `acquire`,
+    /// `wait_frame_latency` and `present`.
+    type Codes = [Option<ErrorCode>; 3];
+
+    /// The three calls on `surface` of `device`, `image` given to `present`.
+    fn three_calls(
+        surface: &mut GpuSurface,
+        device: &GpuDevice,
+        target: TextureId,
+        image: SurfaceImage,
+    ) -> Codes {
+        [
+            surface
+                .acquire(device, NO_WAIT)
+                .err()
+                .map(|error| error.code()),
+            surface
+                .wait_frame_latency(NO_WAIT)
+                .err()
+                .map(|error| error.code()),
+            surface
+                .present(device, FrameIndex(1), target, image, None, None)
+                .err()
+                .map(|error| error.code()),
+        ]
+    }
+
+    /// What a task of the frame band takes and gives back: the surface, its device, its
+    /// output, an image acquired, then the codes it got.
+    type FrameWork = (GpuSurface, Arc<GpuDevice>, TextureId, SurfaceImage);
+    static FRAME_WORK: Mutex<Option<FrameWork>> = Mutex::new(None);
+    static FRAME_CODES: Mutex<Option<(Codes, GpuSurface)>> = Mutex::new(None);
+
+    fn calls_in_frame_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        let work = FRAME_WORK.lock().ok().and_then(|mut held| held.take());
+        if let Some((mut surface, device, target, image)) = work {
+            let codes = three_calls(&mut surface, &device, target, image);
+            if let Ok(mut held) = FRAME_CODES.lock() {
+                *held = Some((codes, surface));
+            }
+        }
+    }
+
+    static CALLS_IN_FRAME_TASK: TaskKind = TaskKind {
+        name: "gpu.test.surface_calls_in_frame_task",
+        run: calls_in_frame_task,
+    };
+
+    /// The codes a thread of the image must get.
+    const REFUSED: Codes = [
+        Some(codes::WAIT_IN_FRAME),
+        Some(codes::WAIT_IN_FRAME),
+        Some(codes::BACKGROUND_IN_FRAME),
+    ];
+
+    #[test]
+    fn acquire_never_inside_encoding() -> Outcome {
+        let scheduler = scheduler()?;
+        let (device, calls) =
+            device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
+        let device = Arc::new(device);
+        let mut surface = surface(&device);
+        let target = output(&device, 1);
+        let mut images = (0..3).map(|_| acquired(&mut surface, &device));
+        let mut image = || images.next().ok_or("an image");
+        let (first, second, third) = (image()?, image()?, image()?);
+        let before = calls.load(Ordering::SeqCst);
+        // A frame worker.
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(&device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let mut surface = surface;
+                let codes = three_calls(&mut surface, &on_worker, target, first);
+                let _ = sender.send((codes, surface));
+            }),
+        )?;
+        let (codes, mut surface) = receiver.recv_timeout(BOUND)?;
+        assert_eq!(codes, REFUSED, "on a frame worker");
+        // The conductor.
+        let conductor =
+            scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)?;
+        assert_eq!(
+            three_calls(&mut surface, &device, target, second),
+            REFUSED,
+            "on the conductor"
+        );
+        drop(conductor);
+        // A task of the frame band an attached participant plays at its pump.
+        *FRAME_WORK.lock().map_err(|_| "poisoned")? =
+            Some((surface, Arc::clone(&device), target, third));
+        let mut participant = scheduler.attach_current_thread(
+            AttachedRole::Participant("gpu.test.surface"),
+            CoreOccupancy::Sleeping,
+        )?;
+        let to = participant.id().ok_or("the participant has no identity")?;
+        scheduler.spawn_fixed_to(to, &CALLS_IN_FRAME_TASK, TaskPayload([0; 4]), Band::Frame)?;
+        let started = std::time::Instant::now();
+        let mut played = None;
+        while played.is_none() && started.elapsed() < BOUND {
+            participant.pump(t3dd_base::NanoDuration(1_000_000));
+            played = FRAME_CODES.lock().ok().and_then(|mut held| held.take());
+        }
+        drop(participant);
+        let (codes, surface) = played.ok_or("the task of the frame band did not run")?;
+        assert_eq!(codes, REFUSED, "on a task of the frame bands");
+        // The realization was never called; the images dropped are held, given back at the
+        // next turn on a thread of the standard library.
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+        drop(surface);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_surface_refuses_another_device() {
+        let (device, calls) =
+            device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
+        let (other, _) = device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
+        let mut surface = surface(&device);
+        let target = output(&device, 2);
+        let image = acquired(&mut surface, &device);
+        let before = calls.load(Ordering::SeqCst);
+        let code = |error: crate::model::error::GpuError| error.code();
+        assert_eq!(
+            surface.acquire(&other, NO_WAIT).map(drop).map_err(code),
+            Err(codes::WRONG_DEVICE)
+        );
+        assert_eq!(
+            surface.configure(&other, &desc()).map_err(code),
+            Err(codes::WRONG_DEVICE)
+        );
+        assert_eq!(
+            surface.recreate(&other, desc().extent).map_err(code),
+            Err(codes::WRONG_DEVICE)
+        );
+        assert_eq!(
+            surface
+                .present(&other, FrameIndex(1), target, image, None, None)
+                .map(drop)
+                .map_err(code),
+            Err(codes::WRONG_DEVICE)
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            before,
+            "the realization is not called"
+        );
+    }
+}

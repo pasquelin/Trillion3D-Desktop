@@ -6,6 +6,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
+use t3dd_base::MonotonicClock;
 use t3dd_collections::BoundedQueue;
 
 use crate::backend::submit::ReadRingId;
@@ -17,6 +18,7 @@ use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
+use crate::surface::table::SurfaceTable;
 use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::watch::DeviceWatch;
@@ -49,6 +51,11 @@ pub struct GpuDevice {
     /// The read backs refused since the opening because every case of their ring was taken
     /// (`gpu.readback_full`), every ring of the device together.
     pub(crate) readback_full: AtomicU64,
+    /// The clock of the engine, to which the times of its surfaces are brought.
+    pub(crate) clock: MonotonicClock,
+    /// The table of its surfaces, shared with them: a surface that outlives the device keeps
+    /// it.
+    pub(crate) surfaces: Arc<SurfaceTable>,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -71,6 +78,7 @@ impl GpuDevice {
         capabilities: GpuCapabilities,
         options: &DeviceOptions,
         backend: Box<dyn DeviceBackend>,
+        clock: MonotonicClock,
     ) -> Result<Self, GpuError> {
         let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
         let natives = objects.queues.native_count();
@@ -107,6 +115,8 @@ impl GpuDevice {
                     .unwrap_or(NonZeroUsize::MIN),
             ),
             readback_full: AtomicU64::new(0),
+            clock,
+            surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
             capabilities,
             backend: Arc::from(backend),
             system: BoundedQueue::new(NonZeroUsize::MIN),

@@ -40,7 +40,8 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,7 @@ use crate::queue::QueueRole;
 use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
+use crate::reference::surface::CasePresent;
 use crate::retire::widen;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
@@ -237,6 +239,153 @@ struct BatchCase {
     filled: bool,
     words: CaseWords,
     readback: u64,
+    /// The present of a surface the batch carries: run at its submission, its image held when
+    /// it is thrown away.
+    present: Option<CasePresent>,
+}
+
+/// Fixed (structure): the main queue of the reference, the first native queue it opens.
+const REFERENCE_MAIN: NativeQueue = NativeQueue(0);
+
+/// Whether `batch` holds a reserve of the background reservoir of the main queue.
+fn takes_reserve(batch: &NativeBatch) -> bool {
+    batch.kind() == BatchKind::Background && batch.queue() == REFERENCE_MAIN
+}
+
+/// The background reservoir of the main queue of the reference: a reserve is taken by a
+/// background batch opened, and given back when its batch is thrown away or once the value of
+/// its submission is reached. Its places, the background cases of the queue, and the reserves
+/// each surface brings while it lives.
+#[derive(Debug)]
+struct ReserveBook {
+    capacity: u32,
+    opened: u32,
+    /// The values of the submissions whose reserves wait for them, in their order.
+    in_flight: VecDeque<u64>,
+}
+
+impl ReserveBook {
+    /// Takes a reserve, the reserves whose values are reached given back first.
+    fn take(&mut self, reached: impl Fn(u64) -> bool) -> Result<(), GpuError> {
+        while self.in_flight.front().is_some_and(|value| reached(*value)) {
+            self.in_flight.pop_front();
+        }
+        let held = u64::from(self.opened) + u64::try_from(self.in_flight.len()).unwrap_or(u64::MAX);
+        if held >= u64::from(self.capacity) {
+            return Err(GpuError::PoolExhausted {
+                reservoir: "background",
+                size: self.capacity,
+            });
+        }
+        self.opened += 1;
+        Ok(())
+    }
+
+    /// The reserve of a batch submitted at `value`: it waits for it.
+    fn submitted(&mut self, value: u64) {
+        self.opened = self.opened.saturating_sub(1);
+        if self.in_flight.len() < self.in_flight.capacity() {
+            self.in_flight.push_back(value);
+        }
+    }
+
+    /// The reserve of a batch thrown away, given back.
+    fn thrown_away(&mut self) {
+        self.opened = self.opened.saturating_sub(1);
+    }
+}
+
+/// What a surface of the reference reaches of the execution of its device: the shapes, to check
+/// its output; the cases of the batches, to put its present there; the background reservoir of
+/// the main queue, to bring its reserves.
+#[derive(Debug)]
+pub(super) struct PresentReach {
+    device: u32,
+    shapes: Arc<[ShapeCell]>,
+    cases: Arc<[Mutex<BatchCase>]>,
+    book: Arc<Mutex<ReserveBook>>,
+}
+
+impl PresentReach {
+    /// The background reservoir, locked.
+    fn book(&self) -> MutexGuard<'_, ReserveBook> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds `reserves` to the background reservoir of the main queue: off the image, its queue
+    /// of values reserved for them.
+    pub(super) fn add_reserves(&self, reserves: u32) {
+        let mut book = self.book();
+        book.capacity = book.capacity.saturating_add(reserves);
+        let wanted = widen(book.capacity);
+        let len = book.in_flight.len();
+        book.in_flight.reserve(wanted.saturating_sub(len));
+    }
+
+    /// Takes `reserves` out of the background reservoir of the main queue.
+    pub(super) fn take_reserves(&self, reserves: u32) {
+        let mut book = self.book();
+        book.capacity = book.capacity.saturating_sub(reserves);
+    }
+
+    /// Checks `output` for a copy into an image of `format` and `extent`: a texture of this
+    /// device, with the use of a source of copies, of that format, of one sample, of that size.
+    pub(super) fn check_output(
+        &self,
+        output: NativeSlot,
+        format: TextureFormat,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        let shape = read_shape(&self.shapes, output.rank(), output.generation())
+            .filter(|shape| shape.sort == Sort::Texture)
+            .ok_or(GpuError::StaleHandle {
+                object: "output texture",
+            })?;
+        if !shape.copies_from() || shape.format != format || shape.samples != 1 {
+            return Err(GpuError::UsageMismatch {
+                what: "an output without copy_source, of another format or another count of samples",
+            });
+        }
+        if [shape.width, shape.height] != extent {
+            return Err(GpuError::OutOfBounds {
+                what: "an output of another size than the image",
+            });
+        }
+        Ok(())
+    }
+
+    /// Puts `present` into the case `batch` names, a background batch of the main queue opened
+    /// by this device.
+    pub(super) fn put_present(
+        &self,
+        batch: &NativeBatch,
+        present: CasePresent,
+    ) -> Result<(), GpuError> {
+        let (case, generation, device) = batch
+            .named()
+            .ok_or(GpuError::StaleHandle { object: "batch" })?;
+        if device != self.device {
+            return Err(GpuError::WrongDevice { object: "batch" });
+        }
+        if batch.kind() != BatchKind::Background || batch.queue() != REFERENCE_MAIN {
+            return Err(GpuError::UsageMismatch {
+                what: "a present in a batch other than a background one of the main queue",
+            });
+        }
+        let mut held = self
+            .cases
+            .get(widen(case))
+            .ok_or(GpuError::OutOfBounds {
+                what: "a batch case",
+            })?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !held.filled || held.generation != generation {
+            return Err(GpuError::StaleHandle { object: "batch" });
+        }
+        held.present = Some(present);
+        Ok(())
+    }
 }
 
 /// The words a case records, each keeping its capacity from one use to the next; for a kept
@@ -504,9 +653,14 @@ pub(super) struct ReferenceExecution {
     /// before the first, a value no device takes): a slot of another device never touches
     /// a shape.
     objects_device: AtomicU32,
-    shapes: Box<[ShapeCell]>,
+    /// Shared with the surfaces of the device, which check their outputs there.
+    shapes: Arc<[ShapeCell]>,
     contents: Box<[ContentCell]>,
-    cases: Box<[Mutex<BatchCase>]>,
+    /// Shared with the surfaces of the device, which put their presents there.
+    cases: Arc<[Mutex<BatchCase>]>,
+    /// The background reservoir of the main queue, shared with the surfaces that bring their
+    /// reserves.
+    book: Arc<Mutex<ReserveBook>>,
     /// Per native queue and kind of batch, its free cases.
     free: Box<[BoundedQueue<u32>]>,
     /// The cases of a queue: its background cases, then those of the images.
@@ -636,9 +790,15 @@ impl ReferenceExecution {
                         filled: false,
                         words: CaseWords::default(),
                         readback: CHAIN_END,
+                        present: None,
                     })
                 })
                 .collect(),
+            book: Arc::new(Mutex::new(ReserveBook {
+                capacity: background_cases,
+                opened: 0,
+                in_flight: VecDeque::with_capacity(widen(background_cases)),
+            })),
             free,
             per_queue,
             background_cases,
@@ -887,34 +1047,62 @@ impl ReferenceExecution {
     /// rank, so that a command whose object was released, and perhaps taken again by a new
     /// occupant, before it took that lock is skipped, never written into the new content.
     fn shape(&self, rank: u32, generation: u32) -> Option<Shape> {
-        let cell = self.shapes.get(widen(rank))?;
-        // Acquire: the words `note_shape` wrote before it published this generation.
-        if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
-            return None;
-        }
-        let sort = match cell.sort.load(Ordering::Relaxed) {
-            1 => Sort::Buffer,
-            2 => Sort::Texture,
-            _ => Sort::None,
-        };
-        let format = cell.format.load(Ordering::Relaxed);
-        let shape = Shape {
-            sort,
-            bytes: cell.bytes.load(Ordering::Relaxed),
-            usage: cell.usage.load(Ordering::Relaxed),
-            width: cell.width.load(Ordering::Relaxed),
-            height: cell.height.load(Ordering::Relaxed),
-            mips: cell.mips.load(Ordering::Relaxed),
-            layers: cell.layers.load(Ordering::Relaxed),
-            samples: cell.samples.load(Ordering::Relaxed),
-            format: TextureFormat::ALL.get(widen(format)).copied()?,
-        };
-        // Acquire: a creation that cleared the generation before rewriting these words is seen
-        // by the reading below.
-        fence(Ordering::Acquire);
-        (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
+        read_shape(&self.shapes, rank, generation)
     }
 
+    /// What a surface of this device reaches of its execution.
+    pub(super) fn present_reach(&self) -> PresentReach {
+        PresentReach {
+            device: self.device,
+            shapes: Arc::clone(&self.shapes),
+            cases: Arc::clone(&self.cases),
+            book: Arc::clone(&self.book),
+        }
+    }
+
+    /// The background reservoir of the main queue, locked.
+    fn book(&self) -> MutexGuard<'_, ReserveBook> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes out the present the batch case `case` carries.
+    fn present_of(&self, case: u32) -> Option<CasePresent> {
+        self.case(case).and_then(|mut held| held.present.take())
+    }
+}
+
+/// The shape of the rank `rank` of `shapes` while its occupant is of `generation` (see
+/// `ReferenceExecution::shape`).
+fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape> {
+    let cell = shapes.get(widen(rank))?;
+    // Acquire: the words `note_shape` wrote before it published this generation.
+    if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
+        return None;
+    }
+    let sort = match cell.sort.load(Ordering::Relaxed) {
+        1 => Sort::Buffer,
+        2 => Sort::Texture,
+        _ => Sort::None,
+    };
+    let format = cell.format.load(Ordering::Relaxed);
+    let shape = Shape {
+        sort,
+        bytes: cell.bytes.load(Ordering::Relaxed),
+        usage: cell.usage.load(Ordering::Relaxed),
+        width: cell.width.load(Ordering::Relaxed),
+        height: cell.height.load(Ordering::Relaxed),
+        mips: cell.mips.load(Ordering::Relaxed),
+        layers: cell.layers.load(Ordering::Relaxed),
+        samples: cell.samples.load(Ordering::Relaxed),
+        format: TextureFormat::ALL.get(widen(format)).copied()?,
+    };
+    // Acquire: a creation that cleared the generation before rewriting these words is seen
+    // by the reading below.
+    fence(Ordering::Acquire);
+    (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
+}
+
+impl ReferenceExecution {
     /// The content of the rank `rank`, locked, and noted used.
     fn content(&self, rank: u32) -> Option<MutexGuard<'_, Content>> {
         let cell = self.contents.get(widen(rank))?;
@@ -1034,6 +1222,9 @@ impl ReferenceExecution {
             return Ok(CHAIN_END);
         };
         self.check(case, generation, device, queue, kind)?;
+        if let Some(present) = self.present_of(case) {
+            present.hold();
+        }
         let head = self.chain_of(case);
         self.give_back(case, queue, kind);
         Ok(head)
@@ -1151,6 +1342,13 @@ impl ReferenceDevice {
         if let Some(flag) = self.execution.held_tokens.get(widen(queue.0)) {
             flag.store(held, Ordering::SeqCst);
         }
+    }
+
+    /// For the tests: the places of the background reservoir of the main queue, the reserves
+    /// of its surfaces included.
+    #[cfg(test)]
+    pub(crate) fn background_reserves(&self) -> u32 {
+        self.execution.book().capacity
     }
 
     /// For the tests: the next submission on `queue` whose token is free is refused by
@@ -1775,6 +1973,20 @@ impl ReferenceDevice {
     }
 
     /// Executes the words of one batch, in order.
+    /// Runs `present` at its submission: the bytes of its output, under the lock of their
+    /// content, copied into its image; an output released since leaves the image as it was.
+    fn run_present(&self, present: &CasePresent) {
+        let output = present.output();
+        let Some(mut content) = self.execution.content(output.rank()) else {
+            present.run(&[]);
+            return;
+        };
+        match self.execution.shape(output.rank(), output.generation()) {
+            Some(shape) => present.run(content.of(output.generation(), shape.bytes)),
+            None => present.run(&[]),
+        }
+    }
+
     fn execute(&self, words: &[AtomicU32]) {
         let mut at = 0;
         while let Some(head) = words.get(at) {
@@ -1994,6 +2206,8 @@ impl SubmitBackend for ReferenceDevice {
         out: &mut NativeBatch,
     ) -> EncodeReport {
         let mut report = EncodeReport::default();
+        // A background batch opened on the main queue takes a reserve of its reservoir.
+        let reserve = out.is_empty() && takes_reserve(out);
         let case = match self.execution.open_case(out) {
             Ok(case) => case,
             Err(error) => {
@@ -2001,6 +2215,21 @@ impl SubmitBackend for ReferenceDevice {
                 return report;
             }
         };
+        if reserve
+            && let Err(error) = self.execution.book().take(|value| {
+                self.objects
+                    .reached(NativeWait {
+                        queue: REFERENCE_MAIN,
+                        value,
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            // Its case given back: nothing opened.
+            let _ = self.execution.end(out);
+            report.refused = Some(error);
+            return report;
+        }
         let Some(mut held) = self.execution.case(case) else {
             return report;
         };
@@ -2137,8 +2366,13 @@ impl SubmitBackend for ReferenceDevice {
             while let Some(entry) = entries.next_if(|entry| widen(entry.before) <= rank) {
                 self.run_kept(entry.slot, value);
             }
-            if let Some(held) = batch.named().and_then(|(case, ..)| execution.case(case)) {
+            if let Some(mut held) = batch.named().and_then(|(case, ..)| execution.case(case)) {
                 self.execute(&held.words.words);
+                let present = held.present.take();
+                drop(held);
+                if let Some(present) = present {
+                    self.run_present(&present);
+                }
             }
         }
         for entry in entries {
@@ -2146,6 +2380,9 @@ impl SubmitBackend for ReferenceDevice {
         }
         for mut batch in batches.drain() {
             let kind = batch.kind();
+            if !batch.is_empty() && takes_reserve(&batch) {
+                execution.book().submitted(value);
+            }
             let Some((case, ..)) = batch.take() else {
                 continue;
             };
@@ -2166,6 +2403,9 @@ impl SubmitBackend for ReferenceDevice {
     fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
         let mut refused = None;
         for mut batch in batches.drain() {
+            if !batch.is_empty() && takes_reserve(&batch) {
+                self.execution.book().thrown_away();
+            }
             match self.execution.end(&mut batch) {
                 Ok(head) => self.readback.end_chain(head, None),
                 Err(error) => {

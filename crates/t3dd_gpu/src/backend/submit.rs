@@ -416,7 +416,8 @@ pub trait SubmitBackend: Send + Sync {
     /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
     /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
-    /// reserve of the image by it. No wait, no allocation.
+    /// reserve of the image by it. An empty block opens the batch as another does: the present
+    /// of a surface on `copy` opens its batch so. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],

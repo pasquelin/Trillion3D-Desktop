@@ -8,6 +8,7 @@ pub(crate) mod memory;
 pub(crate) mod queue;
 pub(crate) mod read;
 pub(crate) mod status;
+pub(crate) mod surface;
 
 use std::sync::Arc;
 

@@ -11,6 +11,7 @@ mod memory;
 mod open;
 mod readback;
 mod retire;
+mod surface;
 
 use core::any::Any;
 

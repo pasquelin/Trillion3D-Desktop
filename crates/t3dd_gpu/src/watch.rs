@@ -1211,7 +1211,7 @@ fn lost(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
     use std::sync::mpsc;
 
@@ -1231,7 +1231,7 @@ mod tests {
         GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
     };
 
-    type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     /// Fixed (structure): the bound of time of a step of a test.
     const BOUND: Duration = Duration::from_secs(5);
@@ -1244,7 +1244,7 @@ mod tests {
 
     /// A scheduler of one frame worker and one worker of service, which never helps the frame:
     /// a task of the frame band runs on the frame worker.
-    fn scheduler() -> Outcome<Scheduler> {
+    pub(crate) fn scheduler() -> Outcome<Scheduler> {
         let description = TopologyDescription::of_levels(
             vec![LevelDescription::cores("Performance", 4)],
             128,

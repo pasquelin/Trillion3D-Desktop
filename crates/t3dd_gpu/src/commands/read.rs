@@ -16,7 +16,7 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use t3dd_base::{ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, NanoDuration};
-use t3dd_command::{CommandError, ControlCtx, JobCtx, Prepared};
+use t3dd_command::{CommandError, ControlCtx, JobCtx, Prepared, StoragePath, StorageRoot};
 
 use crate::commands::memory::{Described, handle_named, refusal_without_device};
 use crate::commands::refusal_without_state;
@@ -65,7 +65,7 @@ struct DeviceOfJob(Weak<GpuDevice>);
 /// The preparation of every command of this file, at node S2: the device of the module,
 /// handed weakly to the job; without a state of the module or a device, the refusal of the
 /// call, and no job.
-fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
+pub(crate) fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
     let device = ctx
         .with_module_state::<GpuState, _>(|state| {
             state
@@ -79,7 +79,7 @@ fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
 
 /// The device the preparation handed to the job, for the time of its step; `unavailable` once
 /// the module that owned it is gone.
-fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, CommandError> {
+pub(crate) fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, CommandError> {
     ctx.handed()
         .and_then(|handed| handed.downcast_ref::<DeviceOfJob>())
         .and_then(|handed| handed.0.upgrade())
@@ -609,6 +609,21 @@ fn png_file(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, png::Enc
     Ok(file)
 }
 
+/// The path `text` names: `<root>:<path>`, or a path in the project.
+pub(crate) fn export_path(text: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::parse(text)
+        .or_else(|| StoragePath::new(StorageRoot::Project, text))
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the path {path} climbs out of its root or is empty",
+                    path = text
+                ),
+            )
+        })
+}
+
 /// The resource a command names by `handle`.
 fn named(handle: &str) -> Result<DeviceObject, CommandError> {
     handle_named(handle).ok_or_else(|| {
@@ -651,14 +666,13 @@ fn deadline_of(device: &GpuDevice) -> Instant {
 mod set {
     use t3dd_command::{
         CommandError, ControlCtx, FileWrite, JobCtx, JobStep, ObserveCtx, Plan, Prepared,
-        StoragePath, StorageRoot,
     };
 
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::{
-        DeviceObject, ReadPart, deadline_of, device_of_job, gpu_refusal, hand_the_device, named,
-        read_of, read_tight, role_named, texture_png,
+        DeviceObject, ReadPart, deadline_of, device_of_job, export_path, gpu_refusal,
+        hand_the_device, named, read_of, read_tight, role_named, texture_png,
     };
     use crate::model::error::GpuError;
     use crate::queue::QueueRole;
@@ -923,21 +937,6 @@ mod set {
         pub(crate) bytes: u64,
         /// The hash of the content of the file.
         pub(crate) hash: String,
-    }
-
-    /// The path `text` names: `<root>:<path>`, or a path in the project.
-    fn export_path(text: &str) -> Result<StoragePath, CommandError> {
-        StoragePath::parse(text)
-            .or_else(|| StoragePath::new(StorageRoot::Project, text))
-            .ok_or_else(|| {
-                CommandError::new(
-                    t3dd_command::codes::INVALID_ARGUMENTS,
-                    t3dd_base::message!(
-                        "the path {path} climbs out of its root or is empty",
-                        path = text
-                    ),
-                )
-            })
     }
 
     /// Write a level of a texture into a PNG file, once its copy back from the card is done.

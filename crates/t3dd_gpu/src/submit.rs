@@ -1340,13 +1340,12 @@ impl GpuDevice {
 
     /// Drains what the node of an image deposited on `queue` before a submission that takes
     /// the token itself (the present of a surface, §3.20): one atomic load when nothing is
-    /// deposited. Kept for the tests until that submission is written.
+    /// deposited.
     ///
     /// # Errors
     ///
     /// `gpu.queue_busy` when the flag or the token is held while images are deposited: nothing
     /// submitted; the caller tries again as after a held token.
-    #[cfg(test)]
     pub(crate) fn drain_before_own(&self, queue: NativeQueue) -> Result<(), GpuError> {
         let Some(deposits) = self.background.queue(queue) else {
             return Ok(());
@@ -2692,8 +2691,11 @@ pub(crate) mod tests {
                 device.drain_every_queue();
             }
         };
-        // Primed: each case of the reference taken once, its lock made.
-        hundred();
+        // Primed: each case of the reference taken once, its lock made; the cases taken in turn,
+        // as many hundreds as it takes to reach every one.
+        for _ in 0..=places.div_ceil(100) {
+            hundred();
+        }
         let counted = allocation_counter::measure(hundred);
         assert_eq!(
             counted.count_total, 0,
