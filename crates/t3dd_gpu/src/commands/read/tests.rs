@@ -4,6 +4,7 @@ use std::time::Instant;
 use super::*;
 use crate::backend::DeviceOptions;
 use crate::memory::kinds::TextureDesc;
+use crate::memory::upload_ring::BackgroundRegion;
 use crate::retire::tests::{device, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
@@ -17,7 +18,7 @@ const TEST_WAIT: Duration = Duration::from_secs(5);
 /// sent through a background region of `device` and copied off the image.
 fn texture_holding(
     device: &GpuDevice,
-    [width, height]: [u32; 2],
+    extent: [u32; 2],
     usage: TextureUsage,
     texels: &[u8],
 ) -> TextureId {
@@ -25,6 +26,18 @@ fn texture_holding(
     let mut leased = device
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
+    texture_sent(device, &mut leased, extent, usage, texels)
+}
+
+/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
+/// sent through the lease `leased` of `device` and copied off the image on the main queue.
+pub(crate) fn texture_sent(
+    device: &GpuDevice,
+    leased: &mut BackgroundRegion<'_>,
+    [width, height]: [u32; 2],
+    usage: TextureUsage,
+    texels: &[u8],
+) -> TextureId {
     let texture = device
         .create_texture(
             &TextureDesc {
@@ -67,7 +80,7 @@ fn texture_holding(
     let tape = pass
         .finish()
         .unwrap_or_else(|error| panic!("a tape: {error}"));
-    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut leased));
+    let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));
     assert!(
         matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
         "{sent:?}"

@@ -1296,6 +1296,17 @@ impl Gate {
             CallTicket::Ready(envelope) => return Ok(*envelope),
             CallTicket::Queued(invocation) => invocation,
         };
+        self.pass(world)?;
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Ok(*envelope);
+            }
+        }
+        Err(format!("{name} answers after its service lot").into())
+    }
+
+    /// One pass of a service lot: the boundary of the main track, then node S2 on `world`.
+    fn pass(&mut self, world: &mut World) -> Outcome {
         let limits = play_limits()?;
         t3dd_command::apply_surface_writes(
             &self.registry,
@@ -1317,12 +1328,39 @@ impl Gate {
                 .input(world, &mut self.history, TickIndex(self.tick), None, None),
         );
         self.tick += 1;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(*envelope);
+        Ok(())
+    }
+
+    /// The result of `name` called with `args`, read as `T`: a command whose job runs on the
+    /// scheduler, answered `pending` first, then by its end, which node S2 puts out at a later
+    /// pass; at most `WAIT_LIMIT`.
+    fn job_result<T: Reflect + Clone>(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &str,
+    ) -> Outcome<T> {
+        let mut envelope = self.run(world, name, args)?;
+        let start = Instant::now();
+        while envelope.status == Status::Pending {
+            if start.elapsed() > WAIT_LIMIT {
+                return Err(format!("{name}: its job never ended").into());
+            }
+            std::thread::yield_now();
+            self.pass(world)?;
+            while let Some(out) = self.registry.take_outbound() {
+                if out.invocation == envelope.invocation {
+                    envelope = *out;
+                }
             }
         }
-        Err(format!("{name} answers after its service lot").into())
+        if envelope.status != Status::Done {
+            return Err(format!("{name}: {:?}", envelope.error).into());
+        }
+        envelope
+            .result_as::<T>()
+            .cloned()
+            .ok_or_else(|| format!("{name} answers its result").into())
     }
 
     /// The result of `name` called with `args`, read as `T`.
@@ -1371,6 +1409,7 @@ fn host_with_commands(
     );
     builder.add_set(&commands::SET)?;
     builder.add_set(&commands::memory::SET)?;
+    builder.add_set(&commands::read::SET)?;
     builder.publish(Box::new(host.board()))?;
     let registry = Arc::new(builder.freeze()?);
     prepare(&mut host, start, scheduler, &registry, clock)?;
@@ -1426,6 +1465,9 @@ fn the_commands_of_the_module_enter_the_registry() -> Outcome {
         ("gpu.adapter.reread", true, true),
         ("gpu.capability.list", false, true),
         ("gpu.capability.get", false, true),
+        ("gpu.queue.wait", false, true),
+        ("gpu.resource.read", false, true),
+        ("gpu.texture.export", true, true),
     ] {
         let decl = registry
             .find(name)
@@ -3786,6 +3828,94 @@ mod objects_served {
         assert_eq!(running.lot(), 1);
         assert!(!running.asked());
         drop(images);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// The three commands that read the card back, played through the registry as a game plays
+    /// them: each prepared at node S2, its job run on the scheduler by the runner the facade
+    /// sets, its end put out by node S2 at a later pass.
+    #[test]
+    fn the_read_commands_run_as_jobs_of_the_registry() -> Outcome {
+        use t3dd_command::{StorageAnswer, StorageOp, StoragePath, StorageStart, StorageWake};
+
+        use crate::commands::read::tests::texture_sent;
+        use crate::commands::read::{QueueWaitResult, ResourceReadResult, TextureExported};
+
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let registry = Arc::clone(&running.registry);
+        let runner = running.scheduler.job_runner(Arc::downgrade(&registry));
+        assert!(registry.set_runner(Box::new(runner)));
+        // The service points of the installation opened the background regions; a texture of
+        // 2 × 2 texels sent through a lease, the main queue held: its copy submitted, its value
+        // not reached.
+        let device = Arc::clone(&running.device);
+        let main = device.queues().native(QueueRole::Main);
+        reference(&device).hold_queue(main, true);
+        let texels: Vec<u8> = (1..=16).collect();
+        let mut leased = device.begin_background_region()?;
+        let texture = texture_sent(
+            &device,
+            &mut leased,
+            [2, 2],
+            TextureUsage::COPY_SOURCE,
+            &texels,
+        );
+        drop(leased);
+        let sent = device.last_submitted(main);
+        let mut gate = running.gate()?;
+        let not_yet: QueueWaitResult = gate.job_result(
+            &mut running.world,
+            "gpu.queue.wait",
+            r#"{"queue":"main","timeout_ms":1}"#,
+        )?;
+        assert!(!not_yet.reached, "the delay passed is an answer");
+        assert_eq!(not_yet.value, sent);
+        assert!(not_yet.completed < sent);
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, sent);
+        let reached: QueueWaitResult = gate.job_result(
+            &mut running.world,
+            "gpu.queue.wait",
+            r#"{"queue":"main","timeout_ms":1000}"#,
+        )?;
+        assert!(reached.reached);
+        assert_eq!((reached.value, reached.completed), (sent, sent));
+        // The texture read back, its rows tight.
+        let handle = handle_of("texture", texture.raw());
+        let read: ResourceReadResult = gate.job_result(
+            &mut running.world,
+            "gpu.resource.read",
+            &format!(r#"{{"handle":"{handle}"}}"#),
+        )?;
+        assert_eq!(
+            (read.bytes.as_slice(), read.row_bytes),
+            (texels.as_slice(), 8)
+        );
+        // Exported into a file of the storage of the registry.
+        let exported: TextureExported = gate.job_result(
+            &mut running.world,
+            "gpu.texture.export",
+            &format!(r#"{{"handle":"{handle}","path":"project:captures/read.png"}}"#),
+        )?;
+        assert_eq!(
+            (exported.path.as_str(), exported.width, exported.height),
+            ("project:captures/read.png", 2, 2)
+        );
+        let path = StoragePath::parse(&exported.path).ok_or("the path written")?;
+        let StorageStart::Ready(Ok(StorageAnswer::Bytes(file))) = registry
+            .storage()
+            .begin(StorageOp::Read(&path), StorageWake::NOBODY)
+        else {
+            return Err("the file written is read back".into());
+        };
+        assert_eq!(u64::try_from(file.len())?, exported.bytes);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
+        let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
+        let frame = reader.next_frame(&mut image)?;
+        image.truncate(frame.buffer_size());
+        assert_eq!(image, texels, "the file holds the texels");
         drop(device);
         running.stop();
         Ok(())

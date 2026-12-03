@@ -955,6 +955,8 @@ mod set {
 }
 
 pub(crate) use set::SET;
+#[cfg(test)]
+pub(crate) use set::{QueueWaitResult, ResourceReadResult, TextureExported};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
