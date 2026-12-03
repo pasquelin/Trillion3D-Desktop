@@ -2088,13 +2088,14 @@ impl FrameConductor {
             self.returns_over_half =
                 u32::try_from(self.returns_over_half_counted()).unwrap_or(u32::MAX);
         }
-        // A track added or the table lent since the last cycle: the tracks awake counted again,
-        // so that the images of this cycle read the count, whoever drives the conductor.
-        self.rest.count_again(&self.tracks);
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
         };
+        // A track added, born from a lot just taken back, or the table lent since the last
+        // cycle: the tracks awake counted again, so that the images of this cycle read the
+        // count, whoever drives the conductor. No track is added later in the cycle.
+        self.rest.count_again(&self.tracks);
         if self.measured.is_some() {
             // A measure of the costs of the propagation waits for the calibrated wake of the
             // scheduler: one atomic read per cycle until it comes, none after; none at all
@@ -3913,9 +3914,6 @@ impl FrameConductor {
                 self.lockstep = LockstepPhase::Image;
             }
         }
-        // Whether a track is awake: read at the first image due that it decides, once per pass;
-        // an image launched changes the state of no track.
-        let mut awake = None;
         // No port is replaced while the pass runs.
         let port_room = self.port.capacity();
         // The master's pass looks at the master alone.
@@ -3970,14 +3968,7 @@ impl FrameConductor {
             // Asked by the system: drawn even without news, and said so to its image.
             request.redraw |= stage.system_asked;
             let news = request.redraw
-                || *awake.get_or_insert_with(|| {
-                    // The count kept, exact unless a change from outside waits to be counted.
-                    self.rest.any_awake().unwrap_or_else(|| {
-                        self.tracks
-                            .iter()
-                            .any(|(_, track)| track.state == TrackState::Awake)
-                    })
-                })
+                || self.rest.any_awake()
                 || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
                 || self
                     .entries
