@@ -26,6 +26,10 @@ static HEAVY: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[]);
 static FROZEN: QueryFilter = QueryFilter::new(&[Frozen::DECL], &[]);
 /// With a count of life.
 static HEALTHY: QueryFilter = QueryFilter::new(&[Health::DECL], &[]);
+/// Heavy, without a mood.
+static CALM_HEAVY: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[Mood::DECL]);
+/// Heavy, holding nothing.
+static EMPTY_HANDED: QueryFilter = QueryFilter::new(&[Heavy::DECL], &[Holds::DECL]);
 
 /// An operation in bulk.
 #[derive(Clone, Copy)]
@@ -213,6 +217,68 @@ fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     assert_eq!(one_by_one.destroyed, 1_000);
     assert!(one_by_one.row_moves > 0);
     assert_eq!(layout(&each)?, layout(&world)?);
+    Ok(())
+}
+
+/// Four heavy entities — plain, with a mood, holding a light one, both — and the light one,
+/// with the writer of the world.
+fn heavy_four() -> Result<(World, [EntityHandle; 5], WriterId), EcsError> {
+    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let heavy = |world: &mut World, mood: bool| {
+        world.create_now(&mut Bundle {
+            heavy: Some(Heavy::default()),
+            mood: mood.then_some(Mood { level: 1.0 }),
+            ..Bundle::at(0.0)
+        })
+    };
+    let plain = heavy(&mut world, false)?;
+    let moody = heavy(&mut world, true)?;
+    let holding = heavy(&mut world, false)?;
+    let both = heavy(&mut world, true)?;
+    let light = world.create_now(&mut Bundle::at(1.0))?;
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.relate(holding, light, Holds);
+        deferred.relate(both, light, Holds);
+    })?;
+    world.write_queued_now()?;
+    Ok((world, [plain, moody, holding, both, light], writers[0]))
+}
+
+#[test]
+fn bulk_filter_reads_every_term_outside_the_archetypes() -> Outcome {
+    // Each filter, on a world of its own: the entities it destroys, of the five.
+    let cases: [(&'static QueryFilter, [bool; 5]); 4] = [
+        (&CALM_HEAVY, [true, false, true, false, false]),
+        (&MOODY, [false, true, false, true, false]),
+        (&HOLDERS, [false, false, true, true, false]),
+        (&EMPTY_HANDED, [true, true, false, false, false]),
+    ];
+    for (rank, (filter, destroyed)) in cases.into_iter().enumerate() {
+        let (mut world, entities, writer) = heavy_four()?;
+        record_bulk(&mut world, writer, Bulk::Destroy(filter))?;
+        world.write_queued_now()?;
+        let gone = entities.map(|entity| !world.contains(entity));
+        assert_eq!(gone, destroyed, "filter {rank}");
+    }
+    Ok(())
+}
+
+#[test]
+fn bulk_passes_archetypes_without_rows() -> Outcome {
+    let (mut world, census, writer) = heavy_and_light(10, 10)?;
+    // A heavy archetype left without a row.
+    let frozen = world.create_now(&mut Bundle {
+        heavy: Some(Heavy::default()),
+        frozen: Some(Frozen),
+        ..Bundle::at(0.0)
+    })?;
+    world.destroy_now(frozen)?;
+    record_bulk(&mut world, writer, Bulk::Destroy(&HEAVY))?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.destroyed, 10);
+    assert_eq!(report.cleared_archetypes, 1);
+    assert_eq!(census.live().len(), 10);
     Ok(())
 }
 

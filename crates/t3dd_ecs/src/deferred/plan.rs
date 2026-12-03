@@ -173,6 +173,8 @@ pub(crate) struct ApplyState {
     list: Vec<EntityHandle>,
     /// The archetypes of the list, with the end of their entities in it.
     spans: Vec<(ArchetypeId, usize, bool)>,
+    /// The types of the filter of an operation in bulk, resolved once.
+    terms: Vec<FilterTerm>,
     cascade: Vec<EntityHandle>,
     /// The entities of a cascade of another machine, left as they are in `remote`.
     spared: Vec<EntityHandle>,
@@ -276,6 +278,7 @@ impl ApplyState {
             bytes(&self.moved.entities),
             bytes(&self.list),
             bytes(&self.spans),
+            bytes(&self.terms),
             bytes(&self.cascade),
             bytes(&self.spared),
             bytes(&self.live_links),
@@ -310,6 +313,7 @@ impl ApplyState {
         self.moved.entities = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
+        self.terms = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
         self.live_links = Vec::new();
@@ -2442,53 +2446,49 @@ impl Planner<'_> {
     /// every row matches by its types alone is marked whole.
     fn matching(&mut self, filter: &'static QueryFilter) -> Result<(), EcsError> {
         let cells = self.cells;
-        self.st.list.clear();
-        self.st.spans.clear();
-        let mut archetype_only = true;
-        for decl in filter.with {
-            match cells.types.key_of_decl(decl) {
-                Some(key) if cells.types.decl(key)?.in_archetype() => {}
-                Some(_) => archetype_only = false,
-                // A type of another build: no entity has it.
-                None => return Ok(()),
+        let ApplyState {
+            list, spans, terms, ..
+        } = &mut *self.st;
+        list.clear();
+        spans.clear();
+        terms.clear();
+        // The filter resolved once: the key of each of its types, and where its values are.
+        for (decls, with) in [(filter.with, true), (filter.without, false)] {
+            for decl in decls {
+                let Some(key) = cells.types.key_of_decl(decl) else {
+                    // A type of another build: no entity has it.
+                    if with {
+                        return Ok(());
+                    }
+                    continue;
+                };
+                let decl = cells.types.decl(key)?;
+                let place = if decl.in_archetype() {
+                    TermPlace::Archetype
+                } else if decl.relation.is_some() {
+                    TermPlace::Links
+                } else {
+                    TermPlace::Keyed
+                };
+                terms.push(FilterTerm { key, with, place });
             }
         }
-        for decl in filter.without {
-            if let Some(key) = cells.types.key_of_decl(decl)
-                && !cells.types.decl(key)?.in_archetype()
-            {
-                archetype_only = false;
-            }
-        }
-        let ApplyState { list, spans, .. } = &mut *self.st;
+        let archetype_only = terms.iter().all(|term| term.place == TermPlace::Archetype);
         for (id, archetype) in self.graph.iter() {
-            let matches_types = filter.with.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_some_and(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || archetype.has(key)
+            // An archetype without a row is passed first, its types unread.
+            if self.change.rows_of(id)? == 0
+                || !terms.iter().all(|term| {
+                    term.place != TermPlace::Archetype || archetype.has(term.key) == term.with
                 })
-            }) && filter.without.iter().all(|decl| {
-                cells.types.key_of_decl(decl).is_none_or(|key| {
-                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
-                        || !archetype.has(key)
-                })
-            });
-            if !matches_types || self.change.rows_of(id)? == 0 {
+            {
                 continue;
             }
-            let mut result = Ok(());
-            self.change.rows_in_order(id, &mut |entity, _| {
-                if archetype_only {
-                    list.push(entity);
-                    return;
-                }
-                match entity_matches(cells, filter, entity) {
-                    Ok(true) => list.push(entity),
-                    Ok(false) => {}
-                    Err(error) => result = Err(error),
-                }
-            })?;
-            result?;
+            let start = list.len();
+            self.change
+                .rows_in_order(id, &mut |entity, _| list.push(entity))?;
+            if !archetype_only {
+                keep_outside_matches(cells, terms, list, start)?;
+            }
             spans.push((id, list.len(), archetype_only));
         }
         Ok(())
@@ -2741,51 +2741,73 @@ fn push_unlinked(
     );
 }
 
-/// Whether `entity` matches the parts of `filter` that are not of its archetype: keyed types,
-/// and links it is the source of.
-fn entity_matches(
-    cells: &WorldCells,
-    filter: &QueryFilter,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    for decl in filter.with {
-        let Some(key) = cells.types.key_of_decl(decl) else {
-            return Ok(false);
-        };
-        if !cells.types.decl(key)?.in_archetype() && !outside_has(cells, key, entity)? {
-            return Ok(false);
-        }
-    }
-    for decl in filter.without {
-        if let Some(key) = cells.types.key_of_decl(decl)
-            && !cells.types.decl(key)?.in_archetype()
-            && outside_has(cells, key, entity)?
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Where the values of a type of a filter are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermPlace {
+    /// In the archetypes: one test of a bit per archetype.
+    Archetype,
+    /// A link: the entity is the source of a pair.
+    Links,
+    /// A keyed store.
+    Keyed,
 }
 
-/// Whether `entity` has the keyed type `key`, or is the source of a link of the type `key`.
-fn outside_has(
-    cells: &WorldCells,
+/// One type of a filter, resolved once per operation in bulk: its key, whether the entities
+/// must have it (`with`) or lack it, and where its values are.
+#[derive(Clone, Copy)]
+struct FilterTerm {
     key: ComponentKey,
-    entity: EntityHandle,
-) -> Result<bool, EcsError> {
-    if cells.types.decl(key)?.relation.is_some() {
-        return Ok(cells
-            .pairs(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .has_targets(entity));
+    with: bool,
+    place: TermPlace,
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those that match the terms of
+/// `terms` outside the archetypes (keyed types, links the entity is the source of): each
+/// store borrowed once for the whole list, never once per entity.
+fn keep_outside_matches(
+    cells: &WorldCells,
+    terms: &[FilterTerm],
+    list: &mut Vec<EntityHandle>,
+    start: usize,
+) -> Result<(), EcsError> {
+    for term in terms {
+        if list.len() == start {
+            break;
+        }
+        match term.place {
+            TermPlace::Archetype => {}
+            TermPlace::Links => {
+                let pairs = cells
+                    .pairs(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| pairs.has_targets(entity) == term.with);
+            }
+            TermPlace::Keyed => {
+                let values = cells
+                    .keyed(term.key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                retain_from(list, start, |entity| {
+                    values.value(entity).is_some() == term.with
+                });
+            }
+        }
     }
-    Ok(cells
-        .keyed(key)?
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?
-        .value(entity)
-        .is_some())
+    Ok(())
+}
+
+/// Keeps, of the entities `list[start..]`, in their order, those `keeps` says, in place.
+fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(EntityHandle) -> bool) {
+    let mut kept = start;
+    for at in start..list.len() {
+        let entity = list[at];
+        if keeps(entity) {
+            list[kept] = entity;
+            kept += 1;
+        }
+    }
+    list.truncate(kept);
 }
 
 /// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
@@ -2838,6 +2860,7 @@ mod tests {
         state.moved.entities.reserve(N);
         state.list.reserve(N);
         state.spans.reserve(N);
+        state.terms.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
         state.live_links.reserve(N);
@@ -2860,6 +2883,7 @@ mod tests {
                 + size_of::<(ComponentKey, OnTargetDestroyed)>()
                 + key
                 + size_of::<(ArchetypeId, usize, bool)>()
+                + size_of::<FilterTerm>()
                 + 2 * handle
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
