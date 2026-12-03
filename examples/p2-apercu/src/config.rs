@@ -1810,26 +1810,29 @@ impl Config {
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
         let layout = self.layout(text, look);
         match self.focus {
+            // A field keeps the keys while it is edited: a search validated by Enter, or emptied
+            // by Escape, is edited still.
             Some(Focus::Search) => {
                 let intent = self.search.event(event, layout.search, look, text);
                 if matches!(intent, Intent::Edited | Intent::Reverted) {
                     self.offset = 0.0;
                     self.show(text, look);
                 }
-                if matches!(event, Event::Key(Key::Escape | Key::Tab | Key::Enter, _)) {
+                if !self.search.is_editing() {
                     self.focus = None;
                 }
             }
-            Some(Focus::Row(index)) => {
-                self.place(&layout, text, look);
-                match self.control_of(index, text, look) {
-                    Some(rect) => self.row_event(index, event, rect, (text, look)),
-                    None => self.focus = None,
+            // The line scrolled out of view, or cut by its edge, comes back whole to take the key;
+            // gone from the view (another page shown), its field loses the keys, its edit kept.
+            Some(Focus::Row(index)) => match self.bring_into_view(index, text, look) {
+                Some(rect) => {
+                    self.row_event(index, event, rect, (text, look));
+                    if !self.row_edited(index) {
+                        self.focus = None;
+                    }
                 }
-                if matches!(event, Event::Key(Key::Escape | Key::Tab | Key::Enter, _)) {
-                    self.focus = None;
-                }
-            }
+                None => self.lose_focus(text, look),
+            },
             None => {
                 let chosen = self.nav_chosen();
                 let intent =
@@ -1865,6 +1868,45 @@ impl Config {
             },
             None => {}
         }
+    }
+
+    /// Whether the field of the line `index` is edited.
+    fn row_edited(&self, index: usize) -> bool {
+        match self.rows.get(index).map(|row| &row.control) {
+            Some(Control::Text(field)) => field.is_editing(),
+            Some(Control::Number(field, _)) => field.is_editing(),
+            _ => false,
+        }
+    }
+
+    /// Scrolls the view the least for the line `index` to show whole: the rectangle of its
+    /// control; none when the view does not hold the line.
+    fn bring_into_view(&mut self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
+        let layout = self.layout(text, look);
+        self.place(&layout, text, look);
+        if let Some(rect) = self.control_of(index, text, look) {
+            return Some(rect);
+        }
+        let mut top = 0;
+        let mut line = None;
+        for item in &self.items {
+            let height = self.height(*item, text, look);
+            if *item == Item::Row(index) {
+                line = Some((top as f64, height as f64));
+                break;
+            }
+            top += height;
+        }
+        let (top, height) = line?;
+        let room = layout.view.h as f64;
+        let offset = if top < self.offset {
+            top
+        } else {
+            top + height - room
+        };
+        self.offset = offset.clamp(0.0, (self.content(text, look) - room).max(0.0));
+        self.place(&layout, text, look);
+        self.control_of(index, text, look)
     }
 
     /// The control that had the focus loses it (what was typed stays, waiting).
@@ -2995,10 +3037,12 @@ mod tests {
         config.focus_back();
         let _ = config.event(Event::Text("max_"), setup, &session);
         assert_eq!(config.search.text(), "max_", "typed over the whole search");
-        // Escape leaves the search, then closes the window.
-        let _ = config.event(Event::Key(Key::Escape, mods), setup, &session);
-        let intent = config.event(Event::Key(Key::Escape, mods), setup, &session);
-        assert_eq!(intent, ConfigIntent::Close);
+        // Escape empties the search, then leaves it, then closes the window.
+        let escape = Event::Key(Key::Escape, mods);
+        assert_eq!(config.event(escape, setup, &session), ConfigIntent::None);
+        assert_eq!(config.search.text(), "");
+        assert_eq!(config.event(escape, setup, &session), ConfigIntent::None);
+        assert_eq!(config.event(escape, setup, &session), ConfigIntent::Close);
     }
 
     #[test]
@@ -3557,6 +3601,63 @@ mod tests {
         }
         assert!(config.surface(setup).is_none(), "the list closed");
         assert_eq!(config.rows[language].staged, None, "its line chosen again");
+    }
+
+    #[test]
+    fn a_search_validated_keeps_the_keys_while_its_caret_shows() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let search = middle_of(config.layout(&text, &look).search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("max"), setup, &session);
+        let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
+        assert!(config.search.is_editing(), "validated, it is edited still");
+        // The next letter goes to it, not to the list of the pages.
+        let _ = config.event(Event::Text("_"), setup, &session);
+        assert_eq!(config.search.text(), "max_");
+        assert_eq!(config.focus, Some(Focus::Search));
+    }
+
+    #[test]
+    fn a_field_scrolled_out_of_view_comes_back_whole_to_take_the_key() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        assert!(config.row_edited(index));
+        // Its window made low enough for its page to scroll, then scrolled by the wheel to an end
+        // of the page where its line is not whole.
+        config.resize(Rect::new(0, 0, 1520, 230), &text, &look);
+        let view = config.layout(&text, &look).view;
+        for down in [1.0e6, -1.0e6] {
+            let _ = config.event(Event::Wheel(middle_of(view), down), setup, &session);
+            let layout = config.layout(&text, &look);
+            config.place(&layout, &text, &look);
+            if config.control_of(index, &text, &look).is_none() {
+                break;
+            }
+        }
+        assert!(
+            config.control_of(index, &text, &look).is_none(),
+            "scrolled away"
+        );
+        // The key goes to it, and its line shows whole again.
+        let _ = config.event(Event::Key(Key::End, Mods::NONE), setup, &session);
+        let _ = config.event(Event::Text("5"), setup, &session);
+        assert!(
+            config.control_of(index, &text, &look).is_some(),
+            "whole again"
+        );
+        let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
+        assert!(!config.row_edited(index), "validated");
+        assert!(config.rows[index].staged.is_some(), "the digit typed waits");
     }
 
     #[test]
