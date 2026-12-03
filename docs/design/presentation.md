@@ -6222,6 +6222,315 @@ Ce que ce design en tire, retouché en place et marqué « accord du 2026-12-03 
    demande », §3.13, §14) désigne la première image montrée dans une fenêtre, « une piste d'aperçu » (§3.10) et
    « leurs aperçus » (`window.max`) une vue d'aperçu d'un monde : sans rapport avec l'éditeur, inchangés.
 
+**Amendement 17, « Les textes que le système dessine pour nous parlent la langue de l'éditeur » (2026-12-03 ;
+écrit par l'architecte en brouillon, sa validation revient à l'agent qui conduit, DEC-233, sauf la question 20,
+17.15, qui revient au mainteneur parce qu'elle choisit ce que la personne voit au lancement)** : le constat du
+mainteneur du 2026-12-03, ses mots : « attention au multi langue ». Sur la même machine, réglée en français,
+l'éditeur lancé comme programme nu (`target/release/p2-apercu`) montre en anglais le menu que le système ouvre au
+survol du bouton vert (« Move & Resize », « Fill & Arrange », « Full Screen »), alors que ses propres menus
+(Fichier, Édition…) sont en français ; le Finder montre le même menu en français (« Déplacer et redimensionner »,
+« Remplir et organiser », « Plein écran ») et, en plein écran, « Quitter le mode plein écran », « Placer la
+fenêtre à gauche de l'écran », « Placer la fenêtre à droite de l'écran » (trois captures regardées par l'agent qui
+conduit et par l'architecte). Aucune spec n'en fait une exigence écrite : la règle vient du constat, de DEC-275
+(une application de bureau emploie le système) et de DEC-277 (ce que voit la personne, au moins aussi bien que
+l'éditeur étudié). **Aucune promesse n'est retirée** (DEC-264) : `editor.language` garde « immédiat » pour nos
+mots (`editeur.md` §9) ; ce qui s'ajoute dit quand les textes du système les rejoignent. Le statut et le bloc
+« Validation » ne changent pas.
+
+**17.0 Sources lues le 2026-12-03** (aucune requête n'a porté le nom du projet, du moteur ni du mainteneur ; un fil
+de forum n'est jamais une source d'autorité) :
+
+| Repère | Source | Adresse |
+|--------|--------|---------|
+| LS1 | Apple, la clé `CFBundleLocalizations` : « The localizations handled manually by your app » (macOS 10.0 et suivants) : les langues d'une application dont les mots sont dans son code, pas dans des dossiers `.lproj` | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundlelocalizations |
+| LS2 | Apple, `CFBundleDevelopmentRegion` : « The system uses this key as the language if it can't locate a resource for the user's preferred language » ; un identifiant de langue (`en`, `pt-BR`, `zh-Hans`) | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledevelopmentregion |
+| LS3 | Apple, `CFBundleAllowMixedLocalizations` : « whether the bundle supports the retrieval of localized strings from frameworks » | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleallowmixedlocalizations |
+| LS4 | la source ouverte de CoreFoundation (`swift-corelibs-foundation`, branche principale, `f8e09f2a`) : `CFBundle_Locale.c` l. 823 à 835, une bibliothèque du système (AppKit) prend sa langue **dans la liste de l'application** (ses langues déclarées par `CFBundleLocalizations` et ses dossiers `.lproj`, croisées avec les langues de la personne), sauf `CFBundleAllowMixedLocalizations` ; l. 946 à 1000, une application qui ne déclare aucune langue tombe sur sa langue de développement, puis sur `en` ; l. 581 à 617, la liste des langues de la personne est lue **une fois par processus** et gardée ; `CFRuntime.c` l. 1235 à 1238, l'argument de lancement `-AppleLanguages` est lu au démarrage ; `CFBundle_Main.c` l. 30 à 60, un programme hors paquet prend ses propriétés dans la section `__TEXT,__info_plist` de son exécutable. **La CoreFoundation livrée avec macOS n'est plus publiée** : ce comportement explique exactement les captures, il reste prouvé par l'essai de 17.11 | https://github.com/swiftlang/swift-corelibs-foundation/blob/main/Sources/CoreFoundation/CFBundle_Locale.c ; `…/CFRuntime.c` ; `…/CFBundle_Main.c` |
+| LS5 | Apple, aide de macOS 27, « Change the language your Mac uses » : Réglages Système › Général › Langue et région › Applications, une langue par application ; « If the app is open, you may need to quit and then reopen it to see the change » | https://support.apple.com/guide/mac-help/change-the-language-your-mac-uses-mh26684/mac |
+| LS6 | forum des développeurs d'Apple, fil 718512 (réponse d'un ingénieur d'Apple, octobre 2022) : « `AppleLanguages` is an implementation detail, not something that's considered API » ; « there is no supported mechanism for your app to change its own language. That setting is the preserve of the user » | https://developer.apple.com/forums/thread/718512 |
+| LS7 | Apple, `UserDefaults.argumentDomain` : les valeurs données sur la ligne de lancement, volatiles, « reset with each app launch », passent devant les réglages de l'application ; Apple, « Testing localizations when running your app » : l'outil de développement lance une application dans une langue choisie (option « App Language ») | https://developer.apple.com/documentation/foundation/userdefaults/argumentdomain ; https://developer.apple.com/documentation/xcode/testing-localizations-when-running-your-app |
+| LS8 | le guide de l'édition 2024 de Rust : `link_section` est un attribut `unsafe` ; Cargo : `cargo::rustc-link-arg-bins` passe un argument à l'éditeur de liens pour les seuls programmes ; l'insertion d'une liste de propriétés dans un programme nu se fait par `-sectcreate __TEXT __info_plist <fichier>` (forum de CMake ; la crate `embed_plist` le fait par un `link_section`) | https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html ; https://doc.rust-lang.org/cargo/reference/build-scripts.html ; https://discourse.cmake.org/t/how-to-embed-info-plist-in-a-simple-mac-binary-file/512 ; https://docs.rs/crate/embed_plist/latest/source/src/lib.rs |
+| LS9 | Microsoft, « User Interface Language Management » (mise à jour le 2025-03-11) : le chargeur de ressources du système essaie dans l'ordre les langues du fil, **celles du processus** (au plus cinq, posées par `SetProcessPreferredUILanguages`), celle de la personne, celle du système ; une langue n'est servie que si ses ressources sont installées ; Microsoft, `SetProcessPreferredUILanguages` : à appeler « as soon as possible after launch », vide la liste avec un tampon nul | https://learn.microsoft.com/en-us/windows/win32/intl/user-interface-language-management ; https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-setprocesspreferreduilanguages |
+| LS10 | `windows` 0.62.2, source du cache de la machine : `pub unsafe fn SetProcessPreferredUILanguages` (`src/Windows/Win32/Globalization/mod.rs` l. 1049) ; `winsafe` (liste de tous ses éléments sur docs.rs, lue le 2026-12-03) : seule `InitMUILanguage`, ni la pose ni la lecture des langues du processus | https://docs.rs/winsafe/latest/winsafe/all.html |
+| LS11 | le portail du bureau, « File Chooser », version 4 de l'interface : aucune option de langue ; l'application donne le titre, le libellé du bouton d'acceptation, les noms des filtres et des choix ; la boîte est dessinée par le programme du portail, un autre processus | https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html |
+| LS12 | `rfd` 0.18.0, source du cache : sous macOS, les boutons d'une alerte non personnalisée sont écrits en anglais par la crate (« OK », « Cancel », « Yes », « No » : `src/backend/macos/message_dialog.rs` l. 43 à 47 ; de même `src/backend/gtk4.rs` l. 325 à 336), jamais par le système ; `muda` 0.21.2, source du cache : une rangée prédéfinie donnée sans texte prend un texte anglais de la crate (« Hide Others », « Show All », « Services », « Quit »… : `src/items/predefined.rs` l. 434 à 487) | (cache de la machine) |
+| LS13 | Google, aide de Chrome : sous macOS, « Chrome will automatically display in the default system language for your Mac » ; sous Windows, un choix de langue dans Chrome, qui demande de le relancer ; `Google Chrome.app` de la machine : 55 dossiers `.lproj` | https://support.google.com/chrome/answer/173424 |
+| LS14 | Godot : la liste de propriétés de son éditeur ne déclare que `CFBundleDevelopmentRegion` « English » (`misc/dist/macos_tools.app/Contents/Info.plist`, branche principale) ; la langue de l'éditeur reste marquée « relance nécessaire », le changement à chaud étant incomplet (ticket 104574, Godot 4.5) | https://github.com/godotengine/godot/blob/master/misc/dist/macos_tools.app/Contents/Info.plist ; https://github.com/godotengine/godot/issues/104574 |
+| LS15 | les applications de la machine, lues par `PlistBuddy` : Blender (aucune clé de langue, aucun `.lproj` ; de même sa liste de propriétés publiée, `release/darwin/Blender.app/Contents/Info.plist`), WebStorm et Android Studio (anglais seul, un `en.lproj`), Firefox (un seul `.lproj`, celui de sa version), Safari (45 `.lproj`) ; l'éditeur du moteur étudié (langue de développement « English », aucune liste, aucun `.lproj` ; la langue de ses propres mots change à chaud) | https://projects.blender.org/blender/blender/raw/branch/main/release/darwin/Blender.app/Contents/Info.plist |
+| LS16 | Electron : `app.getLocale` ; une discussion de sa demande de fusion n° 36035 (pas une source d'autorité) : sous macOS, la langue d'une application Electron est bornée à ses dossiers `.lproj` | https://www.electronjs.org/docs/latest/api/app ; https://github.com/electron/electron/pull/36035 |
+| LS17 | Apple, aide de macOS 27, « Tile windows on Mac » : le menu qui vient quand on tient le pointeur sur le bouton vert ; les mêmes entrées au menu Fenêtre ; forum des développeurs d'Apple, fils 768960 et 805041 (pas des sources d'autorité) : AppKit ajoute de lui-même des entrées au menu qu'il prend pour Édition (dictée, émojis, et depuis peu « Remplissage automatique » et « Outils d'écriture ») | https://support.apple.com/guide/mac-help/tile-app-windows-mchl9674d0b0/mac ; https://developer.apple.com/forums/thread/768960 ; https://developer.apple.com/forums/thread/805041 |
+| LS18 | la machine de mesure (macOS 27.0, 26A428) : AppKit porte nos quinze langues (`ar`, `de`, `en`, `es`, `fr`, `hi`, `id`, `it`, `ja`, `ko`, `pt_BR` et `pt_PT`, `ru`, `tr`, `vi`, `zh_CN`, `zh_TW` et `zh_HK`) ; la langue de la personne : `fr-FR` | (lu sur la machine) |
+
+**17.1 La cause.** Le menu du bouton vert, ses entrées en plein écran, et tout ce qu'AppKit écrit dans notre fenêtre,
+sont dessinés **par AppKit, dans notre processus**, dans la langue que le système a choisie **pour notre
+application** : la première des langues de la personne que l'application déclare (LS4). L'éditeur n'en déclare
+aucune : le paquet de `--app-bundle` (`examples/p2-apercu/src/bundle.rs` l. 18 à 35, lu à `30d3a5e8`) n'a ni
+`CFBundleLocalizations` ni `CFBundleDevelopmentRegion` ni dossier `.lproj`, et le programme nu n'a aucune liste de
+propriétés : le système tombe sur l'anglais (LS4, l. 946 à 1000). Le Finder déclare ses langues : il parle
+français. **Deux défauts de plus, dans l'éditeur** : (1) il lit « la langue du système » dans les variables
+`LC_ALL`, `LC_MESSAGES`, `LANG`, puis par un programme lancé à l'ouverture (`/usr/bin/defaults read -g AppleLocale` :
+`src/labels.rs` l. 101 à 111 et 190 à 196) ; `AppleLocale` est **la région** (les formats), pas la langue, et un
+terminal pose `LANG` selon ses propres préférences : une personne réglée en anglais avec la région France a nos mots
+en français et ceux du système dans une autre langue ; et l'ouverture attend un programme. (2) Deux bibliothèques
+écrivent des mots anglais à la place du système (LS12) : `rfd` pour les boutons d'une alerte non personnalisée, sous
+macOS et sous GTK ; `muda` pour une rangée prédéfinie sans texte. L'éditeur n'en emploie aucune aujourd'hui
+(`asks.rs` l. 72 donne ses boutons, `sysmenu.rs` n'a que des séparateurs prédéfinis) : la règle de 17.3 empêche
+qu'elles reviennent.
+
+**17.2 Tout ce que le système dessine pour l'éditeur.** « Notre processus » : le système le dessine avec les
+langues que nous lui donnons ; « un autre processus » : le système le dessine dans la langue de la session, que
+nous ne choisissons pas (17.3 (3)).
+
+| Ce que voit la personne | macOS | Windows | Linux X11 et Wayland |
+|-------------------------|-------|---------|----------------------|
+| le menu du bouton vert (hors plein écran : déplacer, remplir, plein écran ; en plein écran : quitter le plein écran, placer à gauche, à droite) ; le menu d'ancrage au survol du bouton agrandir | AppKit, notre processus (LS17) | l'interpréteur du bureau, **un autre processus** (DS7) `[à vérifier au lot win32-pont-langue]` | aucun |
+| le menu de la fenêtre du système (Alt+Espace, clic droit sur le titre) | sans objet | le système, notre processus (DS27) : les langues du processus (LS9) | le gestionnaire de fenêtres ou le compositeur (`show_window_menu`), **un autre processus** |
+| les entrées qu'AppKit ajoute de lui-même : au menu qu'il prend pour Édition (dictée, émojis, remplissage automatique, outils d'écriture), au menu Fenêtre s'il lui est donné (liste des fenêtres, disposition, tout ramener au premier plan) | AppKit, notre processus (LS17) ; si elles viennent dans nos menus aujourd'hui `[à vérifier au lot]` (aucune capture ne les montre) | sans objet | sans objet |
+| les rangées de nos menus, le menu de l'application (À propos, Quitter) | nos mots (`shell::MENUS`, `labels.rs`) ; **jamais le texte par défaut de `muda`** (17.3 (2)) | idem (question 13) | idem (question 13) |
+| les boutons d'une alerte | **nos mots** : `rfd` ne laisse pas le système les écrire (LS12) | la boîte du système : ses boutons dans les langues du processus ; nos mots exigent la boîte de tâche (14.6, 14.13) | nos alertes (14.6) |
+| les boîtes « ouvrir, enregistrer, choisir un dossier » : boutons, barre latérale, colonnes | AppKit, notre processus pour une application hors bac à sable ; dans un service du système pour une application en bac à sable `[à vérifier au lot]` ; le titre est à nous | la boîte commune, notre processus : les langues du processus (LS9) `[à vérifier au lot win32-pont-langue]` | le portail : **un autre processus**, aucune option de langue (LS11) ; sans portail, `zenity` : un programme que nous lançons (17.6) |
+| le bandeau d'une notification : son texte est à nous ; ses boutons du système (options, fermer) | le centre de notifications, **un autre processus** | l'interpréteur du bureau, **un autre processus** | le service de notifications, **un autre processus** |
+| les bulles du système (FA9, FW12) | nos mots, aucun mot du système | idem | nos bulles |
+| la description des rôles que lit un lecteur d'écran (« bouton », « case à cocher ») | AppKit la fournit dans notre processus `[à vérifier au lot]` ; la voix est celle de la personne | le lecteur d'écran, **un autre processus** | idem |
+| la saisie : fenêtre des candidats d'une méthode de saisie, palette des émojis, dictée | **un autre processus** | idem | idem |
+| le correcteur | sans objet : nos champs sont à nous, aucun n'emploie le correcteur du système | idem | idem |
+| le nom de l'application dans la barre de menus | « Trillion3D » dans le paquet ; « p2-apercu » pour le programme nu aujourd'hui, « Trillion3D » quand ses propriétés y sont (17.4) `[à vérifier au lot]` | sans objet | sans objet |
+| un message d'erreur que le système nous rend et que nous montrons (une lecture de fichier refusée) | **nos mots** et le code du système entre parenthèses (le texte de la bibliothèque C n'est pas traduit) | idem | idem |
+
+**17.3 La règle.** (1) **Tout ce que le système dessine dans notre processus parle la langue de l'éditeur**, sur
+toutes les plateformes : l'application déclare ses langues au système (17.4), lit « la langue du système » là où le
+système la choisit pour elle (17.5), et lui demande la langue de l'éditeur quand la personne en a choisi une autre
+(17.6). (2) **Aucun mot à l'écran ne vient du défaut d'une bibliothèque** : chaque bouton d'alerte et chaque rangée
+prédéfinie reçoivent nos mots, de la table de `labels.rs` ; une seule fonction de l'éditeur construit les boutons
+d'une alerte et elle n'a pas de variante sans nos mots ; la barre ne crée aucune rangée prédéfinie sans texte, hors
+séparateur. (3) **Ce qu'un autre processus dessine parle la langue de la session** : nous ne la changeons pas (le
+système ne l'offre pas, LS6, LS11) ; l'écart est **dit** par `editor.language.status` (17.8) quand la langue de
+l'éditeur diffère, jamais caché. (4) **Une seule liste** : la table des langues de l'éditeur ; la déclaration, la
+lecture et la demande en sont tirées, rien n'est écrit deux fois.
+
+**17.4 Ce que l'application déclare** (macOS ; Windows et Linux n'ont aucune déclaration de ce genre pour un
+programme non empaqueté : la langue s'y demande, 17.6). **Les quinze langues** de la table, en
+`CFBundleLocalizations`, chacune sous son identifiant pour le système : une colonne de plus de la table (`fr`, `en`,
+`de`, `es`, `hi`, `id`, `it`, `ja`, `ko`, **`pt-BR`** (nos mots sont ceux du Brésil, « Arquivo »), `ru`, `tr`, `vi`,
+**`zh-Hans`** (nos mots sont en caractères simplifiés, « 文件 »), `ar`) ; **la langue de développement**,
+`CFBundleDevelopmentRegion`, est celle de repli de la table (`FALLBACK`, l'anglais aujourd'hui, `en`), lue de la
+table et non écrite à part. `CFBundleAllowMixedLocalizations` n'est pas posée (17.13 (1)). **Le paquet** (`--app-bundle`)
+et **le programme nu** portent la même liste, faite par la même fonction : pour le programme nu (`cargo run`, les
+essais, `target/release/p2-apercu`), le script de construction de l'éditeur écrit la liste dans son dossier de
+sortie et la donne à l'éditeur de liens par `cargo::rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,<fichier>`
+(LS8) : **aucun `unsafe`** (un `link_section` en demanderait un, LS8 ; 17.13 (3)). La liste du programme nu omet les
+deux clés propres au paquet (`CFBundleExecutable`, `CFBundlePackageType`) ; son identifiant est celui du paquet :
+une seule identité, donc les mêmes préférences du système. **La fonction qui écrit la liste** est une fonction pure,
+dans `t3dd_platform` (`src/app_facts.rs`, neuf ; la crate n'a aucune dépendance et sert déjà l'éditeur) : nom,
+identifiant, version, identifiants des langues, langue de développement, paquet ou programme ; l'éditeur l'appelle
+de `bundle.rs` et de son script de construction (dépendance de construction) ; demain le paquet d'un jeu livré la
+prend avec les langues de son projet (17.14). Effets de bord attendus, chacun vu par l'essai : le menu du bouton vert,
+les boîtes et les entrées d'AppKit suivent ; la liste « Applications » de Langue et région peut proposer
+l'éditeur avec ses quinze langues (LS5) `[à vérifier au lot]` : une seconde voie, celle du système, vers la même
+langue (17.5).
+
+**17.5 « La langue du système »** (le défaut de `editor.language`, `editeur.md` §9 ; §3.8 « celle du système »),
+lue **une fois, à l'ouverture**, comme le système la lit pour lui (LS4, l. 581 à 617) : nos mots et les siens partent
+donc de la même langue. **macOS** : la première des langues que le système a choisies pour notre application
+(`NSBundle::mainBundle().preferredLocalizations()`, sûre dans `objc2-foundation` 0.3.2, `src/generated/NSBundle.rs`
+l. 392 ; options `NSBundle` et `NSArray` de plus sur la crate déjà prise, MIT), rapportée à la table par son
+identifiant ; elle tient compte de la langue donnée à l'éditeur dans Réglages Système et de nos quinze langues. Ni
+`LANG`, ni `AppleLocale`, ni programme lancé (17.1). **Windows** : la première des langues de la personne
+(`GetUserPreferredUILanguages`, FW17) qui est dans la table, par son identifiant puis par sa langue seule.
+**Linux** : `LANGUAGE` (sa liste, séparée par des deux-points), puis `LC_ALL`, `LC_MESSAGES`, `LANG`, l'ordre de
+gettext, en sautant `C` et `POSIX` (aujourd'hui `LANGUAGE` n'est pas lue). Une langue hors de la table donne la
+langue de repli, à nous comme au système (macOS : le système fait de même, LS4). Si la personne change la langue de
+son système pendant la séance, ni nos mots ni ceux du système ne bougent avant le prochain lancement : les deux
+restent d'accord.
+
+**17.6 Quand la personne choisit une autre langue que celle du système** (`editor.language` posé dans la fenêtre
+Réglages, ou `--language` à la ligne de lancement, qui en est la valeur de séance). **Nos mots** : aussitôt, comme
+aujourd'hui (`follow_language`, `app.rs` l. 3549). **Les textes du système** :
+
+- **macOS** : le système garde pour tout le processus la langue lue à son démarrage (LS4, LS5) ; un changement **ne
+  peut pas** les atteindre avant un nouveau lancement. Ce qui se passe au lancement est **la question 20** (17.15) ;
+  la voie recommandée : **à l'ouverture, avant toute fenêtre et avant tout appel à AppKit**, si `editor.language`
+  diffère de la langue que le système a choisie (17.5) et que `editor.language.restart_at_opening` est vrai,
+  l'éditeur **se rouvre une fois, aussitôt**, par `exec` (le même processus, le même numéro ; Rust sûr :
+  `std::os::unix::process::CommandExt::exec`), avec ses arguments et `-AppleLanguages (<identifiant>)` en plus :
+  la langue que le système lit sur la ligne de lancement, pour ce lancement seulement (LS7), la voie de l'outil de
+  développement d'Apple ; **rien n'est écrit dans les préférences du système**. Jamais deux fois : une ligne de
+  lancement qui porte déjà cet argument ne se rouvre pas, même si le système n'a pas pu prendre la langue (alors
+  l'état le dit, 17.8). Pendant la séance, un changement de langue change nos mots aussitôt et la fenêtre Réglages
+  dit, sous la ligne de la langue, que les menus et fenêtres du système passeront dans la langue choisie au prochain
+  lancement, avec **« Relancer maintenant »** (`editor.relaunch`, 17.8).
+- **Windows** : à l'ouverture, avant toute fenêtre, puis **à chaque changement**, l'hôte pose les langues du
+  processus (FW17, `SetProcessPreferredUILanguages`, LS9) : la langue de l'éditeur, puis celles de la personne ;
+  **chaque boîte, menu de fenêtre et alerte ouverts ensuite** la prennent, si les ressources de cette langue sont
+  installées sur la machine ; une boîte déjà ouverte garde les siennes ; une langue absente de la machine est dite
+  (`absent`, 17.8). `editor.language` revenu au « système » vide la liste (LS9).
+- **Linux** : un programme que nous lançons pour le système (`zenity`, quand le portail manque, 14.6) reçoit
+  `LANGUAGE=<identifiant>` dans **son** environnement (`Command::env`, sûr : l'environnement de notre processus n'est
+  jamais modifié, ce que Rust 2024 marque `unsafe`) ; il suit aussitôt ; si la session est en `C` ou `POSIX`, gettext
+  ignore `LANGUAGE` : dit. Le portail, le gestionnaire de fenêtres et le service de notifications parlent la langue
+  de la session : dit (17.3 (3)).
+
+`editor.language.system_texts` à `system` laisse les textes du système au choix du système partout (aucune
+réouverture, aucune langue posée, aucune variable donnée) ; l'état le dit.
+
+**17.7 Ce que voit la personne.** Sous macOS réglé en français : le menu du bouton vert, ses entrées en plein écran,
+les boîtes de fichiers et les entrées qu'AppKit ajoute sont en français, comme dans le Finder, dans le paquet comme
+dans le programme nu. Si elle choisit l'allemand dans l'éditeur : tout ce qui est à nous passe en allemand aussitôt ;
+sous la ligne de la langue, une phrase dit que les menus et fenêtres du système passeront en allemand au prochain
+lancement, et un bouton « Relancer maintenant » (qui demande d'abord d'enregistrer, comme quitter) ; au lancement
+suivant tout est en allemand (voie recommandée). Sous Windows : la boîte ouverte après le changement est en
+allemand si Windows a la langue allemande installée, sinon la ligne le dit. Sous Linux : la boîte du portail reste
+dans la langue de la session, et la ligne le dit. La phrase et le bouton emploient les composants de la ligne de
+réglage, de son aide et du bouton de ligne ; un composant qui manque se demande à l'agent des composants
+(DEC-265), jamais dessiné sur place.
+
+**17.8 Tout pilotable, tout réglable** (règles 3 et 4). Les noms sont ceux de l'éditeur tant que `system_ui` ne sert
+pas la langue ; au lot `fenetre-langue-systeme`, ils deviennent `system_ui.language.*` (un nom, jamais deux).
+
+| Commande | Arguments | Rend | Classe |
+|----------|-----------|------|--------|
+| `editor.language.status` | — | la langue de l'éditeur, celle que le système a choisie pour l'application à l'ouverture, celle que parlent ses textes maintenant et au prochain lancement ; par sorte de surface de 17.2 : `follows`, `next_opening`, `session` (un autre processus), `absent` (langue non installée ou non prise), et sa raison | lecture |
+| `editor.relaunch` (voie recommandée de la question 20) | — | relance l'éditeur sur le même projet, avec la ligne de 17.6 ; demande d'abord d'enregistrer, comme quitter | mêmes classe et confirmations que quitter l'éditeur (`commandes.md` §3.9.2 pour ce qui perd du travail) |
+
+Le changement de langue lui-même est `setting.set editor.language` (déjà là). **Réglages** (portée utilisateur, sources
+de `editeur.md` §9 : Global, joueur, séance ; aucune valeur par niveau de rendu) :
+
+| Réglage | Type | Défaut, et d'où il vient | Prise d'effet |
+|---------|------|--------------------------|---------------|
+| `editor.language.system_texts` | choix : `editor`, `system` | `editor` : la demande du mainteneur du 2026-12-03 (« attention au multi langue ») | macOS : au prochain lancement ; Windows : à la prochaine boîte ; Linux : au prochain programme lancé |
+| `editor.language.restart_at_opening` (voie recommandée de la question 20) | booléen | vrai : la langue choisie prend effet sur tout dès l'ouverture (17.6) | au prochain lancement |
+
+Rien d'autre n'est une valeur : les identifiants viennent de la table, la langue de développement de `FALLBACK`.
+
+**17.9 La frontière de Windows : FW17, et son dossier `unsafe`** (DEC-083, DEC-086 ; à porter à l'annexe du §10 à la
+validation). `t3dd_win32_bridge`, `src/shell/language.rs` : `set_process_languages(ids: &[&str]) -> Result<u32,
+LanguageRefused>` (rend le nombre de langues que le système a prises, 0 si aucune), `clear_process_languages()`,
+`user_languages(out: &mut Vec<String>)` ; appels `SetProcessPreferredUILanguages`,
+`GetProcessPreferredUILanguages`, `GetUserPreferredUILanguages` ; option `Win32_Globalization` de la crate
+`windows` déjà prise (MIT OR Apache-2.0) ; marques PW de l'annexe : la liste à double fin nul faite et bornée côté
+sûr, la taille lue avant l'appel qui écrit. **Recherche faite le 2026-12-03** : `winsafe` n'offre ni la pose ni la
+lecture (LS10) ; `windows` et `windows-sys` les marquent `unsafe` (LS10) ; aucune autre crate trouvée ; la seule autre
+voie, la langue d'un fil (`SetThreadPreferredUILanguages`), est `unsafe` de même et devrait être posée sur chaque fil
+qui ouvre une boîte. **Aucun `unsafe` neuf sous macOS ni sous Linux.** Conçue sans être mesurée (DEC-148, DEC-142) :
+essayée par la CI de Windows à la porte (14.12, la règle de fusion).
+
+**17.10 Les lots.**
+
+| Lot | Contenu | Fichiers possédés | Attend | Critère de fin | Essais nommés |
+|-----|---------|-------------------|--------|----------------|---------------|
+| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2), 17.4, 17.5, 17.6 (macOS), 17.7, `editor.language.status`, `editor.relaunch`, les deux réglages | `crates/t3dd_platform/src/app_facts.rs`, `crates/t3dd_platform/src/system_language.rs` (neufs : la liste de propriétés ; le rapport d'un identifiant du système à une table et la décision de rouvrir, fonctions pures, sur toutes les cibles) et leurs deux lignes de `crates/t3dd_platform/src/lib.rs` (l'exception de 14.12) ; `examples/p2-apercu/build.rs` (neuf), `src/languages.rs` (neuf : la table des quinze langues, leurs codes, leurs identifiants pour le système, la langue de repli ; sans dépendance, lue aussi par `build.rs`), `src/labels.rs` (la table y est prise de `languages.rs` ; 17.5), `src/bundle.rs`, `src/main.rs` (la réouverture, avant toute fenêtre), `src/args.rs` (l'argument du système est accepté et repassé), `src/asks.rs` (la seule fonction des boutons d'alerte), `src/sysmenu.rs`, `src/sample_data.rs` (l'aide de la ligne `general.language`), `src/app.rs` (la phrase et le bouton, l'état), `src/selftest.rs`, `Cargo.toml` (options de `objc2-foundation`, dépendance de construction) | la validation de cet amendement et la réponse à la question 20 ; la branche de l'éditeur (`editeur.md`) ; le lot dont `editeur.md` fait déclarer `editor.language`, ou la ligne d'exemple d'ici là | les essais de 17.11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; le temps d'ouverture avec et sans réouverture versé au compte rendu (17.12) ; `tools/check.sh` | 1 à 6 de 17.11 |
+| `win32-pont-langue` | FW17 et ses marques PW | `crates/t3dd_win32_bridge/src/shell/language.rs` et sa ligne de `src/lib.rs` | `win32-pont-L1` | audit de chaque appel ; compilé sur le Mac pour les deux cibles Windows ; essais à la porte | 7 |
+| `fenetre-langue-systeme` | le service de 17.6 pour tout hôte dans `system_ui` : Windows par FW17, Linux par l'environnement d'un programme lancé, l'état ; les noms `system_ui.language.*` remplacent ceux de l'éditeur, que l'éditeur retire | `crates/t3dd_system_ui/src/shell/language.rs` (neuf) | `fenetre-systeme`, `win32-pont-langue`, `editeur-langues-systeme` | essais de la machine de mesure ; Windows et Linux selon la règle de 14.12 | 3 (repris), 7, 8 |
+
+`fenetre-boites-fichiers` (14.12, non parti) prend l'environnement de `zenity` de la fonction de
+`shell/language.rs` dans ses propres fichiers : une ligne de son contenu, aucun fichier partagé.
+
+**17.11 Les essais**, chacun vu rouge sur sa faute posée avant d'être vu vert, la faute consignée au compte rendu.
+(1) `app_facts_declare_each_language_once` (`t3dd_platform`, toutes les cibles) : la liste porte les identifiants
+donnés, dans l'ordre, chacun une fois, la langue de développement donnée, les deux clés de paquet seulement pour le
+paquet (fautes : une langue sautée ; une langue en double ; la langue de développement écrite à part ; les clés de
+paquet dans le programme nu). (2) `the_bundle_names_the_program_by_its_one_name_and_holds_it` (l'essai existant de
+`bundle.rs`) gagne : la liste du paquet porte les quinze identifiants de la table et la langue de repli (**rouge
+aujourd'hui**). (3) `the_system_texts_speak_the_language_of_the_editor` (auto-essai de l'éditeur, en fenêtres
+montrées, une passe à la fin du travail) : le programme nu lancé avec `-AppleLanguages (<x>)` pour `fr`, `de`, `ja`,
+`ar`, `hi`, `zh-Hans-CN`, `zh-Hant-TW`, `pt-PT`, `pt-BR`, `es-419`, `fr-CA` et `nl` (hors de la table) ; jugé :
+la langue de nos mots est celle de la première langue choisie pour l'application, et **celle qu'AppKit choisit pour
+lui-même** (`NSBundle::bundleWithIdentifier("com.apple.AppKit")`, ses `preferredLocalizations`) **est la même** ;
+la langue prise pour chaque cas est écrite au compte rendu (**rouge aujourd'hui** : AppKit choisit `en` pour `fr`) ;
+si un cas tombe sur l'anglais alors que la table a la langue (`pt-PT`, `zh-Hant-TW`), l'identifiant de la table
+change (`pt`, `zh`) et l'essai repasse, l'agent qui conduit tranche ; (fautes : la liste retirée du programme nu ;
+la langue de nos mots lue dans `LANG`). (4) `a_chosen_language_reaches_the_system_texts_at_the_opening` (voie
+recommandée) : lancé avec `-AppleLanguages (fr)` et `--language de`, l'éditeur se rouvre **une fois** et AppKit
+choisit `de` ; aucun objet d'AppKit n'existait avant la réouverture (fautes : pas de réouverture ; une réouverture
+en boucle ; une fenêtre créée avant). (5) `no_library_text_reaches_the_screen` (éditeur, unitaire) : la barre bâtie
+dans chacune des quinze langues n'a aucune rangée prédéfinie sans nos mots, hors séparateur ; la fonction des
+boutons d'alerte ne rend que des boutons à nos mots (fautes : une rangée prédéfinie sans texte ; une alerte
+`MessageButtons::OkCancel`). (6) `the_system_language_is_read_without_a_program` (éditeur) : l'ouverture ne lance
+aucun programme pour lire la langue (faute : le retour de `defaults`). (7) `process_languages_follow_the_editor`
+(FW17, à la porte) : après la pose de `de-DE`, la lecture rend `de-DE` en tête ; après le retour au système, la
+liste est vide. (8) `a_launched_program_gets_the_language_of_the_editor` (`system_ui`, toutes les cibles) : la
+commande préparée pour `zenity` porte `LANGUAGE` de l'éditeur, et l'environnement de notre processus est inchangé.
+
+**17.12 Les seize défauts, et ce que l'amendement fait mieux.**
+
+| # | Évité ? | Comment | Vérification |
+|---|---------|---------|--------------|
+| D1 à D3, D5 à D12 | sans objet | rien de l'ECS, de l'ordonnanceur, des images, de la carte, des scripts, du monde ni du réseau | — |
+| D4 | oui | rien dans une image : tout se fait à l'ouverture et au changement de langue | aucun appel dans le chemin d'une image (relecture) |
+| D13 | oui | l'ouverture n'attend plus un programme pour lire la langue (17.1 (1)) | essai 6 |
+| D14 | oui | un script de construction sans dépendance lourde (`t3dd_platform` n'en a aucune) ; aucune crate neuve | `tools/check.sh` |
+| D15 | oui | aucune latence ajoutée à une image ; la réouverture n'a lieu qu'à l'ouverture, une fois, avant toute fenêtre | essai 4, temps d'ouverture versé |
+| D16 | oui | la langue est lue une fois et l'état calculé au changement seulement | relecture ; essai 4 (une réouverture) |
+
+**Mieux que l'éditeur étudié, et mesurable** : il ne déclare au système que l'anglais (LS15) ; sur un Mac en
+français, ses menus du système et ses boîtes sont en anglais, comme les nôtres aujourd'hui ; ses propres mots
+changent à chaud. Ici : les textes du système suivent la langue de l'éditeur dans chacune des quinze langues (essai
+3), toujours d'accord avec nos mots ; un changement les atteint au lancement suivant sous macOS (dès l'ouverture,
+voie recommandée) et à la boîte suivante sous Windows. **C-10, C-11** : sans objet (aucun coût dans une image ;
+rien de l'image). **Le coût** : la réouverture coûte au plus un démarrage de processus et une lecture des réglages de
+plus, seulement quand les langues diffèrent ; rien d'autre n'est refait (aucune fenêtre, aucun appareil de la carte
+avant elle) ; mesuré au lot, avec et sans, sur la machine de mesure, versé au compte rendu. **État de l'art**
+(LS13 à LS16) : Chrome sous macOS suit seulement la langue du système et déclare ses langues (55 `.lproj`) ; Godot,
+Blender, les éditeurs de JetBrains ne déclarent que l'anglais (leurs menus du système sont en anglais sur un Mac en
+français) ; Godot demande une relance pour sa langue ; Electron est borné à ses `.lproj`. Aucun ne fait suivre au
+système une langue choisie dans l'application. **Notions tirées de Trillion3D** : l'éditeur web déclare la langue
+de sa page au navigateur (`src/runtime/player.ts` l. 68, `src/features/export/page.ts` l. 14) : c'est la même idée,
+dire au système qui dessine ses propres textes quelle langue parler. **Export web** : sans objet ici (le navigateur
+dessine ses textes dans sa langue ; la page déclare la sienne, comme le web le fait déjà).
+
+**17.13 Alternatives rejetées.** (1) **`CFBundleAllowMixedLocalizations`** (LS3) : AppKit suivrait la liste de la
+personne sans regarder la nôtre : une seizième langue (le néerlandais) chez AppKit à côté de nos mots de repli en
+anglais, deux langues à l'écran ; et rien ne lui ferait suivre une langue choisie dans l'éditeur. (2) **Des dossiers
+`.lproj`** vides : seulement dans le paquet, jamais dans le programme nu ; une seconde liste, en dossiers ; LS1 est la
+clé faite pour des mots tenus dans le code. (3) **Un `#[unsafe(link_section = "__TEXT,__info_plist")]`** (la voie
+d'`embed_plist`) : un `unsafe` hors d'une crate-frontière, quand l'argument de l'éditeur de liens fait la même chose
+sans (DEC-083). (4) **Toujours lancer par le paquet** (un lanceur de Cargo qui fait un `.app` à chaque `cargo run`) :
+une copie à chaque essai, et le programme nu reste faux pour qui le lance tel quel. (5) **Poser `AppleLanguages`
+dans les préférences de notre processus au démarrage** : la liste est lue une fois et gardée, et l'ordre du premier
+usage n'est pas à nous (winit, AppKit) ; la clé n'est pas une interface (LS6). (6) **Dessiner nous-mêmes le menu du
+bouton vert et les boîtes** pour en choisir la langue : contraire à DEC-275 (une surface du système reste celle du
+système). (7) **Sous Linux, `zenity` à la place du portail quand les langues diffèrent** : la boîte du bureau (celle
+de KDE sous KDE) est perdue, `zenity` manque dans un bac à sable, pour un écart que la langue de la session ferme ;
+l'écart est dit. (8) **Garder `LANG` et `AppleLocale` sous macOS** : la région n'est pas la langue, et un terminal pose
+`LANG` à sa guise : nos mots et ceux d'AppKit se sépareraient (17.1 (1)).
+
+**17.14 Ce que cet amendement demande aux autres designs** (texte à reprendre tel quel). **`editeur.md`** : §3.8,
+« la langue par `--language` ou celle du système » est complété par « celle du système étant lue comme
+`presentation.md` amendement 17 point 17.5 le dit, et les textes du système suivant la langue de l'éditeur
+(17.6) » ; §9, la ligne `editor.language` garde « immédiat » et gagne « pour les textes du système, `presentation.md`
+17.6 » ; les deux réglages et les deux commandes de 17.8 entrent dans ses tables ; le lot `editeur-langues-systeme`
+entre dans sa liste de lots. **`docs/specs/editeur.md` §17** (demande au lecteur de specs) : ce que fait l'éditeur
+étudié pour les textes du système et sa langue (LS15 : il ne déclare que l'anglais, ses mots changent à chaud),
+relu dans son source et reporté en mots propres. **Le design qui fera le paquet d'un jeu livré** (l'export, P8b) :
+le paquet déclare les langues du projet par `t3dd_platform::app_facts`, et un jeu dont la langue choisie diffère de
+celle du système suit 17.6.
+
+**17.15 Ce qui n'a pas pu être vérifié, et la question pour le mainteneur.** *À vérifier au lot* (chacun tranché
+par l'essai nommé, sinon le lot s'arrête et revient à l'architecte) : que la CoreFoundation livrée avec macOS 27 se
+conduise comme sa source ouverte (essai 3) ; que la liste dans la section du programme nu suffise à AppKit (essai 3) ;
+que la réouverture par `exec` garde l'icône du Dock et l'activation quand l'éditeur est ouvert depuis le Finder
+(essai 4, et une passe à la main) ; qu'AppKit ajoute ou non ses entrées à nos menus (17.2) ; le nom du programme nu
+dans la barre de menus ; la liste « Applications » de Langue et région ; sous Windows, que la boîte commune et le
+menu de la fenêtre suivent les langues du processus, et que le menu d'ancrage n'est pas de notre processus.
+
+**Question 20 (amendement 17) : sous macOS, quand la langue choisie dans l'éditeur diffère de celle du système, comment
+les menus et fenêtres que dessine le système la rejoignent-ils ?** Le système ne permet pas de les changer pendant
+que l'éditeur tourne ; nos propres mots changent aussitôt dans tous les cas.
+
+1. **(Recommandée) Dès l'ouverture suivante, l'éditeur se rouvre seul une fois** (17.6) : au lancement, si les deux
+   langues diffèrent, l'éditeur se relance aussitôt, avant de montrer une fenêtre, en demandant au système sa langue
+   pour ce lancement seulement ; rien n'est écrit dans les réglages du système ; un bouton « Relancer maintenant »
+   dans la fenêtre Réglages. Coût : un démarrage de plus, seulement dans ce cas (mesuré au lot) ; un réglage
+   (`editor.language.restart_at_opening`) l'éteint.
+2. **Écrire la langue choisie dans les réglages du système propres à l'éditeur**, comme le fait la liste
+   « Applications » de Langue et région : pas de relance, le choix se voit aussi dans Réglages Système ; mais Apple dit
+   que cette clé n'est pas une interface et que ce choix appartient à la personne (LS6), et deux endroits gardent la
+   même langue et peuvent se contredire.
+3. **Laisser le système décider** : les menus et fenêtres du système suivent seulement la langue donnée à l'éditeur
+   dans Réglages Système (ce que fait Chrome sous macOS, et ce que conseille Apple) ; quand la langue de l'éditeur
+   diffère, la fenêtre Réglages le dit et ouvre Réglages Système d'un bouton. Le plus simple, mais deux langues à
+   l'écran tant que la personne n'a pas fait ce second geste.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
