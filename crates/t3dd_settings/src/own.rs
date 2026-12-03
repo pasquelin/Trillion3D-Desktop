@@ -6,6 +6,7 @@
 
 use t3dd_reflect::Reflect;
 
+use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::source::EntryValue;
 use crate::{SettingChoice, SettingValue, Settings};
 
@@ -145,6 +146,15 @@ impl RegistrySettings {
         Self {
             max_list_items: LIST_ITEMS_MOST,
             ..Self::default()
+        }
+    }
+
+    /// The key of `setting.max_list_items` in `index`: the one way its entry is found in a file
+    /// of the project, by the registry when the file arrives and by a check of the file.
+    pub(crate) fn list_cap_key(index: &DeclIndex) -> Option<SettingKey> {
+        match index.lookup(Self::MAX_LIST_ITEMS.decl()?.name) {
+            Lookup::Found { key, .. } => Some(key),
+            _ => None,
         }
     }
 

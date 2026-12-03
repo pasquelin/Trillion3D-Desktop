@@ -2501,7 +2501,7 @@ impl SettingsRegistry {
     /// `setting.max_list_items`, judged first, or the default when it has none or it is
     /// refused.
     fn arriving_list_cap(&mut self, snapshot: &mut SourceSnapshot) -> u32 {
-        let key = self.key_of(RegistrySettings::MAX_LIST_ITEMS);
+        let key = RegistrySettings::list_cap_key(&self.index);
         let entry = key.and_then(|key| Some((key, snapshot.get_mut(key)?)));
         let admitted = match entry {
             Some((key, entry)) => self

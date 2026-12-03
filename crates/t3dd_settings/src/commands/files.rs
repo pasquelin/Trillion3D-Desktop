@@ -772,13 +772,10 @@ fn judge_list_caps(
     own: &RegistrySettings,
 ) {
     let cap = if layer == FileLayer::Project {
-        let key = RegistrySettings::MAX_LIST_ITEMS.decl().and_then(|decl| {
-            match index.lookup(decl.name) {
-                crate::index::Lookup::Found { key, .. } => Some(key),
-                _ => None,
-            }
-        });
-        let brought = key.and_then(|key| parsed.values.iter().find(|entry| entry.key == key));
+        // The entries of a file read are in the order of its text: the first of the key holds,
+        // as when the registry sorts them.
+        let brought = RegistrySettings::list_cap_key(index)
+            .and_then(|key| parsed.values.iter().find(|entry| entry.key == key));
         RegistrySettings::list_cap_brought(brought.map(|entry| &entry.value))
     } else {
         own.max_list_items
