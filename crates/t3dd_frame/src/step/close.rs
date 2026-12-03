@@ -115,8 +115,8 @@ fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     lot.world.abandon_step();
 }
 
-/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once,
-/// `false` when one is placed.
+/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once;
+/// `false` when a hook was already placed.
 pub(crate) fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
     conductor.set_run_end_hook(LotKind::Step, step_run_end)
 }
