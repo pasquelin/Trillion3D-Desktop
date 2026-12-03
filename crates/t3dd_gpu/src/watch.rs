@@ -1819,6 +1819,43 @@ mod tests {
     }
 
     #[test]
+    fn an_attach_beyond_the_values_submitted_wakes_at_once() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        // The watcher in its wait for a value the card holds, far from a hang.
+        let held = submitted(&device);
+        let awaits_it = until(|| reference(&device).is_waiting() && publishes(&device, held));
+        assert!(awaits_it, "the watcher waits for the value submitted");
+        // A value not submitted yet: the handle is woken at once, by the attach itself.
+        let beyond = TimelinePoint {
+            role: QueueRole::Main,
+            value: held.value + 1,
+        };
+        let woken = Arc::new(AtomicBool::new(false));
+        let (handle_out, handle_in) = mpsc::channel();
+        let sleeper = {
+            let woken = Arc::clone(&woken);
+            thread::spawn(move || {
+                let sent = handle_out.send(WakeHandle::of_current_thread());
+                thread::park();
+                woken.store(sent.is_ok(), Ordering::SeqCst);
+            })
+        };
+        device.arm_wake(beyond, &handle_in.recv_timeout(BOUND)?);
+        assert!(
+            until(|| woken.load(Ordering::SeqCst)),
+            "the handle is woken at once, before its value is even submitted"
+        );
+        assert!(device.watch.served(), "the watcher still watches");
+        assert!(!device.reached(held), "the card still holds the value");
+        sleeper.join().map_err(|_| "the sleeper panicked")?;
+        reach(&device, held);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
     fn a_woken_watcher_keeps_its_hang_deadline() -> Outcome {
         let scheduler = scheduler()?;
         let device = watched(&options(1, HANG_MS_LOWEST), &scheduler)?;
