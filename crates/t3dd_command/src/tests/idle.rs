@@ -270,6 +270,59 @@ fn an_idle_boundary_looks_up_no_reads_and_writes_no_revision() -> Outcome {
     Ok(())
 }
 
+/// One pass of node S2 for `main`, on a world lent of its limits.
+fn global_pass(registry: &Registry, main: &mut Track) -> BoundaryReport {
+    let mut lent = TestWorld::lent(&main.limits);
+    let mut waiting = VecDeque::new();
+    crate::boundary::apply_global_writes(
+        registry,
+        crate::boundary::GlobalInput {
+            lent: &mut lent,
+            steps: &mut main.history,
+            tick: TickIndex(main.tick),
+            waiting: &mut waiting,
+            ids: &mut main.commands.ids,
+            record: None,
+            budget: None,
+        },
+    )
+}
+
+#[test]
+fn node_s2_looks_at_the_head_of_the_global_queue_once_a_pass() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    for _ in 0..3 {
+        registry.global_queue.push(filler()).map_err(|_| "room")?;
+    }
+    let popped = counted_during(Probe::GlobalFrontPop, || {
+        global_pass(&registry, &mut main);
+    });
+    assert_eq!(popped, 0, "pops of an empty head of the global queue");
+    assert!(registry.global_queue.is_empty());
+    // A head held: taken first, once, then the queue.
+    registry
+        .global_front
+        .push(numbered(1, 1))
+        .map_err(|_| "room")?;
+    registry
+        .global_queue
+        .push(numbered(1, 2))
+        .map_err(|_| "room")?;
+    let popped = counted_during(Probe::GlobalFrontPop, || {
+        global_pass(&registry, &mut main);
+    });
+    assert_eq!(popped, 1);
+    assert!(registry.global_front.is_empty() && registry.global_queue.is_empty());
+    let order: Vec<_> = drain(&registry)
+        .iter()
+        .filter(|envelope| envelope.invocation.source == crate::ids::SourceId::live(1))
+        .map(|envelope| envelope.invocation.seq)
+        .collect();
+    assert_eq!(order, [1, 2], "the head first");
+    Ok(())
+}
+
 #[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;

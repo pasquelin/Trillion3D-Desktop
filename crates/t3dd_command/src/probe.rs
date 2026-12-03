@@ -21,10 +21,12 @@ pub(crate) enum Probe {
     ReadsLookup,
     /// A write of the revision of the players a track publishes.
     RevisionWrite,
+    /// A pop tried on the head of the global queue by node S2.
+    GlobalFrontPop,
 }
 
 /// The number of probes.
-const PROBES: usize = 7;
+const PROBES: usize = 8;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

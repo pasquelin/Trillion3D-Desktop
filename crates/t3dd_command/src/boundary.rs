@@ -1945,18 +1945,24 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // Each envelope of the queue is taken once per pass, while the budget lasts: the others
     // stay at its head, in their order; its head first, a newer prepared command held back by
     // a cut retry or for want of a place for its answer.
-    let mut left = registry.global_front.len() + registry.global_queue.len();
+    // Its head is filled only by this pass, just before it stops: looked at once, taken at
+    // the first turn when it holds one.
+    let mut front_held = !registry.global_front.is_empty();
+    let mut left = usize::from(front_held) + registry.global_queue.len();
     while left > 0 {
         if !pass.may_begin() {
             pass.leave(LEFT_GLOBAL, left);
             break;
         }
         left -= 1;
-        let Some(envelope) = registry
-            .global_front
-            .pop()
-            .or_else(|| registry.global_queue.pop())
-        else {
+        let from_front = if core::mem::take(&mut front_held) {
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::GlobalFrontPop);
+            registry.global_front.pop()
+        } else {
+            None
+        };
+        let Some(envelope) = from_front.or_else(|| registry.global_queue.pop()) else {
             break;
         };
         pass.global_taken += 1;
