@@ -121,10 +121,12 @@ pub(crate) const SYSTEM_ENDED: &str = "system";
 
 /// What a test reads of the ends of the devices of a `Probe` and of the `Probe` itself, the
 /// backend its system holds: what dropped, in its order; and the service point of a device that
-/// panics when the test asks it. Each end notes the thread it dropped on.
+/// panics when the test asks it, and the card that reaches every value once the test says so,
+/// without holding the device. Each end notes the thread it dropped on.
 pub(crate) struct EndLog {
     ended: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     panic_at_service: AtomicBool,
+    every_value_reached: AtomicBool,
 }
 
 impl EndLog {
@@ -133,7 +135,13 @@ impl EndLog {
         Self {
             ended: Mutex::new(Vec::new()),
             panic_at_service: AtomicBool::new(false),
+            every_value_reached: AtomicBool::new(false),
         }
+    }
+
+    /// The card of the devices of the log reaches every value from now on.
+    pub(crate) fn reach_every_value(&self) {
+        self.every_value_reached.store(true, Ordering::SeqCst);
     }
 
     /// What dropped since the last call, in its order, with the thread it dropped on.
@@ -578,6 +586,13 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
+        if self
+            .ends
+            .as_ref()
+            .is_some_and(|note| note.log.every_value_reached.load(Ordering::SeqCst))
+        {
+            return u64::MAX;
+        }
         self.inner.completed(queue)
     }
 

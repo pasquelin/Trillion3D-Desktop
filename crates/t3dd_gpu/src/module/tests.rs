@@ -4257,8 +4257,16 @@ mod objects_served {
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");
         assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");
-        // The step ends at the deadline of its wait.
+        // The card reaches the value, no reference to the device taken here: the step ends
+        // within a look of its wait alone, long before its deadline.
+        let reached = Instant::now();
+        HELD_ENDS.reach_every_value();
         let ends = ends_by(&HELD_ENDS, 2, Instant::now() + WAIT_LIMIT);
+        let took = reached.elapsed();
+        assert!(
+            took < Duration::from_millis(u64::from(HELD_WAIT_MS) / 2),
+            "the step ends once its value is reached: {took:?}"
+        );
         let on = ends.first().map(|(_, thread)| *thread);
         let on = on.ok_or("the device ended with the step")?;
         assert_ne!(on, std::thread::current().id(), "on the thread of the step");
