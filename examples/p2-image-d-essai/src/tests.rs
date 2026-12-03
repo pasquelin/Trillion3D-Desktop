@@ -110,8 +110,9 @@ fn the_options_are_read_and_refused_by_name() {
         Ok(Some(([3, 2], "a.png".to_owned())))
     );
     assert_eq!(parsed(&["--help"]), Ok(None));
-    // By default, a folder of the temporary folder of the system, never the repository; each
-    // value of the behaviour of the example at its default.
+    // By default, a folder of the temporary folder of the system, never the repository, of this
+    // launch alone (the number of the process); each value of the behaviour of the example at
+    // its default.
     assert_eq!(
         parsed(&[]).map(|options| options.map(|o| (
             o.project,
@@ -120,7 +121,7 @@ fn the_options_are_read_and_refused_by_name() {
             o.prepare_warn_ms
         ))),
         Ok(Some((
-            std::env::temp_dir().join(DEFAULT_PROJECT),
+            std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id())),
             DEFAULT_LEASE_ATTEMPTS,
             DEFAULT_LOOK_PAUSE_MS,
             DEFAULT_PREPARE_WARN_MS

@@ -73,9 +73,16 @@ const CLEARED_SHARE: u32 = 2;
 const DEFAULT_SIZE: [u32; 2] = [256, 256];
 /// Fixed (structure): the default path of the file, in the project.
 const DEFAULT_FILE: &str = "captures/test-pattern.png";
-/// Fixed (structure): the default folder of the project, in the temporary folder of the system:
-/// launched from the repository, the example leaves nothing in it.
-const DEFAULT_PROJECT: &str = "p2-image-d-essai";
+/// Fixed (structure): the default folder of the project, in the temporary folder of the system,
+/// followed by the number of the process: launched from the repository, the example leaves
+/// nothing in it, and two launches, or two people sharing the temporary folder, never write
+/// into the same folder.
+const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
+
+/// The folder of the project of this launch when `--project` is not given.
+fn default_project() -> PathBuf {
+    std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id()))
+}
 /// Fixed (structure): the default bound of each wait, in milliseconds, under the default of
 /// `gpu.wait.max_ms`.
 const DEFAULT_WAIT_MS: u64 = 5_000;
@@ -155,8 +162,8 @@ struct Options {
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
 without a window, on the reference backend.\n\
-options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai in the temporary \
-folder of the system)\n  \
+options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<number \
+of the process> in the temporary folder of the system)\n  \
 --file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
 --wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)\n  \
@@ -175,7 +182,7 @@ impl Options {
     /// The options `arguments` give; `None` for `--help`.
     fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Self>, String> {
         let mut options = Self {
-            project: std::env::temp_dir().join(DEFAULT_PROJECT),
+            project: default_project(),
             file: DEFAULT_FILE.to_owned(),
             size: DEFAULT_SIZE,
             wait_ms: DEFAULT_WAIT_MS,
