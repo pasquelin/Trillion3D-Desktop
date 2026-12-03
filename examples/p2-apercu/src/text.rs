@@ -72,8 +72,6 @@ pub(crate) enum Style {
     Figures,
     /// 11 points, in capitals spaced wide: the label of a group of panels.
     Group,
-    /// 10 points, semibold, in capitals spaced wider: the title of a block of the welcome.
-    Block,
     /// 10 points, digits proportional: the sentence under the title of a line.
     Caption,
     /// 11 points, monospace, semibold: the keys on the button of a shortcut.
@@ -132,9 +130,6 @@ enum Case {
 /// Fixed (style): the space between two letters in capitals spaced wide, in ems.
 const TRACKING_WIDE: f32 = 0.025;
 
-/// Fixed (style): the space between two letters in capitals spaced wider, in ems.
-const TRACKING_WIDER: f32 = 0.05;
-
 /// How a style is drawn.
 #[derive(Clone, Copy, Debug)]
 struct Look {
@@ -180,7 +175,7 @@ const fn look(style: Style, points: f32, weight: Weight) -> Look {
 }
 
 /// The looks of the styles, in the order of their places.
-const STYLES: [Look; 18] = [
+const STYLES: [Look; 17] = [
     Look {
         tabular: true,
         direct: true,
@@ -217,11 +212,6 @@ const STYLES: [Look; 18] = [
         case: Case::Capitals,
         tracking: TRACKING_WIDE,
         ..look(Style::Group, 11.0, Weight::Regular)
-    },
-    Look {
-        case: Case::Capitals,
-        tracking: TRACKING_WIDER,
-        ..look(Style::Block, 10.0, Weight::Semibold)
     },
     look(Style::Caption, 10.0, Weight::Regular),
     Look {

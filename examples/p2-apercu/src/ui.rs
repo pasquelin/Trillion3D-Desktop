@@ -167,8 +167,10 @@ pub(crate) enum Hit {
     Tools(crate::view_tools::Bar),
     /// The band of the tabs of the documents.
     Tabs,
-    /// The welcome, when no document is open: its recent documents, its button of a new one.
-    Home,
+    /// The head of the recent documents of the welcome, over their tiles: a click folds them.
+    RecentFold,
+    /// The button of the card of the recent document picked in the welcome: it opens it again.
+    RecentOpen,
     /// A face of the status bar that opens its flyout, by its place ([`STATUS_JOBS`],
     /// [`STATUS_ACTIVITY`]).
     Status(u8),
@@ -389,12 +391,20 @@ pub(crate) enum LibraryPlace {
 /// a new document), its tiles of templates, and the template chosen by its rank among those of its
 /// kind: a search that shows other tiles never makes another chosen. The tiles mark the tile of
 /// that template when it is shown ([`crate::panels::library_tile`]).
+///
+/// The welcome's alone holds its recent documents, a family at the head of its column: whether
+/// they are in front (their tiles shown under their head, in the place of the templates of a
+/// kind), whether their section is folded, and the one picked, by its place in
+/// [`crate::sample_data::DOCUMENTS`]: never with a template chosen.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct LibraryView {
     pub(crate) kinds: widgets::NavList,
     pub(crate) kind: usize,
     pub(crate) tiles: widgets::Tiles,
     pub(crate) template: Option<usize>,
+    pub(crate) recent: bool,
+    pub(crate) recent_folded: bool,
+    pub(crate) picked: Option<usize>,
 }
 
 impl LibraryView {

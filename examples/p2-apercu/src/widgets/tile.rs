@@ -515,22 +515,26 @@ impl Tiles {
 
 /// The card of a thing chosen among tiles (a template of the library, a recent document), in the
 /// column at the end of the tiles: its picture (the glyph of its kind, tinted, on a block) taking
-/// what the rest leaves, its title, a line muted under it, and its button at the foot, at the end.
+/// what the rest leaves, its title, a line muted under it, a note under that if it has one (what
+/// else its tile does), and its button at the foot, at the end.
 pub(crate) struct TileCard;
 
 impl TileCard {
-    /// Draws the card of `spec` in `rect`, `line` under its title, and its button of `words`,
-    /// `kind` and `state` when it holds under them; where the button lies, if it is drawn.
+    /// Draws the card of `spec` in `rect`, `line` under its title and `note` under it (empty for
+    /// none), and its button of `words`, `kind` and `state` when it holds under them; where the
+    /// button lies, if it is drawn.
     pub(crate) fn draw(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
-        (spec, line): (&TileSpec<'_>, &str),
+        (spec, line, note): (&TileSpec<'_>, &str, &str),
         (words, kind, state): (&str, super::ButtonKind, &super::ButtonState),
     ) -> Option<Rect> {
         let row = look.control;
         let gap = look.field_padding;
-        let side = (rect.h - 3 * row - 2 * gap).clamp(0, rect.w);
+        // The title and its line, the note if any, the button: a row each.
+        let rows = if note.is_empty() { 3 } else { 4 };
+        let side = (rect.h - rows * row - 2 * gap).clamp(0, rect.w);
         let picture = Rect::new(rect.x + (rect.w - side) / 2, rect.y, side, side);
         super::draw_block(canvas, look, picture, false);
         let (icon, tint) = spec.kind;
@@ -552,9 +556,19 @@ impl TileCard {
             line,
             rect.w,
         );
+        if !note.is_empty() {
+            super::Words::write(
+                canvas,
+                text,
+                (rect.x, title + 2 * row, row),
+                (Style::Row, look.muted),
+                note,
+                rect.w,
+            );
+        }
         let width = super::Button::width(text, look, words).min(rect.w);
         let button = Rect::new(rect.right() - width, rect.bottom() - row, width, row);
-        if button.y < title + 2 * row {
+        if button.y < title + (rows - 1) * row {
             return None;
         }
         super::Button::draw(canvas, text, look, button, (words, kind), state);

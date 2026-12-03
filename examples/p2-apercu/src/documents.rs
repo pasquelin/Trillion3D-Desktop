@@ -2,21 +2,21 @@
 //! document open, the one chosen shown under the band. The scene shows the view; another kind
 //! shows its editor, an empty state while the engine edits none. With none open, the welcome, as
 //! the web editor's: the library of templates under a title that says what to do, opened on the
-//! scenes; and, over it, the recent documents of the project in tiles, with the button of a new
-//! document (the web editor's welcome has no recent documents yet).
+//! scenes, the documents of the project opened last a family at the head of its column
+//! ([`crate::panels::library_browser`]); File › Recent documents lists them too.
 //!
 //! The documents are those of example of the project (`sample_data::DOCUMENTS`): the engine opens
 //! no file yet.
 
 use crate::canvas::Canvas;
-use crate::labels::{Label, Language};
+use crate::labels::{self, Label, Language};
 use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
-use crate::text::{Style, Text};
+use crate::text::Text;
 use crate::theme;
 use crate::ui::{Hit, LibraryPlace, LibraryView, Paint, Rect};
 use crate::widgets::{
-    self, Button, ButtonKind, ButtonState, EmptyState, Event, Intent, Look, PanelHead, Rule,
-    Surface, Tab, TabIntent, TabKind, TabStrip, TileIntent, TileLay, TileSpec, Tiles,
+    self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabKind, TabStrip, TileLay,
+    TileSpec, Tiles,
 };
 
 /// The place of the scene the view shows among the documents of example.
@@ -29,21 +29,10 @@ pub(crate) enum DocumentAsk {
     None,
     /// What they show changed: drawn again.
     Changed,
-    /// The window of a new document is to open.
-    NewDocument,
 }
 
-/// Where the welcome laid its parts when last drawn, in pixels of the window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct HomeLay {
-    /// The button of a new document.
-    button: widgets::Rect,
-    /// The tiles of the recent documents, and their side.
-    tiles: widgets::Rect,
-    side: i64,
-}
-
-/// The documents open, the one chosen, the band of their tabs and the welcome.
+/// The documents open, the one chosen, the band of their tabs, the documents opened last and the
+/// welcome.
 #[derive(Debug)]
 pub(crate) struct Documents {
     /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs.
@@ -52,11 +41,12 @@ pub(crate) struct Documents {
     chosen: usize,
     /// The band of the tabs.
     strip: TabStrip,
-    /// The tiles of the recent documents of the welcome, and its button of a new document.
-    recent: Tiles,
-    new: ButtonState,
-    /// Where the welcome lies, as last drawn.
-    home: HomeLay,
+    /// The documents of the project opened last, the most recent first, by their places in
+    /// [`DOCUMENTS`]: those of example, the scene open first.
+    recent: Vec<usize>,
+    /// What each document says of itself under its name, by its place in [`DOCUMENTS`] (its kind
+    /// in its folder), and the language it is written in: written again only when it changes.
+    hints: ([String; DOCUMENT_COUNT], Option<Language>),
     /// What the library of the welcome looks at: on the scenes again each time the centre empties.
     pub(crate) start: LibraryView,
 }
@@ -70,27 +60,57 @@ impl Documents {
             open,
             chosen: 0,
             strip: TabStrip::default(),
-            recent: Tiles::default(),
-            new: ButtonState::AT_REST,
-            home: HomeLay::default(),
+            recent: (0..DOCUMENT_COUNT).collect(),
+            hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
         }
     }
 
-    /// The recent document under the pointer in the welcome, as last drawn, where its tile lies
-    /// and the name of its kind in `language`: what its bubble says.
+    /// The documents of the project opened last, the most recent first, by their places in
+    /// [`DOCUMENTS`].
+    pub(crate) fn recent(&self) -> &[usize] {
+        &self.recent
+    }
+
+    /// Writes what each document says of itself under its name in `language`, if it is not
+    /// written in it yet: nothing is written again while the language stays.
+    pub(crate) fn write_hints(&mut self, language: Language) {
+        if self.hints.1 == Some(language) {
+            return;
+        }
+        for (hint, (kind, _)) in self.hints.0.iter_mut().zip(&DOCUMENTS) {
+            let kind = &NEW_KINDS[*kind];
+            hint.clear();
+            labels::fill(
+                hint,
+                Label::RecentKindIn.text(language),
+                &[kind.name.text(language), kind.folder],
+            );
+        }
+        self.hints.1 = Some(language);
+    }
+
+    /// What the document of place `document` says of itself under its name (its kind in its
+    /// folder), as last written ([`Self::write_hints`]).
+    pub(crate) fn hint(&self, document: usize) -> &str {
+        self.hints.0.get(document).map_or("", String::as_str)
+    }
+
+    /// The recent document under the pointer in the welcome, its tiles laid in `tiles` `side`
+    /// large: where its tile lies, and what its bubble says (its kind in its folder).
     pub(crate) fn recent_tip(
         &self,
         setup: (&Text, &Look),
-        language: Language,
-    ) -> Option<(widgets::Rect, &'static str)> {
-        if !self.open.is_empty() {
+        (tiles, side): (widgets::Rect, i64),
+    ) -> Option<(widgets::Rect, &str)> {
+        let view = &self.start;
+        if !self.open.is_empty() || !view.recent || view.recent_folded {
             return None;
         }
-        let document = self.recent.hovered()?;
-        let (kind, _) = DOCUMENTS.get(document)?;
-        let tile = self.recent_place(setup, document);
-        Some((tile, NEW_KINDS[*kind].name.text(language)))
+        let rank = view.tiles.hovered()?;
+        let document = *self.recent.get(rank)?;
+        let tile = Tiles::place(setup.0, setup.1, (tiles, 0), TileLay::Grid(side), rank);
+        Some((tile, self.hint(document)))
     }
 
     /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
@@ -121,7 +141,8 @@ impl Documents {
         self.open.len()
     }
 
-    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open.
+    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
+    /// it becomes the most recent.
     pub(crate) fn open_document(&mut self, document: usize) {
         if document >= DOCUMENT_COUNT {
             return;
@@ -132,6 +153,10 @@ impl Documents {
                 self.open.push(document);
                 self.chosen = self.open.len() - 1;
             }
+        }
+        match self.recent.iter().position(|one| *one == document) {
+            Some(rank) => self.recent[..=rank].rotate_right(1),
+            None => self.recent.insert(0, document),
         }
     }
 
@@ -145,7 +170,6 @@ impl Documents {
             self.chosen -= 1;
         }
         self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
-        self.recent.chosen = None;
         if self.open.is_empty() {
             self.start = LibraryView::scenes();
         }
@@ -256,47 +280,6 @@ impl Documents {
         self.strip
             .draw_surface(canvas, setup, (&tabs[..count], self.chosen), size);
     }
-
-    /// Takes `event` for the welcome, as last drawn: a recent document opened (pressed twice, or
-    /// chosen then Enter), the button of a new document pressed.
-    pub(crate) fn event_home(&mut self, event: Event<'_>, setup: (&Text, &Look)) -> DocumentAsk {
-        if !self.open.is_empty() {
-            return DocumentAsk::None;
-        }
-        let home = self.home;
-        let before = (self.recent, self.new);
-        if !matches!(event, Event::Key(..)) && self.new.event(event, home.button) == Intent::Pressed
-        {
-            return DocumentAsk::NewDocument;
-        }
-        let lay = (TileLay::Grid(home.side), DOCUMENT_COUNT);
-        if let TileIntent::Open(document) = self.recent.event(event, setup, (home.tiles, 0), lay) {
-            self.open_document(document);
-            return DocumentAsk::Changed;
-        }
-        if (self.recent, self.new) == before {
-            DocumentAsk::None
-        } else {
-            DocumentAsk::Changed
-        }
-    }
-
-    /// Where the button of a new document lies in the welcome, as last drawn.
-    pub(crate) fn new_place(&self) -> widgets::Rect {
-        self.home.button
-    }
-
-    /// Where the tile of the recent document `document` lies in the welcome, as last drawn.
-    pub(crate) fn recent_place(&self, setup: (&Text, &Look), document: usize) -> widgets::Rect {
-        let home = self.home;
-        Tiles::place(
-            setup.0,
-            setup.1,
-            (home.tiles, 0),
-            TileLay::Grid(home.side),
-            document,
-        )
-    }
 }
 
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
@@ -305,7 +288,6 @@ impl Documents {
 pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect)) {
     paint.card(document);
     if paint.inputs.documents.open.is_empty() {
-        paint.note(document, Hit::Home);
         home(paint, document);
         return;
     }
@@ -341,81 +323,49 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect)) {
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a
-/// template »), the block of the recent documents (its words and its button of a new document on
-/// a line, a row of their tiles under it), a rule, and the library of templates in the rest
-/// ([`crate::panels::library_browser`]), opened on the scenes.
+/// template »), the library of templates in the rest ([`crate::panels::library_browser`]), opened
+/// on the scenes, the documents opened last a family at the head of its column.
 fn home(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
     let head = Rect::new(rect.x, rect.y, rect.width, PanelHead::height(&look));
     let title = paint.word(Label::LibraryStartTitle);
     PanelHead::draw_title(paint.canvas, (paint.text, &look), head.control(), title);
     let inset = paint.p(theme::INSET);
-    let control = look.control;
-    let (start, end) = look.panel_head_inset;
-    let (left, right) = (rect.x + start, rect.right() - end);
-    let block_y = head.bottom();
-    let new_words = paint.word(Label::MenuNewDocument);
-    let new_width = Button::width(paint.text, &look, new_words);
-    let button = widgets::Rect::new(right - new_width, block_y, new_width, control);
-    let recent_words = paint.word(Label::HomeRecent);
-    paint.write(
-        (left, block_y, control),
-        Style::Block,
-        theme::MUTED,
-        recent_words,
-        button.x - left - inset,
-    );
-    // One row of tiles, as high as a tile and its name.
-    let side = paint.p(theme::LIBRARY_TILE);
-    let row = widgets::Rect::new(left, block_y + control + inset, (right - left).max(0), 0);
-    let height = Tiles::place(paint.text, &look, (row, 0), TileLay::Grid(side), 0).h;
-    let tiles = widgets::Rect::new(row.x, row.y, row.w, height);
-    let rule_y = tiles.bottom() + inset;
-    Rule::across(paint.canvas, &look, (rect.x, rule_y), rect.width);
     let library = Rect::new(
         rect.x,
-        rule_y + look.edge,
+        head.bottom(),
         rect.width,
-        (rect.bottom() - rule_y - look.edge - inset).max(0),
+        (rect.bottom() - head.bottom() - inset).max(0),
     );
-    crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));
     let language = paint.language;
-    let specs = recent_tiles(language);
-    let documents = &mut paint.inputs.documents;
-    documents.home = HomeLay {
-        button,
-        tiles,
-        side,
-    };
-    Button::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        button,
-        (new_words, ButtonKind::Neutral),
-        &documents.new,
-    );
-    documents.recent.draw(
-        paint.canvas,
-        (paint.text, &look),
-        (tiles, 0),
-        (TileLay::Grid(side), &specs),
-        None,
-    );
+    paint.inputs.documents.write_hints(language);
+    crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));
 }
 
-/// The tiles of the recent documents, in `language`: each the glyph and the tint of its kind, its
-/// name, and the name of its kind.
-fn recent_tiles(language: Language) -> [TileSpec<'static>; DOCUMENT_COUNT] {
-    std::array::from_fn(|document| {
-        let (kind, name) = DOCUMENTS[document];
+/// The tiles of the documents `recent`, by their places in [`DOCUMENTS`], in their order: each the
+/// glyph and the tint of its kind and its name; and their count. No allocation.
+pub(crate) fn recent_tiles(recent: &[usize]) -> ([TileSpec<'static>; DOCUMENT_COUNT], usize) {
+    let mut count = 0;
+    let specs = std::array::from_fn(|rank| {
+        let Some(&(kind, name)) = recent
+            .get(rank)
+            .and_then(|document| DOCUMENTS.get(*document))
+        else {
+            return TileSpec {
+                kind: (NEW_KINDS[0].icon, NEW_KINDS[0].tint),
+                title: "",
+                sentence: "",
+            };
+        };
+        count += 1;
         let kind = &NEW_KINDS[kind];
         TileSpec {
             kind: (kind.icon, kind.tint),
             title: name,
-            sentence: kind.name.text(language),
+            sentence: "",
         }
-    })
+    });
+    (specs, count)
 }
 
 #[cfg(test)]
@@ -428,6 +378,7 @@ mod tests {
         let scale = 2.0;
         let mut canvas = Canvas::with_capacity(2400 * 1600);
         canvas.resize(2400, 1600);
+        ui.begin_under();
         let mut painter = Paint {
             canvas: &mut canvas,
             text,
@@ -441,15 +392,62 @@ mod tests {
         canvas
     }
 
-    /// The column of the library lists each kind in its color, with how many templates it holds
-    /// at the end of its line.
-    #[test]
-    fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
+    /// The welcome painted at 2 pixels a point, the tab of the scene closed: what it laid, the
+    /// image, the text.
+    fn welcome() -> (crate::ui::Inputs, crate::ui::Ui, Text) {
         let text = crate::widgets::test_kit::text(2.0);
-        let mut ui = crate::ui::Ui::new();
+        let ui = crate::ui::Ui::new();
         let mut inputs = crate::ui::Inputs::new();
         inputs.look = Look::chart(2.0);
         inputs.documents.close(0);
+        (inputs, ui, text)
+    }
+
+    /// The pixels of `canvas` in the band `line` from `from` to `to` across.
+    fn band(
+        canvas: &Canvas,
+        line: widgets::Rect,
+        (from, to): (i64, i64),
+    ) -> Vec<crate::canvas::Pixel> {
+        (from..to)
+            .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
+            .filter_map(|(x, y)| canvas.pixel(x, y))
+            .collect()
+    }
+
+    /// Whether `line` of `canvas` shows `count` at its end, nothing between its name and it.
+    fn counted(
+        canvas: &Canvas,
+        (text, look): (&Text, &Look),
+        line: widgets::Rect,
+        count: usize,
+    ) -> bool {
+        let written = widgets::Small::of(count);
+        let end = line.right() - look.field_padding;
+        let width = text.width(crate::text::Style::Figures, written.as_str());
+        let ground = canvas.pixel(line.right() - 1, line.y + line.h / 2);
+        band(canvas, line, (end - width, end))
+            .iter()
+            .any(|pixel| Some(*pixel) != ground)
+            && band(canvas, line, (end - width - look.gap, end - width))
+                .iter()
+                .all(|pixel| Some(*pixel) == ground)
+    }
+
+    /// A press and a release at the middle of `rect`.
+    fn click_at(rect: widgets::Rect) -> [Event<'static>; 2] {
+        let middle = ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32);
+        let mods = widgets::Mods::default();
+        [Event::Down(middle, mods), Event::Up(middle, mods)]
+    }
+
+    /// The column of the library lists each kind in its color, with how many templates it holds
+    /// at the end of its line; a project with no recent document lists no family of them, and
+    /// its welcome shows no head of them.
+    #[test]
+    fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
+        let (mut inputs, mut ui, text) = welcome();
+        inputs.documents.recent.clear();
         let canvas = painted(&mut inputs, &mut ui, &text);
         let look = inputs.look;
         let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
@@ -458,57 +456,176 @@ mod tests {
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
             let line = kinds.line_rect(&look, column.control(), (NEW_KINDS.len(), index));
-            let pixels = |(from, to): (i64, i64)| {
-                (from..to)
-                    .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
-                    .filter_map(|(x, y)| canvas.pixel(x, y))
-                    .collect::<Vec<_>>()
-            };
-            let glyph = pixels((line.x, line.x + line.w / 4));
+            let glyph = band(&canvas, line, (line.x, line.x + line.w / 4));
             assert!(
                 glyph.contains(&kind.tint),
                 "the glyph of line {index} in its color"
             );
-            let written = widgets::Small::of(kind.templates.len());
-            let end = line.right() - look.field_padding;
-            let width = text.width(Style::Figures, written.as_str());
-            let ground = canvas.pixel(line.right() - 1, line.y + line.h / 2);
-            let count = pixels((end - width, end));
             assert!(
-                count.iter().any(|pixel| Some(*pixel) != ground),
+                counted(&canvas, (&text, &look), line, kind.templates.len()),
                 "the count of line {index} at its end"
             );
-            assert!(
-                pixels((end - width - look.gap, end - width))
-                    .iter()
-                    .all(|pixel| Some(*pixel) == ground),
-                "nothing between the name of line {index} and its count"
+        }
+        assert_eq!(ui.rect_of(Hit::RecentFold), None);
+    }
+
+    /// The recent documents are the first family of the welcome's column, over the scenes, with
+    /// their count; the library of the band, and a library over no recent document, have none.
+    #[test]
+    fn the_welcome_lists_its_recent_documents_first_with_their_count() {
+        let (mut inputs, mut ui, text) = welcome();
+        let canvas = painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
+            panic!("the welcome shows the library");
+        };
+        let lines = NEW_KINDS.len() + 1;
+        let kinds = &inputs.documents.start.kinds;
+        let first = kinds.line_rect(&look, column.control(), (lines, 0));
+        assert!(counted(&canvas, (&text, &look), first, DOCUMENT_COUNT));
+        let scenes = kinds.line_rect(&look, column.control(), (lines, 1));
+        let glyph = band(&canvas, scenes, (scenes.x, scenes.x + scenes.w / 4));
+        assert!(glyph.contains(&theme::TINT_SCENE), "the scenes under them");
+        // Opened on the scenes, as the web editor's: the head of the recent documents waits.
+        assert!(ui.rect_of(Hit::RecentFold).is_none());
+        let column = crate::panels::LibraryColumn::new(Language::French, DOCUMENT_COUNT, look.text);
+        assert_eq!(
+            column.lines().0.first(),
+            Some(&(Some(crate::icons::Icon::History), "Documents récents"))
+        );
+        assert_eq!(
+            column.lines().1.1.first(),
+            Some(&DOCUMENT_COUNT),
+            "their count"
+        );
+        assert_eq!(column.line_of(&inputs.documents.start), 1);
+        let band_column = crate::panels::LibraryColumn::new(Language::French, 0, look.text);
+        assert_eq!(band_column.lines().0.len(), NEW_KINDS.len());
+        assert_eq!(
+            crate::panels::library_recent(&inputs, LibraryPlace::Band).1,
+            0
+        );
+    }
+
+    /// Chosen in the column, the recent documents show their tiles under their head, which folds
+    /// them; a click picks one (letting go of the template chosen) and shows its card, whose
+    /// button opens it again; a second click opens it, and it becomes the most recent.
+    #[test]
+    fn the_recent_documents_chosen_show_their_tiles_a_click_picks_one_a_second_opens_it() {
+        let (mut inputs, mut ui, text) = welcome();
+        let place = LibraryPlace::Start;
+        painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
+            panic!("the welcome shows the library");
+        };
+        let column = column.control();
+        let family =
+            inputs
+                .documents
+                .start
+                .kinds
+                .line_rect(&look, column, (NEW_KINDS.len() + 1, 0));
+        for event in click_at(family) {
+            crate::panels::library_column_event(
+                &mut inputs,
+                (place, column),
+                event,
+                Language::French,
             );
         }
+        assert!(inputs.documents.start.recent, "their family in front");
+        painted(&mut inputs, &mut ui, &text);
+        let (Some(head), Some(tiles)) = (
+            ui.rect_of(Hit::RecentFold),
+            ui.rect_of(Hit::LibraryTiles(place)),
+        ) else {
+            panic!("their head and their tiles");
+        };
+        assert!(
+            head.y + head.height <= tiles.y,
+            "their tiles under their head"
+        );
+        let found = ("", Language::French);
+        assert_eq!(
+            crate::panels::library_tile_count(&inputs, place, found),
+            DOCUMENT_COUNT
+        );
+        assert_eq!(
+            ui.rect_of(Hit::RecentOpen),
+            None,
+            "no card before one is picked"
+        );
+        // A click on the tile of the material picks it, the template « Base » let go.
+        let side = crate::theme::px(crate::theme::LIBRARY_TILE, 2.0);
+        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let press = click_at(stone)[0];
+        let tiles_at = (place, (tiles.control(), side));
+        crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
+        let start = inputs.documents.start;
+        assert_eq!((start.picked, start.template), (Some(1), None));
+        painted(&mut inputs, &mut ui, &text);
+        assert!(
+            ui.rect_of(Hit::RecentOpen).is_some(),
+            "its card and its button"
+        );
+        // Folded by its head: no tile, the head stays.
+        inputs.documents.start.recent_folded = true;
+        painted(&mut inputs, &mut ui, &text);
+        assert!(ui.rect_of(Hit::LibraryTiles(place)).is_none());
+        assert!(ui.rect_of(Hit::RecentFold).is_some());
+        inputs.documents.start.recent_folded = false;
+        painted(&mut inputs, &mut ui, &text);
+        // A second press opens it: the welcome gives way to it, the most recent now.
+        crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
+        assert_eq!(inputs.documents.shown(), Some(1));
+        assert_eq!(inputs.documents.recent()[..2], [1, 0]);
+    }
+
+    /// The bubble of a recent document under the pointer says its kind in its folder.
+    #[test]
+    fn the_bubble_of_a_recent_document_says_its_kind_in_its_folder() {
+        let (mut inputs, mut ui, text) = welcome();
+        let place = LibraryPlace::Start;
+        inputs.documents.start.recent = true;
+        painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let Some(tiles) = ui.rect_of(Hit::LibraryTiles(place)) else {
+            panic!("the tiles of the recent documents");
+        };
+        let side = crate::theme::px(crate::theme::LIBRARY_TILE, 2.0);
+        let lay = (tiles.control(), side);
+        assert_eq!(inputs.documents.recent_tip((&text, &look), lay), None);
+        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let moved = Event::Move(
+            (
+                (stone.x + stone.w / 2) as f32,
+                (stone.y + stone.h / 2) as f32,
+            ),
+            widgets::Mods::default(),
+        );
+        crate::panels::library_tiles_event(
+            &mut inputs,
+            (place, lay),
+            (moved, &text),
+            ("", Language::French),
+        );
+        let said = format!("Matière dans {}", NEW_KINDS[8].folder);
+        assert_eq!(
+            inputs.documents.recent_tip((&text, &look), lay),
+            Some((stone, said.as_str()))
+        );
     }
 
     #[test]
-    fn the_welcome_is_the_library_opened_on_the_scenes_under_its_title_the_recent_documents_over_it()
-     {
+    fn the_welcome_is_the_library_opened_on_the_scenes_under_its_title() {
         assert_eq!(
             Label::LibraryStartTitle.text(Language::French),
             "Pour commencer, choisissez un modèle"
         );
-        let text = crate::widgets::test_kit::text(2.0);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = Look::chart(2.0);
-        inputs.documents.close(0);
+        let (mut inputs, mut ui, text) = welcome();
         painted(&mut inputs, &mut ui, &text);
-        let (Some(kinds), Some(tiles)) = (
-            ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)),
-            ui.rect_of(Hit::LibraryTiles(LibraryPlace::Start)),
-        ) else {
-            panic!("the welcome shows the library");
-        };
-        // The recent documents over it, a row of tiles.
-        let recent = inputs.documents.home.tiles;
-        assert!(recent.h > 0 && recent.bottom() < kinds.y && recent.bottom() < tiles.y);
+        assert!(ui.rect_of(Hit::LibraryTiles(LibraryPlace::Start)).is_some());
         // On the scenes, the template a new scene starts from chosen (« Base »).
         let start = inputs.documents.start;
         assert_eq!((start.kind, start.tiles.chosen), (0, Some(1)));
@@ -521,54 +638,37 @@ mod tests {
         assert_eq!(inputs.documents.start, LibraryView::scenes());
     }
 
-    #[test]
-    fn the_bubble_of_a_recent_document_says_its_kind() {
-        let text = crate::widgets::test_kit::text(2.0);
-        let mut ui = crate::ui::Ui::new();
-        let mut inputs = crate::ui::Inputs::new();
-        inputs.look = Look::chart(2.0);
-        inputs.documents.close(0);
-        painted(&mut inputs, &mut ui, &text);
-        let look = inputs.look;
-        let setup = (&text, &look);
-        assert_eq!(inputs.documents.recent_tip(setup, Language::French), None);
-        let stone = inputs.documents.recent_place(setup, 1);
-        let middle = (
-            (stone.x + stone.w / 2) as f32,
-            (stone.y + stone.h / 2) as f32,
-        );
-        let moved = Event::Move(middle, widgets::Mods::default());
-        let _ = inputs.documents.event_home(moved, setup);
-        assert_eq!(
-            inputs.documents.recent_tip(setup, Language::French),
-            Some((stone, "Matière"))
-        );
-    }
-
+    /// The recent documents wear the glyph and the tint of their kind, as the web editor inks
+    /// them, the most recent first: a document opened becomes the first. Each says its kind in its
+    /// folder, in the language asked.
     #[test]
     fn a_recent_document_wears_the_glyph_and_the_tint_of_its_kind_as_the_web_editor_inks_them() {
-        let french = Language::French;
-        let tiles = recent_tiles(french);
-        let seen = tiles
-            .iter()
-            .map(|tile| (tile.title, tile.kind, tile.sentence))
-            .collect::<Vec<_>>();
+        let mut documents = Documents::new();
+        let seen = |documents: &Documents| {
+            let (tiles, count) = recent_tiles(documents.recent());
+            tiles[..count]
+                .iter()
+                .map(|tile| (tile.title, tile.kind))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            seen,
+            seen(&documents),
             [
-                ("Main", (Icon::Scene, theme::TINT_SCENE), "Scène"),
-                ("Stone", (Icon::Hexagon, theme::TINT_MATERIAL), "Matière"),
-                ("Player", (Icon::Code, theme::TINT_CODE), "Script"),
-                (
-                    "Title menu",
-                    (Icon::GridView, theme::TINT_INTERFACE),
-                    "Interface"
-                ),
-                ("Opening", (Icon::Play, theme::TINT_SEQUENCE), "Séquence"),
-                ("Dusk", (Icon::Cloud, theme::TINT_SKY), "Ciel"),
-                ("Logo", (Icon::Picture, theme::TINT_IMAGE), "Image"),
+                ("Main", (Icon::Scene, theme::TINT_SCENE)),
+                ("Stone", (Icon::Hexagon, theme::TINT_MATERIAL)),
+                ("Player", (Icon::Code, theme::TINT_CODE)),
+                ("Title menu", (Icon::GridView, theme::TINT_INTERFACE)),
+                ("Opening", (Icon::Play, theme::TINT_SEQUENCE)),
+                ("Dusk", (Icon::Cloud, theme::TINT_SKY)),
+                ("Logo", (Icon::Picture, theme::TINT_IMAGE)),
             ]
         );
+        documents.open_document(4);
+        assert_eq!(documents.recent(), [4, 0, 1, 2, 3, 5, 6]);
+        documents.write_hints(Language::French);
+        assert_eq!(documents.hint(0), "Scène dans Scenes");
+        documents.write_hints(Language::English);
+        assert_eq!(documents.hint(0), "Scene in Scenes");
     }
 
     /// A tab chosen is drawn again even when the band itself did not change: pressed again while

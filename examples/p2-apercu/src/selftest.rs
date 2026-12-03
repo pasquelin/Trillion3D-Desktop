@@ -197,10 +197,9 @@ pub(crate) enum Gesture {
     /// Presses along the band of the tabs of the documents, from its start, until a press closes
     /// the tab under it (its button of closing).
     CloseTab,
-    /// Presses twice the tile of the recent document of this place in the welcome: it opens.
+    /// Clicks the family of the recent documents, first in the column of the library of the
+    /// welcome, then presses twice the tile of the recent document of this place: it opens.
     OpenRecent(usize),
-    /// Clicks the button of a new document of the welcome.
-    HomeNew,
     /// Presses the capture of this place of the shortcut of this action in the window of
     /// settings, then this combination, if one is given.
     Shortcut(Action, usize, Option<(Key, Mods)>),
@@ -1277,18 +1276,10 @@ impl SelfTest {
                 Gesture::DragEdge(Edge::Low, 0.0, -EDGE_DRAG),
                 Expect::EdgeMoved(Edge::Low),
             ),
-            // The documents: the tab of the scene closed shows the welcome; its button opens the
-            // window of a new document; a recent material opened shows its editor, closed shows
-            // the welcome again, whose scene opened shows the view.
+            // The documents: the tab of the scene closed shows the welcome; a recent material
+            // opened from the family of the recent documents of its library shows its editor,
+            // closed shows the welcome again, whose scene opened the same way shows the view.
             step(Gesture::CloseTab, Expect::Document(None, 0)),
-            step(
-                Gesture::HomeNew,
-                Expect::Window(WindowKind::NewDocument, true),
-            ),
-            step(
-                Gesture::CloseWindowBySystem(WindowKind::NewDocument),
-                Expect::Window(WindowKind::NewDocument, false),
-            ),
             step(Gesture::OpenRecent(1), Expect::Document(Some(1), 1)),
             step(Gesture::CloseTab, Expect::Document(None, 0)),
             step(Gesture::OpenRecent(0), Expect::Document(Some(0), 1)),

@@ -14,8 +14,8 @@ use crate::command::{Action, Log, LogLevel, LogTopic};
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::sample_data::{
-    CHARACTER_GROUPS, GENERATION_DONE, GENERATION_FIELDS, MODELS, NEW_KIND_COUNT, NEW_KINDS,
-    NEW_TILES_MOST, SampleField,
+    CHARACTER_GROUPS, DOCUMENT_COUNT, DOCUMENTS, GENERATION_DONE, GENERATION_FIELDS, MODELS,
+    NEW_KIND_COUNT, NEW_KINDS, NEW_TILES_MOST, SampleField,
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
@@ -25,8 +25,8 @@ use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
-    FormValue, LogWords, Look, Models, Order, ScrolledTree, Small, TileLay, TileSpec, ToolHost,
-    TreeSpec,
+    FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, SectionHead, SectionSpec,
+    Small, TileIntent, TileLay, TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -2012,13 +2012,172 @@ pub(crate) fn library_kinds(language: Language) -> [Answer<'static>; LIBRARY_KIN
     })
 }
 
-/// What the column of the library shows of each kind besides its glyph and its name: the color of
-/// the kind, and how many templates it holds.
-pub(crate) fn library_marks() -> ([Pixel; LIBRARY_KIND_COUNT], [usize; LIBRARY_KIND_COUNT]) {
-    (
-        std::array::from_fn(|index| NEW_KINDS[index].tint),
-        std::array::from_fn(|index| NEW_KINDS[index].templates.len()),
-    )
+/// The lines of the column of a library: at the welcome with recent documents, their family
+/// first, then the kinds; elsewhere the kinds alone. Each a glyph and a name, the color of its
+/// kind (the ink of text for the recent documents) and how many things it holds.
+pub(crate) struct LibraryColumn {
+    answers: [Answer<'static>; LIBRARY_KIND_COUNT + 1],
+    tints: [Pixel; LIBRARY_KIND_COUNT + 1],
+    counts: [usize; LIBRARY_KIND_COUNT + 1],
+    /// The first of them shown: 0 with the recent documents, 1 without.
+    first: usize,
+}
+
+impl LibraryColumn {
+    /// The column, in `language`, with `recent` documents at its head (none: no family of them),
+    /// `ink` the ink of text.
+    pub(crate) fn new(language: Language, recent: usize, ink: Pixel) -> Self {
+        let kinds = library_kinds(language);
+        let kind = |line: usize| &NEW_KINDS[line - 1];
+        Self {
+            answers: std::array::from_fn(|line| match line {
+                0 => (Some(Icon::History), Label::HomeRecent.text(language)),
+                _ => kinds[line - 1],
+            }),
+            tints: std::array::from_fn(|line| match line {
+                0 => ink,
+                _ => kind(line).tint,
+            }),
+            counts: std::array::from_fn(|line| match line {
+                0 => recent,
+                _ => kind(line).templates.len(),
+            }),
+            first: usize::from(recent == 0),
+        }
+    }
+
+    /// Its lines shown: their glyphs and names, then their colors and their counts.
+    pub(crate) fn lines(&self) -> (&[Answer<'static>], (&[Pixel], &[usize])) {
+        let first = self.first;
+        (
+            &self.answers[first..],
+            (&self.tints[first..], &self.counts[first..]),
+        )
+    }
+
+    /// The line of what `view` has in front: its recent documents, or its kind.
+    pub(crate) fn line_of(&self, view: &LibraryView) -> usize {
+        if self.first == 0 && view.recent {
+            0
+        } else {
+            view.kind.min(LIBRARY_KIND_COUNT - 1) + 1 - self.first
+        }
+    }
+
+    /// The kind the line `line` shows; none for the recent documents.
+    pub(crate) fn kind_at(&self, line: usize) -> Option<usize> {
+        (line + self.first).checked_sub(1)
+    }
+}
+
+/// The documents the library at `place` holds at the head of its column, by their places in
+/// [`crate::sample_data::DOCUMENTS`], the most recent first, and their count: the welcome's
+/// recent documents; none elsewhere. No allocation.
+pub(crate) fn library_recent(
+    inputs: &crate::ui::Inputs,
+    place: LibraryPlace,
+) -> ([usize; DOCUMENT_COUNT], usize) {
+    let recent = match place {
+        LibraryPlace::Start => inputs.documents.recent(),
+        LibraryPlace::Band => &[],
+    };
+    let count = recent.len().min(DOCUMENT_COUNT);
+    let mut held = [0; DOCUMENT_COUNT];
+    held[..count].copy_from_slice(&recent[..count]);
+    (held, count)
+}
+
+/// Whether the library at `place` shows its recent documents in the place of the templates of a
+/// kind: their family in front, and documents in it.
+fn recent_shown(inputs: &crate::ui::Inputs, place: LibraryPlace) -> bool {
+    inputs.library_at(place).recent && library_recent(inputs, place).1 > 0
+}
+
+/// Takes `event` for the column of the library at `place`, laid at `rect`: a kind chosen shows
+/// its templates, none chosen; the recent documents chosen show theirs. Whether it changed what
+/// the library shows.
+pub(crate) fn library_column_event(
+    inputs: &mut crate::ui::Inputs,
+    (place, rect): (LibraryPlace, crate::widgets::Rect),
+    event: crate::widgets::Event<'_>,
+    language: Language,
+) -> bool {
+    let recent = library_recent(inputs, place).1;
+    let look = inputs.look;
+    let column = LibraryColumn::new(language, recent, look.text);
+    let view = inputs.library_at_mut(place);
+    let before = *view;
+    let (answers, _) = column.lines();
+    let chosen = column.line_of(view);
+    if let Intent::Chosen(line) = view.kinds.event(event, &look, rect, (answers, chosen)) {
+        match column.kind_at(line) {
+            Some(kind) => {
+                view.recent = false;
+                view.kind = kind;
+                view.template = None;
+                view.tiles.chosen = None;
+            }
+            None => view.recent = true,
+        }
+    }
+    *view != before
+}
+
+/// The count of the tiles the library at `place` shows: its recent documents in front, theirs;
+/// else the templates of its kind chosen whose name holds `searched`.
+pub(crate) fn library_tile_count(
+    inputs: &crate::ui::Inputs,
+    place: LibraryPlace,
+    (searched, language): (&str, Language),
+) -> usize {
+    if recent_shown(inputs, place) {
+        library_recent(inputs, place).1
+    } else {
+        library_templates(inputs.library_at(place).kind, searched, language).1
+    }
+}
+
+/// Takes `event` for the tiles of the library at `place`, laid at `rect`, `side` large: a click
+/// chooses a template, or picks a recent document when they are in front (never both), which a
+/// second click or Enter opens again. Whether it changed what is shown.
+pub(crate) fn library_tiles_event(
+    inputs: &mut crate::ui::Inputs,
+    (place, (rect, side)): (LibraryPlace, (crate::widgets::Rect, i64)),
+    (event, text): (crate::widgets::Event<'_>, &crate::text::Text),
+    found: (&str, Language),
+) -> bool {
+    let look = inputs.look;
+    let count = library_tile_count(inputs, place, found);
+    let (recent, shown) = library_recent(inputs, place);
+    let on_recent = recent_shown(inputs, place);
+    let view = inputs.library_at_mut(place);
+    let before = *view;
+    let lay = (TileLay::Grid(side), count);
+    if on_recent {
+        let recent = &recent[..shown];
+        view.tiles.chosen = view
+            .picked
+            .and_then(|document| recent.iter().position(|one| *one == document));
+        let intent = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        view.picked = view.tiles.chosen.and_then(|rank| recent.get(rank).copied());
+        if view.picked.is_some() {
+            view.template = None;
+        }
+        if let TileIntent::Open(rank) = intent
+            && let Some(document) = recent.get(rank)
+        {
+            inputs.documents.open_document(*document);
+            return true;
+        }
+    } else {
+        view.tiles.chosen = library_tile(view, found.0, found.1);
+        let _ = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        view.template = library_template(view, view.tiles.chosen, found);
+        if view.template.is_some() {
+            view.picked = None;
+        }
+    }
+    *view != before
 }
 
 /// The templates of the kind of place `kind` of the library whose name holds `searched`, as
@@ -2118,10 +2277,12 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
 }
 
 /// Paints the library shown at `place` in `area`, its templates those whose name holds `searched`:
-/// three columns as in the files, the kinds of document, the templates of the kind chosen as
-/// tiles, and the template chosen (its picture, its name, its kind, the button that creates it,
-/// inert while the engine creates no document) or what to do to see one. The templates are those
-/// of a new document, of example.
+/// three columns as in the files, the kinds of document (at the welcome, its recent documents
+/// first), the templates of the kind chosen as tiles, and the template chosen (its picture, its
+/// name, its kind, the button that creates it, inert while the engine creates no document) or
+/// what to do to see one. The recent documents in front, their tiles under their head, which
+/// folds them; the one picked shows its card, whose button opens it again. The templates are
+/// those of a new document, of example.
 pub(crate) fn library_browser(
     paint: &mut Paint<'_>,
     area: Rect,
@@ -2138,15 +2299,19 @@ pub(crate) fn library_browser(
         .library_at(place)
         .kind
         .min(LIBRARY_KIND_COUNT - 1);
+    let (recent, recent_count) = library_recent(paint.inputs, place);
+    let on_recent = recent_shown(paint.inputs, place);
     let column = Rect::new(area.x, area.y, kinds_width, area.height);
     paint.note(column, Hit::LibraryKinds(place));
-    let (tints, counts) = library_marks();
-    paint.inputs.library_at(place).kinds.draw_tinted(
+    let lines = LibraryColumn::new(language, recent_count, look.text);
+    let (answers, marks) = lines.lines();
+    let view = paint.inputs.library_at(place);
+    view.kinds.draw_tinted(
         paint.canvas,
         (paint.text, &look),
         column.control(),
-        (&kinds, kind),
-        (&tints, &counts),
+        (answers, lines.line_of(view)),
+        marks,
     );
     // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
     // and two tiles, it gives way to the tiles.
@@ -2170,7 +2335,45 @@ pub(crate) fn library_browser(
         preview.x - column.right() - 2 * inset,
         area.height - inset,
     );
-    if count == 0 {
+    if on_recent {
+        // Their head on the line of their family in the column, their tiles under it.
+        let head = Rect::new(
+            column.right(),
+            area.y + look.nav.1,
+            preview.x - column.right(),
+            look.control,
+        );
+        paint.note(head, Hit::RecentFold);
+        let open = !paint.inputs.library_at(place).recent_folded;
+        let spec = SectionSpec {
+            title: paint.word(Label::HomeRecent),
+            aside: "",
+            enable: None,
+        };
+        SectionHead::new(open).draw(paint.canvas, paint.text, &look, head.control(), &spec);
+        let tiles = Rect::new(
+            tiles.x,
+            head.bottom(),
+            tiles.width,
+            area.bottom() - head.bottom(),
+        );
+        if open {
+            paint.note(tiles, Hit::LibraryTiles(place));
+            let recent = &recent[..recent_count];
+            let (specs, shown) = crate::documents::recent_tiles(recent);
+            let view = paint.inputs.library_at_mut(place);
+            view.tiles.chosen = view
+                .picked
+                .and_then(|document| recent.iter().position(|one| *one == document));
+            paint.inputs.library_at(place).tiles.draw(
+                paint.canvas,
+                (paint.text, &look),
+                (tiles.control(), 0),
+                (TileLay::Grid(side), &specs[..shown]),
+                None,
+            );
+        }
+    } else if count == 0 {
         let words = paint.word(Label::LibraryNoMatch);
         crate::widgets::EmptyState::draw(
             paint.canvas,
@@ -2191,12 +2394,16 @@ pub(crate) fn library_browser(
             None,
         );
     }
-    let chosen = library_tile(paint.inputs.library_at(place), searched, language)
-        .and_then(|index| specs[..count].get(index));
     if !shows_preview {
         return;
     }
     let inner = preview.inset(inset);
+    if let Some(document) = paint.inputs.library_at(place).picked {
+        recent_card(paint, inner, document);
+        return;
+    }
+    let chosen = library_tile(paint.inputs.library_at(place), searched, language)
+        .and_then(|index| specs[..count].get(index));
     let Some(chosen) = chosen else {
         let words = paint.word(Label::LibraryPick);
         crate::widgets::EmptyState::draw(
@@ -2215,11 +2422,43 @@ pub(crate) fn library_browser(
         paint.canvas,
         (paint.text, &look),
         inner.control(),
-        (chosen, kind_name),
+        (chosen, kind_name, ""),
         (words, ButtonKind::Primary, &greyed()),
     );
     if let Some(button) = button {
         paint.note_inert(Rect::new(button.x, button.y, button.w, button.h));
+    }
+}
+
+/// Paints in `rect` the card of the recent document of place `document` in
+/// [`crate::sample_data::DOCUMENTS`]: its picture, its name, its kind in its folder, what a double
+/// click on its tile does, and the button that opens it again.
+fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
+    let Some(&(kind, name)) = DOCUMENTS.get(document) else {
+        return;
+    };
+    let kind = &NEW_KINDS[kind];
+    let spec = TileSpec {
+        kind: (kind.icon, kind.tint),
+        title: name,
+        sentence: "",
+    };
+    let look = paint.inputs.look;
+    let note = paint.word(Label::RecentReopen);
+    let words = paint.word(Label::FileToolOpen);
+    let state = ButtonState::hovering(paint.ui.look(Hit::RecentOpen) != crate::ui::Look::Resting);
+    let button = crate::widgets::TileCard::draw(
+        paint.canvas,
+        (paint.text, &look),
+        rect.control(),
+        (&spec, paint.inputs.documents.hint(document), note),
+        (words, ButtonKind::Primary, &state),
+    );
+    if let Some(button) = button {
+        paint.note(
+            Rect::new(button.x, button.y, button.w, button.h),
+            Hit::RecentOpen,
+        );
     }
 }
 

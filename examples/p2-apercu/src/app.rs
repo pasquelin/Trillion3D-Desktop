@@ -545,8 +545,9 @@ struct Running {
     over_log_bar: bool,
     /// Whether the pointer was over the chooser of the project.
     over_project: bool,
-    /// The piece of the documents the pointer was over: their band of tabs, or the welcome.
-    over_documents: Option<Hit>,
+    /// The piece the pointer was over that lights what is under it: the band of the tabs of the
+    /// documents, or the tiles of a library.
+    over_tabs_or_tiles: Option<Hit>,
     /// The line of a vector the pointer was over, by its place.
     over_vector: Option<u8>,
     /// The origin of the clock the controls read (a bar of scrolling hides a moment after a
@@ -1808,21 +1809,11 @@ impl Running {
         self.woken = true;
     }
 
-    /// What the documents asked: drawn again when what they show changed, the window of a new
-    /// document opened.
+    /// What the documents asked: drawn again when what they show changed.
     fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
-        match ask {
-            crate::documents::DocumentAsk::None => {}
-            crate::documents::DocumentAsk::Changed => {
-                self.layer_stale = true;
-                self.woken = true;
-            }
-            crate::documents::DocumentAsk::NewDocument => {
-                self.call(
-                    Action::Window(WindowKind::NewDocument, true),
-                    Source::Button,
-                );
-            }
+        if ask == crate::documents::DocumentAsk::Changed {
+            self.layer_stale = true;
+            self.woken = true;
         }
     }
 
@@ -3196,19 +3187,23 @@ impl Running {
             scene: &self.texts.scene_tip,
             readout: &self.texts.readout.bubble,
             recent: self
-                .inputs
-                .documents
-                .recent_tip((&self.text, &self.inputs.look), self.language),
+                .ui
+                .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Start))
+                .and_then(|tiles| {
+                    let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+                    self.inputs
+                        .documents
+                        .recent_tip((&self.text, &self.inputs.look), (tiles.control(), side))
+                }),
             categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
         }
     }
 
-    /// The count of the templates the library at `place` shows: those of its kind chosen, whose
-    /// name holds its search (the centre's has none).
+    /// The count of the tiles the library at `place` shows: its recent documents in front, theirs;
+    /// else the templates of its kind chosen whose name holds its search (the centre's has none).
     fn library_count(&self, place: crate::ui::LibraryPlace) -> usize {
-        let kind = self.inputs.library_at(place).kind;
         let searched = panels::library_searched(&self.session, place);
-        panels::library_templates(kind, searched, self.language).1
+        panels::library_tile_count(&self.inputs, place, (searched, self.language))
     }
 
     /// The search of the bar of a collection under the pointer, where it lies, and the place of
@@ -4378,12 +4373,6 @@ impl Running {
                 self.take_documents(ask);
                 return true;
             }
-            Hit::Home => {
-                let setup = (&self.text, &self.inputs.look);
-                let ask = self.inputs.documents.event_home(event, setup);
-                self.take_documents(ask);
-                return true;
-            }
             Hit::Status(place) => {
                 self.give_status(place, event, rect);
                 return true;
@@ -4476,40 +4465,15 @@ impl Running {
                 return true;
             }
             Hit::LibraryKinds(place) => {
-                let kinds = panels::library_kinds(self.language);
-                let look = self.inputs.look;
-                let view = self.inputs.library_at_mut(place);
-                if let Intent::Chosen(index) =
-                    view.kinds.event(event, &look, rect, (&kinds, view.kind))
-                {
-                    // Another kind: its templates, none chosen.
-                    view.kind = index;
-                    view.template = None;
-                    view.tiles.chosen = None;
+                let language = self.language;
+                if panels::library_column_event(&mut self.inputs, (place, rect), event, language) {
+                    self.layer_stale = true;
+                    self.woken = true;
                 }
-                self.layer_stale = true;
-                self.woken = true;
                 return true;
             }
             Hit::LibraryTiles(place) => {
-                let count = self.library_count(place);
-                let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
-                let look = self.inputs.look;
-                let found = (
-                    panels::library_searched(&self.session, place),
-                    self.language,
-                );
-                let view = self.inputs.library_at_mut(place);
-                view.tiles.chosen = panels::library_tile(view, found.0, found.1);
-                let _ = view.tiles.event(
-                    event,
-                    (&self.text, &look),
-                    (rect, 0),
-                    (widgets::TileLay::Grid(side), count),
-                );
-                view.template = panels::library_template(view, view.tiles.chosen, found);
-                self.layer_stale = true;
-                self.woken = true;
+                self.give_library_tiles(place, event);
                 return true;
             }
             _ => return false,
@@ -4525,6 +4489,87 @@ impl Running {
             self.filter(index, words);
         }
         true
+    }
+
+    /// The middle of the line of the recent documents in the column of the library of the
+    /// welcome, as last laid, if it lists them.
+    fn recent_family_point(&self) -> Option<(f64, f64)> {
+        let place = crate::ui::LibraryPlace::Start;
+        let rect = self.ui.rect_of(Hit::LibraryKinds(place))?.control();
+        let (_, recent) = panels::library_recent(&self.inputs, place);
+        let look = &self.inputs.look;
+        let column = panels::LibraryColumn::new(self.language, recent, look.text);
+        let lines = column.lines().0.len();
+        if column.kind_at(0).is_some() {
+            return None;
+        }
+        let line = self
+            .inputs
+            .library_at(place)
+            .kinds
+            .line_rect(look, rect, (lines, 0));
+        Some(((line.x + line.w / 2) as f64, (line.y + line.h / 2) as f64))
+    }
+
+    /// The middle of the tile of the recent document of place `document` in the welcome, its
+    /// family in front, as last laid.
+    fn recent_tile_point(&self, document: usize) -> Option<(f64, f64)> {
+        let rect = self
+            .ui
+            .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Start))?;
+        let rank = self
+            .inputs
+            .documents
+            .recent()
+            .iter()
+            .position(|one| *one == document)?;
+        let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+        let tile = widgets::Tiles::place(
+            &self.text,
+            &self.inputs.look,
+            (rect.control(), 0),
+            widgets::TileLay::Grid(side),
+            rank,
+        );
+        Some(((tile.x + tile.w / 2) as f64, (tile.y + tile.h / 2) as f64))
+    }
+
+    /// Gives `event`, a move of the pointer or its leaving, to `hit`: the band of the tabs of the
+    /// documents, or the tiles of a library.
+    fn give_tabs_or_tiles(&mut self, hit: Hit, event: widgets::Event<'_>) {
+        match hit {
+            Hit::Tabs => {
+                let rect = self.ui.rect_of(hit).unwrap_or_default().control();
+                let setup = (&self.text, &self.inputs.look);
+                let ask = self.inputs.documents.event_band(event, setup, rect);
+                self.take_documents(ask);
+            }
+            Hit::LibraryTiles(place) => self.give_library_tiles(place, event),
+            _ => {}
+        }
+    }
+
+    /// Gives `event` to the tiles of the library at `place`, as last laid: the tile under the
+    /// pointer lit, a template chosen, a recent document picked or opened again. Drawn again only
+    /// when what they show changed.
+    fn give_library_tiles(&mut self, place: crate::ui::LibraryPlace, event: widgets::Event<'_>) {
+        let Some(rect) = self.ui.rect_of(Hit::LibraryTiles(place)) else {
+            return;
+        };
+        let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
+        let found = (
+            panels::library_searched(&self.session, place),
+            self.language,
+        );
+        if panels::library_tiles_event(
+            &mut self.inputs,
+            (place, (rect.control(), side)),
+            (event, &self.text),
+            found,
+        ) {
+            self.layer_stale = true;
+            self.woken = true;
+        }
     }
 
     /// Gives `event` to the line of the vector of place `place` and turns what it meant into
@@ -4767,15 +4812,8 @@ impl Running {
         {
             self.give_project(lost, rect.control());
         }
-        if let Some(hit) = self.over_documents.take() {
-            let rect = self.ui.rect_of(hit).unwrap_or_default().control();
-            let setup = (&self.text, &self.inputs.look);
-            let ask = if hit == Hit::Tabs {
-                self.inputs.documents.event_band(lost, setup, rect)
-            } else {
-                self.inputs.documents.event_home(lost, setup)
-            };
-            self.take_documents(ask);
+        if let Some(hit) = self.over_tabs_or_tiles.take() {
+            self.give_tabs_or_tiles(hit, lost);
         }
         // A line of a vector being edited keeps its edit.
         if let Some(place) = self.over_vector.take()
@@ -4947,7 +4985,8 @@ impl Running {
             | Hit::Project
             | Hit::Tools(_)
             | Hit::LogShowAll
-            | Hit::Home => Cursor::hand(false),
+            | Hit::RecentFold
+            | Hit::RecentOpen => Cursor::hand(false),
         }
     }
 
@@ -5423,7 +5462,7 @@ impl App {
             over_bar: None,
             over_log_bar: false,
             over_project: false,
-            over_documents: None,
+            over_tabs_or_tiles: None,
             over_vector: None,
             started: Instant::now(),
             bars_due: None,
@@ -6011,28 +6050,21 @@ impl App {
                     let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
                     running.give_project(event, rect.control());
                 }
-                // The band of the tabs (the close of the tab under the pointer) and the welcome
-                // (the tile and the button under it), the same.
-                let documents = match running.ui.at(at) {
-                    Some(hit @ (Hit::Tabs | Hit::Home)) => Some(hit),
+                // The band of the tabs (the close of the tab under the pointer) and the tiles of a
+                // library (the tile under it), the same.
+                let under = match running.ui.at(at) {
+                    Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_))) => Some(hit),
                     _ => None,
                 };
-                let left = running.over_documents.filter(|hit| Some(*hit) != documents);
-                for hit in [left, documents].into_iter().flatten() {
-                    let rect = running.ui.rect_of(hit).unwrap_or_default().control();
+                let left = running.over_tabs_or_tiles.filter(|hit| Some(*hit) != under);
+                for hit in [left, under].into_iter().flatten() {
                     let event = widgets::Event::Move(
                         (at.0 as f32, at.1 as f32),
                         mods_of(running.modifiers),
                     );
-                    let setup = (&running.text, &running.inputs.look);
-                    let ask = if hit == Hit::Tabs {
-                        running.inputs.documents.event_band(event, setup, rect)
-                    } else {
-                        running.inputs.documents.event_home(event, setup)
-                    };
-                    running.take_documents(ask);
+                    running.give_tabs_or_tiles(hit, event);
                 }
-                running.over_documents = documents;
+                running.over_tabs_or_tiles = under;
                 // A line of a vector lights its button under the pointer, and lets it go when the
                 // pointer leaves (a move away, which ends no edit).
                 let vector = match running.ui.at(at) {
@@ -6235,7 +6267,6 @@ impl App {
                     | Hit::FileList
                     | Hit::Tools(_)
                     | Hit::Tabs
-                    | Hit::Home
                     | Hit::Status(_)),
                 ) = under
                 {
@@ -7013,6 +7044,20 @@ impl App {
             self.options.open = Some("swatch".to_owned());
             return;
         }
+        // The welcome with its recent documents in front, or one of them opened from it: the tab
+        // of the scene closed first, the rest once an image drew the welcome.
+        let then = match name.split_once('.') {
+            _ if name == "welcome.recent" => Some("recent".to_owned()),
+            Some(("document", place)) => Some(format!("recent.{place}")),
+            _ => None,
+        };
+        if then.is_some() {
+            if let Err(message) = self.close_tab() {
+                eprintln!("p2-apercu: {message}");
+            }
+            self.options.open = then;
+            return;
+        }
         let gesture = match name.split_once('.') {
             Some(("view", item)) => {
                 let chosen = self
@@ -7037,14 +7082,15 @@ impl App {
             _ if name == "welcome" => Some(Gesture::CloseTab),
             _ => panels::list_named(&name).map(|place| Gesture::ClickPiece(Hit::List(place))),
         };
-        // A recent document of the welcome, opened from it.
+        // The welcome drawn: its recent documents in front, or one of them opened from it.
         let recent = match name.split_once('.') {
-            Some(("document", place)) => place.parse::<usize>().ok(),
+            Some(("recent", place)) => Some(place.parse::<usize>().ok()),
             _ => None,
         };
         let played = match recent {
-            Some(document) => self.open_recent(document),
-            None => gesture
+            _ if name == "recent" => self.show_recent(),
+            Some(Some(document)) => self.play_as_a_person(Gesture::OpenRecent(document)),
+            _ => gesture
                 .ok_or_else(|| format!("--open: no control {name} in the main window"))
                 .and_then(|gesture| self.play_as_a_person(gesture)),
         };
@@ -7370,28 +7416,16 @@ impl App {
             }
             Gesture::CloseTab => self.close_tab(),
             Gesture::OpenRecent(document) => {
-                let running = self.running.as_ref().ok_or("no window")?;
-                let setup = (&running.text, &running.inputs.look);
-                let tile = running.inputs.documents.recent_place(setup, document);
-                self.cursor_moved(Some((
-                    (tile.x + tile.w / 2) as f64,
-                    (tile.y + tile.h / 2) as f64,
-                )));
+                self.show_recent()?;
+                let running = self.running.as_mut().ok_or("no window")?;
+                let tile = running
+                    .recent_tile_point(document)
+                    .ok_or_else(|| format!("no tile of the recent document {document}"))?;
+                self.cursor_moved(Some(tile));
                 for _ in 0..2 {
                     self.left_button(ElementState::Pressed);
                     self.left_button(ElementState::Released);
                 }
-                Ok(())
-            }
-            Gesture::HomeNew => {
-                let running = self.running.as_ref().ok_or("no window")?;
-                let button = running.inputs.documents.new_place();
-                self.cursor_moved(Some((
-                    (button.x + button.w / 2) as f64,
-                    (button.y + button.h / 2) as f64,
-                )));
-                self.left_button(ElementState::Pressed);
-                self.left_button(ElementState::Released);
                 Ok(())
             }
             Gesture::PressAway => {
@@ -7629,12 +7663,22 @@ impl App {
         self.type_at((hit, point), (words, false), TAB)
     }
 
-    /// Closes the tab of the scene, then opens the recent document of place `document` from the
-    /// welcome drawn in its place, as a person would.
-    fn open_recent(&mut self, document: usize) -> Result<(), String> {
-        self.close_tab()?;
-        self.running.as_mut().ok_or("no window")?.paint_layer()?;
-        self.play_as_a_person(Gesture::OpenRecent(document))
+    /// Clicks the family of the recent documents, first in the column of the library of the
+    /// welcome, where it lies: their tiles come in front, laid when this gives back.
+    fn show_recent(&mut self) -> Result<(), String> {
+        let family = self
+            .running
+            .as_ref()
+            .and_then(Running::recent_family_point)
+            .ok_or("no family of the recent documents in the welcome")?;
+        self.cursor_moved(Some(family));
+        self.left_button(ElementState::Pressed);
+        self.left_button(ElementState::Released);
+        let running = self.running.as_mut().ok_or("no window")?;
+        running.paint_layer()?;
+        // Laid now for what follows; the next image takes the layer again.
+        running.layer_stale = true;
+        Ok(())
     }
 
     /// Clicks the button that closes the tab shown, where the band of the tabs lays it.
@@ -7977,8 +8021,9 @@ struct TipSources<'a> {
     scene: &'a str,
     /// What the bubble of the readout of the engine says: where the time of an image goes.
     readout: &'a str,
-    /// The tile of the recent document of the welcome under the pointer, and the name of its kind.
-    recent: Option<(widgets::Rect, &'static str)>,
+    /// The tile of the recent document of the welcome under the pointer, and what it says of
+    /// itself: its kind in its folder.
+    recent: Option<(widgets::Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
     categories: Option<widgets::Rect>,
 }
@@ -8073,11 +8118,12 @@ fn tip_asked(
         };
         return Some((list, widgets::Placement::Bottom, tip, false));
     }
-    // A recent document of the welcome: the kind of document it is.
-    if hit == Hit::Home {
-        let (tile, kind) = sources.recent?;
+    // A recent document of the welcome: its kind in its folder.
+    if hit == Hit::LibraryTiles(crate::ui::LibraryPlace::Start)
+        && let Some((tile, hint)) = sources.recent
+    {
         let tip = widgets::Tip {
-            name: kind,
+            name: hint,
             shortcut: "",
             explains: "",
         };
@@ -8251,7 +8297,6 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Folders
         | Hit::FileList
         | Hit::Tabs
-        | Hit::Home
         | Hit::Status(_)
         | Hit::Inert(_)
         | Hit::Unbuilt(..)
@@ -8268,6 +8313,19 @@ fn play(running: &mut Running, hit: Hit) {
             );
         }
         Hit::LogShowAll => running.show_all_log(),
+        // The head of the recent documents of the welcome folds their tiles, or shows them.
+        Hit::RecentFold => {
+            let view = &mut running.inputs.documents.start;
+            view.recent_folded = !view.recent_folded;
+            running.layer_stale = true;
+        }
+        // The button of the card of the recent document picked opens it again.
+        Hit::RecentOpen => {
+            if let Some(document) = running.inputs.documents.start.picked {
+                running.inputs.documents.open_document(document);
+                running.layer_stale = true;
+            }
+        }
         Hit::Fold(fold) => {
             running.folds.toggle(fold);
             running.layer_stale = true;

@@ -3482,7 +3482,13 @@ fn a_card_shows_the_picture_of_its_kind_its_name_and_its_button_at_its_foot_when
         sentence: "",
     };
     let button = ("Ouvrir", ButtonKind::Primary, &ButtonState::default());
-    let drawn = TileCard::draw(&mut canvas, (&text, &look), room, (&spec, "Scène"), button);
+    let drawn = TileCard::draw(
+        &mut canvas,
+        (&text, &look),
+        room,
+        (&spec, "Scène", ""),
+        button,
+    );
     let Some(placed) = drawn else {
         panic!("the button holds under the words");
     };
@@ -3502,7 +3508,74 @@ fn a_card_shows_the_picture_of_its_kind_its_name_and_its_button_at_its_foot_when
     // Too low for its button under its words: none drawn, none given.
     let low = Rect::new(20, 20, 360, 3 * look.control);
     assert_eq!(
-        TileCard::draw(&mut canvas, (&text, &look), low, (&spec, "Scène"), button),
+        TileCard::draw(
+            &mut canvas,
+            (&text, &look),
+            low,
+            (&spec, "Scène", ""),
+            button
+        ),
+        None
+    );
+}
+
+/// A card given a note writes it on a row of its own under its line, muted, its picture giving
+/// it the room; too low for its button under the note, it draws none.
+#[test]
+fn a_card_writes_its_note_under_its_line_and_keeps_its_button_under_it() {
+    let text = test_kit::text(2.0);
+    let look = Look::chart(2.0);
+    let room = Rect::new(20, 20, 360, 900);
+    let spec = TileSpec {
+        kind: (Icon::Cube, look.danger),
+        title: "Rivage",
+        sentence: "",
+    };
+    let button = ("Ouvrir", ButtonKind::Primary, &ButtonState::default());
+    let drawn = |note: &str| {
+        let mut canvas = Canvas::with_capacity(400 * 940);
+        canvas.resize(400, 940);
+        canvas.fill(0, 0, 400, 940, look.panel);
+        let placed = TileCard::draw(
+            &mut canvas,
+            (&text, &look),
+            room,
+            (&spec, "Scène", note),
+            button,
+        );
+        (canvas, placed)
+    };
+    let (noted, placed) = drawn("Un double-clic rouvre ce document");
+    let Some(placed) = placed else {
+        panic!("the button holds under the note");
+    };
+    // The picture a row shorter: the note's row, between the line and the button.
+    let row = look.control;
+    let side = (room.h - 4 * row - 2 * look.field_padding).min(room.w);
+    let note_y = room.y + side + look.field_padding + 2 * row;
+    let ink = |canvas: &Canvas, (from, to): (i64, i64)| {
+        (from..to).any(|y| {
+            (room.x..room.right()).any(|x| canvas.pixel(x, y).is_some_and(|p| p != look.panel))
+        })
+    };
+    assert!(ink(&noted, (note_y, note_y + row)), "the note on its row");
+    assert!(placed.y >= note_y + row, "the button under the note");
+    // The note in the muted ink: none of its pixels lighter.
+    let light =
+        |pixel: crate::canvas::Pixel| pixel[..3].iter().map(|one| u32::from(*one)).sum::<u32>();
+    let lightest = (note_y..note_y + row)
+        .flat_map(|y| (room.x..room.right()).map(move |x| (x, y)))
+        .filter_map(|(x, y)| noted.pixel(x, y))
+        .map(light)
+        .max();
+    assert!(lightest <= Some(light(look.muted)), "the note muted");
+    // Too low for its button under the note: none drawn, none given.
+    let mut canvas = Canvas::with_capacity(400 * 400);
+    canvas.resize(400, 400);
+    let low = Rect::new(20, 20, 360, 4 * row - 1);
+    let noted = (&spec, "Scène", "Un double-clic rouvre ce document");
+    assert_eq!(
+        TileCard::draw(&mut canvas, (&text, &look), low, noted, button),
         None
     );
 }

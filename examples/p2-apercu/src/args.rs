@@ -116,8 +116,9 @@ Options:
                      scene.view; status.jobs, status.activity (the flyout of that face of
                      the status bar); colour (the box nearest the eye chosen, the picker of its
                      colour opened: when the details show it whole); welcome (the tab of the
-                     scene closed) or document.<place> (that recent document opened from the
-                     welcome: 1 a material, 2 a script…)
+                     scene closed), welcome.recent (the same, its recent documents in front)
+                     or document.<place> (that recent document opened from the welcome: 1 a
+                     material, 2 a script…)
   --window <name>    open a window of the editor at the opening: modules, new-document or
                      licences
   --panel <name>     open a panel at the opening (again for another): palette, outliner,
