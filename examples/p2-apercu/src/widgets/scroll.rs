@@ -181,7 +181,10 @@ impl ScrollBar {
                 }
             }
             Event::Up(..) | Event::FocusLost => {
-                self.grab = None;
+                // A thumb let go stays a moment, as after a scroll.
+                if self.grab.take().is_some() && matches!(event, Event::Up(..)) {
+                    self.shown_until = self.clock.saturating_add(look.scroll_linger);
+                }
                 self.track.click(event, Rect::default());
                 Intent::None
             }
@@ -416,6 +419,50 @@ mod tests {
             panic!("the view moves");
         };
         assert!(place > 600.0, "the thumb under the pointer: {place}");
+    }
+
+    #[test]
+    fn a_bar_pressed_or_dragged_stays_a_moment_after_the_release_then_hides() {
+        let mut look = Look::chart(1.0);
+        look.scroll_shown = super::ScrollShown::WhileScrolling;
+        let view = Rect::new(0, 0, 100, 100);
+        let x = (view.right() - look.scroll_inset - 2) as f32;
+        let away = Event::Move((10.0, 10.0), Mods::NONE);
+        let later = 5000;
+        let mut offset = 0.0;
+        let mut play = |bar: &mut ScrollBar, event| {
+            if let Intent::Scrolled(place) = bar.event(event, &look, view, (1000.0, offset)) {
+                offset = place;
+            }
+        };
+        // The thumb dragged, then let go once the host gave the clock.
+        let mut dragged = ScrollBar::default();
+        for event in [
+            Event::Tick(0),
+            Event::Down((x, 4.0), Mods::NONE),
+            Event::Move((x, 40.0), Mods::NONE),
+            Event::Tick(later),
+            Event::Up((x, 40.0), Mods::NONE),
+            away,
+        ] {
+            play(&mut dragged, event);
+        }
+        assert!(dragged.seen(&look), "a moment after the release");
+        play(&mut dragged, Event::Tick(later + look.scroll_linger));
+        assert!(!dragged.seen(&look), "then hidden");
+        // The track pressed: a page, then the same.
+        let mut pressed = ScrollBar::default();
+        for event in [
+            Event::Tick(later),
+            Event::Down((x, 80.0), Mods::NONE),
+            Event::Up((x, 80.0), Mods::NONE),
+            away,
+        ] {
+            play(&mut pressed, event);
+        }
+        assert!(pressed.seen(&look), "a moment after the page");
+        play(&mut pressed, Event::Tick(later + look.scroll_linger));
+        assert!(!pressed.seen(&look), "then hidden");
     }
 
     #[test]

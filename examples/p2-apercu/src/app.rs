@@ -6337,6 +6337,8 @@ impl App {
                 {
                     let same = running.focus == Some(hit);
                     running.focus = Some(hit);
+                    // The clock first: a bar a press scrolls (its track) shows from now.
+                    running.give_focused(running.tick());
                     running.give_focused(widgets::Event::Down(point, mods));
                     // The press closed the surface its own control had open, away from what
                     // opened it (another item of the same bar): given again, it acts there.
@@ -6371,7 +6373,10 @@ impl App {
                 running.button_down = false;
                 if let (Some(_), Some(at)) = (running.focus, running.cursor) {
                     let mods = mods_of(running.modifiers);
+                    running.give_focused(running.tick());
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                    // A bar pressed on its track or dragged by its thumb hides a moment after.
+                    running.scrolled();
                 }
                 let drag = running.drag.take();
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
@@ -6632,11 +6637,17 @@ impl App {
                     .as_mut()
                     .is_some_and(|pane| pane.grip.pressed(down));
                 if let Some(point) = at {
+                    // The clock first: a bar pressed or dragged shows from now, and hides a
+                    // moment after the release.
+                    running.give_settings(running.tick());
                     running.give_settings(if down {
                         widgets::Event::Down(point, mods)
                     } else {
                         widgets::Event::Up(point, mods)
                     });
+                    if !down {
+                        running.scrolled();
+                    }
                 }
                 if gone {
                     running.settings_gone(mods);
@@ -6894,7 +6905,13 @@ impl App {
                     } else {
                         widgets::Event::Up(point, mods)
                     };
+                    // The clock first: a bar pressed or dragged shows from now, and hides a
+                    // moment after the release.
+                    running.give_window(index, running.tick());
                     running.give_window(index, event);
+                    if !down {
+                        running.scrolled();
+                    }
                 }
                 // Released out of the window after a drag: the pointer is gone now.
                 if gone {
