@@ -104,12 +104,12 @@ pub(crate) struct PreviewSettings {
               sources = "user, session", writer = author)]
     pub(crate) key_steps: f32,
 
-    /// The lines the log of the commands keeps, the last ones; read when the editor opens.
+    /// The lines the log of the commands keeps, the last ones; changed, the log keeps its newest
+    /// lines that fit.
     #[reflect(range(LOG_LINES_LEAST..=LOG_LINES_MOST), unit = "count(records)")]
     #[setting(default = LOG_LINES_DEFAULT, machine = none,
               origin = "reasoning: a screen of lines and more; the log reserves them once",
-              sources = "user, session", writer = author,
-              takes_effect = reload(host, reason = "the log reserves its lines when the editor opens"))]
+              sources = "user, session", writer = author)]
     pub(crate) log_lines: u32,
 }
 

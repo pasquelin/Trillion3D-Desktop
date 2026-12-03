@@ -1547,6 +1547,8 @@ impl Running {
         if applied == 0 {
             return;
         }
+        // Its count of lines changed by a command: the log keeps the newest that fit.
+        self.log.follow(self.session.settings.preview());
         // A turn of the camera changes the view alone: the panels are painted again only when
         // what they show changed.
         let log_shown = self.session.editor.open(PanelId::Log);

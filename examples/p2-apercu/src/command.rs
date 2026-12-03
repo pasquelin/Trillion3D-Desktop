@@ -2646,6 +2646,15 @@ pub(crate) struct LogLine {
 }
 
 impl LogLine {
+    /// A line not written yet, its room reserved.
+    fn reserved() -> Self {
+        Self {
+            text: String::with_capacity(LINE_BYTES),
+            level: LogLevel::Info,
+            topic: LogTopic::Shell,
+        }
+    }
+
     /// Whether the log shows it when it keeps the levels `levels` and the subjects `topics` (a
     /// bit each; none: all) and holds the words `searched` (none: all). The bit of a level or a
     /// subject is its rank of declaration, the order of its `ALL`.
@@ -2676,13 +2685,7 @@ impl Log {
     pub(crate) fn new(lines: usize) -> Self {
         let lines = lines.clamp(1, LOG_ROOM);
         Self {
-            lines: (0..lines)
-                .map(|_| LogLine {
-                    text: String::with_capacity(LINE_BYTES),
-                    level: LogLevel::Info,
-                    topic: LogTopic::Shell,
-                })
-                .collect(),
+            lines: (0..lines).map(|_| LogLine::reserved()).collect(),
             next: 0,
             count: 0,
             sources: std::collections::VecDeque::with_capacity(lines),
@@ -2693,6 +2696,35 @@ impl Log {
     /// How many lines it keeps.
     fn room(&self) -> usize {
         self.lines.len()
+    }
+
+    /// Keeps from now the lines `preview` says ([`Self::resize`]): read after each command, at
+    /// no cost while the setting stands.
+    pub(crate) fn follow(&mut self, preview: &crate::engine_settings::PreviewSettings) {
+        self.resize(usize::try_from(preview.log_lines).unwrap_or(LOG_ROOM));
+    }
+
+    /// Keeps the last `lines` lines from now (`preview.log_lines`), one at least and
+    /// [`LOG_ROOM`] at most: the newest written that fit stay, in their order. Nothing when it
+    /// keeps that many already; else a reservation, once per change of the setting.
+    fn resize(&mut self, lines: usize) {
+        let lines = lines.clamp(1, LOG_ROOM);
+        let room = self.room();
+        if lines == room {
+            return;
+        }
+        // The oldest written first, then those not written.
+        self.lines
+            .rotate_left((self.next + room - self.count) % room);
+        let kept = self.count.min(lines);
+        self.lines.drain(..self.count - kept);
+        self.lines.resize_with(lines, LogLine::reserved);
+        self.count = kept;
+        self.next = kept % lines;
+        while self.sources.len() > lines {
+            self.sources.pop_front();
+        }
+        self.version += 1;
     }
 
     /// A call by `source` waits for its answer.
@@ -3281,6 +3313,47 @@ mod tests {
             log.lines().next().map(|line| line.text.as_str()),
             Some("line · 2 · kept")
         );
+        // Given fewer lines, it keeps the newest, in their order, and writes on after them.
+        let texts =
+            |log: &Log| -> Vec<String> { log.lines().map(|line| line.text.clone()).collect() };
+        log.resize(3);
+        assert_eq!(
+            texts(&log),
+            ["line · 7 · kept", "line · 8 · kept", "line · 9 · kept"]
+        );
+        log.noted(["line", "10", "kept"], about);
+        assert_eq!(
+            texts(&log).first().map(String::as_str),
+            Some("line · 8 · kept")
+        );
+        // Given more, it keeps them all and fills the room before it drops one.
+        log.resize(5);
+        log.noted(["line", "11", "kept"], about);
+        log.noted(["line", "12", "kept"], about);
+        assert_eq!(texts(&log).len(), 5);
+        assert_eq!(
+            texts(&log).first().map(String::as_str),
+            Some("line · 8 · kept")
+        );
+        assert_eq!(
+            texts(&log).last().map(String::as_str),
+            Some("line · 12 · kept")
+        );
+    }
+
+    /// The count of lines of the log set from a terminal takes effect at once: the window gives
+    /// it to the log as soon as the setting changes.
+    #[test]
+    fn the_lines_of_the_log_follow_their_setting_at_once() {
+        let (mut host, mut session) = opened();
+        let mut log = Log::new(LOG_ROOM);
+        let json = r#"{"name": "preview.log_lines", "value": "16"}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.setting.set", json),
+            None
+        );
+        log.follow(session.settings.preview());
+        assert_eq!(log.room(), 16);
     }
 
     /// The tree scrolled by a count of lines past any number stays within its rows.
