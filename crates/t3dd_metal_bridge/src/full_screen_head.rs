@@ -1287,6 +1287,8 @@ mod tests {
         buttons_stay: bool,
         /// AppKit let the window's own buttons go: the references a head keeps give nothing.
         originals_gone: bool,
+        /// One of the window's own buttons is missing: the search by kind gives nothing.
+        search_misses: bool,
         /// The window's own buttons, as the call read them.
         adopted: [usize; BUTTONS],
         /// The searches by kind.
@@ -1313,6 +1315,7 @@ mod tests {
                 factory_refuses: false,
                 buttons_stay: false,
                 originals_gone: false,
+                search_misses: false,
                 adopted: ORIGINALS,
                 searches: core::cell::Cell::new(0),
                 reads: core::cell::Cell::new(0),
@@ -1361,6 +1364,9 @@ mod tests {
 
         fn search(&self) -> Option<[usize; BUTTONS]> {
             self.searches.set(self.searches.get() + 1);
+            if self.search_misses {
+                return None;
+            }
             if self.found.is_none() && self.elsewhere == BarRead::InWindow {
                 return Some(ORIGINALS);
             }
@@ -1955,6 +1961,27 @@ mod tests {
         assert!(plan.read.is_none(), "the plan was asked");
         assert_eq!(double.searches.get(), 0, "looked for by their kind");
         assert_eq!(double.reads.get(), 0, "read after a reference gave nothing");
+        assert_eq!((double.writes, &double.state), (0, &before));
+    }
+
+    /// `no_original_on_the_first_call_answers_no_buttons`: the head holds nothing yet and the
+    /// search by kind misses one of the window's own buttons: `NoButtons`, nothing read, the plan
+    /// not asked, the factory not called, nothing written, nothing given out. Red if the call
+    /// answers `Unheld { SystemButtonsGone }` (the answer of a reference that gives nothing,
+    /// which needs a head held), or goes on to the factory.
+    #[test]
+    fn no_original_on_the_first_call_answers_no_buttons() {
+        let mut double = Double::new();
+        double.search_misses = true;
+        let before = double.state.clone();
+        let mut plan = TestPlan::writing();
+        let (answer, made) = call(&mut double, &mut plan, None);
+        assert_eq!(answer, Ok(HeadAnswer::NoButtons));
+        assert!(made.is_none(), "buttons given out");
+        assert!(plan.read.is_none(), "the plan was asked");
+        assert_eq!(double.searches.get(), 1, "not looked for by their kind");
+        assert_eq!(double.reads.get(), 0, "read after a button was missing");
+        assert!(double.state.frames.is_empty(), "the factory was called");
         assert_eq!((double.writes, &double.state), (0, &before));
     }
 
