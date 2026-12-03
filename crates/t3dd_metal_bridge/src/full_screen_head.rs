@@ -327,10 +327,34 @@ struct FoundBar<C, W> {
     window: W,
 }
 
+/// What the guard on close found of the detached bar (presentation.md 16.3 (a)): its parts, or why
+/// there are none. The side of a call lends it as it is; its values are read by [`read_bar`].
+#[cfg(target_os = "macos")]
+enum BarGuard<F> {
+    /// The parts of the bar found.
+    Found(F),
+    /// Close is in no window, or in one whose content view does not hold it.
+    NotFound,
+    /// Close is in our window.
+    InWindow,
+}
+
+#[cfg(target_os = "macos")]
+impl<F> BarGuard<F> {
+    /// The parts of the bar found, if the guard found one.
+    fn found(&self) -> Option<&F> {
+        match self {
+            BarGuard::Found(found) => Some(found),
+            BarGuard::NotFound | BarGuard::InWindow => None,
+        }
+    }
+}
+
 /// One part of a detached bar, by its type: its content view or its window, as AppKit has them, or
 /// as the double of the tests does (presentation.md 16.16, the bar replaced in part). The matching
-/// of the parts is written once, with these four gestures ([`bar_held`], [`write_bar`],
-/// [`keep_bar`], [`give_bar_back`]): the side of a call chooses no part, no field and no value.
+/// of the parts is written once, with these five gestures ([`read_bar`], [`bar_held`],
+/// [`write_bar`], [`keep_bar`], [`give_bar_back`]): the side of a call chooses no part, no field and
+/// no value, neither to write nor to read.
 #[cfg(target_os = "macos")]
 trait BarPart {
     /// The reference a head keeps to the part.
@@ -343,14 +367,19 @@ trait BarPart {
     fn keep(&self) -> Self::Kept;
     /// Writes `value` through `kept`; whether it still gave a part.
     fn write_kept(kept: &Self::Kept, value: bool) -> bool;
+    /// Reads the value of the part.
+    fn read(&self) -> bool;
 }
 
-/// A part of a detached bar as AppKit has it, and its one message (presentation.md 16.16, the bar
-/// replaced in part): a content view is hidden, a window ignores the mouse.
+/// A part of a detached bar as AppKit has it, and its two messages, one to read its value and one
+/// to write it (presentation.md 16.16, the bar replaced in part): a content view is hidden, a window
+/// ignores the mouse.
 #[cfg(target_os = "macos")]
 trait AppKitPart: Message {
-    /// Its one message, with `value`.
+    /// Its message to write, with `value`.
     fn write(&self, value: bool);
+    /// Its message to read.
+    fn read(&self) -> bool;
 }
 
 #[cfg(target_os = "macos")]
@@ -358,12 +387,20 @@ impl AppKitPart for NSView {
     fn write(&self, value: bool) {
         self.setHidden(value);
     }
+
+    fn read(&self) -> bool {
+        self.isHidden()
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl AppKitPart for NSWindow {
     fn write(&self, value: bool) {
         self.setIgnoresMouseEvents(value);
+    }
+
+    fn read(&self) -> bool {
+        self.ignoresMouseEvents()
     }
 }
 
@@ -380,6 +417,10 @@ impl<T: AppKitPart> BarPart for Retained<T> {
         AppKitPart::write(&**self, value);
     }
 
+    fn read(&self) -> bool {
+        AppKitPart::read(&**self)
+    }
+
     fn keep(&self) -> Weak<T> {
         Weak::from_retained(self)
     }
@@ -390,6 +431,20 @@ impl<T: AppKitPart> BarPart for Retained<T> {
         };
         AppKitPart::write(&*part, value);
         true
+    }
+}
+
+/// The bar the guard found, with its two values, each read on its own part: `hidden` on its content
+/// view, then `ignores_mouse` on its window; nothing is read where the guard found no bar.
+#[cfg(target_os = "macos")]
+fn read_bar<C: BarPart, W: BarPart>(guard: &BarGuard<FoundBar<C, W>>) -> BarRead {
+    match guard {
+        BarGuard::Found(found) => BarRead::Guarded(BarValues {
+            hidden: found.content.read(),
+            ignores_mouse: found.window.read(),
+        }),
+        BarGuard::NotFound => BarRead::NotFound,
+        BarGuard::InWindow => BarRead::InWindow,
     }
 }
 
@@ -725,11 +780,9 @@ trait HeadSide {
     fn window_pt(&self) -> [f64; PAIR_PARTS];
     /// The frames of close, minimize and zoom of the window, in their common parent.
     fn originals(&self) -> [RectPt; BUTTONS];
-    /// The detached bar, by the guard, with its two values as read.
-    fn bar_found(&self) -> BarRead;
-    /// The parts of the bar found by the guard (none where [`HeadSide::bar_found`] is not
-    /// [`BarRead::Guarded`]), and the bar the head holds, lent to the call.
-    fn bars(&mut self) -> (Option<&FoundOf<Self>>, &mut Option<HiddenOf<Self>>);
+    /// What the guard found of the detached bar, as it found it (its parts, or why there are
+    /// none; their values are read by [`read_bar`]), and the bar the head holds, lent to the call.
+    fn bars(&mut self) -> (&GuardOf<Self>, &mut Option<HiddenOf<Self>>);
     /// Three buttons made by the factory, in no view yet; `None` if it refused one.
     fn make_buttons(&mut self) -> Option<[Self::Button; BUTTONS]>;
     /// The frame of a button.
@@ -758,9 +811,9 @@ trait HeadSide {
     fn remove(&mut self, button: &Self::Button);
 }
 
-/// The bar the guard found, by the parts of the side `S`.
+/// What the guard found of the detached bar, by the parts of the side `S`.
 #[cfg(target_os = "macos")]
-type FoundOf<S> = FoundBar<<S as HeadSide>::Content, <S as HeadSide>::Window>;
+type GuardOf<S> = BarGuard<FoundBar<<S as HeadSide>::Content, <S as HeadSide>::Window>>;
 
 /// The bar a head holds, by the parts of the side `S`.
 #[cfg(target_os = "macos")]
@@ -804,10 +857,11 @@ type HeldBy<S> = HeadHeld<<S as HeadSide>::Button, <S as HeadSide>::Kept>;
 /// the window found (or the answer of a window that has no head to hold); its own buttons, looked
 /// for by their kind if the head lends none of its own (one missing: no buttons), through the
 /// references the head keeps if it does (one giving nothing: not held, nothing else read): the
-/// search would give one of the head's buttons once they are in the content view; the factory if
-/// the head lends no buttons; then the call. What the head holds is lent to the call, which cannot
-/// let it go; the buttons the call made, and the references to the window's buttons it read, go
-/// out with the answer only if the call holds them.
+/// search would give one of the head's buttons once they are in the content view; the two values
+/// of the bar the guard found, read once the side is adopted and before the factory, nothing
+/// written in between; the factory if the head lends no buttons; then the call. What the head
+/// holds is lent to the call, which cannot let it go; the buttons the call made, and the
+/// references to the window's buttons it read, go out with the answer only if the call holds them.
 #[cfg(target_os = "macos")]
 fn drive<W: HeadWindow>(
     plan: &mut dyn HeadPlan,
@@ -832,6 +886,7 @@ fn drive<W: HeadWindow>(
         Ok(side) => side,
         Err(answer) => return (Ok(answer), None),
     };
+    let bar = read_bar(side.bars().0);
     let mut made = None;
     let buttons: &[<W::Side as HeadSide>::Button; BUTTONS] = match held {
         Some(held) => &held.buttons,
@@ -843,7 +898,7 @@ fn drive<W: HeadWindow>(
             }
         },
     };
-    let answer = hold_on(&mut side, plan, buttons, held.is_none());
+    let answer = hold_on(&mut side, plan, buttons, held.is_none(), bar);
     let holds = matches!(answer, Ok(HeadAnswer::Held { .. }));
     let made = made.filter(|_| holds).map(|buttons| HeadHeld {
         buttons,
@@ -852,20 +907,21 @@ fn drive<W: HeadWindow>(
     (answer, made)
 }
 
-/// The steps of presentation.md 16.16 (a) for F36 once the buttons are lent or `made`: every read,
-/// the first step of the plan, the guard of the values to write, the ranks, the writes under the
-/// guard that undoes them, the read back judged by the plan, and, once held, the parts of the bar
-/// held the plan gives back given back and the bar found kept.
+/// The steps of presentation.md 16.16 (a) for F36 once the buttons are lent or `made`, `bar` being
+/// the bar found as read: every other read, the first step of the plan, the guard of the values to
+/// write, the ranks, the writes under the guard that undoes them, the read back judged by the
+/// plan, and, once held, the parts of the bar held the plan gives back given back and the bar
+/// found kept.
 #[cfg(target_os = "macos")]
 fn hold_on<S: HeadSide>(
     side: &mut S,
     plan: &mut dyn HeadPlan,
     buttons: &[S::Button; BUTTONS],
     made: bool,
+    bar: BarRead,
 ) -> Result<HeadAnswer, BridgeError> {
-    // Every read; buttons just made are in no view, never hit tested.
+    // Every other read; buttons just made are in no view, never hit tested.
     let (frames, covered) = buttons_read(&*side, buttons, !made);
-    let bar = side.bar_found();
     let read = HeadRead {
         window_pt: side.window_pt(),
         system_buttons_pt: side.originals(),
@@ -875,8 +931,8 @@ fn hold_on<S: HeadSide>(
         covered,
         bar,
         held_bar: {
-            let (found, held) = side.bars();
-            bar_held(held.as_ref(), found)
+            let (guard, held) = side.bars();
+            bar_held(held.as_ref(), guard.found())
         },
     };
     // The first step of the plan, then the guard of the values to write.
@@ -943,7 +999,7 @@ fn hold_on<S: HeadSide>(
             undo.side.put_above(button);
         }
     }
-    if let (true, BarRead::Guarded(values), (Some(found), _)) =
+    if let (true, BarRead::Guarded(values), (BarGuard::Found(found), _)) =
         (write.hide_bar, bar, undo.side.bars())
     {
         write_bar(found, HIDDEN);
@@ -962,11 +1018,11 @@ fn hold_on<S: HeadSide>(
         return Ok(HeadAnswer::Unheld { why });
     }
     undo.armed = false;
-    let (found, held) = undo.side.bars();
+    let (guard, held) = undo.side.bars();
     if let Some(held) = held.as_ref() {
         give_bar_back(held, write.give_back_held);
     }
-    if let (Some(before), Some(found)) = (write.keep_bar, found) {
+    if let (Some(before), Some(found)) = (write.keep_bar, guard.found()) {
         *held = Some(keep_bar(found, before));
     }
     Ok(HeadAnswer::Held {
@@ -1021,7 +1077,7 @@ impl<S: HeadSide> HeadUndo<'_, S> {
     /// move, or a button already put back), so that the order of before comes back.
     fn undo(&mut self) {
         self.armed = false;
-        if let (Some(values), (Some(found), _)) = (self.bar_read, self.side.bars()) {
+        if let (Some(values), (BarGuard::Found(found), _)) = (self.bar_read, self.side.bars()) {
             write_bar(found, values);
         }
         if self.made {
@@ -1063,8 +1119,8 @@ impl<S: HeadSide> Drop for HeadUndo<'_, S> {
 }
 
 /// Our window in full screen, found: the size of its frame (read once), its content view, its
-/// style, its three buttons as the call read them, the detached bar the guard found (its two values
-/// as read are in [`BarRead::Guarded`]), and the slot of the bar the head holds, lent to the call.
+/// style, its three buttons as the call read them, what the guard found of the detached bar (its
+/// parts, not their values), and the slot of the bar the head holds, lent to the call.
 #[cfg(target_os = "macos")]
 struct AppKitHead<'h> {
     main: MainThreadMarker,
@@ -1072,8 +1128,7 @@ struct AppKitHead<'h> {
     content: Retained<NSView>,
     style: NSWindowStyleMask,
     originals: [Retained<NSButton>; BUTTONS],
-    found: Option<FoundBar<Retained<NSView>, Retained<NSWindow>>>,
-    found_as: BarRead,
+    found: BarGuard<FoundBar<Retained<NSView>, Retained<NSWindow>>>,
     held_bar: &'h mut Option<AppKitBar>,
 }
 
@@ -1133,7 +1188,7 @@ impl<'h> HeadWindow for AppKitWindow<'h> {
     }
 
     /// Steps 3 to 5 of presentation.md 16.4: close hidden, its content view, the detached bar by
-    /// the guard on close (16.3 (a)), the size of the window. Only reads.
+    /// the guard on close (16.3 (a)), its parts only, the size of the window. Only reads.
     fn adopt(self, originals: [Retained<NSButton>; BUTTONS]) -> Result<AppKitHead<'h>, HeadAnswer> {
         let close = &originals[CLOSE];
         if close.isHidden() {
@@ -1141,23 +1196,17 @@ impl<'h> HeadWindow for AppKitWindow<'h> {
         }
         let window = self.window;
         let content = window.contentView().ok_or(HeadAnswer::NoButtons)?;
-        let (found_as, found) = match close.window() {
-            None => (BarRead::NotFound, None),
-            Some(bar) if Retained::as_ptr(&bar) == Retained::as_ptr(&window) => {
-                (BarRead::InWindow, None)
-            }
+        let found = match close.window() {
+            None => BarGuard::NotFound,
+            Some(bar) if Retained::as_ptr(&bar) == Retained::as_ptr(&window) => BarGuard::InWindow,
             Some(bar) => match bar.contentView() {
-                Some(bar_content) if close.isDescendantOf(&bar_content) => (
-                    BarRead::Guarded(BarValues {
-                        hidden: bar_content.isHidden(),
-                        ignores_mouse: bar.ignoresMouseEvents(),
-                    }),
-                    Some(FoundBar {
+                Some(bar_content) if close.isDescendantOf(&bar_content) => {
+                    BarGuard::Found(FoundBar {
                         window: bar,
                         content: bar_content,
-                    }),
-                ),
-                _ => (BarRead::NotFound, None),
+                    })
+                }
+                _ => BarGuard::NotFound,
             },
         };
         Ok(AppKitHead {
@@ -1167,7 +1216,6 @@ impl<'h> HeadWindow for AppKitWindow<'h> {
             style: self.style,
             originals,
             found,
-            found_as,
             held_bar: self.held_bar,
         })
     }
@@ -1211,12 +1259,8 @@ impl HeadSide for AppKitHead<'_> {
             .map(|button| as_read(button.frame()))
     }
 
-    fn bar_found(&self) -> BarRead {
-        self.found_as
-    }
-
-    fn bars(&mut self) -> (Option<&FoundOf<Self>>, &mut Option<AppKitBar>) {
-        (self.found.as_ref(), self.held_bar)
+    fn bars(&mut self) -> (&GuardOf<Self>, &mut Option<AppKitBar>) {
+        (&self.found, self.held_bar)
     }
 
     fn make_buttons(&mut self) -> Option<[Retained<NSButton>; BUTTONS]> {
@@ -1385,15 +1429,16 @@ mod tests {
 
     /// A part of a bar of the double, by its index (`FIRST`, `SECOND`) among the parts of its kind:
     /// its value lives in the array of the double it shares (the windows or the content views),
-    /// and its writes are counted with the double's.
+    /// and its reads and writes are counted with the double's.
     #[derive(Debug, Clone)]
     struct DoublePart {
         index: usize,
         values: Rc<[Cell<bool>; 2]>,
+        reads: Rc<Cell<usize>>,
         writes: Rc<Cell<usize>>,
     }
 
-    /// The four gestures on the indices of the double; a part is never let go.
+    /// The five gestures on the indices of the double; a part is never let go.
     impl BarPart for DoublePart {
         type Kept = DoublePart;
 
@@ -1414,6 +1459,11 @@ mod tests {
             kept.write(value);
             true
         }
+
+        fn read(&self) -> bool {
+            self.reads.set(self.reads.get() + 1);
+            self.values[self.index].get()
+        }
     }
 
     /// Our window in full screen: buttons that may refuse to move, a factory that may refuse, the
@@ -1428,8 +1478,9 @@ mod tests {
         state: State,
         /// The bar found, by the indices of its window and of its content view.
         found: Option<(usize, usize)>,
-        /// The parts of the bar found by the call, as the guard found them.
-        found_parts: Option<FoundBar<DoublePart, DoublePart>>,
+        /// What the guard found of the bar for the call: its parts, or why there are none.
+        guard: BarGuard<FoundBar<DoublePart, DoublePart>>,
+        /// Why the guard finds no bar where `found` is `None`: `NotFound` or `InWindow`.
         elsewhere: BarRead,
         factory_refuses: bool,
         buttons_stay: bool,
@@ -1441,7 +1492,8 @@ mod tests {
         adopted: [usize; BUTTONS],
         /// The searches by kind.
         searches: Cell<usize>,
-        reads: Cell<usize>,
+        /// The reads, those of the parts of the bars included.
+        reads: Rc<Cell<usize>>,
         /// The writes, those of the parts of the bars included.
         writes: Rc<Cell<usize>>,
     }
@@ -1460,7 +1512,7 @@ mod tests {
                     held: None,
                 },
                 found: Some((FIRST, FIRST)),
-                found_parts: None,
+                guard: BarGuard::NotFound,
                 elsewhere: BarRead::NotFound,
                 factory_refuses: false,
                 buttons_stay: false,
@@ -1468,7 +1520,7 @@ mod tests {
                 search_misses: false,
                 adopted: ORIGINALS,
                 searches: Cell::new(0),
-                reads: Cell::new(0),
+                reads: Rc::default(),
                 writes: Rc::default(),
             }
         }
@@ -1495,6 +1547,7 @@ mod tests {
             DoublePart {
                 index,
                 values: Rc::clone(values),
+                reads: Rc::clone(&self.reads),
                 writes: Rc::clone(&self.writes),
             }
         }
@@ -1565,12 +1618,18 @@ mod tests {
             (!self.originals_gone).then_some(*kept)
         }
 
+        /// The guard on the close read: a close of the head is in our window.
         fn adopt(self, originals: [usize; BUTTONS]) -> Result<Self, HeadAnswer> {
             self.adopted = originals;
-            self.found_parts = self.found_bar().map(|(window, content)| FoundBar {
-                content: self.part(&self.state.contents, content),
-                window: self.part(&self.state.windows, window),
-            });
+            let in_window = self.made(originals[CLOSE]) || self.elsewhere == BarRead::InWindow;
+            self.guard = match self.found_bar() {
+                Some((window, content)) => BarGuard::Found(FoundBar {
+                    content: self.part(&self.state.contents, content),
+                    window: self.part(&self.state.windows, window),
+                }),
+                None if in_window => BarGuard::InWindow,
+                None => BarGuard::NotFound,
+            };
             Ok(self)
         }
     }
@@ -1604,22 +1663,8 @@ mod tests {
             })
         }
 
-        fn bar_found(&self) -> BarRead {
-            self.read();
-            if self.made(self.adopted[CLOSE]) {
-                return BarRead::InWindow;
-            }
-            self.found_bar()
-                .map_or(self.elsewhere, |(window, content)| {
-                    BarRead::Guarded(BarValues {
-                        hidden: self.state.contents[content].get(),
-                        ignores_mouse: self.state.windows[window].get(),
-                    })
-                })
-        }
-
-        fn bars(&mut self) -> (Option<&FoundOf<Self>>, &mut Option<HiddenOf<Self>>) {
-            (self.found_parts.as_ref(), &mut self.state.held)
+        fn bars(&mut self) -> (&GuardOf<Self>, &mut Option<HiddenOf<Self>>) {
+            (&self.guard, &mut self.state.held)
         }
 
         fn make_buttons(&mut self) -> Option<[usize; BUTTONS]> {
@@ -1969,32 +2014,44 @@ mod tests {
     /// replaced in part), in two cases: (a) the content view replaced in the same window, (b) the
     /// same content view in another window. A first call holds and hides the bar; the double
     /// replaces the part; the second call, whose plan gives what the plan of the caller gives (the
-    /// values from before the first call, the part not shared given back), reads the two parts
-    /// compared each to its own and answers `Held { bar: Hidden, wrote: true }`; then the giving
-    /// back of `release_full_screen_head` and of the drop of a head: every part of both bars has
-    /// its value from before the first call, and the bar is said given back. Red if the value read
-    /// is kept for the part shared, if the window is compared twice, if the flags of the two parts
-    /// are crossed, or if the giving back at the exit is bounded to the parts not shared.
+    /// values from before the first call, the part not shared given back), reads the bar found with
+    /// the values of its own parts, each read on its own, and the two parts compared each to its
+    /// own, and answers `Held { bar: Hidden, wrote: true }`; then the giving back of
+    /// `release_full_screen_head` and of the drop of a head: every part of both bars has its value
+    /// from before the first call, and the bar is said given back. Red if the value read is kept
+    /// for the part shared, if the window is compared twice, if the flags of the two parts are
+    /// crossed, if the giving back at the exit is bounded to the parts not shared, if the two
+    /// fields are crossed at the read, or if one part is read for both fields.
     #[test]
     fn replaced_in_part_then_given_back_gives_each_part_its_value() {
         // The case, the bar found once the part is replaced (window, content view), the parts of
-        // the bar held the plan gives back (content view, window), and the parts the read finds
-        // the same (window, content view).
+        // the bar held the plan gives back (content view, window), the parts the read finds the
+        // same (window, content view), and the values the read finds on the bar found: in (a), the
+        // new content view shown and the window shared ignoring the mouse, as the first call wrote
+        // it; in (b), the content view shared hidden and the new window taking the mouse.
         let cases = [
             (
                 "the content view replaced in the same window",
                 (FIRST, SECOND),
                 [true, false],
                 (true, false),
+                BarValues {
+                    hidden: false,
+                    ignores_mouse: true,
+                },
             ),
             (
                 "the same content view in another window",
                 (SECOND, FIRST),
                 [false, true],
                 (false, true),
+                BarValues {
+                    hidden: true,
+                    ignores_mouse: false,
+                },
             ),
         ];
-        for (case, found, give_back_held, (same_window, same_content)) in cases {
+        for (case, found, give_back_held, (same_window, same_content), values) in cases {
             let mut double = Double::new();
             let before = double.seen();
             let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
@@ -2034,6 +2091,11 @@ mod tests {
             let read = plan
                 .read
                 .unwrap_or_else(|| panic!("{case}: the plan was not asked"));
+            assert_eq!(
+                read.bar,
+                BarRead::Guarded(values),
+                "{case}: the values of the bar found"
+            );
             let compared = HeldBarRead::Held {
                 same_window,
                 same_content,
