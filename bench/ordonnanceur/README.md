@@ -11,7 +11,7 @@ la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendeme
 |---|---|
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la promesse du point 19 (« les mêmes instructions au retour » d'un tir de minuteur), lue « pas plus lent, mesuré » par la règle du point 30 (e), et la fusion de `tasks-fin-sans-blocage` qui en dépend |
 | **Chantier d'introduction** | P1 (avant la porte, par la décision « Mesurer d'abord ») ; `ordonnanceur-L6` le reprend et le garde |
-| **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_ORDONNANCEUR_HEAD=<révision> cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --`, la commande que le résultat écrit pour être rejouée (voir « Jouer la mesure ») |
+| **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_ORDONNANCEUR_HEAD=<révision> cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --`, le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure ») |
 | **Sortie** | `bench/resultats/P1/ordonnanceur-tir.json` avec les réglages par défaut ; une variante prend un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/ordonnanceur/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
 
@@ -88,7 +88,7 @@ du programme mesuré :
 | durée d'un lancement | de l'ordre d'une à deux secondes (voir « Durée ») |
 
 Tout cela se reconstruit à l'identique par la commande et ses réglages, écrits dans le résultat
-(`bench_settings`, `params` de chaque lancement, `scheduler_config`).
+(`bench_settings`, `scheduler_config` ; les `params` de chaque lancement sont dans ses sorties brutes).
 
 ## Le cadre commun des deux bâtis
 
@@ -276,11 +276,11 @@ référence dans l'autre), sauf ces quatre, que le banc change :
 |-------------------|----------------|----------|
 | `task.frame_workers` | 0 | aucun worker de frame : le fil attaché garde le temps et joue la ronde lui-même (point 30 (a)) |
 | `task.service_workers` | 0 | aucun worker de service, pour la même raison |
-| la sonde de l'étranglement (`throttle.probe`) | éteinte | rien d'autre ne tourne pendant un lot |
+| la sonde de l'étranglement (`task.throttle.probe`) | éteinte | rien d'autre ne tourne pendant un lot |
 | `task.max_timers` | K (`T3DD_ORDONNANCEUR_FIRE_TIMERS`) | la table a K cases, autant que de minuteurs dus à chaque ronde |
 
-Le chemin `periodic-derived` lit en plus `task.timer.tolerance_fraction`, laissé au défaut de
-la crate bâtie. Le résultat écrit **tous** les réglages effectifs de l'ordonnanceur, ceux que le
+Les chemins `periodic-derived` et `one-shot` lisent en plus `task.timer.tolerance_fraction`,
+laissé au défaut de la crate bâtie (sur le délai nul de `one-shot`, la tolérance reste nulle). Le résultat écrit **tous** les réglages effectifs de l'ordonnanceur, ceux que le
 banc change et ceux laissés au défaut, pour chaque chemin de chaque lancement
 (`launches[].paths[].scheduler_config`, la forme `Debug` de `SchedulerConfig`), et une fois par
 bâti (`scheduler_config.head`, `scheduler_config.reference`), avec `same_in_both_builds` : le
@@ -308,8 +308,10 @@ Windows), une ligne d'avertissement le dit sur la sortie d'erreur, et le résult
 (`bench_settings.cycle` : la fréquence, si elle a été donnée, la puce d'où vient le défaut, la
 puce lue ici, et `warning`). La mesure n'est pas refusée pour autant : sur une puce plus
 rapide, le contrôle de N se fait alors sur un cycle trop long, donc plus lâche, ce que le
-résultat dit. Le banc lit le pas de l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin ne tient pas la
-condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
+résultat dit.
+
+Le banc lit le pas de l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin
+ne tient pas la condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
 41,67 ns de l'horloge de 24 MHz de la machine du moment :
 
 | Chemin | N | 1,5 pas ÷ N | Un cycle à 3 696 MHz |
