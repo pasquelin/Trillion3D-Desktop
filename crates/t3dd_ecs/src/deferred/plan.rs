@@ -12,13 +12,13 @@
 //! closes the rounds left empty) and hands on the moves an immediate change left: no cell of
 //! the stores is borrowed, no writer walked, nothing allocated. A point where something waits
 //! begins a change of the stores, borrows the layouts, the table of the entities and the index
-//! of the identities, and passes every writer in the order of the systems, one read of its
-//! state each, walking the blocks only of those whose round is written; it closes the rounds
-//! left empty by counting itself, as a quiet point does, without walking them. Its end
-//! borrows the log of each lane of the writers applied and empties the queues those lanes
-//! filled, none other. The hooks add to it, unplugged, one boolean (the mode of authority)
-//! and two options (the check of the records, the sinks) per application; a lane writes
-//! nothing shared.
+//! of the identities, and passes the writers in the order of the systems (all of them, unless
+//! it stops on its way), one read of its state each, walking the blocks only of those whose
+//! round is written; it closes the rounds left empty by counting itself, as a quiet point
+//! does, without walking them. Its end borrows the log of each lane of the writers applied
+//! and empties the queues those lanes filled, none other. The hooks add to it, unplugged, one
+//! boolean (the mode of authority) and two options (the check of the records, the sinks) per
+//! application; a lane writes nothing shared.
 
 use core::any::Any;
 use core::sync::atomic::Ordering;
@@ -179,8 +179,9 @@ impl CompanionsFilled {
     /// each queue made: they are emptied with the others; then empty, ready for the next
     /// block.
     fn name_in_lane(&mut self, log: &mut LaneLog) {
-        log.made_value_queues(self.made);
-        self.made = 0;
+        if self.made > 0 {
+            log.made_value_queues(core::mem::take(&mut self.made));
+        }
         log.filled_values.append(&mut self.keys);
     }
 }
@@ -3193,7 +3194,7 @@ mod tests {
         // The second writer's system, of rank 2.
         assert_eq!(world.apply.point_in_step, Some(start + 2));
         world.begin_writes(writers[0], 1)?;
-        for &waiting in &writers[1..3] {
+        for &waiting in &writers[1..] {
             assert_eq!(world.begin_writes(waiting, 1), Err(EcsError::Busy));
         }
         Ok(())

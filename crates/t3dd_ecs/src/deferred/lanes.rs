@@ -337,10 +337,11 @@ impl Lane {
     /// of the queues filled take a place as each queue is made (`LaneLog::made_value_queues`):
     /// two bytes per queue made, none per type left unused.
     fn new(types: usize, events: usize) -> Self {
+        let LaneCells { values, events } = LaneCells::new(types, events);
         Self {
             log: AtomicRefCell::new(LaneLog::default()),
-            values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
-            events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
+            values,
+            events,
             pending: AtomicRefCell::new(Vec::new()),
         }
     }
@@ -668,9 +669,25 @@ pub(crate) struct RekeyedDeferred {
     store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
     sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
     references: Box<[bool]>,
-    /// An empty lane for each lane of each writer, in the order of the table and of the lanes:
-    /// its cells of the values and of the events take the queues of that lane.
-    lanes: Vec<Lane>,
+    /// The empty cells of the values and of the events of each lane of each writer, in the
+    /// order of the table and of the lanes: they take the queues of that lane.
+    lanes: Vec<LaneCells>,
+}
+
+/// The cells of the values and of the events of a lane, one per type, empty.
+struct LaneCells {
+    values: Box<[ValueCell]>,
+    events: Box<[EventCell]>,
+}
+
+impl LaneCells {
+    /// The cells of a lane for `types` types of components and `events` types of events.
+    fn new(types: usize, events: usize) -> Self {
+        Self {
+            values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
+            events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
+        }
+    }
 }
 
 impl DeferredCells {
@@ -702,7 +719,7 @@ impl DeferredCells {
             .writers
             .iter()
             .flat_map(|writer| writer.lanes.iter())
-            .map(|_| Lane::new(components, events))
+            .map(|_| LaneCells::new(components, events))
             .collect();
         Ok(RekeyedDeferred {
             store_ops: (0..components)
