@@ -2018,7 +2018,13 @@ impl FrameConductor {
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
         }
-        report.deadline = self.deadline(now, paced);
+        // What the owner's loop sleeps until, and what the board says; an image a host asks for
+        // (`run_one_image`) sleeps by none: without a board, it is not computed.
+        report.deadline = if forced.is_none() || self.status_board.is_some() {
+            self.deadline(now, paced)
+        } else {
+            None
+        };
         if let Some(mut board) = self.status_board.take() {
             board.publish(self, now, report.deadline);
             self.touched.clear();
@@ -3034,6 +3040,9 @@ impl FrameConductor {
                 }
             }
         }
+        // Read once for the loop: no port is replaced, and no image leaves, while it runs.
+        let port_room = self.port.capacity();
+        let master_image = self.master_next_image();
         let mut place = 0;
         while place < self.entries.len() {
             let Ok(raw) = u16::try_from(place) else {
@@ -3041,7 +3050,16 @@ impl FrameConductor {
             };
             place += 1;
             let track = TrackId::from_raw(raw);
-            if !self.at_home(track) || self.port_flight >= self.port.capacity() {
+            // At home: no lot in flight, its input here; what the loop reads of its entry, read
+            // in one search.
+            let Some((costs_seen, retry_at, served_last)) = self
+                .entry(track)
+                .filter(|entry| entry.flight.is_none() && entry.carrier.is_some())
+                .map(|entry| (entry.costs_seen, entry.retry_at, entry.served_last))
+            else {
+                continue;
+            };
+            if self.port_flight >= port_room {
                 continue;
             }
             let is_main = self.main_track == Some(track);
@@ -3064,10 +3082,7 @@ impl FrameConductor {
             }
             // A measure of the costs of the propagation its world has not taken yet asks for
             // its lot of service too: one comparison, while a track has not taken it.
-            let costs_stale = self.costs_owed != 0
-                && self
-                    .entry(track)
-                    .is_some_and(|entry| entry.costs_seen != self.costs_measure);
+            let costs_stale = self.costs_owed != 0 && costs_seen != self.costs_measure;
             // A lot of service asked again for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
@@ -3075,10 +3090,7 @@ impl FrameConductor {
             let (asks, retries) = self
                 .track_lot(track)
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
-            let retry = retries
-                && !self
-                    .entry(track)
-                    .is_some_and(|entry| entry.retry_at.is_some_and(|retry| retry.holds(now)));
+            let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
             let wants = costs_stale || asks || retry;
             let mut reasons = ServiceReasons::default();
             let wanted = if is_main {
@@ -3116,9 +3128,8 @@ impl FrameConductor {
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
-            let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
             if wanted && served_last {
-                match self.launch_steps(track, now, report) {
+                match self.launch_steps(track, now, master_image, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
                     StepsLaunch::Left | StepsLaunch::QueueFull => continue,
@@ -3129,7 +3140,7 @@ impl FrameConductor {
             if wanted {
                 self.launch_service(scheduler, services, track, demand, reasons, report);
             } else {
-                self.launch_steps(track, now, report);
+                self.launch_steps(track, now, master_image, report);
             }
         }
     }
@@ -3437,11 +3448,13 @@ impl FrameConductor {
 
     /// Launches the lot of steps of `track`, if steps are due and it may (`steps_rule`, the one
     /// rule of the fixed and of the variable steps); when the rule says so, a lot of no step
-    /// that empties its mailbox, if it is not empty.
+    /// that empties its mailbox, if it is not empty. `master_image`: the number of the next image
+    /// of the phase master, if there is a stage.
     fn launch_steps(
         &mut self,
         track: TrackId,
         now: Nanos,
+        master_image: Option<u64>,
         report: &mut CycleReport,
     ) -> StepsLaunch {
         let mail_only = match self.steps_rule(track) {
@@ -3451,7 +3464,6 @@ impl FrameConductor {
         };
         let lockstep_phase = self.lockstep;
         let period = self.target_period;
-        let master_image = self.master_next_image();
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
         let Some(sim) = self.tracks.get_mut(track) else {
@@ -3752,6 +3764,8 @@ impl FrameConductor {
         // Whether a track is awake: read at the first image due that it decides, once per pass;
         // an image launched changes the state of no track.
         let mut awake = None;
+        // No port is replaced while the pass runs.
+        let port_room = self.port.capacity();
         // The master's pass looks at the master alone.
         let ranks = match pass {
             ImagePass::Master => master.map_or(0..0, |master| {
@@ -3767,7 +3781,7 @@ impl FrameConductor {
             let output = OutputId(raw);
             let in_ring = self.ring_rank(output);
             let is_master = master == Some(output);
-            if self.port_flight >= self.port.capacity() {
+            if self.port_flight >= port_room {
                 return;
             }
             let Some(stage) = self.stages.get_mut(rank) else {
