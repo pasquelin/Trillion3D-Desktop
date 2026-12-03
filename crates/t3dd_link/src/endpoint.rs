@@ -317,8 +317,9 @@ impl Shared {
     }
 }
 
-/// A handle on an endpoint: stops it, gives it the settings that take effect without a
-/// restart, wakes it, reads its counters. It can be cloned and sent to any thread.
+/// A handle on an endpoint: stops it, wakes it, reads its counters; within the crate, the
+/// module gives it through it the settings that take effect without a restart. It can be
+/// cloned and sent to any thread.
 #[derive(Clone)]
 pub struct EndpointHandle(Arc<Shared>);
 
@@ -337,7 +338,9 @@ impl EndpointHandle {
     /// for the module to start again —, nothing is written and nothing rings. Whether a word
     /// changed and the doorbell rang. One writer at a time (the module, at node S3): no lock,
     /// no allocation; a dozen atomic accesses, and one call to the system when one changed.
-    pub fn set_live(&self, settings: &LinkSettings) -> bool {
+    /// Not given out of the crate: two writers at once could leave words mixed that neither
+    /// wrote.
+    pub(crate) fn set_live(&self, settings: &LinkSettings) -> bool {
         let changed = self.0.hot.write(HotSettings::of(settings));
         if changed {
             self.0.wake();
