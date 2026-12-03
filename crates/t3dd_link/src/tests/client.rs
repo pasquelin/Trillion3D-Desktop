@@ -115,22 +115,19 @@ fn a_busy_refusal_of_a_host_gone_before_the_bound_is_read() -> Outcome {
 #[test]
 fn only_a_bound_refused_on_a_closed_socket_is_read_as_a_host_gone() {
     use std::io::{Error as IoError, ErrorKind};
+
+    use crate::client::closed_by_its_host;
+
     let wait = Duration::from_millis(1);
     let not_valid = IoError::from(ErrorKind::InvalidInput);
-    assert!(crate::client::closed_by_its_host(wait, &not_valid));
-    assert!(!crate::client::closed_by_its_host(
-        Duration::ZERO,
-        &not_valid
-    ));
+    assert!(closed_by_its_host(wait, &not_valid));
+    assert!(!closed_by_its_host(Duration::ZERO, &not_valid));
     for other in [
         ErrorKind::PermissionDenied,
         ErrorKind::OutOfMemory,
         ErrorKind::Other,
     ] {
-        assert!(!crate::client::closed_by_its_host(
-            wait,
-            &IoError::from(other)
-        ));
+        assert!(!closed_by_its_host(wait, &IoError::from(other)));
     }
 }
 

@@ -458,7 +458,7 @@ fn an_opening_that_fails_after_its_files_removes_them() -> Outcome {
     let scratch = new_folder("e")?;
     let dir = private_dir(&scratch);
     crate::private::make_private(&dir)?;
-    let in_the_way = dir.join(format!("h{}.json", std::process::id()));
+    let in_the_way = announcement_file(&dir);
     std::fs::create_dir(&in_the_way)?;
     let opened = open_in_folder(registry()?, LinkSettings::default(), &doorbell, &scratch);
     assert!(opened.is_err(), "the announcement was written");

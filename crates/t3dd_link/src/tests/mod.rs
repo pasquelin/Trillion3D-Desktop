@@ -191,7 +191,7 @@ fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
         Ok(()) => Ok(stream),
         // A socket the host already closed refuses a bound on some systems; a read of it ends
         // at once.
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(stream),
+        Err(error) if crate::client::closed_by_its_host(READ_GUARD, &error) => Ok(stream),
         Err(error) => Err(error.into()),
     }
 }
@@ -267,10 +267,14 @@ fn private_dir(scratch: &Scratch) -> PathBuf {
     scratch.0.join(crate::ENGINE_SUBDIR)
 }
 
+/// The file of the announcement an endpoint of this process writes in the private folder `dir`.
+fn announcement_file(dir: &std::path::Path) -> PathBuf {
+    dir.join(format!("h{}.json", std::process::id()))
+}
+
 /// The announcement an endpoint wrote in the private folder `dir`, read from its file.
 fn announced_in(dir: &std::path::Path) -> Result<HostAnnouncement, Box<dyn Error>> {
-    let path = dir.join(format!("h{}.json", std::process::id()));
-    Ok(HostAnnouncement::read(&path)?)
+    Ok(HostAnnouncement::read(&announcement_file(dir))?)
 }
 
 /// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
@@ -499,7 +503,7 @@ fn two_tracks(
     let (registry, _jobs) = probe::registry_with(&settings)?;
     let rate = core::num::NonZeroU32::new(host().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
-    let main = registry.open_track(t3dd_command::MAIN_TRACK, &limits)?;
+    let main = registry.open_track(MAIN_TRACK, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;
     Ok((registry, main, second))
 }
@@ -835,7 +839,7 @@ fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
         Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
     };
     assert_eq!(mode(&dir)?, 0o700);
-    let announcement_file = dir.join(format!("h{}.json", std::process::id()));
+    let announcement_file = announcement_file(&dir);
     for file in [&socket, &served.announcement.token_file, &announcement_file] {
         assert_eq!(mode(file)?, 0o600, "{}", file.display());
     }
@@ -1326,15 +1330,7 @@ fn each_scope_alone_makes_the_round_trip_of_the_word() {
         terminal_grants: SettingList::of(&terminal_scopes.map(|(scope, _)| scope)),
         ..none.clone()
     };
-    let everything = Grants::NONE
-        .grant(Effect::Observe)
-        .grant(Effect::Control)
-        .grant(Effect::Edit)
-        .grant(Effect::Persist)
-        .grant(Effect::Destroy)
-        .grant(Effect::External)
-        .grant_admin()
-        .grant_approve();
+    let everything = Grants::NONE.grant_all().grant_admin().grant_approve();
     assert_eq!(carried(&every_terminal_scope, true), everything);
     assert_eq!(carried(&every_terminal_scope, false), Grants::NONE);
     let classes = [

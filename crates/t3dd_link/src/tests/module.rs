@@ -152,11 +152,6 @@ impl<T: Any + Send + Sync> WorldAccess for Lent<T> {
     }
 }
 
-/// The folder of run of a new host of the tests.
-pub(super) fn run_folder() -> Result<Scratch, Box<dyn Error>> {
-    new_folder("m")
-}
-
 /// A host of the module `link` alone, off at its launch, on a scheduler of its own, its world
 /// reading the settings of a folder of run of its own.
 pub(super) struct Hosted {
@@ -174,7 +169,7 @@ pub(super) struct Hosted {
 impl Hosted {
     /// The host of `registry`, the module declared and off.
     fn new(registry: &Arc<Registry>) -> Result<Self, Box<dyn Error>> {
-        let run = run_folder()?;
+        let run = new_folder("m")?;
         let (world, settings) = world_reading_link(&run.0)?;
         Self::over(registry, run, world, settings)
     }
@@ -630,14 +625,12 @@ fn a_hot_link_setting_takes_effect_without_a_restart() -> Outcome {
     let registry = registry()?;
     let mut hosted = Hosted::new(&registry)?;
     hosted.switch_on()?;
-    let announcement = hosted.announcement()?;
-    let token = announcement.read_token()?;
-    let mut open = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
+    let mut open = hosted.attach(&ClientIdentity::default())?;
     open.call(&ClientCall::new("command.status", "{}"))?;
     // One place written by the session while it serves: the next connection is refused at the
     // new bound, the open one is still served.
     hosted.write("link.max_connections", SettingValue::Unsigned(1))?;
-    let mut next = raw(&announcement)?;
+    let mut next = raw(&hosted.announcement()?)?;
     assert!(matches!(
         wire::read_to_client(&read_raw(&mut next)?)?,
         ToClient::Refused { code, .. } if code == "command.busy"
@@ -719,6 +712,21 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
     Ok(())
 }
 
+/// Fixed (structure): a change of each value that takes effect without a restart, each list of
+/// scopes included, away from its default.
+const HOT_CHANGES: [fn(&mut LinkSettings); 10] = [
+    |settings| settings.max_connections = 2,
+    |settings| settings.socket_buffer_bytes = crate::SOCKET_BUFFER_LEAST,
+    |settings| settings.request_keys_kept = 3,
+    |settings| settings.request_keys_bytes = crate::MESSAGE_BYTES_LEAST,
+    |settings| settings.write_timeout_ms = 20,
+    |settings| settings.greeting_timeout_ms = 30,
+    |settings| settings.greeting_max_bytes = 512,
+    |settings| settings.grants = SettingList::of(&[LinkScope::Observe]),
+    |settings| settings.terminal_grants = SettingList::of(&[crate::TerminalScope::Observe]),
+    |settings| settings.confirm_classes = SettingList::of(&[crate::LinkClass::External]),
+];
+
 /// A change of `link.*` reaches the loop without an allocation: words written, and one ring.
 /// That it takes no lock is not counted here: what the loop and its handles share holds none.
 #[test]
@@ -727,19 +735,10 @@ fn a_link_setting_change_allocates_nothing() -> Outcome {
     let mut stepped = Stepped::open(settings.clone())?;
     let mut told = Told::over(&stepped.endpoint)?;
     // Every value that takes effect without a restart changed, the lists of scopes included.
-    let changed = LinkSettings {
-        max_connections: 2,
-        socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
-        request_keys_kept: 3,
-        request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
-        write_timeout_ms: 20,
-        greeting_timeout_ms: 30,
-        greeting_max_bytes: 512,
-        grants: SettingList::of(&[LinkScope::Observe]),
-        terminal_grants: SettingList::of(&[crate::TerminalScope::Observe]),
-        confirm_classes: SettingList::of(&[crate::LinkClass::External]),
-        ..settings
-    };
+    let mut changed = settings;
+    for change in HOT_CHANGES {
+        change(&mut changed);
+    }
     let counted = allocation_counter::measure(|| told.tell(&changed));
     assert_eq!(counted.count_total, 0, "{counted:?}");
     assert_eq!(stepped.endpoint.hot_changes_written(), 1);
@@ -760,48 +759,11 @@ fn each_hot_link_setting_changed_alone_rings_the_loop() -> Outcome {
     // What the opening left to read, taken.
     stepped.turn_now(start)?;
     let mut told = Told::over(&stepped.endpoint)?;
-    let alone = [
-        LinkSettings {
-            max_connections: 2,
-            ..settings.clone()
-        },
-        LinkSettings {
-            socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
-            ..settings.clone()
-        },
-        LinkSettings {
-            request_keys_kept: 3,
-            ..settings.clone()
-        },
-        LinkSettings {
-            request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
-            ..settings.clone()
-        },
-        LinkSettings {
-            write_timeout_ms: 20,
-            ..settings.clone()
-        },
-        LinkSettings {
-            greeting_timeout_ms: 30,
-            ..settings.clone()
-        },
-        LinkSettings {
-            greeting_max_bytes: 512,
-            ..settings.clone()
-        },
-        LinkSettings {
-            grants: SettingList::of(&[LinkScope::Observe]),
-            ..settings.clone()
-        },
-        LinkSettings {
-            terminal_grants: SettingList::of(&[crate::TerminalScope::Observe]),
-            ..settings.clone()
-        },
-        LinkSettings {
-            confirm_classes: SettingList::of(&[crate::LinkClass::External]),
-            ..settings.clone()
-        },
-    ];
+    let alone = HOT_CHANGES.map(|change| {
+        let mut changed = settings.clone();
+        change(&mut changed);
+        changed
+    });
     let mut written = 0;
     for told_now in alone.iter().flat_map(|changed| [changed, &settings]) {
         told.tell(told_now);
