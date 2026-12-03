@@ -2557,8 +2557,9 @@ impl SettingsRegistry {
             }
         }
         let mut posed = 0_u32;
-        let mut session_lists: Vec<SettingKey> = Vec::new();
-        let mut lists_file: Option<Box<str>> = None;
+        // How many lists of a file of the session are still posed once checked: the first ones of
+        // `prepared.session_lists`.
+        let mut posed_lists = 0;
         let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
@@ -2619,18 +2620,13 @@ impl SettingsRegistry {
             }
             FileLayer::Session => {
                 // The lists it poses keep its file in the table of the lists of the session, once
-                // the judgment kept them.
-                session_lists = snapshot
-                    .values
-                    .iter()
-                    .filter(|(key, _)| {
-                        self.info(*key)
-                            .is_some_and(|info| info.kind.shape == Shape::List)
-                    })
-                    .map(|(key, _)| *key)
-                    .collect();
-                if !session_lists.is_empty() {
-                    lists_file = snapshot.origin.as_ref().map(|origin| origin.path.clone());
+                // the judgment kept them: those its check kept move to the front, in place.
+                let lists = &mut prepared.session_lists;
+                for at in 0..lists.len() {
+                    if snapshot.get(lists[at].0).is_some() {
+                        lists.swap(posed_lists, at);
+                        posed_lists += 1;
+                    }
                 }
                 // Its lines that leave name its file: its origin moved out while it is judged,
                 // given back to it after, never copied.
@@ -2741,24 +2737,20 @@ impl SettingsRegistry {
         for &key in &prepared.changed {
             self.mark_for(key, ctx);
         }
-        out.released_prepared.push(prepared);
         // The sets its lines touch are judged once resolved, its own lines leaving first; the
         // refusals are its answer's, at their place, after those of the reading.
         self.judging.arriving = self.arriving_of(layer, ctx);
         self.drain(Cause::File, invocation, subscribed, out);
         self.judging.arriving = None;
-        // The lists the session took from its file, still posed once judged: their file.
-        if let Some(file) = lists_file {
-            for key in session_lists {
-                if !self.judging.on || self.judging.arriving_keys.contains(&key) {
-                    crate::registry::build::set_list_file(
-                        &mut self.session_list_files,
-                        key,
-                        file.clone(),
-                    );
-                }
+        // The lists the session took from its file, still posed once judged: the path of each
+        // moves into the table, and the one it replaces leaves with the prepared source, freed
+        // off the frame.
+        for (key, path) in prepared.session_lists.iter_mut().take(posed_lists) {
+            if !self.judging.on || self.judging.arriving_keys.contains(key) {
+                crate::registry::build::set_list_file(&mut self.session_list_files, *key, path);
             }
         }
+        out.released_prepared.push(prepared);
         self.release_stash(out);
         // The origin of an import goes back to its file, which leaves to be freed off the frame.
         if let Some(origin) = self.judging.import_origin.take()

@@ -1082,6 +1082,16 @@ impl SettingsRegistry {
         let count = self.settings.len();
         self.session = vec![None; count];
         self.user = vec![None; count];
+        // One place for each list the session may pose, in the table of the files of its lists:
+        // an import never grows it on the frame.
+        let session_lists = self
+            .settings
+            .iter()
+            .filter(|info| {
+                info.kind.shape == Shape::List && info.decl.sources.contains(Source::Session)
+            })
+            .count();
+        self.session_list_files.reserve_exact(session_lists);
         self.common = (0..count)
             .map(|_| Resolved::new(SettingValue::Empty, Position::Default { derived: false }))
             .collect();
@@ -1178,7 +1188,7 @@ impl SettingsRegistry {
     fn refuse_lists_past_cap(&mut self, held_lists: Vec<HeldList>, report: &mut FreezeReport) {
         let cap = self.own.max_list_items;
         self.refuse_held_lists(cap, &mut report.file_errors, false);
-        for list in held_lists {
+        for mut list in held_lists {
             if entry_past_cap(&list.entry.value, cap) {
                 let error = list_refusal(&self.index, list.key, list.entry.origin);
                 report.file_errors.push((list.path, error));
@@ -1189,7 +1199,7 @@ impl SettingsRegistry {
             }
             let store = if list.session {
                 // The file of a list of the session, which its store by key does not keep.
-                set_list_file(&mut self.session_list_files, list.key, list.path);
+                set_list_file(&mut self.session_list_files, list.key, &mut list.path);
                 &mut self.session
             } else {
                 &mut self.user
@@ -1862,15 +1872,17 @@ pub(crate) fn remember_refused(refused: &mut Vec<SettingKey>, key: SettingKey) {
     }
 }
 
-/// Sets `path` as the file the list of the session of `key` comes from.
+/// Sets `path` as the file the list of the session of `key` comes from: it moves into the
+/// table, and the path it replaces, if any, takes its place in `path`; nothing is copied. The
+/// freeze reserved a place for each list the session may pose: nothing grows the table.
 pub(crate) fn set_list_file(
     files: &mut Vec<(SettingKey, Box<str>)>,
     key: SettingKey,
-    path: Box<str>,
+    path: &mut Box<str>,
 ) {
     match files.binary_search_by_key(&key, |(held, _)| *held) {
-        Ok(at) => files[at].1 = path,
-        Err(at) => files.insert(at, (key, path)),
+        Ok(at) => core::mem::swap(&mut files[at].1, path),
+        Err(at) => files.insert(at, (key, core::mem::take(path))),
     }
 }
 

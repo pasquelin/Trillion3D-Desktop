@@ -384,6 +384,10 @@ pub struct PreparedSource {
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
     pub kept: Vec<KeptEntry>,
+    /// For a file of the session, each setting it gives a list, sorted, with the path of the
+    /// file, made off the frame: the swap moves the path of each list it poses into the table
+    /// of the files of the lists of the session, without a copy. Empty for any other source.
+    pub session_lists: Vec<(SettingKey, Box<str>)>,
 }
 
 impl PreparedSource {
@@ -398,6 +402,7 @@ impl PreparedSource {
             shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
+            session_lists: Vec::new(),
         }
     }
 }
@@ -441,6 +446,17 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         ));
     }
     limits.sort_by_key(|limit| (limit.key, limit.at));
+    // A list is the only value the cap of every list refuses: the only one whose file the
+    // session keeps.
+    let session_lists = if layer == FileLayer::Session {
+        sorted
+            .iter()
+            .filter(|(_, entry)| matches!(entry.value, EntryValue::Value(SettingValue::List(_))))
+            .map(|(key, _)| (*key, origin.path.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let snapshot = SourceSnapshot {
         origin: Some(origin),
         values: sorted,
@@ -461,6 +477,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         shape: None,
         errors,
         kept,
+        session_lists,
     }
 }
 

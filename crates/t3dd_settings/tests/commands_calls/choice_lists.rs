@@ -558,6 +558,47 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
     Ok(())
 }
 
+#[cfg(feature = "author-files")]
+#[test]
+fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path};
+
+    // Two files imported in turn give the session a list of 800 notes, the second after the
+    // first: the path of each moves into the table of the files of the lists of the session.
+    let mut host = capped_host(PROJECT_AT_2048);
+    let imports = ["project:exports/first.json", "project:exports/second.json"];
+    for import in imports {
+        let path = StoragePath::parse(import).ok_or("a path")?;
+        host.put(&path, &player_with_notes(800));
+        let imported = host.run("setting.import", &json!({ "path": import }).to_string());
+        assert_eq!(imported.status, Status::Done, "{imported:?}");
+    }
+    assert_eq!(count_of(&mut host, NOTES)?, 800);
+    // The project lowers the cap: the list of the session is refused in the file it came from
+    // last, and in no other.
+    host.put(&project_path(PROJECT_FILE), &capping_project(512));
+    let reload = host.run(
+        "setting.file.reload",
+        &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let refused = refusals(&reload);
+    assert!(
+        refused.iter().any(|(name, code, message)| {
+            name == NOTES && code == "setting.list_too_long" && message.contains(imports[1])
+        }),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .iter()
+            .all(|(_, _, message)| !message.contains(imports[0])),
+        "{refused:?}"
+    );
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    Ok(())
+}
+
 /// The file of the project that raises the cap of every list to 4 096.
 #[cfg(feature = "author-files")]
 const PROJECT_AT_4096: &str =
