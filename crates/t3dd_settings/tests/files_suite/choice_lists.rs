@@ -114,52 +114,50 @@ fn long_notes(count: usize, cap: Option<u32>) -> (String, String) {
 }
 
 /// The line of the first item of the list `long_notes` writes.
+#[cfg(feature = "author-files")]
 const FIRST_NOTE_LINE: u32 = 4;
 
 /// The line of the entry of the list `long_notes` writes.
 #[cfg(feature = "author-files")]
 const NOTES_LINE: u32 = 3;
 
-/// The most items the cap of every list admits: the cap a launch reads at.
-#[cfg(feature = "author-files")]
-fn most_items() -> u32 {
-    t3dd_settings::RegistrySettings::reading_at_launch().max_list_items
+/// The count of items of the list `value` holds.
+fn items_of(value: &EntryValue) -> usize {
+    match value {
+        EntryValue::Value(SettingValue::List(items)) => items.len(),
+        other => panic!("a list: {other:?}"),
+    }
 }
 
 #[test]
 fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> {
     let index = index_with_choices();
     let cap = own().max_list_items;
-    let count = usize::try_from(cap).map_err(|error| error.to_string())? + 1;
-    let (_, json) = long_notes(count, None);
-    // A file of the author, which may raise the cap itself, is read at the most it admits:
-    // refused at the item past it, its line and column.
+    let at_cap = usize::try_from(cap).map_err(|error| error.to_string())?;
+    // A file of the author, which may raise the cap itself, is read at the most it admits, not
+    // at the cap resolved: a list past it is read whole, the registry judges it.
     #[cfg(feature = "author-files")]
     {
-        let most = most_items();
-        let past = usize::try_from(most).map_err(|error| error.to_string())? + 1;
-        let (toml, _) = long_notes(past, None);
+        let notes = setting(&index, "pick.notes");
+        let (toml, _) = long_notes(at_cap + 1, None);
         let parsed = crate::common::project(&toml, &index);
-        assert_eq!(
-            crate::common::errors_at(&parsed.errors),
-            [(
-                String::from("setting.list_too_long"),
-                FIRST_NOTE_LINE + most,
-                1
-            )]
-        );
-        assert!(
-            parsed.errors[0].message.contains(&format!(
-                "a list past {most} items, the most setting.max_list_items admits"
-            )),
-            "{}",
-            parsed.errors[0].message
-        );
-        assert!(parsed.values.is_empty(), "{:?}", parsed.values);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(value_of(&parsed, notes).map(items_of), Some(at_cap + 1));
     }
-    #[cfg(not(feature = "author-files"))]
-    let _ = FIRST_NOTE_LINE;
-    // The command line, as `setting.set` reads it: the message names the setting to raise.
+    // The command line, as `setting.set` reads it, at the cap resolved: a list of as many items
+    // as the cap is read whole.
+    let (_, json) = long_notes(at_cap, None);
+    let argument = format!("pick.notes={json}");
+    let read = read_command_line(&["--set", &argument], &index, &own());
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    let read_items: Vec<_> = read
+        .settings
+        .iter()
+        .map(|setting| items_of(&setting.value))
+        .collect();
+    assert_eq!(read_items, [at_cap]);
+    // One more is refused, the message naming the setting to raise.
+    let (_, json) = long_notes(at_cap + 1, None);
     let argument = format!("pick.notes={json}");
     let read = read_command_line(&["--set", &argument], &index, &own());
     let refused: Vec<_> = read
@@ -176,6 +174,24 @@ fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> 
         "{refused:?}"
     );
     assert!(read.settings.is_empty());
+    // A small cap given cuts the reading at the item past it, as it cuts at any cap.
+    let small = t3dd_settings::RegistrySettings {
+        max_list_items: 3,
+        ..own()
+    };
+    let read = read_command_line(
+        &["--set", r#"pick.notes=["a","b","c","d"]"#],
+        &index,
+        &small,
+    );
+    let refused: Vec<_> = read
+        .errors
+        .iter()
+        .map(|error| error.code.to_string())
+        .collect();
+    assert_eq!(refused, ["setting.list_too_long"]);
+    let read = read_command_line(&["--set", r#"pick.notes=["a","b","c"]"#], &index, &small);
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
     Ok(())
 }
 
