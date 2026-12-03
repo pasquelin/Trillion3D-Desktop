@@ -495,8 +495,7 @@ pub struct BoundaryReport {
     pub woke: bool,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
-    /// for a pass of node S2, which ranges no read, and for a boundary that ranged no read
-    /// and left none with node 2: nothing reads it then, and no clock is read for it.
+    /// for a pass of node S2, which ranges no read.
     pub reads_deadline: Nanos,
 }
 
@@ -673,20 +672,14 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     } = input;
     let mut report = BoundaryReport::default();
     let budget_ns = budget.budget_ns();
-    // The instant the boundary began, read at its first use only: the open gestures, or,
-    // under a budget, the first piece of work (an envelope waiting, a call held or taken, a
-    // read finished or still with node 2, a game action dated). A boundary with nothing to
-    // do reads no clock.
+    // The instant the boundary began: read here under a budget, whose end is the deadline of
+    // the reads; without a limit, read only when the open gestures need it. A call is timed
+    // only under a budget.
     let mut start = None;
-    if !commands.gestures.open.is_empty()
-        || (budget_ns.is_some()
-            && !(commands.waiting.is_empty()
-                && commands.deferred.is_empty()
-                && commands.again.is_empty()
-                && commands.dated.is_empty()))
-    {
-        began(registry, &mut start);
-    }
+    report.reads_deadline = Nanos(match budget_ns {
+        Some(budget_ns) => began(registry, &mut start).saturating_add(budget_ns),
+        None => u64::MAX,
+    });
     let mut woke = false;
     // Its calls rank after those of the step already ranked (the commands of the systems, a
     // boundary of a lot without a step); otherwise the ranks of the step start here.
@@ -756,10 +749,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         0
     };
     commands.reads_out = in_flight > 0;
-    // Reads still with node 2 take the deadline of this boundary.
-    if in_flight > 0 && budget_ns.is_some() {
-        began(registry, &mut start);
-    }
     // 2. The calls not over at the last boundary first, then those of the surfaces: every
     // accepted call has a place for its envelope.
     while let Some(envelope) = commands.again.pop_back() {
@@ -781,9 +770,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         let Some(envelope) = inbound.inbound.pop() else {
             break;
         };
-        if budget_ns.is_some() {
-            began(registry, &mut start);
-        }
         if envelope.kind == CallKind::SourceEnded {
             let source = envelope.invocation.source;
             crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
@@ -998,13 +984,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     }
     report.woke = woke;
     // Without a limit, no deadline; under one, its end from the instant the boundary began.
-    // A boundary that never read it ranged no read and holds none: nothing reads its
-    // deadline, which stays zero.
-    report.reads_deadline = Nanos(match (budget_ns, start) {
-        (None, _) => u64::MAX,
-        (Some(budget_ns), Some(start)) => start.saturating_add(budget_ns),
-        (Some(_), None) => 0,
-    });
     report
 }
 

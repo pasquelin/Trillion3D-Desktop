@@ -236,23 +236,16 @@ fn the_boundary_report_gives_the_deadline_of_its_reads() -> Outcome {
     // A budget without limit: the reads have no deadline.
     assert_eq!(track.budget.budget_ns(), None);
     assert_eq!(track.step(&registry).reads_deadline, Nanos(u64::MAX));
-    // A budget: its end, from the instant the boundary began, for the read it ranges.
+    // A budget: its end, from the instant the boundary began.
     track.budget = BoundaryBudget::with_defaults(STEP_NS);
     let budget_ns = track.budget.budget_ns().ok_or("a budget with a limit")?;
-    let mut source = interface();
-    let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}"));
     let before = registry.clock.now().0;
-    let report = track.step(&registry);
+    let deadline = track.step(&registry).reads_deadline.0;
     let after = registry.clock.now().0;
-    assert_eq!(report.reads, 1);
-    let deadline = report.reads_deadline.0;
     assert!(
         (before + budget_ns..=after + budget_ns).contains(&deadline),
         "{before} + {budget_ns} <= {deadline} <= {after} + {budget_ns}"
     );
-    // A boundary that ranges no read and holds none reads no clock for a deadline nobody
-    // reads.
-    assert_eq!(track.step(&registry).reads_deadline, Nanos(0));
     Ok(())
 }
 

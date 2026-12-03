@@ -96,22 +96,28 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
 }
 
 #[test]
-fn an_idle_boundary_reads_no_clock() -> Outcome {
+fn an_idle_boundary_reads_the_clock_once_under_a_budget_and_never_without() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    for budget in [
-        track.budget,
-        crate::settings::BoundaryBudget::with_defaults(STEP_NS),
-    ] {
-        track.budget = budget;
-        let read = counted_during(Probe::BoundaryClock, || {
-            for _ in 0..IDLE_STEPS {
-                track.step(&registry);
-            }
-        });
-        assert_eq!(read, 0, "reads of the clock with nothing to do");
-    }
+    // Without a limit, no deadline and no call to time: no clock.
+    let read = counted_during(Probe::BoundaryClock, || {
+        for _ in 0..IDLE_STEPS {
+            track.step(&registry);
+        }
+    });
+    assert_eq!(read, 0, "reads of the clock without a limit, nothing to do");
+    // Under a budget, its beginning, for the deadline of the reads, once a boundary.
+    track.budget = crate::settings::BoundaryBudget::with_defaults(STEP_NS);
+    let read = counted_during(Probe::BoundaryClock, || {
+        for _ in 0..IDLE_STEPS {
+            track.step(&registry);
+        }
+    });
+    assert_eq!(
+        read, IDLE_STEPS,
+        "reads of the clock under a budget, nothing to do"
+    );
     // Two calls under a budget: the start, then the beginning and the end of each; the end
     // of the first is the instant the second is judged at.
     queue_set(&registry, &mut source, 1)?;
