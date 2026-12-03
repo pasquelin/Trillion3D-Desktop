@@ -1686,6 +1686,9 @@ pub(super) mod tests {
                 .sum::<u64>()
         };
         let before = woken(shared);
+        // A role handed over by a counted keeper wakes nobody more when the chain woke one
+        // already: only the calls tell it.
+        let hand_overs_before = shared.sleep.hand_overs.load(Ordering::Relaxed);
         super::unpark_participant(shared, keeper);
         assert!(until(|| shared.sleep.searching(Family::Service) == 1));
         scheduler.spawn_fixed(
@@ -1700,6 +1703,11 @@ pub(super) mod tests {
             woken(shared) - before,
             1,
             "a counted keeper handed its role over"
+        );
+        assert_eq!(
+            shared.sleep.hand_overs.load(Ordering::Relaxed),
+            hand_overs_before,
+            "a counted keeper that found work handed its role over as well"
         );
         Ok(())
     }
