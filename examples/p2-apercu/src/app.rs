@@ -1497,7 +1497,8 @@ impl Running {
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
-        self.system_menu.follow(&self.session.editor);
+        self.system_menu
+            .follow(&self.session.editor, self.inputs.documents.recent());
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
@@ -3534,7 +3535,12 @@ impl Running {
         self.woken = true;
         self.texts.scene_tip.clear();
         self.window.set_title(TITLE.text(asked));
-        match SystemMenu::install(asked, &self.session.editor) {
+        match SystemMenu::install(sysmenu::MenuState {
+            language: asked,
+            editor: &self.session.editor,
+            recent: self.inputs.documents.recent(),
+            scale: self.window.scale_factor(),
+        }) {
             Ok(menu) => self.system_menu = menu,
             Err(message) => eprintln!("p2-apercu: {message}"),
         }
@@ -3564,6 +3570,13 @@ impl Running {
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
         self.system_menu.clicked(event);
+        // File › Recent documents: the document of the row opens again.
+        if let Some(document) = sysmenu::recent_of(event) {
+            self.inputs.documents.open_document(document);
+            self.layer_stale = true;
+            self.woken = true;
+            return;
+        }
         let row = sysmenu::line_of(event).map(|line| line.row);
         // The page of the shortcuts: chosen in the window open, or the one it opens on.
         if row == Some(shell::Row::Shortcuts) {
@@ -5414,7 +5427,13 @@ impl App {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
         }
-        let system_menu = SystemMenu::install(language, &session.editor)?;
+        let inputs = Inputs::new();
+        let system_menu = SystemMenu::install(sysmenu::MenuState {
+            language,
+            editor: &session.editor,
+            recent: inputs.documents.recent(),
+            scale: window.scale_factor(),
+        })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
         // The buttons of the system on the line of the header from the start.
         let mut system_buttons = SystemButtons::new(self.options.full_screen_head);
@@ -5437,7 +5456,7 @@ impl App {
             zones: Zones::default(),
             sashes: [widgets::Sash::default(); Edge::ALL.len()],
             ui: Ui::new(),
-            inputs: Inputs::new(),
+            inputs,
             focus: None,
             over_shelves: false,
             over_tree: false,

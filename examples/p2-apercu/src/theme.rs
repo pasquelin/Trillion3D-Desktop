@@ -314,6 +314,10 @@ pub(crate) const MENU_MOST: f64 = 512.0;
 pub(crate) const MENU_SHORTCUT_GAP: f64 = 20.0;
 /// The space inside a menu, around its rows; inside a toolbar.
 pub(crate) const MENU_PADDING: f64 = 4.0;
+/// Fixed (format): the side of the picture of a row of a menu of the system, in points: the
+/// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
+/// [`ICON_SMALL`], at its middle.
+pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
 /// A search in a line of title, at most.
 pub(crate) const HEADER_SEARCH: f64 = 260.0;
 /// A button of a glyph with its words: the room at each end, and between the glyph and the words.

@@ -163,6 +163,28 @@ impl Glyph {
         let at = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
         Self::put(canvas, text, icon, (at, side), color);
     }
+
+    /// The picture of `icon` alone for the system (the row of one of its menus): `glyph` pixels
+    /// square in `color` at the middle of a clear square `side` pixels large, its pixels red,
+    /// green, blue and alpha, and its side. The glyph keeps its color to its smoothed edges.
+    pub(crate) fn picture(icon: Icon, color: Pixel, (side, glyph): (i64, i64)) -> (Vec<u8>, u32) {
+        let glyph = glyph.min(side);
+        let size = u32::try_from(side).unwrap_or(0);
+        let mut canvas = Canvas::with_capacity(usize::try_from(side * side).unwrap_or(0));
+        canvas.resize(size, size);
+        let [blue, green, red, _] = color;
+        canvas.fill(0, 0, side, side, [blue, green, red, 0]);
+        let at = (side - glyph) / 2;
+        crate::icons::draw(&mut canvas, icon, at, at, glyph, color);
+        let pixels = canvas
+            .bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|[blue, green, red, alpha]| [*red, *green, *blue, *alpha])
+            .collect();
+        (pixels, size)
+    }
 }
 
 /// A glyph with its words after it, both in the middle of their band: a face of the status bar,

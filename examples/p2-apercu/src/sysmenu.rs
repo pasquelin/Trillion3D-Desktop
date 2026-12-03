@@ -12,11 +12,17 @@
 //! macOS alone: only the first is compiled here.
 
 use muda::accelerator::Accelerator;
-use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{
+    CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+};
 
-use crate::labels::Language;
+use crate::canvas::Pixel;
+use crate::icons::Icon;
+use crate::labels::{Label, Language};
+use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
 use crate::session::Editor;
 use crate::shell::{Line, MENUS, Row};
+use crate::theme;
 
 /// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them while
 /// the engine plays none of their rows, so that they reach the field that has the keyboard.
@@ -45,7 +51,7 @@ impl Shown {
     }
 }
 
-/// The bar of menus of the system, and its rows that tick.
+/// The bar of menus of the system, its rows that tick, and File › Recent documents.
 pub(crate) struct SystemMenu {
     /// Kept alive while the bar shows it.
     _bar: Menu,
@@ -53,6 +59,98 @@ pub(crate) struct SystemMenu {
     language: Language,
     /// The rows that tick.
     ticks: Vec<Tick>,
+    /// The pixels of a point of the screen: the pictures of its rows are drawn at it.
+    scale: f64,
+    /// File › Recent documents, once built.
+    recent: Option<RecentMenu>,
+}
+
+/// File › Recent documents in the bar: its submenu, the place of its row in the table (its menu,
+/// its row), and the documents it lists, by their places in [`DOCUMENTS`]: its rows are written
+/// again only when they change.
+struct RecentMenu {
+    submenu: Submenu,
+    at: (usize, usize),
+    shown: ([usize; DOCUMENT_COUNT], usize),
+}
+
+/// The documents of `recent` as File › Recent documents keeps them to know when they change.
+fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
+    let count = recent.len().min(DOCUMENT_COUNT);
+    let mut held = [0; DOCUMENT_COUNT];
+    held[..count].copy_from_slice(&recent[..count]);
+    (held, count)
+}
+
+/// A row of File › Recent documents: its identity, its words, and the glyph and the tint of the
+/// kind of its document; the greyed row that says there is none has no glyph and plays nothing.
+#[derive(Debug, PartialEq)]
+struct RecentRow {
+    id: String,
+    words: &'static str,
+    kind: Option<(Icon, Pixel)>,
+}
+
+/// The rows of File › Recent documents at `at` (its menu, its row), in `language`, for the
+/// documents `recent`, by their places in [`DOCUMENTS`], the most recent first: a row each, its
+/// identity naming its document; or, with none, one greyed row that says so.
+fn recent_rows(at: (usize, usize), recent: &[usize], language: Language) -> Vec<RecentRow> {
+    let mut rows: Vec<RecentRow> = recent
+        .iter()
+        .filter_map(|document| {
+            let (kind, name) = DOCUMENTS.get(*document)?;
+            let kind = &NEW_KINDS[*kind];
+            Some(RecentRow {
+                id: id_of(at.0, at.1, Some(*document)),
+                words: name,
+                kind: Some((kind.icon, kind.tint)),
+            })
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(RecentRow {
+            id: format!("{}.none", id_of(at.0, at.1, None)),
+            words: Label::RecentNone.text(language),
+            kind: None,
+        });
+    }
+    rows
+}
+
+/// The pixels of the picture of a row of a menu of the system, red, green, blue and alpha, and
+/// its side: `icon` in `tint` at the middle of a clear square of
+/// [`theme::SYSTEM_MENU_PICTURE`] points, at `scale` pixels a point.
+fn picture_pixels((icon, tint): (Icon, Pixel), scale: f64) -> (Vec<u8>, u32) {
+    let side = theme::px(theme::SYSTEM_MENU_PICTURE, scale);
+    let glyph = theme::px(theme::ICON_SMALL, scale);
+    crate::widgets::Glyph::picture(icon, tint, (side, glyph))
+}
+
+/// Puts `rows` in `submenu`, each with the picture of its kind at `scale`; the greyed one alone.
+fn fill_recent(submenu: &Submenu, rows: &[RecentRow], scale: f64) -> Result<(), muda::Error> {
+    for row in rows {
+        match row.kind {
+            Some(kind) => {
+                let (pixels, side) = picture_pixels(kind, scale);
+                let picture = muda::Icon::from_rgba(pixels, side, side).ok();
+                let item = IconMenuItem::with_id(row.id.as_str(), row.words, true, picture, None);
+                submenu.append(&item)?;
+            }
+            None => submenu.append(&MenuItem::with_id(row.id.as_str(), row.words, false, None))?,
+        }
+    }
+    Ok(())
+}
+
+/// The document a row of File › Recent documents clicked opens again, by its place in
+/// [`DOCUMENTS`], if `event` names one.
+pub(crate) fn recent_of(event: &MenuEvent) -> Option<usize> {
+    let mut parts = event.id.0.split('.');
+    let menu: usize = parts.next()?.parse().ok()?;
+    let row: usize = parts.next()?.parse().ok()?;
+    let document: usize = parts.next()?.parse().ok()?;
+    let line = MENUS.get(menu)?.1.get(row)?;
+    (line.row == Row::Recent && document < DOCUMENT_COUNT).then_some(document)
 }
 
 /// Whether the row `line` names a panel in a window of its own, as `editor` stands.
@@ -112,14 +210,25 @@ fn attach(bar: &Menu) {
     bar.init_for_nsapp();
 }
 
-/// The item of the bar for `line`, at `place`, in `language`, ticked as `editor` stands; the rows
-/// that tick are kept in `ticks`.
+/// What the bar is built from: its language, the editor its ticks follow, the documents of the
+/// project opened last (File › Recent documents), the pixels of a point of the screen.
+#[derive(Clone, Copy)]
+pub(crate) struct MenuState<'a> {
+    pub(crate) language: Language,
+    pub(crate) editor: &'a Editor,
+    pub(crate) recent: &'a [usize],
+    pub(crate) scale: f64,
+}
+
+/// The item of the bar for `line`, at `place`, as `state` stands; the rows that tick are kept in
+/// `ticks`, File › Recent documents in `recent`.
 fn item_of(
     line: &'static Line,
     (menu, row, within): (usize, usize, Option<usize>),
-    (language, editor): (Language, &Editor),
-    ticks: &mut Vec<Tick>,
+    state: MenuState<'_>,
+    (ticks, recent): (&mut Vec<Tick>, &mut Option<RecentMenu>),
 ) -> Result<Box<dyn IsMenuItem>, muda::Error> {
+    let (language, editor) = (state.language, state.editor);
     let words = line.text_now(language, editor);
     let id = id_of(menu, row, within);
     Ok(match line.row {
@@ -139,9 +248,21 @@ fn item_of(
         Row::Sub(lines) => {
             let hung = Submenu::new(words, true);
             for (place, one) in lines.iter().enumerate() {
-                let item = item_of(one, (menu, row, Some(place)), (language, editor), ticks)?;
+                let item = item_of(one, (menu, row, Some(place)), state, (ticks, recent))?;
                 hung.append(item.as_ref())?;
             }
+            Box::new(hung)
+        }
+        // The documents opened last, as the welcome lists them: same order, glyph and tint.
+        Row::Recent => {
+            let hung = Submenu::new(words, true);
+            let rows = recent_rows((menu, row), state.recent, language);
+            fill_recent(&hung, &rows, state.scale)?;
+            *recent = Some(RecentMenu {
+                submenu: hung.clone(),
+                at: (menu, row),
+                shown: held(state.recent),
+            });
             Box::new(hung)
         }
         _ => match line.row.ticked(editor) {
@@ -160,15 +281,16 @@ fn item_of(
 }
 
 impl SystemMenu {
-    /// Puts the menus in the bar of the system, in `language`, ticked as `editor` stands.
-    pub(crate) fn install(language: Language, editor: &Editor) -> Result<Self, String> {
+    /// Puts the menus in the bar of the system, as `state` stands.
+    pub(crate) fn install(state: MenuState<'_>) -> Result<Self, String> {
         let failed = |error: muda::Error| format!("the bar of menus of the system: {error}");
         let bar = Menu::new();
         let mut ticks = Vec::new();
+        let mut recent = None;
         for (menu, (title, lines)) in MENUS.iter().enumerate() {
-            let submenu = Submenu::new(title.text(language), true);
+            let submenu = Submenu::new(title.text(state.language), true);
             for (row, line) in lines.iter().enumerate() {
-                let item = item_of(line, (menu, row, None), (language, editor), &mut ticks)
+                let item = item_of(line, (menu, row, None), state, (&mut ticks, &mut recent))
                     .map_err(failed)?;
                 submenu.append(item.as_ref()).map_err(failed)?;
             }
@@ -177,15 +299,27 @@ impl SystemMenu {
         attach(&bar);
         Ok(Self {
             _bar: bar,
-            language,
+            language: state.language,
             ticks,
+            scale: state.scale,
+            recent,
         })
     }
 
-    /// Ticks the rows as `editor` stands, and words anew the row of a panel that went into a
-    /// window of its own or came back: only the rows that show otherwise are written, none asked
-    /// to the system.
-    pub(crate) fn follow(&mut self, editor: &Editor) {
+    /// Ticks the rows as `editor` stands, words anew the row of a panel that went into a window
+    /// of its own or came back, and lists again in File › Recent documents the documents `recent`
+    /// once they changed: only the rows that show otherwise are written, none asked to the system.
+    pub(crate) fn follow(&mut self, editor: &Editor, recent: &[usize]) {
+        if let Some(menu) = self.recent.as_mut()
+            && menu.shown != held(recent)
+        {
+            while menu.submenu.remove_at(0).is_some() {}
+            let rows = recent_rows(menu.at, recent, self.language);
+            if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
+                eprintln!("p2-apercu: the recent documents of the bar of menus: {error}");
+            }
+            menu.shown = held(recent);
+        }
         for (line, check, shown) in &mut self.ticks {
             let ticked = line.row.ticked(editor);
             if let Some(on) = ticked.and_then(|on| shown.tick_to_write(on)) {
@@ -256,6 +390,7 @@ mod tests {
             "—",
             "Ouvrir un projet… (grey) [Meta+KeyO]",
             "Ouvrir un dossier du disque… (grey)",
+            "Documents récents",
             "Importer un projet (.zip)… (grey)",
             "—",
             "Enregistrer (grey) [Meta+KeyS]",
@@ -550,6 +685,69 @@ mod tests {
             line_of(&hung).map(|line| line.words),
             Some(Label::SceneRoot)
         );
+    }
+
+    /// File › Recent documents lists the documents opened last, the most recent first, each with
+    /// the glyph and the tint of its kind, its row naming its document, which a click on it opens
+    /// again; with none, one greyed row says so and opens nothing.
+    #[test]
+    fn the_recent_documents_of_the_file_menu_name_their_documents_and_none_says_so() {
+        let Some(at) = MENUS[1].1.iter().position(|line| line.row == Row::Recent) else {
+            panic!("File lists its recent documents");
+        };
+        let rows = recent_rows((1, at), &[1, 0], Language::French);
+        let seen = rows
+            .iter()
+            .map(|row| (row.words, row.kind))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            seen,
+            [
+                ("Stone", Some((Icon::Hexagon, theme::TINT_MATERIAL))),
+                ("Main", Some((Icon::Scene, theme::TINT_SCENE))),
+            ]
+        );
+        let opened = |row: &RecentRow| {
+            recent_of(&MenuEvent {
+                id: muda::MenuId(row.id.clone()),
+            })
+        };
+        assert_eq!(
+            rows.iter().map(opened).collect::<Vec<_>>(),
+            [Some(1), Some(0)]
+        );
+        let none = recent_rows((1, at), &[], Language::French);
+        assert_eq!(none.len(), 1);
+        assert_eq!(
+            (none[0].words, none[0].kind),
+            ("Aucun document récent", None)
+        );
+        assert_eq!(opened(&none[0]), None);
+        // A row of another menu names no document.
+        let other = MenuEvent {
+            id: muda::MenuId(id_of(1, 2, Some(1))),
+        };
+        assert_eq!(recent_of(&other), None);
+    }
+
+    /// The picture of a row of File › Recent documents: the glyph of its kind in its tint, at the
+    /// middle of a clear square of the side the system's menus show, at the scale of the screen.
+    #[test]
+    fn the_picture_of_a_recent_document_is_the_glyph_of_its_kind_in_its_tint_on_clear() {
+        let tint = theme::TINT_MATERIAL;
+        let (pixels, side) = picture_pixels((Icon::Hexagon, tint), 2.0);
+        assert_eq!(i64::from(side), theme::px(theme::SYSTEM_MENU_PICTURE, 2.0));
+        assert_eq!(pixels.len(), (side * side * 4) as usize);
+        let [blue, green, red, _] = tint;
+        let pixel = |x: u32, y: u32| {
+            let at = ((y * side + x) * 4) as usize;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        };
+        assert_eq!(pixel(0, 0)[3], 0, "clear around the glyph");
+        assert_eq!(pixel(side - 1, side - 1)[3], 0);
+        let inked =
+            (0..side).any(|y| (0..side).any(|x| pixel(x, y) == [red, green, blue, u8::MAX]));
+        assert!(inked, "the glyph in its tint, red first");
     }
 
     /// A row that ticks is written only when the editor stands otherwise than it shows, never at

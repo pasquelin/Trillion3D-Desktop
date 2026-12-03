@@ -40,6 +40,10 @@ pub(crate) enum Row {
     Separator,
     /// A row whose rows hang to its right.
     Sub(&'static [Line]),
+    /// File › Recent documents: a row whose rows hang to its right, the documents of the project
+    /// opened last, the most recent first, which no table lists (`crate::sysmenu`); a click on
+    /// one opens it again.
+    Recent,
 }
 
 /// A row of a menu: what it does, its words and its keys, as the editor of the style has them.
@@ -203,6 +207,8 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             inert(Label::OpenProject, "Meta+KeyO"),
             inert(Label::ProjectOpenFolder, ""),
+            // After the rows that open, as the web editor sets it.
+            does(Row::Recent, Label::HomeRecent, ""),
             inert(Label::MenuImportProject, ""),
             RULE,
             inert(Label::Save, "Meta+KeyS"),
@@ -374,7 +380,8 @@ impl Row {
             | Self::Switch(_)
             | Self::Heading
             | Self::Separator
-            | Self::Sub(_) => None,
+            | Self::Sub(_)
+            | Self::Recent => None,
         }
     }
 
@@ -1898,6 +1905,7 @@ mod tests {
                             | Row::Import
                             | Row::SaveAs
                             | Row::Sub(_)
+                            | Row::Recent
                     ),
                     "the row {place} of the menu {menu} plays nothing"
                 );
