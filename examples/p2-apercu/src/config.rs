@@ -2449,10 +2449,13 @@ impl Config {
                 self.colour_before = None;
                 row.staged = Some(Value::Color(color));
             }
-            ColorIntent::Cancelled(_) | ColorIntent::Closed => {
+            ColorIntent::Cancelled(_) | ColorIntent::Dismissed | ColorIntent::Closed => {
                 let before = self.colour_before.take_if(|(line, _)| *line == index);
-                // Given up: what the line waited for before waits again.
-                if let (ColorIntent::Cancelled(_), Some((_, before))) = (intent, before) {
+                // Given up, on the colour it opened with too: what the line waited for before
+                // waits again.
+                if let (ColorIntent::Cancelled(_) | ColorIntent::Dismissed, Some((_, before))) =
+                    (intent, before)
+                {
                     row.staged = before;
                 }
             }
@@ -4597,6 +4600,51 @@ mod tests {
             colour_shown(&config, index),
             colour_held(&config, index, &session)
         );
+    }
+
+    #[test]
+    fn escape_after_apply_puts_back_what_the_session_holds_from_any_colour_reached() {
+        let (mut host, mut session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Appearance);
+        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
+        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let escape = Event::Key(Key::Escape, Mods::NONE);
+        let mut apply = |config: &mut Config, session: &mut Session| {
+            let calls = config.take_staged();
+            play(&mut host, session, calls);
+            assert!(config.follow(session));
+        };
+        let enter = Event::Key(Key::Enter, Mods::NONE);
+        for back_to_where_it_opened in [false, true] {
+            // A colour a drag reaches, kept and applied: the picker opens on it next.
+            let _ = click(&mut config, Rect::middle(swatch), setup, &session);
+            drag_in_picker(&mut config, index, 0.2, setup, &session);
+            to_picker(&mut config, index, enter, setup, &session);
+            apply(&mut config, &mut session);
+            // Opened, another colour dragged and applied; then a third colour, or the one it
+            // opened with, dragged; then Escape.
+            let _ = click(&mut config, Rect::middle(swatch), setup, &session);
+            let opened_with = colour_shown(&config, index);
+            drag_in_picker(&mut config, index, 0.5, setup, &session);
+            apply(&mut config, &mut session);
+            let reached = if back_to_where_it_opened { 0.2 } else { 0.8 };
+            drag_in_picker(&mut config, index, reached, setup, &session);
+            if back_to_where_it_opened {
+                assert_eq!(colour_shown(&config, index), opened_with, "back");
+            }
+            to_picker(&mut config, index, escape, setup, &session);
+            // Either way, nothing waits, and the swatch shows what the session holds.
+            let case = format!("back where it opened: {back_to_where_it_opened}");
+            assert_eq!(config.rows[index].staged, None, "{case}");
+            assert_eq!(
+                colour_shown(&config, index),
+                colour_held(&config, index, &session),
+                "{case}"
+            );
+        }
     }
 
     #[test]

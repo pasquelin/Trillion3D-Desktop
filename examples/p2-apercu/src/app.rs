@@ -1260,7 +1260,7 @@ impl Running {
                 self.colour_before = None;
                 self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
             }
-            ColorIntent::Closed => self.colour_before = None,
+            ColorIntent::Closed | ColorIntent::Dismissed => self.colour_before = None,
             ColorIntent::None | ColorIntent::Opened => {}
         }
     }

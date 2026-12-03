@@ -41,8 +41,11 @@ pub(crate) enum ColorIntent {
     None,
     /// The picker opened.
     Opened,
-    /// The picker closed.
+    /// The picker closed keeping its color, the one it opened with: nothing changed.
     Closed,
+    /// The picker was given up (its button that puts back, or Escape) on the color it opened
+    /// with: nothing to put back.
+    Dismissed,
     /// The color changes as the user goes: the caller shows it; the step of undo stays open.
     Changed(Pixel),
     /// The color is final: one step of undo.
@@ -680,7 +683,7 @@ impl ColorField {
         self.open = false;
         self.drag = None;
         if self.color == self.opened_with {
-            return ColorIntent::Closed;
+            return ColorIntent::Dismissed;
         }
         let before = self.opened_with;
         self.take(before);
