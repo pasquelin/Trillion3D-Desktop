@@ -484,7 +484,7 @@ pub trait SurfaceBackend: Send {
     fn window_kind(&self) -> WindowKind;
 
     /// Whether `acquire` takes its delay; false where the layer of the API bounds the wait
-    /// itself.
+    /// itself. Fixed for its life: the layer reads it once, as the surface is made.
     fn takes_acquire_timeout(&self) -> bool;
 
     /// The bound of its cases, fixed for its life: every `ChainImage::case` is under it.

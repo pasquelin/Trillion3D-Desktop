@@ -160,6 +160,9 @@ pub struct GpuSurface {
     list: BatchList,
     /// The bound of acquisition its record holds, written again only when it changes.
     acquire_bound: AcquireBound,
+    /// Whether its realization takes the delay of `acquire`: read once, at its creation, fixed
+    /// for its life.
+    takes_timeout: bool,
 }
 
 impl core::fmt::Debug for GpuSurface {
@@ -334,6 +337,7 @@ impl GpuDevice {
         };
         let shape = record_shape(desc, &target, backend.as_ref(), path);
         let record = table.fill(rank, &shape);
+        let takes_timeout = backend.takes_acquire_timeout();
         Ok(GpuSurface {
             backend,
             target,
@@ -348,6 +352,7 @@ impl GpuDevice {
             },
             list: BatchList::with_places(1, 0),
             acquire_bound: AcquireBound::NotYet,
+            takes_timeout,
         })
     }
 }
@@ -425,7 +430,7 @@ impl GpuSurface {
         self.check_device(device)?;
         self.take_marks();
         let acquired = self.backend.acquire(&self.target, timeout)?;
-        let bound = if self.backend.takes_acquire_timeout() {
+        let bound = if self.takes_timeout {
             AcquireBound::Given(timeout)
         } else {
             AcquireBound::OfTheLayer
@@ -1048,6 +1053,24 @@ pub(crate) mod tests {
         let mut bounded = surface(&layer);
         drop(acquired(&mut bounded, &layer));
         assert_eq!(bound(&bounded), Some(AcquireBound::OfTheLayer));
+    }
+
+    #[test]
+    fn an_acquisition_calls_its_realization_once() {
+        let (device, calls) =
+            device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
+        let mut made = surface(&device);
+        // Each image kept: no image let go is given back, the acquisition alone is called.
+        let mut images = Vec::new();
+        for _ in 0..made.case_bound() {
+            let before = calls.load(Ordering::SeqCst);
+            images.push(acquired(&mut made, &device));
+            assert_eq!(
+                calls.load(Ordering::SeqCst) - before,
+                1,
+                "whether it takes the delay is read once, as it is made"
+            );
+        }
     }
 
     #[test]
