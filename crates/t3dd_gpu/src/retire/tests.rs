@@ -111,6 +111,8 @@ pub(crate) const RING_CHANGES: u8 = 0;
 pub(crate) const RING_NOT_MADE: u8 = 1;
 /// Fixed (test): a `Probe` refuses the switch of the upload ring to a new buffer.
 pub(crate) const RING_NOT_SWITCHED: u8 = 2;
+/// Fixed (test): a `Probe` refuses the footprint of a buffer of upload memory.
+pub(crate) const RING_NOT_MEASURED: u8 = 3;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -580,6 +582,14 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
+        if let ResourceDesc::Buffer(desc) = resource
+            && desc.kind == MemoryKind::Upload
+            && self.refuses_ring(RING_NOT_MEASURED)
+        {
+            return Err(GpuError::NativeRefused {
+                object: "the footprint of a buffer of upload memory the test refused",
+            });
+        }
         let footprint = self.inner.footprint(resource)?;
         Ok(Footprint {
             bytes: footprint.bytes.next_multiple_of(self.align),
@@ -1954,8 +1964,8 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     );
     let ring = device.upload_ring();
     device.serve_upload_ring(false);
-    let past = ring.region_bytes().saturating_mul(2);
-    let refuse_past = || {
+    // A background region refuses a slice of `past` bytes: the ring wants to grow.
+    let refuse = |past: u64| {
         let lease = device
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a background region leased: {error}"));
@@ -1965,7 +1975,8 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
             Err(GpuError::UploadFull { .. })
         ));
     };
-    refuse_past();
+    let past = ring.region_bytes().saturating_mul(2);
+    refuse(past);
     // The ring wants to grow; its new buffer refused at two service points in a row: both
     // counted, said once.
     REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
@@ -1988,20 +1999,43 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     device.serve_upload_ring(false);
     assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
     assert_eq!((ring.switched(), ring.switch_refused()), (1, 2));
-    // The switch to a new buffer refused: counted, the new buffer left without a byte of the
-    // budget, the background regions put back. The buffer the growth left given back first.
+    // The footprint of the new buffer of a growth refused: a refused change, never a growth
+    // held by the budget; its line is that of a refusal. The buffer the growth left given back
+    // first.
     device.serve_upload_ring(false);
     let grown = ring.region_bytes();
+    refuse(grown.saturating_mul(2));
+    REFUSED.store(RING_NOT_MEASURED, Ordering::SeqCst);
+    let before = t3dd_journal::newest_sequence();
+    device.serve_upload_ring(false);
+    let status = memory_status_of(&device, None).upload;
+    assert_eq!(
+        (
+            ring.region_bytes(),
+            status.switch_refused,
+            status.growth_held
+        ),
+        (grown, 3, 0)
+    );
+    let said = format!("{SWITCH_KEPT} {grown} bytes");
+    let lines = || {
+        journal_lines_after(before, GPU_CHANNEL, &said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"))
+    };
+    assert_eq!(lines(), 1);
+    // The switch to a new buffer refused: counted, the new buffer left without a byte of the
+    // budget, the background regions put back; the same run of refusals, said once.
     let taken = device.memory_status().taken_bytes;
     let ready = ring.background_ready();
     REFUSED.store(RING_NOT_SWITCHED, Ordering::SeqCst);
     device.serve_upload_ring(true);
     assert_eq!(
         (ring.region_bytes(), ring.switched(), ring.switch_refused()),
-        (grown, 1, 3)
+        (grown, 1, 4)
     );
     assert_eq!(device.memory_status().taken_bytes, taken, "nothing taken");
     assert_eq!(ring.background_ready(), ready, "the regions put back");
+    assert_eq!(lines(), 1);
     REFUSED.store(RING_CHANGES, Ordering::SeqCst);
 }
 

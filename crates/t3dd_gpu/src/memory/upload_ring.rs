@@ -812,27 +812,16 @@ impl GpuDevice {
     /// threshold, the old buffer still counted until its return; past it, the size is brought to
     /// the largest that holds, on steps of `align`; not above `current`, nothing grows, the
     /// point is counted (`upload.growth_held`) and said once per run of such points, and the
-    /// refusal of the upload stays. At the service point: two loads and a comparison, and one
-    /// footprint asked of the realization.
+    /// refusal of the upload stays. A footprint the realization refuses is no budget: the
+    /// change is counted refused ([`UploadRing::switch_refused`]), its size wanted kept. At the
+    /// service point: two loads and a comparison, and a footprint or two asked of the
+    /// realization.
     fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
-        let regions = ring.region_count().max(1);
-        let step = align.max(1);
-        let fits = |bytes: u64| {
-            self.backend_ref()
-                .footprint(ResourceDesc::Buffer(&ring.buffer_desc(bytes)))
-                .is_ok_and(|footprint| footprint.bytes < room)
-        };
-        let size = if fits(wanted) {
-            wanted
-        } else {
-            let most = room.saturating_sub(1) / regions / step * step;
-            if most > current && fits(most) {
-                most
-            } else {
-                0
-            }
+        let size = match self.growth_under(wanted, current, room, align.max(1)) {
+            Ok(size) => size,
+            Err((bytes, error)) => return ring.note_switch_refused(bytes, &error),
         };
         if size <= current {
             // Relaxed: counts written by the service point alone, read by the commands.
@@ -851,6 +840,38 @@ impl GpuDevice {
         }
         ring.growth_held_said.store(false, Ordering::Relaxed);
         self.switch_upload_buffer(size, align);
+    }
+
+    /// The size of region the ring grows to from `current` towards `wanted` under `room`, the
+    /// bytes left under the critical threshold: `wanted` when its buffer holds there, else the
+    /// largest that holds on steps of `step`; 0 when none above `current` holds.
+    ///
+    /// # Errors
+    ///
+    /// The size whose footprint the realization refused, and its refusal.
+    fn growth_under(
+        &self,
+        wanted: u64,
+        current: u64,
+        room: u64,
+        step: u64,
+    ) -> Result<u64, (u64, GpuError)> {
+        let ring = &self.objects.upload;
+        let fits = |bytes: u64| {
+            self.backend_ref()
+                .footprint(ResourceDesc::Buffer(&ring.buffer_desc(bytes)))
+                .map(|footprint| footprint.bytes < room)
+                .map_err(|error| (bytes, error))
+        };
+        if fits(wanted)? {
+            return Ok(wanted);
+        }
+        let most = room.saturating_sub(1) / ring.region_count().max(1) / step * step;
+        Ok(if most > current && fits(most)? {
+            most
+        } else {
+            0
+        })
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
