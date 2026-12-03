@@ -705,8 +705,9 @@ pub fn release_full_screen_head(
 /// the view checked, its window, its style, the message), three out of it, two for a view without
 /// a window; no allocation.
 ///
-/// Refused, before any message: a handle of another kind than AppKit or UIKit, or a view of
-/// another class (`gpu.surface.window_kind_unsupported`).
+/// Refused (`gpu.surface.window_kind_unsupported`): a handle of another kind than AppKit or UIKit,
+/// before any message; a view of another class, at the check of its class, before any other
+/// message.
 pub fn leave_full_screen(
     window: &WindowHandle<'_>,
     main: MainThreadMarker,
