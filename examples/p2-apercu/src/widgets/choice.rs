@@ -70,8 +70,10 @@ impl Choice {
             Event::Key(key, _) if key == back && chosen > 0 && chosen < count => {
                 Intent::Chosen(chosen - 1)
             }
+            // The window no longer active: nothing stays pressed nor lit.
             Event::FocusLost => {
                 self.down = None;
+                self.hover = None;
                 Intent::None
             }
             _ => Intent::None,
@@ -243,6 +245,20 @@ impl RadioList {
 mod tests {
     use super::super::test_kit::{self, NONE};
     use super::*;
+
+    #[test]
+    fn no_answer_stays_lit_once_the_pointer_or_the_window_is_gone() {
+        let line = Rect::new(0, 0, 100, 20);
+        let place = |_| line;
+        let keys = (Key::Down, Key::Up);
+        let mut choice = Choice::default();
+        for gone in [Event::FocusLost, crate::widgets::pointer_gone(NONE)] {
+            choice.event(Event::Move((10.0, 10.0), NONE), (1, place), 0, keys);
+            assert_eq!(choice.hover(), Some(0), "lit under the pointer");
+            choice.event(gone, (1, place), 0, keys);
+            assert_eq!(choice.hover(), None, "{gone:?}");
+        }
+    }
 
     #[test]
     fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {

@@ -6595,6 +6595,8 @@ impl App {
                     pane.cursor = None;
                     pane.stale = true;
                 }
+                // Nothing stays lit under a pointer gone: a page of the list, a control.
+                running.give_settings(widgets::pointer_gone(mods));
             }
             WindowEvent::MouseInput {
                 state,
