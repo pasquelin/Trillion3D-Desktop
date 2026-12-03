@@ -3,6 +3,7 @@
 
 use core::any::Any;
 use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use t3dd_collections::BoundedQueue;
@@ -45,6 +46,9 @@ pub struct GpuDevice {
     /// their cases: `gpu.readback.max_rings` places reserved at the opening, a ring entering
     /// once. The service point gives each back once no copy runs into it.
     pub(crate) releasing: BoundedQueue<(ReadRingId, u32)>,
+    /// The read backs refused since the opening because every case of their ring was taken
+    /// (`gpu.readback_full`), every ring of the device together.
+    pub(crate) readback_full: AtomicU64,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -102,6 +106,7 @@ impl GpuDevice {
                 NonZeroUsize::new(widen(options.watch.max_rings()?.get()))
                     .unwrap_or(NonZeroUsize::MIN),
             ),
+            readback_full: AtomicU64::new(0),
             capabilities,
             backend: Arc::from(backend),
             system: BoundedQueue::new(NonZeroUsize::MIN),

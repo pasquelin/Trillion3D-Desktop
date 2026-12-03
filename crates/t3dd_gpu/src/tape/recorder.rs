@@ -827,7 +827,7 @@ impl<'d> PassRecorder<'d> {
         if bytes > ring.slot_bytes() {
             return Err(past);
         }
-        let slot = ring.take_slot()?;
+        let slot = ring.take_slot(self.device)?;
         let id = ring.id();
         self.command(Opcode::ReadBack, READ_BACK_HEAD_WORDS + words, |sink| {
             sink.word(id.rank());

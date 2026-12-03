@@ -648,6 +648,9 @@ pub(crate) struct ReadbackResult {
     /// The rings given back that wait for the end of their copies, given back at a service
     /// point.
     pub(crate) rings_releasing: u32,
+    /// The read backs refused since the opening because every case of their ring was taken
+    /// (`gpu.readback_full`), every ring of the device together.
+    pub(crate) refused_full: u64,
 }
 
 /// The bytes of one group of the resources held.
@@ -958,6 +961,7 @@ pub(crate) fn memory_status_of(
         },
         readback: ReadbackResult {
             rings_releasing: u32::try_from(device.rings_releasing()).unwrap_or(u32::MAX),
+            refused_full: device.readback_refused_full(),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,

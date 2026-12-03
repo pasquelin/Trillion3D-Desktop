@@ -11,7 +11,7 @@
 //! that nothing of the realization outlives it: no allocation, no copy, no lock of the layer.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use t3dd_collections::BoundedQueue;
@@ -163,8 +163,6 @@ pub struct ReadbackRing {
     slot_bytes: u64,
     /// Its free cases, `slots` places reserved at the creation.
     free: BoundedQueue<u32>,
-    /// The read backs refused because every case was taken (`gpu.readback_full`).
-    full: AtomicU64,
     /// Given back by `release_readback_ring`: every call that follows on it is refused.
     released: AtomicBool,
 }
@@ -212,11 +210,6 @@ impl ReadbackRing {
         self.free.len()
     }
 
-    /// The read backs refused since its creation because every case was taken.
-    pub fn refused_full(&self) -> u64 {
-        self.full.load(Ordering::Relaxed)
-    }
-
     /// Whether it was made by `device`.
     pub fn is_of(&self, device: &GpuDevice) -> bool {
         core::ptr::eq(self.device.as_ptr(), Arc::as_ptr(&device.tapes.pool))
@@ -232,10 +225,11 @@ impl ReadbackRing {
         }
     }
 
-    /// A free case, taken; `gpu.readback_full`, counted, when none is.
-    pub(crate) fn take_slot(&self) -> Result<u32, GpuError> {
+    /// A free case, taken; `gpu.readback_full`, counted on `device`, when none is.
+    pub(crate) fn take_slot(&self, device: &GpuDevice) -> Result<u32, GpuError> {
         self.free.pop().ok_or_else(|| {
-            self.full.fetch_add(1, Ordering::Relaxed);
+            // Relaxed: a count read by `gpu.memory.status`, never a proof.
+            device.readback_full.fetch_add(1, Ordering::Relaxed);
             GpuError::ReadbackFull { slots: self.slots }
         })
     }
@@ -362,7 +356,6 @@ impl GpuDevice {
             slots,
             slot_bytes,
             free,
-            full: AtomicU64::new(0),
             released: AtomicBool::new(false),
         })
     }
@@ -408,6 +401,14 @@ impl GpuDevice {
     /// The rings given back while a copy ran into them, waiting at a service point.
     pub fn rings_releasing(&self) -> usize {
         self.releasing.len()
+    }
+
+    /// The read backs refused since the opening because every case of their ring was taken
+    /// (`gpu.readback_full`), every ring together: `readback.refused_full` of
+    /// `gpu.memory.status`.
+    pub fn readback_refused_full(&self) -> u64 {
+        // Relaxed: a count shown, never a proof.
+        self.readback_full.load(Ordering::Relaxed)
     }
 
     /// The service point of the rings given back while a copy ran into them: each case of each
@@ -522,10 +523,16 @@ mod tests {
         let mut next = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let refused = memory_status_of(&device, None).readback.refused_full;
         assert!(matches!(
             next.read_back(&ring, source(from)),
             Err(GpuError::ReadbackFull { .. })
         ));
+        // Counted, and read by `gpu.memory.status`.
+        assert_eq!(
+            memory_status_of(&device, None).readback.refused_full,
+            refused + 1
+        );
         drop(next);
         // Its recorder dropped: abandoned, the case back.
         drop(pass);
