@@ -25,7 +25,21 @@ qui a besoin d'y changer quelque chose le lui demande.
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
-Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+
+- **Les petites pièces d'un banc et de son programme mesuré** (`src/lib.rs`), une écriture
+  chacune, au lieu d'une copie par banc : `quantile(triées, q)`, le quantile `q` de valeurs
+  triées, interpolé entre les deux rangs voisins, 0 quand il n'y en a aucune ;
+  `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
+  (`--params`), `whole` (un nombre entier) et `texts` (une liste de textes), un champ absent ou
+  mal formé étant une erreur, jamais un défaut du programme ; `build_description()`, ce pour quoi
+  le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
+  architecture et quelques extensions de chaque architecture visée), que
+  `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,
+  Cargo compilant toutes les crates d'un build au même profil et aux mêmes drapeaux de cible.
+  Servent : `ordonnanceur` (sa commande et son programme `timed/`). Les copies d'autres bancs
+  (`quantile` de plusieurs, `Reader` et `compiled()` de leurs programmes mesurés) restent les
+  leurs jusqu'à un lot de ménage.
 
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
@@ -215,8 +229,13 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
 - **Les réglages en vigueur, pour le banc** : `SETTINGS` donne chaque réglage de la partie
   « machine » avec sa variable, sa clé `dev.bench.*` et son défaut, écrit une seule fois ;
   le contexte d'un lancement porte les réglages lus (`Context::settings`). Un banc qui juge
-  une partie de son lancement « au repos » la juge par eux (`prep-ordonnanceur`, ses
-  démarrages calmes : `load_limit_percent`, `thermal_pressure_limit`), jamais par une copie ;
+  une partie de son lancement « au repos » la juge par eux et par la règle du lancement
+  entier, écrite une fois : `Context::not_at_rest_around(partie, avant, après)` rend les
+  raisons, vides au repos (un essai ; dans chaque relevé, une charge non lue ou à la limite ou
+  au-delà, une pression thermique au-delà de la limite ou dont la lecture a échoué, un
+  compilateur, Cargo ou un autre banc qui tourne ; une pression que le système ne donne pas ne
+  compte pas, comme pour le lancement). Servent : `prep-ordonnanceur` (ses démarrages calmes)
+  et `ordonnanceur` (chaque lancement de son programme mesuré), jamais par une copie ;
   `prep-memoire` prend dans `SETTINGS` les réglages qu'il refuse pour ses compléments, et
   leurs défauts. Les copies et les tests qui lisaient le texte de cette bibliothèque sont
   retirés avec elles.
@@ -312,6 +331,13 @@ bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
   (`Resolved::remove_made`), dossier du banc compris s'il en est : **jamais un dossier du
   banc qui existait avant** (effacer la cible d'un lien de ce nom casserait le lien, et le
   refus d'un lien cassé bloquerait les lancements suivants).
+- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` fait de même avec la règle
+  des restes écrite une fois : il efface les dossiers dont le nom commence par `préfixe` et qui
+  tiennent le fichier `marque` (jamais un dossier d'un autre nom, ni un dossier sans marque),
+  crée le dossier de lancement `<préfixe><numéro du processus>` et y écrit la marque dans la
+  même étape : aucun dossier de lancement non marqué ne peut rester. Sert : `ordonnanceur`.
+  `RunFolder::make` garde sa forme pour les bancs qui donnent leur propre règle
+  (`prep-reglages-formats`, `prep-scene-formats`).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
   manquants créés : composant par composant depuis la racine, un dossier existant sous sa

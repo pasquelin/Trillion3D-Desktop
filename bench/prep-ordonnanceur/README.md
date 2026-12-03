@@ -383,11 +383,15 @@ côté, sans verdict (`without_the_noise_rule`). Les étalonnages de
 chaque démarrage sont retrouvés par leur nombre d'allers et retours, pas par leur place.
 L'écart à la médiane de B1 après 1 ms est publié à côté. B4 exige B dans le même lancement
 pour sa comparaison (sinon : « non mesuré »). Les démarrages « calmes » ne comptent comme tels
-que sur une machine au repos autour d'eux, jugée comme `bench-runner` juge un lancement
-(`calm_machine`) : pas un essai à blanc ; avant la partie et juste après ces démarrages, la
-charge des autres programmes sous `T3DD_BENCH_LOAD_LIMIT_PERCENT`, la pression thermique au
-plus `T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, ni compilateur, ni Cargo, ni autre banc ; une valeur
-illisible n'est jamais au repos. Sinon, la règle ne tranche pas : « non mesuré », avec les
+que sur une machine au repos autour d'eux, jugée comme `bench-runner` juge un lancement, par
+sa règle même (`Context::not_at_rest_around`, `calm_machine`) : pas un essai à blanc ; avant la
+partie et juste après ces démarrages, la charge des autres programmes sous
+`T3DD_BENCH_LOAD_LIMIT_PERCENT`, la pression thermique au plus
+`T3DD_BENCH_THERMAL_PRESSURE_LIMIT`, ni compilateur, ni Cargo, ni autre banc ; une charge non
+lue, ou une pression thermique dont la lecture a échoué, n'est jamais au repos ; une pression
+que le système ne donne pas (Windows, Linux sans zone refroidie) ne compte pas, comme pour le
+lancement entier (depuis le 2026-12-03 : la copie de la règle qu'avait ce banc la comptait
+« pas au repos » ; rien ne change sur la machine de mesure, qui la donne). Sinon, la règle ne tranche pas : « non mesuré », avec les
 raisons, et ce que donnerait la lecture sur cette machine est publié à côté, sans verdict
 (`calm_machine.reading_on_this_machine`).
 
