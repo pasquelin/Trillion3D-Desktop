@@ -477,8 +477,9 @@ fn submitted(
     }
 }
 
-/// Waits for the end of the next service point of `device`, at most until `until`.
-fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(), CommandError> {
+/// Waits for the end of the next service point of `device`, at most until `until`; the box of
+/// the waits full, the refusal ends the read at once (`gpu.table_full`).
+pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(), CommandError> {
     let nothing = TimelinePoint {
         role: QueueRole::Main,
         value: 0,

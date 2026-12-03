@@ -664,14 +664,14 @@ impl GpuDevice {
 
     /// Asks the service of the module and waits, asleep, for the end of the next service
     /// point, at most `timeout`: for a tool only. `true` once a service point ended since the
-    /// call, `false` at the deadline, which is not a failure, and `false` at once, counted, when
-    /// the box of the threads that wait is full. No lock, no allocation; nothing on the path of
-    /// an image: the service point alone touches the box.
+    /// call, `false` at the deadline, which is not a failure, and nothing else. No lock, no
+    /// allocation; nothing on the path of an image: the service point alone touches the box.
     ///
     /// # Errors
     ///
     /// `gpu.wait_in_frame` on a thread of the image, before anything else; `gpu.out_of_bounds`
-    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for.
+    /// for a delay longer than `gpu.wait.max_ms`, nothing waited for; `gpu.table_full` at once,
+    /// counted, naming `gpu.wait.max_waiters`, when the box of the threads that wait is full.
     pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
         if let Some(thread) = image_thread() {
             return Err(GpuError::WaitInFrame { thread });
@@ -684,7 +684,11 @@ impl GpuDevice {
         if tools.services.push(thread::current()).is_err() {
             // Relaxed: a count read by the tests and the commands.
             tools.services_refused.fetch_add(1, Ordering::Relaxed);
-            return Ok(false);
+            return Err(GpuError::TableFull {
+                table: "GPU service waits",
+                capacity: tools.places,
+                setting: "gpu.wait.max_waiters",
+            });
         }
         // SeqCst: the end of a service point raises the count before it empties the box.
         fence(Ordering::SeqCst);
@@ -1497,7 +1501,12 @@ mod tests {
             "{:?} before its deadline",
             start.elapsed()
         );
-        // The box full: `false` at once, counted.
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_service_wait_box_refuses() -> Outcome {
+        // The box full: refused at once, never the answer of a deadline passed, counted.
         let device = Arc::new(device_of_one_waiter());
         let tool = {
             let device = Arc::clone(&device);
@@ -1505,9 +1514,17 @@ mod tests {
         };
         assert!(until(|| !device.watch.shared.tools.services.is_empty()));
         let start = Instant::now();
-        assert_eq!(device.wait_service_point(nanos(BOUND)), Ok(false));
+        let refused = refusal(device.wait_service_point(nanos(BOUND)));
         assert!(start.elapsed() < BOUND / 2, "refused at once");
+        let (code, text) = refused.ok_or("the full box refuses")?;
+        assert_eq!(code, codes::TABLE_FULL);
+        assert!(text.contains("gpu.wait.max_waiters"), "{text}");
         assert_eq!(device.service_waits_refused(), 1);
+        // A read of a command waiting for a service point ends on that refusal, at once.
+        let start = Instant::now();
+        let ended = crate::commands::read::next_service_point(&device, start + BOUND);
+        assert!(start.elapsed() < BOUND / 2, "the read ends at once");
+        assert_eq!(ended.map_err(|error| error.code()), Err(codes::TABLE_FULL));
         device.end_service_point();
         assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(true));
         Ok(())
