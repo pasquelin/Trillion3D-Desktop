@@ -746,11 +746,11 @@ pub struct ReflectReader<'a> {
 }
 
 impl<'a> ReflectReader<'a> {
-    /// Refuses a list that grows at its first item past `max_items`, while it is read, as
-    /// one past the length of its field: `TooLong`, what is admitted then being a length up
-    /// to `max_items`, and the list put back whole. What a caller bounds every list of a value
-    /// by, whatever its fields admit (the settings, by `setting.max_list_items`): the reading
-    /// of a list too long stops there.
+    /// Refuses a list that grows at its first item given past `max_items`, refused items
+    /// counted, while it is read, as one past the length of its field: `TooLong`, what is
+    /// admitted then being a length up to `max_items`, and the list put back whole. What a
+    /// caller bounds every list of a value by, whatever its fields admit (the settings, by
+    /// `setting.max_list_items`): the reading of a list too long stops there.
     pub fn with_list_cap(mut self, max_items: u32) -> Self {
         self.list_cap = Some(max_items);
         self
