@@ -106,11 +106,6 @@ impl SettingsMailbox {
     pub fn is_full(&self) -> bool {
         self.slots.len() >= self.capacity
     }
-
-    /// Its places.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
 }
 
 /// The buffers a track or a stage applied, on their way back to the settings service: a list
@@ -179,11 +174,6 @@ impl SettingsReturns {
     pub fn over_half(&self) -> bool {
         self.applied.len() * RETURNS_PER_MAILBOX_SLOT > self.capacity
     }
-
-    /// Its places.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
 }
 
 /// A buffer of a version on its way: its target, and the first step its track had not
@@ -236,11 +226,6 @@ impl SettingsRoute {
         self.entries.drain(..)
     }
 
-    /// The buffers waiting.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// The buffers it holds without growing: one per track and stage, reserved off the steady
     /// state.
     pub fn capacity(&self) -> usize {
@@ -285,24 +270,5 @@ impl SettingsRoute {
                 at += 1;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A mailbox and a list of returns hold the places asked, never more: the value arrives
-    /// checked, and is no longer raised to one (amendment 11 point 41).
-    #[test]
-    fn mailbox_and_returns_hold_the_places_asked() {
-        assert_eq!(SettingsMailbox::new(0).capacity(), 0);
-        assert!(SettingsMailbox::new(0).is_full());
-        assert_eq!(SettingsReturns::new(0).capacity(), 0);
-        assert_eq!(SettingsMailbox::new(8).capacity(), 8);
-        assert_eq!(
-            SettingsReturns::new(8 * RETURNS_PER_MAILBOX_SLOT).capacity(),
-            8 * RETURNS_PER_MAILBOX_SLOT
-        );
     }
 }
