@@ -1593,6 +1593,13 @@ pub(crate) fn wheel_lines(rows: i64, rows_per_line: f32) -> f32 {
     -(rows as f32) / rows_per_line
 }
 
+/// The rows `lines` lines of the wheel scroll the tree of the scene down by, a line being
+/// `rows_per_line` rows (`preview.wheel_rows`): what the wheel turned over the tree scrolls it,
+/// the inverse of [`wheel_lines`].
+pub(crate) fn wheel_rows(lines: f32, rows_per_line: f32) -> f32 {
+    -lines * rows_per_line
+}
+
 /// What the window asks of the registry: a command and its arguments, named the window's way.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Action {
@@ -3298,6 +3305,12 @@ mod tests {
         );
         assert_eq!(session.editor.tree_first, 2);
         assert_eq!(wheel_lines(2, 1.0), -2.0, "what the tree sends back");
+        // The wheel turned over the tree scrolls it the rows of its setting, and the lines the
+        // tree sends back are those turned.
+        let rows_per_line = 10.0;
+        assert_eq!(wheel_rows(-1.0, rows_per_line), 10.0);
+        let rows = wheel_rows(-1.0, rows_per_line) as i64;
+        assert_eq!(wheel_lines(rows, rows_per_line), -1.0);
     }
 
     /// A log keeps the lines `preview.log_lines` gives it, the last ones.

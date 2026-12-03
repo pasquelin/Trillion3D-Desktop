@@ -82,7 +82,7 @@ pub(crate) struct PreviewSettings {
               sources = "user, session", writer = author)]
     pub(crate) growth: u64,
 
-    /// The rows of the tree of the scene one line of a wheel scrolls, through
+    /// The rows of the tree of the scene one line of a wheel scrolls, turned over it or sent by
     /// `preview.scroll.move`.
     #[reflect(range(WHEEL_ROWS_LEAST..=WHEEL_ROWS_MOST), unit = "count(rows)")]
     #[setting(default = WHEEL_ROWS_DEFAULT, machine = none,

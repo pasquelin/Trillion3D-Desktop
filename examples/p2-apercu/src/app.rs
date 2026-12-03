@@ -6344,7 +6344,10 @@ impl App {
             ));
             running.scrolled();
         } else if running.ui.at(cursor) == Some(Hit::Tree) {
-            let down = -lines * running.inputs.look.control as f32;
+            // A line of the wheel is the rows its setting says, as the command that scrolls it.
+            let rows_per_line = running.session.settings.preview().wheel_rows;
+            let down =
+                command::wheel_rows(lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_tree(running.tick());
             running.give_tree(widgets::Event::Wheel(
