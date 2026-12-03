@@ -435,8 +435,7 @@ fn a_round_left_empty_closes_at_the_next_point() -> Outcome {
     let (writer, other) = (writers[0], writers[1]);
     // A round begun, its block written with nothing: still open, a second round is refused
     // until a point of application.
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |_| {})?;
+    rounds_left_empty(&mut world, &[writer])?;
     assert_eq!(world.begin_writes(writer, 1), Err(EcsError::Busy));
     // The point has nothing to apply; it closes the round, which begins again.
     assert_eq!(world.write_queued_now()?, Default::default());

@@ -526,13 +526,11 @@ impl World {
             return Err(EcsError::Busy);
         }
         let deferred = &self.cells.deferred;
-        // Read before it is exchanged: a point with nothing waiting writes nothing shared. The
-        // exchange takes the mark down at once: a block that leaves a record after it raises
-        // it again, for the next point. The node is exclusive: no task writes meanwhile.
-        if !deferred.waiting.load(Ordering::Acquire)
-            || !deferred.waiting.swap(false, Ordering::AcqRel)
-        {
-            // Written by this exclusive node alone: a load and a store, not an exchange.
+        // The mark, read before it is written: a point with nothing waiting writes nothing
+        // shared. No task writes it meanwhile (the node is exclusive): taken down below by a
+        // store, not an exchange.
+        if !deferred.waiting.load(Ordering::Acquire) {
+            // The count, written by this exclusive node alone: a load and a store.
             let quiet = deferred.quiet_points.load(Ordering::Acquire);
             deferred
                 .quiet_points
@@ -544,6 +542,9 @@ impl World {
             self.notify_moves();
             return Ok(());
         }
+        // Taken down at once: a block that leaves a record after it raises it again, for the
+        // next point.
+        deferred.waiting.store(false, Ordering::Release);
         let planned = self.plan_waiting();
         if planned.is_err() {
             // The writers the plan did not reach, or the whole of it stopped before any: what

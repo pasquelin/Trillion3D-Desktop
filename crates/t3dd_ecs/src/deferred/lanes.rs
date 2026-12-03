@@ -228,6 +228,13 @@ impl LaneLog {
         }
     }
 
+    /// The same, for the queue of events of `event`.
+    pub(crate) fn filled_event(&mut self, event: EventKey, index: u32) {
+        if index == 0 {
+            self.filled_events.push(event);
+        }
+    }
+
     /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
     /// capacities kept.
     pub(crate) fn clear(&mut self) {
@@ -430,23 +437,26 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    /// Whether its round is open, its state read once: records that wait for a point of
-    /// application, or a round begun since the last point with nothing recorded yet. `quiet`
-    /// is the count of the quiet points (`DeferredCells::quiet_points`).
-    pub(crate) fn in_round(&self, quiet: u64) -> bool {
+    /// Its state, read once: a round left `OPEN` that a quiet point closed reads `IDLE`.
+    /// `quiet` is the count of the quiet points (`DeferredCells::quiet_points`).
+    fn state_at(&self, quiet: u64) -> u32 {
         match self.state.load(Ordering::Acquire) {
-            round::WRITTEN => true,
-            round::OPEN => self.opened.load(Ordering::Acquire) == quiet,
-            _ => false,
+            round::OPEN if self.opened.load(Ordering::Acquire) != quiet => round::IDLE,
+            state => state,
         }
+    }
+
+    /// Whether its round is open: records that wait for a point of application, or a round
+    /// begun since the last point with nothing recorded yet.
+    pub(crate) fn in_round(&self, quiet: u64) -> bool {
+        matches!(self.state_at(quiet), round::WRITTEN | round::OPEN)
     }
 
     /// Whether it waits for something: its round open (`in_round`), or the boundary for the
     /// commands it sent.
     pub(crate) fn waits(&self, quiet: u64) -> bool {
-        match self.state.load(Ordering::Acquire) {
-            round::WRITTEN => true,
-            round::OPEN => self.opened.load(Ordering::Acquire) == quiet,
+        match self.state_at(quiet) {
+            round::WRITTEN | round::OPEN => true,
             round::APPLIED => self.sent.load(Ordering::Acquire),
             _ => false,
         }
@@ -455,11 +465,7 @@ impl Writer {
     /// Whether it is at rest, with nothing in its lanes: `IDLE`, or a round left empty that a
     /// quiet point closed.
     fn at_rest(&self, quiet: u64) -> bool {
-        match self.state.load(Ordering::Acquire) {
-            round::IDLE => true,
-            round::OPEN => self.opened.load(Ordering::Acquire) != quiet,
-            _ => false,
-        }
+        self.state_at(quiet) == round::IDLE
     }
 }
 

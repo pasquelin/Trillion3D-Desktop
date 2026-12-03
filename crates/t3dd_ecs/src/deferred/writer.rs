@@ -461,10 +461,7 @@ impl<'w> DeferredWriter<'w> {
             });
         match pushed {
             Ok(index) => {
-                // Its first event since the queue was emptied: the application empties it.
-                if index == 0 {
-                    self.log.filled_events.push(event);
-                }
+                self.log.filled_event(event, index);
                 self.push(Op::Emit { event, index });
             }
             Err(_) => self.refuse(),
