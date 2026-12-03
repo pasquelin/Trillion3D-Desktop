@@ -5,17 +5,20 @@
 //! the device that calls the realization from another thread: the device stops it, and waits
 //! for its end, before the realization drops.
 //!
-//! **The closing.** The stop of the module gives the watcher the last share of the device: the
-//! watcher closes it on its own thread (the realization waits there for the work in flight, at
-//! most `gpu.device.close_wait_ms`), then ends, its share of the realization given back last.
-//! On the watcher's own thread, the part that watches never waits for its own end.
+//! **The closing.** The stop of the module gives the device its system back, then gives the
+//! watcher its share of the device: the watcher gives its share of the realization back, then
+//! lets that device go, so that the share the device holds is the last; when no one else holds
+//! the device, it closes on the watcher's thread (the realization waits there for the work in
+//! flight, at most `gpu.device.close_wait_ms`), its system after it, and the watcher ends. On
+//! the watcher's own thread, the part that watches never waits for its own end.
 //!
 //! **The cut.** The stop never waits for the deadline of a hang: it takes a share of the
 //! realization before it gives the device, sets the stop, cuts the wait of the watcher
 //! (`SubmitBackend::cut_wait`), lets its share go, then says it to the watcher, which waits for
-//! that word before it closes the device, so that its own share stays the last. The part that
-//! watches holds a share of the realization from the start of the watcher: dropped on another
-//! thread than the watcher's, it cuts through it, and lets it go after the end of the watcher.
+//! that word before it lets the device go, so that the share the device holds stays the last.
+//! The part that watches holds a share of the realization from the start of the watcher:
+//! dropped on another thread than the watcher's, it cuts through it, and lets it go after the
+//! end of the watcher.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
@@ -111,9 +114,8 @@ struct WatchShared {
     watcher: OnceLock<Thread>,
     /// The thread that drops the device and waits for the end of the watcher.
     closer: OnceLock<Thread>,
-    /// The last share of the device and its system, given by the stop of the module for the
-    /// watcher to close: one place.
-    closing: BoundedQueue<Closing>,
+    /// The share of the device the stop of the module gives the watcher to let go: one place.
+    closing: BoundedQueue<Arc<GpuDevice>>,
     /// The stop let its share of the realization go, after it cut the wait: the watcher closes
     /// the device it was given only then.
     let_go: AtomicBool,
@@ -121,13 +123,6 @@ struct WatchShared {
     /// of the realization, in milliseconds.
     #[cfg(test)]
     pause_after_cut: AtomicU64,
-}
-
-/// A device given to its watcher to close, and the system that made it: dropped in this order,
-/// the device first.
-struct Closing {
-    device: Arc<GpuDevice>,
-    system: GpuSystem,
 }
 
 impl WatchShared {
@@ -155,11 +150,14 @@ impl WatchShared {
             .is_some_and(|watcher| watcher.id() == thread::current().id())
     }
 
-    /// Closes the device the stop of the module gave, if one waits: on the watcher's thread, as
-    /// it ends; or on the stop's, when the watcher ended before it took it. Its system, which
-    /// whoever closes drops after the last share of the realization.
-    fn close_given(&self) -> Option<GpuSystem> {
-        let Closing { device, system } = self.closing.pop()?;
+    /// Lets the share of the device the stop of the module gave go, if one waits: on the
+    /// watcher's thread, as it ends, after its share of the realization; or on the stop's, when
+    /// the watcher ended before it took it. The last share closes the device there, its system
+    /// after its realization.
+    fn close_given(&self) {
+        let Some(device) = self.closing.pop() else {
+            return;
+        };
         // SeqCst: the watcher noted its thread before; the stop sets `let_go` before it reads
         // that thread to wake it, so one of the two sees the other. A wait of a few
         // instructions of the stop, off the image, on the watcher's thread.
@@ -168,7 +166,6 @@ impl WatchShared {
             thread::park();
         }
         drop(device);
-        Some(system)
     }
 
     /// For the tests: the pause of the stop between its cut and the letting go of its share.
@@ -321,9 +318,10 @@ impl Drop for DeviceWatch {
     }
 }
 
-/// What ends the watcher, even by a panic: the device the stop gave closed first, then its share
-/// of the realization given back, the last one, then the system of the device, then its end told
-/// to the thread that waits for it.
+/// What ends the watcher, even by a panic: its share of the realization given back first, then
+/// the share of the device the stop gave let go, so that the share of the realization the device
+/// holds is the last, and the system the device keeps drops after it; then its end told to the
+/// thread that waits for it.
 struct Ending {
     backend: Option<Arc<dyn DeviceBackend>>,
     shared: Arc<WatchShared>,
@@ -331,9 +329,8 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let system = self.shared.close_given();
         drop(self.backend.take());
-        drop(system);
+        self.shared.close_given();
         self.shared.done.store(true, Ordering::SeqCst);
         // SeqCst: see the drop of `DeviceWatch`.
         fence(Ordering::SeqCst);
@@ -389,30 +386,27 @@ impl GpuDevice {
         Ok(())
     }
 
-    /// Gives the last share of the device and `system`, which made it, to its watcher, which
-    /// closes the device on its own thread, drops the system after it, then ends: what the stop
-    /// of the module calls, so that the wait of the closing never holds the node of the stop. The
-    /// stop sets the stop, cuts the wait of the watcher through a share of the realization taken
+    /// Gives the device back `system`, which made it, then the share of the module to its
+    /// watcher, which gives its share of the realization back, lets the device go, then ends:
+    /// what the stop of the module calls, so that the wait of the closing never holds the node of
+    /// the stop. Held by no one else, the device closes on the watcher's thread, its system after
+    /// its realization; held, it closes with its last reference, wherever that drops. The stop
+    /// sets the stop, cuts the wait of the watcher through a share of the realization taken
     /// before, lets that share go, then says it to the watcher. A device whose watcher does not
-    /// serve closes here, its system after it. Off the frame.
+    /// serve is let go here. Off the frame.
     pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
+        self.keep_system(system);
         let shared = Arc::clone(&self.watch.shared);
         let Some(thread) = self.watch.thread.get().filter(|_| shared.served()) else {
-            drop(self);
-            return drop(system);
+            return drop(self);
         };
         thread.request_stop();
         // Taken before the device is given: the watcher may close it at once.
         let part = Arc::clone(&self.backend);
-        let closing = Closing {
-            device: self,
-            system,
-        };
-        if let Err(Closing { device, system }) = shared.closing.push(closing) {
+        if let Err(device) = shared.closing.push(self) {
             // One place, and the stop gives the device once: never.
             drop(part);
-            drop(device);
-            return drop(system);
+            return drop(device);
         }
         // SeqCst: the device pushed before the stop the watcher reads, then takes it.
         shared.stop.store(true, Ordering::SeqCst);
@@ -431,7 +425,7 @@ impl GpuDevice {
         // of the two sees the other, and a watcher ended before it took the device leaves it here.
         fence(Ordering::SeqCst);
         if shared.done.load(Ordering::SeqCst) {
-            drop(shared.close_given());
+            shared.close_given();
         }
     }
 

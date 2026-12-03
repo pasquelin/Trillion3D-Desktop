@@ -5,6 +5,8 @@ use core::any::Any;
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 
+use t3dd_collections::BoundedQueue;
+
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::encode::ImageWork;
 use crate::model::capability::GpuCapabilities;
@@ -13,12 +15,14 @@ use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
+use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::watch::DeviceWatch;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
-/// declared: the realization (`backend`) stays last, so that the parts of the layer drop
-/// first; dropped last, the realization gives back every native object it still holds.
+/// declared: the realization (`backend`) comes after the parts of the layer, so that they drop
+/// first; dropped after them, the realization gives back every native object it still holds;
+/// the system that made the device, given back by the module, drops after it.
 pub struct GpuDevice {
     adapter: AdapterId,
     identity: DriverIdentity,
@@ -39,6 +43,10 @@ pub struct GpuDevice {
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
+    /// The system that made the device, given back to it by each end of the module: declared
+    /// after the realization, it drops after it, with the last reference to the device, whoever
+    /// holds that reference. One place, filled once.
+    system: BoundedQueue<GpuSystem>,
 }
 
 impl GpuDevice {
@@ -91,7 +99,17 @@ impl GpuDevice {
             ),
             capabilities,
             backend: Arc::from(backend),
+            system: BoundedQueue::new(NonZeroUsize::MIN),
         })
+    }
+
+    /// Keeps `system`, which made the device, until the device drops: it drops then after the
+    /// realization, on the thread that lets the last reference to the device go. Each end of the
+    /// module gives it once, off the frame.
+    pub(crate) fn keep_system(&self, system: GpuSystem) {
+        // One place, and the module gives its system once: a second one, never given, would
+        // drop here.
+        let _ = self.system.push(system);
     }
 
     /// The realization's device, for the parts of the layer: one indirect call per method.

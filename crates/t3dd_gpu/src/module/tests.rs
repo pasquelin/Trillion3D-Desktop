@@ -2471,17 +2471,18 @@ mod objects_served {
         ends
     }
 
-    /// Whether the device `weak` names is closed before the closing wait of a device of the
-    /// default settings passed, read without ever holding it.
-    fn closed_in_time(weak: &Weak<GpuDevice>) -> bool {
+    /// Whether the device `weak` names is held by at most `holders` strong references before the
+    /// closing wait of a device of the default settings passed, read without ever holding it: 0
+    /// for a device closed.
+    fn held_in_time(weak: &Weak<GpuDevice>, holders: usize) -> bool {
         let wait = WatchOptions::default()
             .close_wait_ms()
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
         let deadline = Instant::now() + wait;
-        while weak.strong_count() > 0 && Instant::now() < deadline {
+        while weak.strong_count() > holders && Instant::now() < deadline {
             std::thread::sleep(END_PAUSE);
         }
-        weak.strong_count() == 0
+        weak.strong_count() <= holders
     }
 
     /// What the ends of the devices of `closed_ends_noted` and of their systems say.
@@ -3222,7 +3223,7 @@ mod objects_served {
         assert_eq!(got.views, vec![view.raw().index()]);
         assert!(alone(&weak), "after {GET}");
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        assert!(closed_in_time(&weak), "closed by its watcher");
+        assert!(held_in_time(&weak, 0), "closed by its watcher");
         scheduler.stop();
         Ok(())
     }
@@ -3918,6 +3919,160 @@ mod objects_served {
         assert_eq!(image, texels, "the file holds the texels");
         drop(device);
         running.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `held_ends_noted` and of their systems say.
+    static HELD_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends, and the threads they end on, in
+    /// `HELD_ENDS`.
+    fn held_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&HELD_ENDS)))
+    }
+
+    static HELD_ENDING: GpuModule = GpuModule::new(&[realization(held_ends_noted)], None);
+    static P_HELD_ENDING: PresentModule = present(&HELD_ENDING);
+
+    /// Fixed (test): how long the wait of `gpu.queue.wait` lasts while the module stops, far past
+    /// what the stop and the end of the watcher take, so that the wait still holds the device
+    /// once they are over.
+    const HELD_WAIT_MS: u32 = 1_000;
+
+    /// A strong reference to a device, held on a thread of its own until `let_go`.
+    struct HeldElsewhere {
+        release: std::sync::mpsc::Sender<()>,
+        holder: std::thread::JoinHandle<std::thread::ThreadId>,
+    }
+
+    impl HeldElsewhere {
+        /// Moves `device` to a thread of its own, which holds it.
+        fn hold(device: Arc<GpuDevice>) -> Self {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                // A sender dropped lets the device go too.
+                let _ = released.recv();
+                drop(device);
+                std::thread::current().id()
+            });
+            Self { release, holder }
+        }
+
+        /// Lets the device go on its thread: that thread.
+        fn let_go(self) -> Outcome<std::thread::ThreadId> {
+            self.release.send(())?;
+            Ok(self.holder.join().map_err(|_| "the holder ends")?)
+        }
+    }
+
+    /// Checks one end of the module while `held`, another thread, holds its device, `weak` naming
+    /// it: once the module and its watcher let it go, nothing has ended; let go, the realization
+    /// ends, then the system, on that thread.
+    fn ends_after_its_holder(held: HeldElsewhere, weak: &Weak<GpuDevice>, end: &str) -> Outcome {
+        assert!(held_in_time(weak, 1), "{end}: let go by the module");
+        assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "{end}: held");
+        let on = held.let_go()?;
+        assert_eq!(
+            HELD_ENDS.taken_with_threads(),
+            [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)],
+            "{end}: let go"
+        );
+        assert!(weak.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_system_follows_a_device_held_past_its_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // The stop: the device goes to its watcher, which lets it go and ends.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        let held = HeldElsewhere::hold(device_of(ctx.world)?);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        ends_after_its_holder(held, &weak, "at the stop")?;
+        // A panic at the service point: the module dropped, then its state taken out.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        let held = HeldElsewhere::hold(device_of(ctx.world)?);
+        HELD_ENDS.panic_at_next_service();
+        requester_of(ctx.world)?.request();
+        serve_point(&mut host, &mut ctx);
+        ends_after_its_holder(held, &weak, "at the panic")?;
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        // The host dropped without a stop: the module dropped, its state left in the world.
+        let mut host = host_of(
+            &P_HELD_ENDING,
+            &Start::on(Vec::new()),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        let weak = weak_device(&world)?;
+        let held = HeldElsewhere::hold(device_of(&world)?);
+        drop(host);
+        ends_after_its_holder(held, &weak, "at the drop of the host")?;
+        scheduler.stop();
+        // The step of `gpu.queue.wait` waiting on the scheduler while the module stops: the
+        // device ends with that step, on its thread.
+        let mut running = ServingHost::start(&P_HELD_ENDING)?;
+        let registry = Arc::clone(&running.registry);
+        let runner = running.scheduler.job_runner(Arc::downgrade(&registry));
+        assert!(registry.set_runner(Box::new(runner)));
+        let main = running.device.queues().native(QueueRole::Main);
+        let submitted = reference(&running.device).simulate_submission(main);
+        running.device.arm_submitted(main, submitted);
+        let mut gate = running.gate()?;
+        let waiting = gate.run(
+            &mut running.world,
+            "gpu.queue.wait",
+            &format!(r#"{{"queue":"main","timeout_ms":{HELD_WAIT_MS}}}"#),
+        )?;
+        assert_eq!(waiting.status, Status::Pending);
+        let weak = Arc::downgrade(&running.device);
+        // The module, the test and the step.
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while weak.strong_count() < 3 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(weak.strong_count(), 3, "the step holds the device");
+        let ServingHost {
+            device,
+            mut host,
+            mut world,
+            scheduler,
+            ..
+        } = running;
+        drop(device);
+        let mut ctx = ServiceContext {
+            track: TRACK,
+            world: &mut world,
+        };
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(held_in_time(&weak, 1), "let go by the module");
+        assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");
+        let ends = ends_in_time(&HELD_ENDS, 2);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device ended with the step")?;
+        assert_ne!(on, std::thread::current().id(), "on the thread of the step");
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
         Ok(())
     }
 }

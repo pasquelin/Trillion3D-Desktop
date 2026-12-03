@@ -607,21 +607,22 @@ impl ModuleDefinition for GpuModule {
                     &opened.device,
                     allow_software,
                 )?;
-                let by = opened.by;
+                // Declared after `opened`, the device drops before the system it still holds.
+                let device = Arc::new(opened.device);
+                let state = GpuState::open(
+                    &opened.system,
+                    &device,
+                    opened.by,
+                    context.opener().service_requester(),
+                );
                 let live = Live {
-                    device: Arc::new(opened.device),
-                    system: opened.system,
+                    device: Some(device),
+                    system: Some(opened.system),
                     facts: context.facts_out().clone(),
                     allow_software,
                     adapter_count,
                     objects,
                 };
-                let state = GpuState::open(
-                    &live.system,
-                    &live.device,
-                    by,
-                    context.opener().service_requester(),
-                );
                 Ok(Box::new(Prepared {
                     live: Some(live),
                     state,
@@ -642,13 +643,15 @@ impl ModuleDefinition for GpuModule {
 
 /// A device open, and what its service needs: the outbox of the facts and what the count of
 /// the adapters was published as. The module alone owns the device, the state of its commands
-/// holding only a weak reference. It drops before the system that made it on every end: at a
-/// stop, both are given to its watcher, which closes the device on its own thread, then drops the
-/// system; on any other end (a panic, the host dropped without a stop), declared first, it drops
-/// first.
+/// holding only a weak reference; a tool, a job or a node may hold it a while longer. On every
+/// end, the system follows the device: given back to it, it drops after its realization, with
+/// the last reference to the device, whoever holds it. At a stop, both are taken out, the
+/// system given back and the device given to its watcher; on any other end (a panic, the host
+/// dropped without a stop), the drop of `Live` gives the system back, then lets the device go.
+/// Both are set from the preparation until one of these ends takes them.
 struct Live {
-    device: Arc<GpuDevice>,
-    system: GpuSystem,
+    device: Option<Arc<GpuDevice>>,
+    system: Option<GpuSystem>,
     facts: FactOutbox,
     allow_software: bool,
     adapter_count: u64,
@@ -656,11 +659,24 @@ struct Live {
     objects: ObjectService,
 }
 
+impl Drop for Live {
+    fn drop(&mut self) {
+        let Some(device) = self.device.take() else {
+            return;
+        };
+        if let Some(system) = self.system.take() {
+            device.keep_system(system);
+        }
+    }
+}
+
 impl Live {
     /// Reads the adapters again, as the reading `number` a command asked, and writes what it
     /// found in `state`; publishes the count again when it changed. Off the frame, at node S3.
     fn read_again(&mut self, state: &mut GpuState, number: u64) {
-        let Self { device, system, .. } = self;
+        let (Some(device), Some(system)) = (&self.device, &mut self.system) else {
+            return;
+        };
         let reading = system.reread_adapters();
         if let Err(error) = &reading {
             journal!(
@@ -736,10 +752,10 @@ impl RunningModule for Running {
         values: &dyn SettingSetValue,
         _ctx: &mut ServiceContext<'_>,
     ) {
-        if let Some(live) = &self.live {
-            carry_memory_setting(&live.device, values);
-            carry_tape_setting(&live.device, values);
-            carry_watch_setting(&live.device, values);
+        if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
+            carry_memory_setting(device, values);
+            carry_tape_setting(device, values);
+            carry_watch_setting(device, values);
         }
     }
 
@@ -747,11 +763,14 @@ impl RunningModule for Running {
         let Some(live) = &mut self.live else {
             return;
         };
+        let Some(device) = &live.device else {
+            return;
+        };
         // The state, found once per service point: what the objects and the reading of the
         // adapters take, each marking it written only when it writes.
         let mut state = ctx.world.resource_mut::<GpuState>().ok();
-        live.objects.serve(&live.device, state.as_mut());
-        live.device.serve_tapes();
+        live.objects.serve(device, state.as_mut());
+        device.serve_tapes();
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {
@@ -761,11 +780,13 @@ impl RunningModule for Running {
 
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         context.remove_resource(STATE_RESOURCE);
-        // The device closes on its watcher, which waits for the work in flight at most
-        // `gpu.device.close_wait_ms`, then drops its system after it, and ends: the stop never
-        // waits.
+        // The device, its system given back, goes to its watcher, which closes it, waiting for
+        // the work in flight at most `gpu.device.close_wait_ms`, unless another holds it a while
+        // longer; its system drops after it, and the stop never waits.
         let Self { live } = *self;
-        if let Some(Live { device, system, .. }) = live {
+        if let Some(mut live) = live
+            && let (Some(device), Some(system)) = (live.device.take(), live.system.take())
+        {
             device.close_on_watcher(system);
         }
     }
