@@ -316,10 +316,13 @@ impl HelperSleepWaiter {
     }
 
     /// Gives the current wait to a helper that sleeps without a deadline, if one does: whether
-    /// one took it.
+    /// one took it. A helper read busy is passed over without the exchange, as if it failed;
+    /// the read is in the single order too, after the move of the generation, so a helper that
+    /// went idle before that move is seen idle.
     fn hand_over(&self) -> bool {
         for helper in &self.shared.helpers {
-            if helper.idle.swap(false, Ordering::SeqCst)
+            if helper.idle.load(Ordering::SeqCst)
+                && helper.idle.swap(false, Ordering::SeqCst)
                 && let Some(thread) = helper.thread.get()
             {
                 thread.unpark();
