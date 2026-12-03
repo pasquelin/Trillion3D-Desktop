@@ -1,8 +1,10 @@
 //! The bar of a view that scrolls, drawn over its content at its end edge as the system of the
 //! Mac draws it: a rounded thumb, faint at rest, full under the pointer or dragged; nothing when
 //! all the content fits. It shows as the computer is set (the host reads it into the look):
-//! always, or only while the view scrolls and a moment after, under the pointer, or dragged. The wheel over the view scrolls it; a press on the thumb drags it; a press
-//! on the track beside the thumb brings the thumb there.
+//! always, or only while the view scrolls and a moment after, under the pointer, or dragged. The
+//! wheel over the view scrolls it; a press on the thumb drags it; a press on the track beside the
+//! thumb moves the view a page toward the press, or, where the computer is set so, brings the
+//! thumb there.
 //!
 //! And the lines of one height in a view that scrolls ([`Rows`]), written once for every list,
 //! table, tree and grid: which lines are in view (the only ones read and drawn), which is under a
@@ -151,6 +153,11 @@ impl ScrollBar {
                 if on_thumb {
                     self.grab = Some(point.1 - thumb.top);
                     Intent::None
+                } else if look.track_pages {
+                    // A page toward the press, as the computer is set by default.
+                    let page = view.h as f64;
+                    let toward = if point.1 < thumb.top { -page } else { page };
+                    scrolled(offset + toward)
                 } else {
                     // The thumb comes under the pointer, centered on it, and is dragged from there.
                     self.grab = Some(thumb.length / 2.0);
@@ -385,6 +392,30 @@ mod tests {
         assert_eq!(gone, Intent::None, "the view does not jump to its top");
         assert!(bar.holds(), "still held until the button is up");
         assert!(!bar.track.hover(), "its track no longer lit");
+    }
+
+    #[test]
+    fn a_press_on_the_track_moves_a_page_toward_it_or_where_the_computer_says_brings_the_thumb() {
+        let mut look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 100, 100);
+        let track_x = (view.right() - look.scroll_inset - 2) as f32;
+        let press = |look: &Look, y, offset| {
+            ScrollBar::default().event(
+                Event::Down((track_x, y), Mods::NONE),
+                look,
+                view,
+                (1000.0, offset),
+            )
+        };
+        // The thumb, 24 long, lies at the top: a press under it moves a page down, one above it
+        // a page up.
+        assert_eq!(press(&look, 80.0, 0.0), Intent::Scrolled(100.0));
+        assert_eq!(press(&look, 10.0, 900.0), Intent::Scrolled(800.0));
+        look.track_pages = false;
+        let Intent::Scrolled(place) = press(&look, 80.0, 0.0) else {
+            panic!("the view moves");
+        };
+        assert!(place > 600.0, "the thumb under the pointer: {place}");
     }
 
     #[test]

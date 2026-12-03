@@ -890,6 +890,7 @@ impl Running {
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
         look.double_click = input::double_click_ms(look.double_click);
+        look.track_pages = input::track_pages(look.track_pages);
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
         // The system's bar is as high at any zoom of the editor: in the pixels of the screen.

@@ -26,6 +26,32 @@ fn shown_of(words: Option<&str>) -> crate::widgets::ScrollShown {
     }
 }
 
+/// Whether a press on the track of a bar of scrolling moves the view a page, as the computer is
+/// set, read once at the opening (its setting says whether it jumps to the spot pressed instead);
+/// `default` where it says nothing.
+pub(crate) fn track_pages(default: bool) -> bool {
+    static READ: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    READ.get_or_init(system_jumps_to_spot)
+        .map_or(default, |jumps| !jumps)
+}
+
+/// Whether the computer is set to bring the thumb to the spot pressed on a track, if it is set.
+#[cfg(target_os = "macos")]
+fn system_jumps_to_spot() -> Option<bool> {
+    let key = objc2_foundation::NSString::from_str("AppleScrollerPagingBehavior");
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    defaults
+        .objectForKey(&key)
+        .is_some()
+        .then(|| defaults.boolForKey(&key))
+}
+
+/// Whether the computer is set to bring the thumb to the spot pressed: none read here.
+#[cfg(not(target_os = "macos"))]
+fn system_jumps_to_spot() -> Option<bool> {
+    None
+}
+
 /// The milliseconds within which a second press makes a double click, as the computer is set,
 /// read once at the opening; `default` where it says nothing.
 pub(crate) fn double_click_ms(default: u64) -> u64 {

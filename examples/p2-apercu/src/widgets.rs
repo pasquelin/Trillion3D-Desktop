@@ -648,6 +648,10 @@ pub(crate) struct Look {
     pub(crate) scroll_shown: ScrollShown,
     /// The milliseconds a bar that shows only while scrolling stays after the last scroll.
     pub(crate) scroll_linger: u64,
+    /// Whether a press on the track of a bar beside its thumb moves the view a page toward the
+    /// press (`true`), or brings the thumb under the pointer: the setting of the computer, given
+    /// by the host after [`Look::chart`].
+    pub(crate) track_pages: bool,
     /// The milliseconds within which a second press makes a double click: the setting of the
     /// computer, given by the host after [`Look::chart`].
     pub(crate) double_click: u64,
@@ -871,6 +875,9 @@ const DISABLED_OPACITY: u8 = 102;
 /// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
 /// after the last scroll (the chart does not say it).
 const SCROLL_LINGER: u64 = 1000;
+/// Default (setting): a press on the track of a bar beside its thumb moves the view a page, as a
+/// computer left at its own default does (the host reads the setting of the computer).
+const TRACK_PAGES: bool = true;
 /// Default (setting): the milliseconds within which a second press makes a double click, half a
 /// second, the default of the system where the computer says nothing (the host reads its setting).
 const DOUBLE_CLICK: u64 = 500;
@@ -987,6 +994,7 @@ impl Look {
             scroll_room: px(theme::SCROLL_ROOM),
             scroll_shown: ScrollShown::Always,
             scroll_linger: SCROLL_LINGER,
+            track_pages: TRACK_PAGES,
             double_click: DOUBLE_CLICK,
             submenu_delay: SUBMENU_DELAY,
             menu_grace: MENU_GRACE,
