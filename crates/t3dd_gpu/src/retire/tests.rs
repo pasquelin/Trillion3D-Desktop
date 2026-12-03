@@ -449,6 +449,10 @@ impl SubmitBackend for ProbeDevice {
         self.inner.cut_wait();
     }
 
+    fn wake_wait(&self) {
+        self.inner.wake_wait();
+    }
+
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
         self.inner.create_readback_ring(slots, slot_bytes)
     }

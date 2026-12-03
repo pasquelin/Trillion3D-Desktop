@@ -495,6 +495,9 @@ pub(super) struct ReferenceExecution {
     waiter: BoundedQueue<Thread>,
     /// The wait was cut (`cut_wait`): every wait returns at once, for good.
     cut: AtomicBool,
+    /// A wake posed (`wake_wait`), not taken yet: the wait in progress, or the next, returns
+    /// `Woken` once and takes it.
+    woken: AtomicBool,
     /// What tells the batches of two devices apart.
     device: u32,
     /// The device every native object of these shapes carries, noted at each creation (0
@@ -621,6 +624,7 @@ impl ReferenceExecution {
         Self {
             waiter: BoundedQueue::new(NonZeroUsize::MIN),
             cut: AtomicBool::new(false),
+            woken: AtomicBool::new(false),
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
             objects_device: AtomicU32::new(0),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
@@ -2210,12 +2214,17 @@ impl SubmitBackend for ReferenceDevice {
         // Computed once, on the monotonic clock; past what the clock holds, no deadline.
         let deadline = Instant::now().checked_add(Duration::from_nanos(timeout.0));
         let cut = || self.execution.cut.load(Ordering::SeqCst);
+        let woken = || self.execution.woken.load(Ordering::SeqCst);
         loop {
             if cut() {
                 return WaitOutcome::Cut;
             }
             if self.any_reached(armed) {
                 return WaitOutcome::Reached;
+            }
+            // Taken once: a wake posed before the wait, or during it.
+            if self.execution.woken.swap(false, Ordering::SeqCst) {
+                return WaitOutcome::Woken;
             }
             let left = match deadline {
                 Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
@@ -2225,7 +2234,7 @@ impl SubmitBackend for ReferenceDevice {
                 None => None,
             };
             self.execution
-                .sleep(left, || cut() || self.any_reached(armed));
+                .sleep(left, || cut() || woken() || self.any_reached(armed));
         }
     }
 
@@ -2233,6 +2242,12 @@ impl SubmitBackend for ReferenceDevice {
         // SeqCst, then the wake and its fence: a wait that put its thread in the box before
         // reads the cut after its own fence, so one of the two sees the other.
         self.execution.cut.store(true, Ordering::SeqCst);
+        self.execution.wake();
+    }
+
+    fn wake_wait(&self) {
+        // The same order as the cut: the flag, then the wake and its fence.
+        self.execution.woken.store(true, Ordering::SeqCst);
         self.execution.wake();
     }
 

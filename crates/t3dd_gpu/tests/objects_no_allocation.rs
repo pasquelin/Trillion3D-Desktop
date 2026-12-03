@@ -128,6 +128,10 @@ impl SubmitBackend for WrappedDevice {
         self.0.cut_wait();
     }
 
+    fn wake_wait(&self) {
+        self.0.wake_wait();
+    }
+
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
         self.0.create_readback_ring(slots, slot_bytes)
     }
