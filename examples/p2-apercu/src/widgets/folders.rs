@@ -91,9 +91,17 @@ impl FolderColumns {
         )
     }
 
-    /// How far `column` is scrolled.
-    fn offset(&self, column: usize) -> i64 {
-        self.offsets.get(column).copied().unwrap_or(0)
+    /// The farthest a column of `count` folders scrolls in `inner`.
+    fn most(look: &Look, inner: Rect, count: usize) -> i64 {
+        let content = count as i64 * Self::pitch(look) + 2 * look.row_padding;
+        (content - inner.h).max(0)
+    }
+
+    /// How far `column`, of `count` folders, is scrolled in `inner`: never past its end, a column
+    /// grown shorter since showing its last folders.
+    fn offset(&self, look: &Look, inner: Rect, (column, count): (usize, usize)) -> i64 {
+        let kept = self.offsets.get(column).copied().unwrap_or(0);
+        kept.min(Self::most(look, inner, count))
     }
 
     /// The folder under `point` in the columns at `inner`, by its column and its index.
@@ -113,8 +121,9 @@ impl FolderColumns {
             if !rect.contains(point) {
                 return None;
             }
-            let offset = self.offset(column);
-            (0..folders.count(column))
+            let count = folders.count(column);
+            let offset = self.offset(look, inner, (column, count));
+            (0..count)
                 .find(|index| Self::line(look, rect, *index, offset).contains(point))
                 .map(|index| (column, index))
         })
@@ -138,7 +147,7 @@ impl FolderColumns {
     ) -> Intent {
         let (_, frame) = Self::split(text, look, rect);
         let inner = Self::inner(look, frame);
-        match event {
+        let intent = match event {
             Event::Down(point, _) => {
                 self.press = self.hit(look, inner, folders, point);
                 Intent::None
@@ -157,19 +166,23 @@ impl FolderColumns {
                 }) else {
                     return Intent::None;
                 };
-                let content =
-                    folders.count(column) as i64 * Self::pitch(look) + 2 * look.row_padding;
-                let most = (content - inner.h).max(0);
+                let count = folders.count(column);
+                let most = Self::most(look, inner, count);
+                let from = self.offset(look, inner, (column, count));
                 if self.offsets.len() < columns {
                     self.offsets.resize(columns, 0);
                 }
-                let offset = &mut self.offsets[column];
-                *offset = (*offset + down.round() as i64).clamp(0, most);
+                self.offsets[column] = (from + down.round() as i64).clamp(0, most);
                 Intent::None
             }
             Event::Key(key, _) => Self::walk(folders, key),
             _ => Intent::None,
+        };
+        // A folder chosen gives the columns after it a content of their own: seen from its top.
+        if let Intent::ChosenIn(column, _) = intent {
+            self.offsets.truncate(column + 1);
         }
+        intent
     }
 
     /// Where `key` takes the choice from the folder chosen deepest: up and down its column, into
@@ -211,7 +224,8 @@ impl FolderColumns {
         let (_, frame) = Self::split(text, look, rect);
         let inner = Self::inner(look, frame);
         let place = Self::column(look, inner, (column, folders.columns()));
-        Self::line(look, place, index, self.offset(column))
+        let offset = self.offset(look, inner, (column, folders.count(column)));
+        Self::line(look, place, index, offset)
     }
 
     /// What the pointer looks like over `point`: the hand over a folder, the arrow elsewhere.
@@ -286,7 +300,7 @@ impl FolderColumns {
                 );
                 continue;
             }
-            let offset = self.offset(column);
+            let offset = self.offset(look, inner, (column, count));
             let chosen = folders.chosen(column);
             for index in 0..count {
                 let line = Self::line(look, rect, index, offset);
@@ -348,5 +362,77 @@ impl FolderColumns {
             (chevron_x - look.gap - x).max(0),
             Cut::End,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit;
+    use super::*;
+
+    /// Two columns: a first level of `first` folders, its first chosen; its content, `second`
+    /// folders.
+    struct Tall {
+        /// The folders of the first level.
+        first: usize,
+        /// The folders of the content.
+        second: usize,
+    }
+
+    impl FolderTree for Tall {
+        fn columns(&self) -> usize {
+            2
+        }
+
+        fn count(&self, column: usize) -> usize {
+            if column == 0 { self.first } else { self.second }
+        }
+
+        fn folder(&self, _: usize, _: usize) -> (Icon, Option<Pixel>, &str) {
+            (Icon::Folder, None, "Dossier")
+        }
+
+        fn chosen(&self, column: usize) -> Option<usize> {
+            (column == 0).then_some(0)
+        }
+    }
+
+    #[test]
+    fn a_column_shows_its_top_once_a_folder_is_chosen_before_it_and_never_scrolls_past_its_end() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 586, 288);
+        let mut folders = FolderColumns::default();
+        let long = Tall {
+            first: 3,
+            second: 40,
+        };
+        let at = |folders: &FolderColumns, tree: &Tall, (column, index)| {
+            folders.folder_rect((&text, &look), rect, (tree, column, index))
+        };
+        let top = at(&folders, &long, (1, 0)).y;
+        let wheel = test_kit::center(at(&folders, &long, (1, 0)));
+        folders.event(Event::Wheel(wheel, 200.0), (&text, &look), rect, &long);
+        assert!(at(&folders, &long, (1, 0)).y < top, "scrolled");
+        // Another folder chosen in the first column: its content is seen from its top.
+        let mut chosen = Intent::None;
+        for event in test_kit::click(test_kit::center(at(&folders, &long, (0, 1)))) {
+            let intent = folders.event(event, (&text, &look), rect, &long);
+            if intent != Intent::None {
+                chosen = intent;
+            }
+        }
+        assert_eq!(chosen, Intent::ChosenIn(0, 1));
+        assert_eq!(
+            at(&folders, &long, (1, 0)).y,
+            top,
+            "the new content from its top"
+        );
+        // Scrolled to its end, then grown shorter: never past its end.
+        folders.event(Event::Wheel(wheel, 10_000.0), (&text, &look), rect, &long);
+        let short = Tall {
+            first: 3,
+            second: 2,
+        };
+        assert_eq!(at(&folders, &short, (1, 0)).y, top, "two folders fit");
     }
 }
