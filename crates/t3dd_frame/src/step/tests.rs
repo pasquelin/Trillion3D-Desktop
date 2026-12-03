@@ -647,7 +647,7 @@ fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
 }
 
 #[test]
-fn a_lot_without_a_step_plays_its_reads_and_writes_no_deadline() -> Outcome {
+fn a_lot_without_a_step_plays_its_reads_and_writes_their_deadline() -> Outcome {
     let (scheduler, mut me, port, keep) = scheduler()?;
     let registry = Arc::new(tally::tally_commands());
     let reader = crate::step::BoundarySettingsReader {
@@ -683,7 +683,8 @@ fn a_lot_without_a_step_plays_its_reads_and_writes_no_deadline() -> Outcome {
     if scheduler.install_graph(slot, bound).is_err() {
         return Err("the graph was not installed".into());
     }
-    // A lot of no step, as in a pause: node 1 ranges the read and plays it itself.
+    // A lot of no step, as in a pause: node 1 ranges the read, writes its deadline, and plays
+    // it itself.
     arm(&mut lot, TickIndex(0), 0);
     let back = play(&mut me, port, &keep, slot, VersionBase(0), Box::new(lot))?;
     let mut input = back.input;
@@ -694,10 +695,10 @@ fn a_lot_without_a_step_plays_its_reads_and_writes_no_deadline() -> Outcome {
         answered += 1;
     }
     assert_eq!(answered, 1, "the read answered");
-    // No node 2 runs to read a deadline: none is written in the world.
+    // The deadline of a budget without limit, written though no node 2 runs.
     assert_eq!(
         lot.world.resource::<super::BoundaryDeadline>()?.at(),
-        t3dd_base::Nanos(0)
+        t3dd_base::Nanos(u64::MAX)
     );
     scheduler.release_graph_slot(slot)?;
     Ok(())

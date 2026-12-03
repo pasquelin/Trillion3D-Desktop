@@ -120,12 +120,9 @@ impl ExclusiveTask for BoundaryNode {
             }
             played = played || report.applied > 0 || report.play_applied > 0;
             // The end of the budget of this boundary, for the reads node 2 plays; a lot without
-            // a step runs no node 2, writes no deadline, and plays them itself by it once its
-            // settings are applied.
+            // a step runs no node 2, and plays them itself once its settings are applied.
             if let Some(keys) = self.reads
-                && lot
-                    .boundary
-                    .hand_deadline(&mut lot.world, keys, &report, opens_step)
+                && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
                 && !opens_step
             {
                 reads_here = Some((keys, report.reads_deadline));
