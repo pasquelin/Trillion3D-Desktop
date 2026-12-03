@@ -2088,6 +2088,9 @@ impl FrameConductor {
             self.returns_over_half =
                 u32::try_from(self.returns_over_half_counted()).unwrap_or(u32::MAX);
         }
+        // A track added or the table lent since the last cycle: the tracks awake counted again,
+        // so that the images of this cycle read the count, whoever drives the conductor.
+        self.rest.count_again(&self.tracks);
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()

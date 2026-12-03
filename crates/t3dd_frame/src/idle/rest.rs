@@ -191,16 +191,28 @@ impl Rest {
     }
 
     /// The states of the tracks may have changed from outside (a track added, the table lent):
-    /// they are counted again at the next wait, and the rest ends until then, since one of
-    /// them may be awake.
+    /// they are counted again at the head of the next cycle, or at the next wait, and the rest
+    /// ends until then, since one of them may be awake.
     #[inline]
     pub(crate) fn recount(&mut self) {
         self.recount = true;
         self.play();
     }
 
-    /// Whether a track is awake, from the count kept; none while a count again waits (a change
-    /// made from outside), the caller then reading the tracks.
+    /// The tracks awake in `tracks` counted again, if a change from outside asked for it: one
+    /// walk, then the count kept again.
+    #[inline]
+    pub(crate) fn count_again(&mut self, tracks: &TrackTable) {
+        if core::mem::take(&mut self.recount) {
+            self.awake = tracks
+                .iter()
+                .filter(|(_, track)| track.state == TrackState::Awake)
+                .count();
+        }
+    }
+
+    /// Whether a track is awake, from the count kept; none while a count again waits (a track
+    /// born during the cycle), the caller then reading the tracks.
     #[inline]
     pub(crate) fn any_awake(&self) -> Option<bool> {
         (!self.recount).then_some(self.awake > 0)
@@ -216,12 +228,7 @@ impl Rest {
         tracks: &TrackTable,
         attached: &mut AttachedThread,
     ) -> bool {
-        if core::mem::take(&mut self.recount) {
-            self.awake = tracks
-                .iter()
-                .filter(|(_, track)| track.state == TrackState::Awake)
-                .count();
-        }
+        self.count_again(tracks);
         if in_flight > 0 || self.awake > 0 {
             return false;
         }
