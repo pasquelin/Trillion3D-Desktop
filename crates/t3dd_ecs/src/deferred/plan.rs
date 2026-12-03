@@ -36,7 +36,7 @@ use crate::entity::world::{
     step_companions,
 };
 use crate::identity::stable_index::StableIndex;
-use crate::identity::{Authority, Predicted, StableIdentity};
+use crate::identity::{Authority, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
@@ -578,8 +578,8 @@ impl World {
         let remote = matches!(rules.authority_check, AuthorityCheck::Remote);
         let inline = Inline {
             stable: cells.stable_key,
-            authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
-            predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
+            authority: remote.then_some(cells.authority_key).flatten(),
+            predicted: remote.then_some(cells.predicted_key).flatten(),
             replayed: if remote {
                 &cells.replayed_remote
             } else {
