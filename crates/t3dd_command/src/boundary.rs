@@ -289,11 +289,9 @@ pub struct TrackCommands {
     /// step only their time base says.
     dated_steps: (u64, u64),
     dated_by_instant: usize,
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
-    )]
-    order: Vec<Box<Envelope>>,
+    /// The game actions due at the step, each with the key of its order, computed once as it
+    /// enters, so that the sort compares keys and computes none.
+    order: Vec<(PlayOrderKey, Box<Envelope>)>,
     /// The places of its inbound queue, as the queue was made.
     capacity: NonZeroUsize,
     /// The ring of its record; none at `session.calls_capacity` 0, which records nothing.
@@ -384,6 +382,17 @@ impl TrackCommands {
         );
         self.dated.push(envelope);
     }
+}
+
+/// The key of the order of a game action: `(date, player, source, seq)`
+/// (`PlayStamp::order_key`); none for an envelope without a stamp, first.
+type PlayOrderKey = Option<((DateKind, u16, i128), u32, SourceId, u32)>;
+
+/// The key of the order of `envelope`.
+fn play_order_key(envelope: &Envelope) -> PlayOrderKey {
+    #[cfg(test)]
+    crate::probe::count(crate::probe::Probe::OrderKey);
+    envelope.stamp.map(|stamp| stamp.order_key())
 }
 
 /// The earliest and the latest step of a table that holds no action dated by a step.
@@ -1043,7 +1052,8 @@ fn play_actions(
             continue;
         }
         if due && commands.order.len() < commands.order.capacity() {
-            commands.order.push(commands.dated.swap_remove(rank));
+            let envelope = commands.dated.swap_remove(rank);
+            commands.order.push((play_order_key(&envelope), envelope));
         } else {
             note_date(&mut steps, &mut by_instant, target);
             rank += 1;
@@ -1054,15 +1064,13 @@ fn play_actions(
     if commands.order.is_empty() {
         return;
     }
-    commands
-        .order
-        .sort_unstable_by_key(|envelope| envelope.stamp.map(|stamp| stamp.order_key()));
+    commands.order.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     // A step of the track: the quota of an action of a declared rate counts at its rate.
     let step_ns = budget.step_ns;
     let per_tick = limits.max_per_tick;
     let order = &mut commands.order;
     let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
-        for envelope in order.iter_mut() {
+        for (_, envelope) in order.iter_mut() {
             let Some(stamp) = envelope.stamp else {
                 continue;
             };
@@ -1083,7 +1091,7 @@ fn play_actions(
         }
     });
     if admitted.is_err() {
-        for envelope in order.iter_mut() {
+        for (_, envelope) in order.iter_mut() {
             if envelope
                 .stamp
                 .is_some_and(|stamp| stamp.player != PlayerId::WORLD)
@@ -1093,7 +1101,7 @@ fn play_actions(
         }
     }
     let mut order = core::mem::take(&mut commands.order);
-    for mut envelope in order.drain(..) {
+    for (_, mut envelope) in order.drain(..) {
         if envelope.status == Status::Pending {
             let refused = match lend(&mut hook) {
                 None => {

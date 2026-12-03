@@ -15,10 +15,12 @@ pub(crate) enum Probe {
     BoundaryClock,
     /// An entry of the table of dated game actions visited by node 1.
     DatedVisit,
+    /// A key of the order of a game action computed by node 1.
+    OrderKey,
 }
 
 /// The number of probes.
-const PROBES: usize = 4;
+const PROBES: usize = 5;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

@@ -179,6 +179,34 @@ fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
 }
 
 #[test]
+fn the_key_of_each_action_due_is_computed_once() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let mut agent = linked_agent(1);
+    let moves = [
+        moved(&registry, &mut ui, 1)?,
+        moved(&registry, &mut agent, 10)?,
+        moved(&registry, &mut ui, 100)?,
+    ];
+    let computed = counted_during(Probe::OrderKey, || {
+        track.step(&registry);
+    });
+    assert_eq!(computed, 3, "keys computed for three actions due");
+    assert_eq!(track.world.value, 111);
+    // Applied in the order of their stamps: the order of the record.
+    let recorded: Vec<_> = registry
+        .calls(MAIN)
+        .iter()
+        .map(|call| call.invocation())
+        .collect();
+    let mut sorted = moves;
+    sorted.sort_by_key(|invocation| (invocation.source, invocation.seq));
+    assert_eq!(recorded, sorted);
+    Ok(())
+}
+
+#[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
