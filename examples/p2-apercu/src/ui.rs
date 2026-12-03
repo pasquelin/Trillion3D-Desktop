@@ -646,12 +646,6 @@ impl Paint<'_> {
         widgets::Glyph::put(self.canvas, self.text, icon, (at, side), color);
     }
 
-    /// `icon` of `size` points in the middle of `rect`: the component of a glyph.
-    pub(crate) fn icon_in(&mut self, icon: Icon, rect: Rect, size: f64, color: Pixel) {
-        let side = self.p(size);
-        widgets::Glyph::put_in(self.canvas, self.text, icon, (rect.control(), side), color);
-    }
-
     /// Writes `words` in `style` from `x`, in the middle of the band `y`, `height` high, within
     /// `room` pixels (an ellipsis past it); where it ends: the component of a line of words.
     pub(crate) fn write(

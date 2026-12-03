@@ -640,8 +640,8 @@ fn history_clear(empty: bool) -> (Icon, Hit) {
 }
 
 /// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): in its head, the button
-/// that clears it; each edit by what it did, the oldest first, those undone muted; the newest in
-/// view.
+/// that clears it; each edit a row of a list named by what it did, the oldest first, the step the
+/// scene stands on chosen, those undone muted, as the web editor's; the newest in view.
 pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
     use crate::history::Edit;
     let (done, undone) = history.depths();
@@ -665,9 +665,10 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
         return;
     }
     let row = paint.p(theme::CONTROL);
-    let inset = paint.p(theme::INSET);
-    let shown = usize::try_from(((body.height - inset) / row).max(0)).unwrap_or(0);
+    let area = lines_area(paint, body);
+    let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
     let skip = (done + undone).saturating_sub(shown);
+    let look = paint.inputs.look;
     for (rank, (edit, is_done)) in (0..).zip(history.steps().skip(skip)) {
         let label = match edit {
             Edit::Made(..) => Label::NewCube,
@@ -677,14 +678,24 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             Edit::Shown(..) => Label::ToggleShown,
             Edit::Renamed(..) => Label::RenameObject,
         };
-        let ink = if is_done { theme::TEXT } else { theme::MUTED };
-        let words = paint.word(label);
-        paint.write(
-            (body.x + 2 * inset, body.y + rank * row, row),
-            Style::Row,
-            ink,
-            words,
-            body.width - 4 * inset,
+        let step = skip + usize::try_from(rank).unwrap_or(0);
+        let spec = TreeSpec {
+            depth: 0,
+            branch: None,
+            icon: None,
+            name: paint.word(label),
+            suffix: "",
+            chosen: step + 1 == done,
+            shown: None,
+            greyed: !is_done,
+        };
+        let line = Rect::new(area.x, area.y + rank * row, area.width, row);
+        crate::widgets::TreeRow::default().draw_with(
+            paint.canvas,
+            (paint.text, &look),
+            line.control(),
+            (&spec, None),
+            None,
         );
     }
 }
@@ -2107,7 +2118,6 @@ pub(crate) fn library_browser(
     area: Rect,
     (place, searched): (LibraryPlace, &str),
 ) {
-    let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let (share, least, most) = theme::LIBRARY_KINDS;
     let kinds_width = ((area.width as f64 * share) as i64).clamp(paint.p(least), paint.p(most));
@@ -2188,49 +2198,18 @@ pub(crate) fn library_browser(
         );
         return;
     };
-    // Its picture: the glyph of its kind on a block; its name, its kind; the button that
-    // creates it.
-    // The picture takes what its name, its kind and the button leave.
-    let line = paint.p(theme::CONTROL);
-    let side = (inner.height - 3 * line - 2 * inset).clamp(0, inner.width);
-    let picture = Rect::new(inner.x + (inner.width - side) / 2, inner.y, side, side);
-    crate::widgets::draw_block(paint.canvas, &look, picture.control(), false);
-    paint.icon_in(chosen.kind.0, picture, theme::PREVIEW_GLYPH, chosen.kind.1);
-    let name_y = picture.bottom() + inset;
-    paint.write(
-        (inner.x, name_y, line),
-        Style::Title,
-        theme::TEXT,
-        chosen.title,
-        inner.width,
-    );
+    // Its card: its picture, its name, its kind; the button that creates it, greyed.
     let kind_name = kinds.get(kind).map_or("", |(_, name)| name);
-    paint.write(
-        (inner.x, name_y + line, line),
-        Style::Row,
-        theme::MUTED,
-        kind_name,
-        inner.width,
-    );
     let words = paint.word(Label::NewDocumentCreate);
-    let width = Button::width(paint.text, &look, words).min(inner.width);
-    let button = Rect::new(
-        inner.right() - width,
-        inner.bottom() - control,
-        width,
-        control,
+    let button = crate::widgets::TileCard::draw(
+        paint.canvas,
+        (paint.text, &look),
+        inner.control(),
+        (chosen, kind_name),
+        (words, ButtonKind::Primary, &greyed()),
     );
-    if button.y >= name_y + 2 * line {
-        paint.note_inert(button);
-        let state = greyed();
-        Button::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            button.control(),
-            (words, ButtonKind::Primary),
-            &state,
-        );
+    if let Some(button) = button {
+        paint.note_inert(Rect::new(button.x, button.y, button.w, button.h));
     }
 }
 
@@ -5115,6 +5094,7 @@ mod tests {
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
                 PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::History => history(&mut paint, rect, &self.session.editor.history),
                 _ => details(
                     &mut paint,
                     rect,
@@ -6032,6 +6012,65 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// Each step of the history is a row of a list, as the web editor's: the step the scene stands
+    /// on chosen, the others on the ground of the panel, and a name with no glyph starting at the
+    /// padding of its row.
+    #[test]
+    fn each_step_of_the_history_is_a_row_of_a_list_the_step_stood_on_chosen() {
+        use crate::history::Edit;
+        let mut bench = FoldBench::new();
+        let history = &mut bench.session.editor.history;
+        for shown in [true, false, true] {
+            history.record(Edit::Shown(EntityHandle::DANGLING, shown));
+        }
+        if let Some(edit) = history.undo() {
+            history.undone(edit);
+        }
+        bench.paint(PanelId::History);
+        let look = bench.inputs.look;
+        let row = look.control;
+        let Some(first) = (0..i64::from(BENCH.1)).find(|y| {
+            (0..i64::from(BENCH.0)).any(|x| bench.canvas.pixel(x, *y) == Some(look.accent_soft))
+        }) else {
+            panic!("the step stood on chosen");
+        };
+        // The chosen ground is the second row's of three: a name over it and one under it, none
+        // under that.
+        let end = i64::from(BENCH.0) - 2 * look.row_padding;
+        let chosen = |y: i64| bench.canvas.pixel(end, y) == Some(look.accent_soft);
+        let written = |top: i64| {
+            (top..top + row).any(|y| {
+                (0..end).any(
+                    |x| !matches!(bench.canvas.pixel(x, y), Some(ground) if ground == look.panel),
+                )
+            })
+        };
+        assert!(chosen(first + row / 2));
+        assert!(!chosen(first - row / 2), "the first step");
+        assert!(!chosen(first + row + row / 2), "the step undone");
+        assert!(written(first - row), "the first step over it");
+        assert!(written(first + row), "the step undone under it");
+        assert!(!written(first + 2 * row), "three steps");
+        let spec = TreeSpec {
+            depth: 0,
+            branch: None,
+            icon: None,
+            name: "",
+            suffix: "",
+            chosen: false,
+            shown: None,
+            greyed: false,
+        };
+        let line = crate::widgets::Rect::new(0, 0, 400, 40);
+        let name = crate::widgets::TreeRow::name_rect(&look, line, &spec);
+        assert_eq!(name.x, look.row_padding, "no room kept for a glyph");
+        let glyphed = TreeSpec {
+            icon: Some((Icon::Cube, None)),
+            ..spec
+        };
+        assert!(crate::widgets::TreeRow::name_rect(&look, line, &glyphed).x > look.row_padding);
     }
 
     /// The form of the parameters of the generation takes the pointer where it lays its prompt,

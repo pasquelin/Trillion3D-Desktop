@@ -512,3 +512,52 @@ impl Tiles {
         }
     }
 }
+
+/// The card of a thing chosen among tiles (a template of the library, a recent document), in the
+/// column at the end of the tiles: its picture (the glyph of its kind, tinted, on a block) taking
+/// what the rest leaves, its title, a line muted under it, and its button at the foot, at the end.
+pub(crate) struct TileCard;
+
+impl TileCard {
+    /// Draws the card of `spec` in `rect`, `line` under its title, and its button of `words`,
+    /// `kind` and `state` when it holds under them; where the button lies, if it is drawn.
+    pub(crate) fn draw(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (spec, line): (&TileSpec<'_>, &str),
+        (words, kind, state): (&str, super::ButtonKind, &super::ButtonState),
+    ) -> Option<Rect> {
+        let row = look.control;
+        let gap = look.field_padding;
+        let side = (rect.h - 3 * row - 2 * gap).clamp(0, rect.w);
+        let picture = Rect::new(rect.x + (rect.w - side) / 2, rect.y, side, side);
+        super::draw_block(canvas, look, picture, false);
+        let (icon, tint) = spec.kind;
+        super::Glyph::put_in(canvas, text, icon, (picture, look.card_glyph), tint);
+        let title = picture.bottom() + gap;
+        super::Words::write(
+            canvas,
+            text,
+            (rect.x, title, row),
+            (Style::Title, look.text),
+            spec.title,
+            rect.w,
+        );
+        super::Words::write(
+            canvas,
+            text,
+            (rect.x, title + row, row),
+            (Style::Row, look.muted),
+            line,
+            rect.w,
+        );
+        let width = super::Button::width(text, look, words).min(rect.w);
+        let button = Rect::new(rect.right() - width, rect.bottom() - row, width, row);
+        if button.y < title + 2 * row {
+            return None;
+        }
+        super::Button::draw(canvas, text, look, button, (words, kind), state);
+        Some(button)
+    }
+}

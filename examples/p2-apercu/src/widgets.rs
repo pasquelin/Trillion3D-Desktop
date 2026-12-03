@@ -49,6 +49,7 @@
 //! | `DialogWords` | what an alert of the system says: its title, its message, its buttons | given to the system's alert |
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
+//! | `TileCard` | the card of a thing chosen among tiles: its picture, its title, a line, its button | drawn only; gives where its button lies |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` |
 //! | `Chip`, `draw_keys` | a filter, the keys of a shortcut | `ButtonState` for the first |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
@@ -194,7 +195,7 @@ pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
 pub(crate) use tick::Toggle;
-pub(crate) use tile::{TileIntent, TileLay, TileSpec, Tiles};
+pub(crate) use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};
 pub(crate) use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
@@ -795,6 +796,8 @@ pub(crate) struct Look {
     pub(crate) section_foot: i64,
     /// The side of a tile of a grid, and its least and greatest.
     pub(crate) tile: (i64, i64, i64),
+    /// The side of the glyph of a kind on the picture of a card ([`TileCard`]).
+    pub(crate) card_glyph: i64,
     /// How much of the color of its kind the ground of a tile takes, out of 255.
     pub(crate) tile_tint: u8,
     /// How much of the raised surface a flat button of the title bar takes under the pointer, out
@@ -1029,6 +1032,7 @@ impl Look {
             list_inset: (px(theme::LIST_INSET.0), px(theme::LIST_INSET.1)),
             section_foot: px(theme::SECTION_FOOT),
             tile: (px(96.0), px(64.0), px(208.0)),
+            card_glyph: px(theme::PREVIEW_GLYPH),
             tile_tint: theme::TILE_SHARE,
             ghost_hover: theme::GHOST_HOVER,
             window_grip: px(theme::WINDOW_GRIP),

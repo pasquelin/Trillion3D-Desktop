@@ -129,7 +129,14 @@ impl TreeRow {
         };
         let action = button(action);
         let eye = button(spec.shown.is_some());
-        let name_x = glyph.right() + look.gap;
+        // A line of a flat list with neither chevron nor glyph (a step of the history) keeps no
+        // room for them: its name starts at its padding, as the web editor's rows of a list.
+        let flat = spec.depth == 0 && spec.branch.is_none() && spec.icon.is_none();
+        let name_x = if flat {
+            start
+        } else {
+            glyph.right() + look.gap
+        };
         RowParts {
             chevron,
             glyph,

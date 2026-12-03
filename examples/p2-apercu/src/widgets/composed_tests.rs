@@ -3467,3 +3467,42 @@ fn about_shows_the_mark_on_the_accent_then_the_name_and_a_button_to_the_licences
     });
     assert!(inked, "the name, the version, the rights");
 }
+
+#[test]
+fn a_card_shows_the_picture_of_its_kind_its_name_and_its_button_at_its_foot_when_it_holds() {
+    let text = test_kit::text(2.0);
+    let look = Look::chart(2.0);
+    let mut canvas = Canvas::with_capacity(400 * 800);
+    canvas.resize(400, 800);
+    canvas.fill(0, 0, 400, 800, look.panel);
+    let room = Rect::new(20, 20, 360, 760);
+    let spec = TileSpec {
+        kind: (Icon::Cube, look.danger),
+        title: "Rivage",
+        sentence: "",
+    };
+    let button = ("Ouvrir", ButtonKind::Primary, &ButtonState::default());
+    let drawn = TileCard::draw(&mut canvas, (&text, &look), room, (&spec, "Scène"), button);
+    let Some(placed) = drawn else {
+        panic!("the button holds under the words");
+    };
+    assert_eq!(
+        (placed.right(), placed.bottom()),
+        (room.right(), room.bottom())
+    );
+    // The glyph of its kind, in its tint, in the middle of the picture, square across the room.
+    let middle = room.x + room.w / 2;
+    let glyph = (room.y..room.y + room.w).any(|y| canvas.pixel(middle, y) == Some(look.danger));
+    assert!(glyph, "the glyph of its kind");
+    // Its name and its line written between the picture and the button.
+    let inked = (room.y + room.w..placed.y).any(|y| {
+        (room.x..room.right()).any(|x| canvas.pixel(x, y).is_some_and(|p| p != look.panel))
+    });
+    assert!(inked, "its name and its line");
+    // Too low for its button under its words: none drawn, none given.
+    let low = Rect::new(20, 20, 360, 3 * look.control);
+    assert_eq!(
+        TileCard::draw(&mut canvas, (&text, &look), low, (&spec, "Scène"), button),
+        None
+    );
+}
