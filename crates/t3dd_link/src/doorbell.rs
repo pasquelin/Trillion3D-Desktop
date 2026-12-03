@@ -66,10 +66,12 @@ impl LinkDoorbell {
         })
     }
 
-    /// The waker the frame calls when envelopes wait for the endpoint, to install in the
-    /// registry: a full fence and the reading of a mark, then, while a life holds the loop, one
-    /// call to the system; while the loop is home, none. No lock, no allocation.
-    pub fn waker(&self) -> Box<dyn OutboundWaker> {
+    /// The waker the frame calls when envelopes wait for the endpoint, which
+    /// [`LinkDoorbell::install_in`] installs in the registry: a full fence and the reading of a
+    /// mark, then, while a life holds the loop, one call to the system; while the loop is home,
+    /// none. No lock, no allocation. Not given out of the crate: installed by any other way, it
+    /// would make the doorbell refuse its own waker.
+    pub(crate) fn waker(&self) -> Box<dyn OutboundWaker> {
         Box::new(DoorbellWaker {
             waker: Arc::clone(&self.waker),
             home: Arc::clone(&self.home),
