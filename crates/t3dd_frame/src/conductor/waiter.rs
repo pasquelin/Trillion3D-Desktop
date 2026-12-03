@@ -165,8 +165,10 @@ pub trait ConductorWaiter: Send {
 const CLASSES_PER_OCTAVE_BITS: u32 = 2;
 /// The classes of an octave: four.
 const CLASSES_PER_OCTAVE: u64 = 1 << CLASSES_PER_OCTAVE_BITS;
-/// The classes of the lateness: four below four nanoseconds, then four per octave.
-const CLASSES: usize = (u64::BITS as usize + 1) << CLASSES_PER_OCTAVE_BITS;
+/// The classes of the lateness: four below four nanoseconds, then four for each octave of the
+/// leading bit, from the third bit to the last: 252, the last reached by `u64::MAX`.
+const CLASSES: usize =
+    ((u64::BITS - CLASSES_PER_OCTAVE_BITS + 1) as usize) << CLASSES_PER_OCTAVE_BITS;
 
 /// Fixed (format): the centile `WaitPrecision::p99_ns` reports, 99 %, in thousandths.
 const P99_PERMILLE: u64 = 990;
@@ -190,21 +192,19 @@ fn class_of(value: u64) -> usize {
 /// The largest value of `class`: what a centile in it is rounded up to.
 #[inline]
 fn class_top(class: usize) -> u64 {
-    let class = u64::try_from(class).unwrap_or(u64::MAX);
-    if class < CLASSES_PER_OCTAVE {
-        return class;
+    // The top class ends at `u64::MAX`; any other, at the first value of the next, less one.
+    let next = class + 1;
+    if next >= CLASSES {
+        return u64::MAX;
     }
-    let octave = u32::try_from(class >> CLASSES_PER_OCTAVE_BITS).unwrap_or(u32::MAX)
-        + CLASSES_PER_OCTAVE_BITS
-        - 1;
-    let sub = class & (CLASSES_PER_OCTAVE - 1);
-    let shift = octave - CLASSES_PER_OCTAVE_BITS;
-    // The first value of the next class, less one; past the top octave, the shift drops the
-    // leading bit and gives 0: the top class ends at `u64::MAX`.
-    match (CLASSES_PER_OCTAVE + sub + 1).checked_shl(shift) {
-        Some(next) if next > 0 => next - 1,
-        _ => u64::MAX,
+    let next = u64::try_from(next).unwrap_or(u64::MAX);
+    if next < CLASSES_PER_OCTAVE {
+        return next - 1;
     }
+    // The first value of class `next`: its leading bit and its two bits below; the shift is at
+    // most 61 below the top class, so nothing overflows.
+    let shift = (next >> CLASSES_PER_OCTAVE_BITS) - 1;
+    ((CLASSES_PER_OCTAVE + (next & (CLASSES_PER_OCTAVE - 1))) << shift) - 1
 }
 
 /// What a window of lateness counts: how many wakes it holds, and how many fall in each class.
@@ -480,6 +480,21 @@ mod tests {
             value = value * 9 / 8 + 1;
         }
         assert_eq!(class_top(class_of(u64::MAX)), u64::MAX);
+    }
+
+    /// Every class of the table is reached, each from its first value, the last by
+    /// `u64::MAX`: the table holds not one class more.
+    #[test]
+    fn the_last_class_is_that_of_the_largest_lateness() {
+        assert_eq!(class_of(u64::MAX), CLASSES - 1);
+        let mut first = 0_u64;
+        for class in 0..CLASSES {
+            assert_eq!(class_of(first), class, "first value {first}");
+            let top = class_top(class);
+            assert_eq!(class_of(top), class, "top {top}");
+            first = top.wrapping_add(1);
+        }
+        assert_eq!(first, 0, "the last class ends at the largest value");
     }
 
     #[test]
