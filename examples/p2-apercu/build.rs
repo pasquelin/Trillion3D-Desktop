@@ -57,7 +57,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "-sectcreate",
         "__TEXT",
         "__info_plist",
-        path.to_str().ok_or("the path of the property list is not text")?,
+        path.to_str()
+            .ok_or("the path of the property list is not text")?,
     ] {
         println!("cargo::rustc-link-arg-bins=-Xlinker");
         println!("cargo::rustc-link-arg-bins={piece}");
