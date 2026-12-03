@@ -1119,21 +1119,16 @@ impl SettingsRegistry {
                     .as_ref()
                     .map_or_else(Box::default, |origin| origin.path.clone());
                 let session = prepared.layer == FileLayer::Session;
-                for (key, entry) in core::mem::take(&mut snapshot.values) {
-                    if self
-                        .info(key)
+                let lists = snapshot.values.extract_if(.., |(key, _)| {
+                    self.info(*key)
                         .is_some_and(|info| info.kind.shape == Shape::List)
-                    {
-                        held_lists.push(HeldList {
-                            session,
-                            key,
-                            path: path.clone(),
-                            entry,
-                        });
-                    } else {
-                        snapshot.values.push((key, entry));
-                    }
-                }
+                });
+                held_lists.extend(lists.map(|(key, entry)| HeldList {
+                    session,
+                    key,
+                    path: path.clone(),
+                    entry,
+                }));
             }
             match prepared.layer {
                 FileLayer::Project => self.project = snapshot,
@@ -1303,9 +1298,11 @@ impl SettingsRegistry {
             };
             let first = refused.len();
             refuse_in_snapshot(index, &mut context.own, cap, refused, leaving);
-            for (_, error) in &refused[first..] {
-                if let (Ctx::User(_), Some(key)) = (ctx, error.key) {
-                    remember_refused(&mut context.refused_lists, key);
+            if matches!(ctx, Ctx::User(_)) {
+                for (_, error) in &refused[first..] {
+                    if let Some(key) = error.key {
+                        remember_refused(&mut context.refused_lists, key);
+                    }
                 }
             }
             refuse_lists_in(
@@ -1775,18 +1772,9 @@ fn refuse_lists_in<E: HeldEntry>(
     file_of: impl Fn(&E) -> Box<str>,
     (refused, leaving): (&mut Vec<(Box<str>, FileError)>, &mut Vec<SettingValue>),
 ) {
-    let mut kept = 0;
-    for at in 0..entries.len() {
-        let entry = &entries[at];
-        if entry_past_cap(entry.value(), cap) {
-            let error = list_refusal(index, entry.key(), entry.origin());
-            refused.push((file_of(entry), error));
-        } else {
-            entries.swap(kept, at);
-            kept += 1;
-        }
-    }
-    for entry in entries.drain(kept..) {
+    for entry in entries.extract_if(.., |entry| entry_past_cap(entry.value(), cap)) {
+        let error = list_refusal(index, entry.key(), entry.origin());
+        refused.push((file_of(&entry), error));
         if let EntryValue::Value(value) = entry.into_value() {
             crate::registry::release_into(value, leaving);
         }

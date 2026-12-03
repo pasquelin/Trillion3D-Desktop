@@ -671,6 +671,19 @@ impl SettingsRegistry {
         }
     }
 
+    /// The settings whose list from the file of the player of `profile` (`None`: the file of
+    /// the user) was refused for the cap of every list since that file was last loaded.
+    pub(crate) fn refused_lists_of(&self, profile: Option<UserProfileId>) -> &[SettingKey] {
+        match profile {
+            None => self.user_refused_lists.as_slice(),
+            Some(id) => self
+                .context_of(Address::User(id))
+                .and_then(|ctx| self.context(ctx))
+                .map(|context| context.refused_lists.as_slice())
+                .unwrap_or_default(),
+        }
+    }
+
     /// The live contexts of `scope`.
     pub(crate) fn contexts_of_scope(&self, scope: Scope) -> impl Iterator<Item = Ctx> + use<> {
         let (count, make): (usize, fn(usize) -> Ctx) = match scope {
