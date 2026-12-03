@@ -199,6 +199,13 @@ impl Rest {
         self.play();
     }
 
+    /// Whether a track is awake, from the count kept; none while a count again waits (a change
+    /// made from outside), the caller then reading the tracks.
+    #[inline]
+    pub(crate) fn any_awake(&self) -> Option<bool> {
+        (!self.recount).then_some(self.awake > 0)
+    }
+
     /// Before the conductor waits, with `in_flight` lots out over `tracks`: with no lot in
     /// flight and no track awake, it rests — the wake of the log armed, or the drain of the
     /// rings that hold records posted through `attached`. Whether a drain was refused: the

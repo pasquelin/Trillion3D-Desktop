@@ -3967,9 +3967,12 @@ impl FrameConductor {
             request.redraw |= stage.system_asked;
             let news = request.redraw
                 || *awake.get_or_insert_with(|| {
-                    self.tracks
-                        .iter()
-                        .any(|(_, track)| track.state == TrackState::Awake)
+                    // The count kept, exact unless a change from outside waits to be counted.
+                    self.rest.any_awake().unwrap_or_else(|| {
+                        self.tracks
+                            .iter()
+                            .any(|(_, track)| track.state == TrackState::Awake)
+                    })
                 })
                 || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
                 || self
