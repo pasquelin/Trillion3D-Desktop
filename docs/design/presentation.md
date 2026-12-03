@@ -6531,6 +6531,8 @@ que l'éditeur tourne ; nos propres mots changent aussitôt dans tous les cas.
    diffère, la fenêtre Réglages le dit et ouvre Réglages Système d'un bouton. Le plus simple, mais deux langues à
    l'écran tant que la personne n'a pas fait ce second geste.
 
+**Réponse du mainteneur au questionnaire (2026-12-03) : « Laisser le Mac décider » (option 3).**
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
