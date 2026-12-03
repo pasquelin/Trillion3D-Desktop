@@ -57,6 +57,18 @@ fn targets_of<L: t3dd_ecs::Component>(
     Ok(targets)
 }
 
+/// The sources of `target` by the link `L`, in the order of its ring.
+fn sources_of<L: t3dd_ecs::Component>(
+    world: &World,
+    target: EntityHandle,
+) -> Result<Vec<EntityHandle>, EcsError> {
+    let mut sources = Vec::new();
+    world.for_each_source(key::<L>(world)?, target, &mut |source, _| {
+        sources.push(source)
+    })?;
+    Ok(sources)
+}
+
 /// The two records of a pair unlinked from `source` to `target`.
 fn unlinked(source: EntityHandle, target: EntityHandle) -> [(StructureKind, EntityHandle); 2] {
     [
@@ -147,18 +159,6 @@ fn a_source_of_many_targets_loses_each_target_destroyed_at_once() -> Outcome {
 /// What destroys a list of entities of a world, with its writer.
 type Destroyer<'a> = dyn FnMut(&mut World, WriterId, &[EntityHandle]) -> Result<(), EcsError> + 'a;
 
-/// The sources of `target` by the link `L`, in the order of its ring.
-fn sources_of<L: t3dd_ecs::Component>(
-    world: &World,
-    target: EntityHandle,
-) -> Result<Vec<EntityHandle>, EcsError> {
-    let mut sources = Vec::new();
-    world.for_each_source(key::<L>(world)?, target, &mut |source, _| {
-        sources.push(source)
-    })?;
-    Ok(sources)
-}
-
 /// A source holds and remembers five targets, two others hold or remember the middle one
 /// and one more each; `destroy` destroys the middle one, then one of its sources, then the
 /// four other targets: only their pairs go, in the order of their sources, those held
@@ -197,10 +197,8 @@ fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
     assert_eq!(targets_of::<Holds>(&world, holder)?, kept);
     assert!(targets_of::<Holds>(&world, other)?.is_empty());
     let dangling = EntityHandle::DANGLING;
-    assert_eq!(
-        targets_of::<Remembers>(&world, holder)?,
-        [targets[0], targets[1], dangling, targets[3], targets[4]]
-    );
+    let remembered = [targets[0], targets[1], dangling, targets[3], targets[4]];
+    assert_eq!(targets_of::<Remembers>(&world, holder)?, remembered);
     assert_eq!(
         targets_of::<Remembers>(&world, other)?,
         [dangling, targets[0]]
@@ -215,10 +213,7 @@ fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
     deferred(&mut world, writers[0], &mut |deferred| {
         deferred.relate(third, fresh, Remembers);
     })?;
-    assert_eq!(
-        targets_of::<Remembers>(&world, holder)?,
-        [targets[0], targets[1], dangling, targets[3], targets[4]]
-    );
+    assert_eq!(targets_of::<Remembers>(&world, holder)?, remembered);
     assert_eq!(
         targets_of::<Remembers>(&world, third)?,
         [dangling, targets[4], fresh]

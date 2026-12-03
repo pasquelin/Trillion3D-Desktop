@@ -1643,7 +1643,8 @@ impl Planner<'_> {
                 .map_err(|_| EcsError::Busy)?;
             Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
-        // A store empty until now: the stores a destruction walks are found again.
+        // A value added to a store empty until now: the stores a destruction walks are found
+        // again.
         self.live_found &= replaced || values != 1;
         self.change.touch(&[key]);
         Ok(!replaced)
@@ -2150,7 +2151,8 @@ impl Planner<'_> {
             )?;
             Ok((linked, store.len()))
         })?;
-        // A store empty until now: the stores a destruction walks are found again.
+        // A pair added to a store empty until now: the stores a destruction walks are found
+        // again.
         self.live_found &= linked != Linked::New || pairs != 1;
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
