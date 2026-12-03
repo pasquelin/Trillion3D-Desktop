@@ -2153,7 +2153,10 @@ impl Shortcuts {
     }
 
     /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,
-    /// or a combination (none: empty). Whether it changed.
+    /// or a combination (none: empty). A combination given is taken from every other place that
+    /// holds it, in a context that may be active with this one, as the page replaces it: that
+    /// place is left empty, its other place stays. Its keys by default given back take nothing.
+    /// Whether a place changed.
     pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
         let Some(rank) = bound_rank(action) else {
             return false;
@@ -2161,13 +2164,34 @@ impl Shortcuts {
         let Some(place) = self.held[rank].get_mut(slot) else {
             return false;
         };
-        if *place == held {
-            return false;
-        }
+        let mut changed = *place != held;
         *place = held;
-        self.write_words(rank);
-        self.version += 1;
-        true
+        if let Held::Given(Some(combination)) = held {
+            let context = action.context();
+            for other in 0..BOUND_COUNT {
+                let holder = BOUND[other];
+                if !holder.context().meets(context) {
+                    continue;
+                }
+                let shown = self.combinations(holder);
+                let mut taken = false;
+                for (place, now) in shown.iter().enumerate() {
+                    if (other, place) != (rank, slot) && *now == Some(combination) {
+                        self.held[other][place] = Held::Given(None);
+                        taken = true;
+                    }
+                }
+                if taken {
+                    self.write_words(other);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.write_words(rank);
+            self.version += 1;
+        }
+        changed
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -2421,6 +2445,12 @@ impl KeyContext {
             Self::Everywhere => None,
             Self::View => Some(Self::Everywhere),
         }
+    }
+
+    /// Whether a key of this context and one of `other` may both be active: the same context, or
+    /// one lies in the other.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        self == other || self.lies_in(other) || other.lies_in(self)
     }
 
     /// Whether it lies in `other`, at any depth.
@@ -4225,6 +4255,40 @@ mod capture_tests {
         assert_eq!(shortcuts.words(Action::ChooseNone), Some("Esc"));
         assert!(bound_rank(Action::ClearLog).is_none());
         assert_eq!(shortcuts.words(Action::ClearLog), None);
+    }
+
+    /// A combination given by the command is taken from the place that held it, as the page
+    /// replaces it: two actions never show one key; the other place of that action stays, and its
+    /// keys by default given back take nothing.
+    #[test]
+    fn a_combination_given_is_taken_from_the_place_that_held_it() {
+        let mut shortcuts = Shortcuts::new();
+        let Some(p) = crate::widgets::single_key("p") else {
+            panic!("p is one key");
+        };
+        assert_eq!(shortcuts.combinations(Action::TogglePause)[0], Some(p));
+        assert!(shortcuts.set(Action::CreateBox, 0, Held::Given(Some(p))));
+        assert_eq!(shortcuts.combinations(Action::TogglePause), [None, None]);
+        assert_eq!(shortcuts.words(Action::TogglePause), None);
+        let press = (
+            Logical::Character("p".into()),
+            PhysicalKey::Code(KeyCode::KeyP),
+        );
+        let none = ModifiersState::empty();
+        assert_eq!(
+            shortcuts.action_of(&press.0, press.1, none),
+            Some(Action::CreateBox)
+        );
+        // Backspace, the other place of removing, taken by the undo: Delete stays.
+        let backspace = (Key::Backspace, Mods::NONE);
+        assert!(shortcuts.set(Action::Undo, 1, Held::Given(Some(backspace))));
+        assert_eq!(
+            shortcuts.combinations(Action::Remove),
+            [defaults(Action::Remove)[0], None]
+        );
+        // Removing given its defaults back: the undo keeps Backspace too.
+        assert!(shortcuts.set(Action::Remove, 1, Held::Default));
+        assert_eq!(shortcuts.combinations(Action::Undo)[1], Some(backspace));
     }
 
     /// A letter captured is the sign its key types, never taken for the key by default at a
