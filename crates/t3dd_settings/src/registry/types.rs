@@ -1,6 +1,8 @@
 //! The requests the settings task takes, and what it answers: the envelope of a write
 //! (`docs/design/reglages.md` §3.8), the provenance (§3.7), the events (§3.10).
 
+use core::fmt::Write as _;
+
 use t3dd_base::{ErrorCode, ModuleName, Nanos, TrackId};
 use t3dd_reflect::Admitted;
 
@@ -324,17 +326,27 @@ pub(crate) fn line_refusal_note(path: &str, error: &FileError) -> Note {
 }
 
 /// What a line the judgment of a change refused says: its file and its place when a file holds
-/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)). The one text of such a
-/// line, in an answer as in a note.
+/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)); then each further fault
+/// of the same sort, at its own place. The one text of such a line, in an answer as in a note.
 pub(crate) fn line_refusal_text(path: &str, error: &FileError) -> String {
-    if path.is_empty() {
-        String::from(&*error.message)
-    } else {
-        format!(
-            "{path} (line {}, column {}): {}",
-            error.at.line, error.at.column, error.message
-        )
-    }
+    let mut text = String::new();
+    let mut said = |at: FilePosition, message: &str| {
+        if !text.is_empty() {
+            text.push_str("; ");
+        }
+        if path.is_empty() {
+            text.push_str(message);
+        } else {
+            let _ = write!(
+                text,
+                "{path} (line {}, column {}): {message}",
+                at.line, at.column
+            );
+        }
+    };
+    said(error.at, &error.message);
+    error.write_further(&mut said);
+    text
 }
 
 /// Whether the effective value changed.

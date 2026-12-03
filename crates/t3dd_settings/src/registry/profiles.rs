@@ -113,6 +113,11 @@ impl ProfileBook {
         let at = self.position(selector, name)?;
         self.profiles.get_mut(at)
     }
+
+    /// Every profile, to judge their values again: a cap of every list lowered.
+    pub(crate) fn profiles_mut(&mut self) -> core::slice::IterMut<'_, CompiledProfile> {
+        self.profiles.iter_mut()
+    }
 }
 
 /// A profile as read, with whether it ships with the engine and the path of its file:

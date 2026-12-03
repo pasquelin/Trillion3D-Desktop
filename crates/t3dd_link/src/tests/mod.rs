@@ -12,22 +12,28 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    Capabilities, CommandSettingsValues, HostFacts, MAIN_TRACK, Registry, RegistryBuilder,
+    ShippedOutput,
 };
+use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_module::{RunningModule, ServiceContext};
+use t3dd_settings::FieldBits;
 
 use crate::private::Scratch;
 use crate::wire::{self, Hello, ToClient, WIRE};
 use crate::{
     AnnouncedTransport, ClientCall, ClientIdentity, Endpoint, EndpointHandle, HostAnnouncement,
-    HostDescription, LinkClient, LinkError, LinkSettings, SessionToken,
+    HostDescription, LinkClient, LinkDoorbell, LinkError, LinkSettings, SessionToken,
 };
 
 mod answer;
 mod client;
 mod greeting;
 mod loopback;
+mod module;
 mod probe;
 mod resume;
+mod scopes;
 mod slow;
 mod tracks;
 mod wire_fuzz;
@@ -48,6 +54,50 @@ const EVENTS_OF_A_TURN: usize = 16;
 
 /// The number of the next folder of a test.
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
+
+/// A world of the main track, empty.
+fn world() -> Result<World, Box<dyn Error>> {
+    let rules = EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    });
+    Ok(World::new(&TypeRegistry::new().freeze()?, &rules)?)
+}
+
+/// The module running over the endpoint of a test, told of its settings as node S3 tells it:
+/// at its installation and at each change of `link.*`, every field marked. Dropped, it stops
+/// the endpoint, as the module stopped does.
+struct Told {
+    running: Box<dyn RunningModule>,
+    world: World,
+    every: FieldBits,
+}
+
+impl Told {
+    /// The module running over `endpoint`.
+    fn over(endpoint: &Endpoint) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            running: crate::module::running_over(endpoint.handle()),
+            world: world()?,
+            every: FieldBits::all(LinkSettings::DECL.settings.len()),
+        })
+    }
+
+    /// Tells the module that `link.*` holds `settings`, every field marked.
+    fn tell(&mut self, settings: &LinkSettings) {
+        let mut ctx = ServiceContext {
+            track: MAIN_TRACK,
+            world: &mut self.world,
+        };
+        self.running
+            .settings_changed(LinkSettings::DECL, &self.every, settings, &mut ctx);
+    }
+}
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -70,8 +120,16 @@ fn command_settings() -> CommandSettingsValues {
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
+    registry_built(|_| Ok(()))
+}
+
+/// A registry of the foundation and of what `more` adds, its waker of the endpoint to install.
+fn registry_built(
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
+) -> Result<Arc<Registry>, Box<dyn Error>> {
     let mut builder = RegistryBuilder::new(&[], &command_settings(), host());
     builder.add_set(&t3dd_command::CORE_SET)?;
+    more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))
 }
 
@@ -82,6 +140,8 @@ struct Served {
     thread: Option<JoinHandle<Result<(), LinkError>>>,
     announcement: HostAnnouncement,
     token: SessionToken,
+    /// The doorbell the loop is borrowed from.
+    _doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint stopped.
     _scratch: Scratch,
 }
@@ -131,30 +191,90 @@ fn raw(announcement: &HostAnnouncement) -> Result<UnixStream, Box<dyn Error>> {
         Ok(()) => Ok(stream),
         // A socket the host already closed refuses a bound on some systems; a read of it ends
         // at once.
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(stream),
+        Err(error) if crate::client::closed_by_its_host(READ_GUARD, &error) => Ok(stream),
         Err(error) => Err(error.into()),
     }
 }
 
+/// An endpoint opened for a test: the doorbell its loop is borrowed from, and the folder of the
+/// test, which goes with it.
+struct Opened {
+    endpoint: Endpoint,
+    doorbell: LinkDoorbell,
+    scratch: Scratch,
+}
+
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
-/// which goes with the test.
-fn open(
+/// its loop borrowed from a doorbell of its own, whose waker the registry holds.
+fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
+    let scratch = new_folder("e")?;
+    let doorbell = LinkDoorbell::new()?;
+    doorbell.install_in(&registry)?;
+    let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
+    Ok(Opened {
+        endpoint,
+        doorbell,
+        scratch,
+    })
+}
+
+/// Opens an endpoint of `registry` with `settings`, its folder set to `scratch`, its loop
+/// borrowed from `doorbell`.
+fn open_in_folder(
     registry: Arc<Registry>,
-    mut settings: LinkSettings,
-) -> Result<(Endpoint, Scratch), Box<dyn Error>> {
-    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
-    settings.socket_dir = scratch
-        .0
-        .join(crate::ENGINE_SUBDIR)
-        .to_str()
-        .ok_or("the temporary folder is not text")?
-        .to_owned();
-    let description = HostDescription {
+    settings: LinkSettings,
+    doorbell: &LinkDoorbell,
+    scratch: &Scratch,
+) -> Result<Endpoint, Box<dyn Error>> {
+    Ok(Endpoint::open_in(
+        registry,
+        &settings_in(scratch, settings)?,
+        &description(),
+        doorbell,
+        &scratch.0,
+    )?)
+}
+
+/// A new folder of a test, named `kind` and a number of its own, which goes with the test.
+fn new_folder(kind: &str) -> Result<Scratch, Box<dyn Error>> {
+    Ok(Scratch::new(&format!(
+        "{kind}{}",
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
+    ))?)
+}
+
+/// `settings`, their folder set to the private folder of the endpoint of a test in `scratch`.
+fn settings_in(scratch: &Scratch, settings: LinkSettings) -> Result<LinkSettings, Box<dyn Error>> {
+    Ok(LinkSettings {
+        socket_dir: private_dir(scratch)
+            .to_str()
+            .ok_or("the temporary folder is not text")?
+            .to_owned(),
+        ..settings
+    })
+}
+
+/// The host the endpoints of the tests describe.
+fn description() -> HostDescription {
+    HostDescription {
         kind: "game".to_owned(),
         project: "demo".to_owned(),
-    };
-    let endpoint = Endpoint::open_in(registry, &settings, &description, 1, &scratch.0)?;
-    Ok((endpoint, scratch))
+    }
+}
+
+/// The private folder of the endpoint of a test in `scratch`.
+fn private_dir(scratch: &Scratch) -> PathBuf {
+    scratch.0.join(crate::ENGINE_SUBDIR)
+}
+
+/// The file of the announcement an endpoint of this process writes in the private folder `dir`.
+fn announcement_file(dir: &std::path::Path) -> PathBuf {
+    dir.join(format!("h{}.json", std::process::id()))
+}
+
+/// The announcement an endpoint wrote in the private folder `dir`, read from its file.
+fn announced_in(dir: &std::path::Path) -> Result<HostAnnouncement, Box<dyn Error>> {
+    Ok(HostAnnouncement::read(&announcement_file(dir))?)
 }
 
 /// Serves `registry` with `settings` (its folder set to one of the test's own), after `adjust`
@@ -164,12 +284,13 @@ fn serve_with(
     settings: LinkSettings,
     adjust: impl FnOnce(&mut Endpoint),
 ) -> Result<Served, Box<dyn Error>> {
-    let (mut endpoint, scratch) = open(Arc::clone(&registry), settings)?;
+    let Opened {
+        mut endpoint,
+        doorbell,
+        scratch,
+    } = open(registry, settings)?;
     adjust(&mut endpoint);
     let handle = endpoint.handle();
-    if !registry.set_waker(handle.outbound_waker()) {
-        return Err("the registry of the test woke another endpoint".into());
-    }
     let announcement = endpoint.announcement().clone();
     let token = announcement.read_token()?;
     let thread = std::thread::Builder::new()
@@ -180,6 +301,7 @@ fn serve_with(
         thread: Some(thread),
         announcement,
         token,
+        _doorbell: doorbell,
         _scratch: scratch,
     })
 }
@@ -190,8 +312,11 @@ struct Stepped {
     endpoint: Endpoint,
     events: mio::Events,
     token: SessionToken,
+    /// The doorbell the loop is borrowed from: what another thread of the test rings to end
+    /// the wait of a turn.
+    doorbell: LinkDoorbell,
     // Declared last: the folder goes once the endpoint is gone.
-    _scratch: Scratch,
+    scratch: Scratch,
 }
 
 impl Stepped {
@@ -202,19 +327,55 @@ impl Stepped {
 
     /// An endpoint of `registry` with `settings`, not served.
     fn open_on(registry: Arc<Registry>, settings: LinkSettings) -> Result<Self, Box<dyn Error>> {
-        let (endpoint, scratch) = open(registry, settings)?;
+        let Opened {
+            endpoint,
+            doorbell,
+            scratch,
+        } = open(registry, settings)?;
         let token = endpoint.announcement().read_token()?;
         Ok(Self {
             endpoint,
             events: mio::Events::with_capacity(EVENTS_OF_A_TURN),
             token,
-            _scratch: scratch,
+            doorbell,
+            scratch,
         })
     }
 
     /// A raw socket to the endpoint, its reads bounded.
     fn raw(&self) -> Result<UnixStream, Box<dyn Error>> {
         raw(self.endpoint.announcement())
+    }
+
+    /// The announcement its endpoint wrote, read from its file.
+    fn announced(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+        announced_in(&private_dir(&self.scratch))
+    }
+
+    /// The endpoint of the next life, as a switch-on after a switch-off makes it: this one
+    /// ended, the next opened with `settings` on `registry`, the same doorbell and folder.
+    fn restarted(
+        self,
+        registry: Arc<Registry>,
+        settings: LinkSettings,
+    ) -> Result<Self, Box<dyn Error>> {
+        let Self {
+            endpoint,
+            events,
+            doorbell,
+            scratch,
+            ..
+        } = self;
+        drop(endpoint);
+        let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
+        let token = endpoint.announcement().read_token()?;
+        Ok(Self {
+            endpoint,
+            events,
+            token,
+            doorbell,
+            scratch,
+        })
     }
 
     /// One turn at `now` that takes what is there, without waiting.
@@ -342,7 +503,7 @@ fn two_tracks(
     let (registry, _jobs) = probe::registry_with(&settings)?;
     let rate = core::num::NonZeroU32::new(host().steps_per_second).ok_or("a rate")?;
     let limits = t3dd_command::PlayLimits::with_rules(rate);
-    let main = registry.open_track(t3dd_command::MAIN_TRACK, &limits)?;
+    let main = registry.open_track(MAIN_TRACK, &limits)?;
     let second = registry.open_track(t3dd_base::TrackId::from_raw(other), &limits)?;
     Ok((registry, main, second))
 }
@@ -414,7 +575,7 @@ impl PlayedHost {
         then: impl FnOnce(&mut UnixStream) -> std::io::Result<bool> + Send + 'static,
     ) -> JoinHandle<std::io::Result<bool>> {
         self.serve_unread(move |stream| {
-            read_raw(stream)?;
+            read_raw(stream).map_err(played_at("reading the greeting"))?;
             then(stream)
         })
     }
@@ -426,8 +587,13 @@ impl PlayedHost {
     ) -> JoinHandle<std::io::Result<bool>> {
         let listener = self.listener.try_clone();
         std::thread::spawn(move || {
-            let (mut stream, _) = listener?.accept()?;
-            stream.set_read_timeout(Some(READ_GUARD))?;
+            let (mut stream, _) = listener
+                .map_err(played_at("sharing its listener"))?
+                .accept()
+                .map_err(played_at("accepting the connection"))?;
+            stream
+                .set_read_timeout(Some(READ_GUARD))
+                .map_err(played_at("bounding its reads"))?;
             then(&mut stream)
         })
     }
@@ -436,6 +602,12 @@ impl PlayedHost {
     fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, LinkError> {
         attach_bounded(&self.announcement, &self.token, identity)
     }
+}
+
+/// Names `step` in an error of a host played by a test, its kind kept: a failed test says where
+/// the host stopped.
+fn played_at(step: &'static str) -> impl FnOnce(std::io::Error) -> std::io::Error {
+    move |error| std::io::Error::new(error.kind(), format!("the played host, {step}: {error}"))
 }
 
 impl Drop for PlayedHost {
@@ -481,6 +653,16 @@ fn welcomed(stream: &mut impl std::io::Read) -> Result<(u32, bool), Box<dyn Erro
     }
 }
 
+/// What `message` says: the call it answers, and its envelope, or the code and the text of its
+/// refusal.
+fn answer_of(message: &[u8]) -> Result<(Option<u64>, String), Box<dyn Error>> {
+    match wire::read_to_client(message)? {
+        ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
+        ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
 /// Writes `sent` to `raw`, then reads the welcome and `answers` answers, on a thread of its own
 /// while the endpoint turns at `start`, which the thread wakes once done: the length of the
 /// longest answer. A message longer than the buffers is written while the endpoint reads it.
@@ -520,8 +702,9 @@ fn read_while_turning_watched(
     )
 }
 
-/// Waits on this thread while `still` holds, for what another thread does: an error that says
-/// `never` once the guard of a read is spent.
+/// Waits on this thread while `still` holds — a fact another thread brings, or one `still`
+/// itself moves on, on this thread —: an error that says `never` once the guard of a read is
+/// spent.
 fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
     let give_up = Instant::now() + READ_GUARD;
     while still() {
@@ -531,6 +714,40 @@ fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
         std::thread::yield_now();
     }
     Ok(())
+}
+
+/// The messages of the channel of the link numbered past `after`, read once the journal took
+/// every record written so far (other tests of the process write to it too): an error when it
+/// has not within the guard of a read, or when records were lost before the read.
+fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
+    /// What a read of the journal keeps: the text of each message.
+    struct Messages(Vec<String>);
+
+    impl t3dd_journal::JournalSink for Messages {
+        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+            let mut message = String::new();
+            if entry.write_message(&mut message).is_ok() {
+                self.0.push(message);
+            }
+        }
+
+        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
+    }
+
+    wait_while(
+        || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
+        "the journal never took every record",
+    )?;
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(crate::CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut messages = Messages(Vec::new());
+    let read = t3dd_journal::read_after(after, &filter, &mut messages);
+    if read.missed > 0 {
+        return Err(format!("{} records were lost before the read", read.missed).into());
+    }
+    Ok(messages.0)
 }
 
 /// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which
@@ -557,7 +774,7 @@ fn while_turning_watched<T: Send + 'static>(
     let thread = {
         let done = Arc::clone(&done);
         let mut raw = raw.try_clone()?;
-        let waker = stepped.endpoint.handle().outbound_waker();
+        let waker = stepped.doorbell.waker();
         std::thread::spawn(move || {
             let outcome = exchange(&mut raw);
             done.store(true, Ordering::Release);
@@ -594,11 +811,17 @@ fn readable(stream: &UnixStream) -> bool {
     .is_ok_and(|read| read > 0)
 }
 
-/// Reads a stream to its end: whether nothing more came.
+/// Reads a stream to its end: whether nothing more came. A read that fails says how many bytes
+/// came before it.
 fn ended(stream: &mut impl std::io::Read) -> std::io::Result<bool> {
     let mut rest = Vec::new();
-    stream.read_to_end(&mut rest)?;
-    Ok(rest.is_empty())
+    match stream.read_to_end(&mut rest) {
+        Ok(_) => Ok(rest.is_empty()),
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!("{} bytes read, then {error}", rest.len()),
+        )),
+    }
 }
 
 #[test]
@@ -617,7 +840,7 @@ fn a_greeted_client_calls_and_its_files_are_private_then_removed() -> Outcome {
         Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
     };
     assert_eq!(mode(&dir)?, 0o700);
-    let announcement_file = dir.join(format!("h{}.json", std::process::id()));
+    let announcement_file = announcement_file(&dir);
     for file in [&socket, &served.announcement.token_file, &announcement_file] {
         assert_eq!(mode(file)?, 0o600, "{}", file.display());
     }
@@ -1041,6 +1264,93 @@ fn the_scopes_of_a_connection_follow_the_settings() {
     };
     let agent = all.grants_of(false);
     assert!(agent.admin() && agent.grants(Effect::Destroy) && !agent.approve());
+}
+
+/// Each scope and each class, alone in its list, makes the round trip of the word of the scopes
+/// — its bit set from the settings, the word carried as its bits as the loop reads it — to the
+/// scopes of the connection it is meant for, and of no other; the eight scopes of a terminal
+/// together, every bit of their list, too.
+#[test]
+fn each_scope_alone_makes_the_round_trip_of_the_word() {
+    use t3dd_command::{Effect, Grants};
+    use t3dd_settings::SettingList;
+
+    use crate::settings::ScopeWord;
+    use crate::{LinkClass, LinkScope, TerminalScope};
+
+    let none = LinkSettings {
+        grants: SettingList::of(&[]),
+        terminal_grants: SettingList::of(&[]),
+        confirm_classes: SettingList::of(&[]),
+        ..LinkSettings::default()
+    };
+    let carried = |settings: &LinkSettings, terminal: bool| {
+        ScopeWord::from_bits(ScopeWord::of(settings).bits()).grants(terminal)
+    };
+    assert_eq!(carried(&none, false), Grants::NONE);
+    assert_eq!(carried(&none, true), Grants::NONE);
+    let link_scopes = [
+        (LinkScope::Observe, Grants::NONE.grant(Effect::Observe)),
+        (LinkScope::Control, Grants::NONE.grant(Effect::Control)),
+        (LinkScope::Edit, Grants::NONE.grant(Effect::Edit)),
+        (LinkScope::Persist, Grants::NONE.grant(Effect::Persist)),
+        (LinkScope::Destroy, Grants::NONE.grant(Effect::Destroy)),
+        (LinkScope::External, Grants::NONE.grant(Effect::External)),
+        (LinkScope::Admin, Grants::NONE.grant_admin()),
+    ];
+    for (scope, granted) in link_scopes {
+        let settings = LinkSettings {
+            grants: SettingList::of(&[scope]),
+            ..none.clone()
+        };
+        assert_eq!(carried(&settings, false), granted, "{scope:?}");
+        assert_eq!(carried(&settings, true), Grants::NONE, "{scope:?}");
+    }
+    let terminal_scopes = [
+        (TerminalScope::Observe, Grants::NONE.grant(Effect::Observe)),
+        (TerminalScope::Control, Grants::NONE.grant(Effect::Control)),
+        (TerminalScope::Edit, Grants::NONE.grant(Effect::Edit)),
+        (TerminalScope::Persist, Grants::NONE.grant(Effect::Persist)),
+        (TerminalScope::Destroy, Grants::NONE.grant(Effect::Destroy)),
+        (
+            TerminalScope::External,
+            Grants::NONE.grant(Effect::External),
+        ),
+        (TerminalScope::Admin, Grants::NONE.grant_admin()),
+        (TerminalScope::Approve, Grants::NONE.grant_approve()),
+    ];
+    for (scope, granted) in terminal_scopes {
+        let settings = LinkSettings {
+            terminal_grants: SettingList::of(&[scope]),
+            ..none.clone()
+        };
+        assert_eq!(carried(&settings, true), granted, "{scope:?}");
+        assert_eq!(carried(&settings, false), Grants::NONE, "{scope:?}");
+    }
+    let every_terminal_scope = LinkSettings {
+        terminal_grants: SettingList::of(&terminal_scopes.map(|(scope, _)| scope)),
+        ..none.clone()
+    };
+    let everything = Grants::NONE.grant_all().grant_admin().grant_approve();
+    assert_eq!(carried(&every_terminal_scope, true), everything);
+    assert_eq!(carried(&every_terminal_scope, false), Grants::NONE);
+    let classes = [
+        (LinkClass::Observe, Effect::Observe),
+        (LinkClass::Control, Effect::Control),
+        (LinkClass::Edit, Effect::Edit),
+        (LinkClass::Persist, Effect::Persist),
+        (LinkClass::Destroy, Effect::Destroy),
+        (LinkClass::External, Effect::External),
+    ];
+    for (class, effect) in classes {
+        let settings = LinkSettings {
+            confirm_classes: SettingList::of(&[class]),
+            ..none.clone()
+        };
+        let confirmed = Grants::NONE.under_confirmation(effect);
+        assert_eq!(carried(&settings, false), confirmed, "{class:?}");
+        assert_eq!(carried(&settings, true), confirmed, "{class:?}");
+    }
 }
 
 #[test]

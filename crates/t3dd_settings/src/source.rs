@@ -3,6 +3,8 @@
 //! swaps in one move (`docs/design/reglages.md` §3.10, §3.11). The syntax of the files is in
 //! the module `file`; here, only typed tables.
 
+use core::fmt::Write as _;
+
 use t3dd_base::{ErrorCode, NameKey, TrackId};
 use t3dd_collections::ContentHash;
 
@@ -153,7 +155,9 @@ pub struct FileLimit {
     pub at: FilePosition,
 }
 
-/// An error of a file, with its place: one per wrong entry, the file read to its end.
+/// An error of a file, with its place: one per sort of fault of a wrong entry, the file read to
+/// its end. The further faults of the same sort, at other items of the same list, are kept
+/// compact beside it, their text written only when a report is.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FileError {
     /// The stable code.
@@ -165,6 +169,43 @@ pub struct FileError {
     /// The setting whose entry is refused, when the error is one entry's: what a caller names
     /// the refusal by, never read back from the message.
     pub key: Option<SettingKey>,
+    /// The rank of the item of a list this fault is at, when it is one.
+    pub element: Option<u32>,
+    /// The further faults of the same entry with the same sort as this one (the same error,
+    /// what is admitted, the same path under the item), at other items: their code, text and
+    /// path are this one's, but for the item. Empty for any other.
+    pub further: Vec<ElementFault>,
+}
+
+/// A further fault of a list, of the same sort as the first fault its error keeps: its item and
+/// its place, twelve bytes, no text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ElementFault {
+    /// The rank of its item in the list.
+    pub rank: u32,
+    /// Where.
+    pub at: FilePosition,
+}
+
+impl FileError {
+    /// Writes the text of each further fault, in order, with its place: the text of this fault,
+    /// said of its own item. The one writing of these texts, which each report of the errors of a
+    /// file calls, so that each fault has its line there; nothing is written while a file is read.
+    pub fn write_further(&self, each: &mut dyn FnMut(FilePosition, &str)) {
+        let Some(first) = self.element else {
+            return;
+        };
+        let mut text = String::new();
+        for fault in &self.further {
+            text.clear();
+            let _ = write!(
+                text,
+                "item {}, the same fault as item {first}: {}",
+                fault.rank, self.message
+            );
+            each(fault.at, &text);
+        }
+    }
 }
 
 /// An entry of a domain of a module absent from the project: kept in the file, not
@@ -234,6 +275,8 @@ impl ParsedSettingsFile {
                 at,
                 message: Box::from(name),
                 key: None,
+                element: None,
+                further: Vec::new(),
             }),
         }
     }
@@ -262,6 +305,13 @@ impl SourceSnapshot {
     /// The entry of `key`.
     pub fn get(&self, key: SettingKey) -> Option<&SourceEntry> {
         crate::registry::sorted_get(&self.values, key)
+    }
+
+    /// The entry of `key`, to change: the same search as `get`.
+    pub(crate) fn get_mut(&mut self, key: SettingKey) -> Option<&mut SourceEntry> {
+        crate::registry::sorted_at(&self.values, key)
+            .and_then(|at| self.values.get_mut(at))
+            .map(|(_, entry)| entry)
     }
 
     /// Whether the profiles, conditions, limits or order differ, their places in the file
@@ -341,6 +391,10 @@ pub struct PreparedSource {
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
     pub kept: Vec<KeptEntry>,
+    /// For a file of the session, each setting it gives a list, sorted, with the path of the
+    /// file, made off the frame: the swap moves the path of each list it poses into the table
+    /// of the files of the lists of the session, without a copy. Empty for any other source.
+    pub(crate) session_lists: Vec<(SettingKey, Box<str>)>,
 }
 
 impl PreparedSource {
@@ -355,6 +409,7 @@ impl PreparedSource {
             shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
+            session_lists: Vec::new(),
         }
     }
 }
@@ -384,6 +439,8 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
                 at: entry.at,
                 message: Box::from("the setting is given twice"),
                 key: Some(entry.key),
+                element: None,
+                further: Vec::new(),
             });
             continue;
         }
@@ -396,6 +453,17 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         ));
     }
     limits.sort_by_key(|limit| (limit.key, limit.at));
+    // A list is the only value the cap of every list refuses: the only one whose file the
+    // session keeps.
+    let session_lists = if layer == FileLayer::Session {
+        sorted
+            .iter()
+            .filter(|(_, entry)| matches!(entry.value, EntryValue::Value(SettingValue::List(_))))
+            .map(|(key, _)| (*key, origin.path.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let snapshot = SourceSnapshot {
         origin: Some(origin),
         values: sorted,
@@ -416,6 +484,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         shape: None,
         errors,
         kept,
+        session_lists,
     }
 }
 

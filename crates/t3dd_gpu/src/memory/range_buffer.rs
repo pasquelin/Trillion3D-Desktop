@@ -27,16 +27,22 @@
 //! leaves twice unless it was marked again.
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
-//! comparison is exact; and 72 bytes per range for its send, its two nodes each holding two
-//! spans of 16 bytes (the one leaving and the fresh one) and a place of 4 in the list of the
-//! ranges marked; plus the nodes of the sub-allocator. All of it reserved and written at its
-//! creation, off the frame.
+//! comparison is exact, a direct buffer of the base counted under the account of its
+//! description and given back at its destruction; and 72 bytes per range for its send, its
+//! two nodes each holding two spans of 16 bytes (the one leaving and the fresh one) and a
+//! place of 4 in the list of the ranges marked; plus the nodes of the sub-allocator. All of it
+//! reserved and written at its creation, off the frame.
+
+use t3dd_alloc::DirectBuffer;
+use t3dd_alloc::codes::DIRECT_BUFFER_FAILED;
+use t3dd_journal::journal;
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
+use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
 
 /// Fixed (format): what a range is called in a refusal.
@@ -268,8 +274,9 @@ fn leave(span: &mut Span, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, 
 pub struct RangeBuffer {
     buffer: BufferId,
     ranges: SubAllocator,
-    /// The bytes last written, the whole buffer.
-    kept: Box<[u8]>,
+    /// The bytes last written, the whole buffer: a buffer of the base counted under the
+    /// account of its description.
+    kept: DirectBuffer<u8>,
     /// What waits to be sent, by node of a range: two spans per node, the one leaving and the
     /// fresh one.
     pending: Box<[Pending]>,
@@ -284,7 +291,9 @@ impl GpuDevice {
     /// # Errors
     ///
     /// What `create_buffer` refuses; `gpu.invalid_description` for a buffer that is not of
-    /// `Device` memory or that a copy may not write.
+    /// `Device` memory or that a copy may not write; `gpu.processor_memory_refused` when the
+    /// system refuses the memory of its copy kept on the processor, before anything is made on
+    /// the card, the error of the system said in the journal, channel `gpu`.
     pub fn create_range_buffer(
         &self,
         desc: &BufferDesc,
@@ -303,6 +312,24 @@ impl GpuDevice {
         let bytes = usize::try_from(desc.bytes).map_err(|_| GpuError::InvalidDescription {
             reason: "a buffer of ranges is kept on the processor too",
         })?;
+        // Made before the buffer: refused, nothing is left on the card. The error of the system
+        // cannot travel in a refusal of the layer: the journal says it.
+        let kept = DirectBuffer::new(desc.account, bytes).map_err(|error| {
+            // The text of the error is written only when the channel keeps the line: the
+            // journal reads its values behind its gate.
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the copy of a buffer of ranges kept on the processor, {} bytes, was refused by the system ({}): {}",
+                desc.bytes,
+                DIRECT_BUFFER_FAILED,
+                error.to_string().as_str()
+            );
+            GpuError::ProcessorMemoryRefused {
+                what: "the copy of a buffer of ranges kept on the processor",
+                bytes: desc.bytes,
+            }
+        })?;
         let buffer = self.create_buffer(desc, None)?;
         let nodes = ranges.saturating_mul(NODES_PER_RANGE).saturating_add(1);
         let mut cut = SubAllocator::new(1, nodes);
@@ -310,7 +337,7 @@ impl GpuDevice {
         Ok(RangeBuffer {
             buffer,
             ranges: cut,
-            kept: vec![0; bytes].into_boxed_slice(),
+            kept,
             pending: vec![NOT_LISTED; widen(nodes)].into_boxed_slice(),
             marked: Vec::with_capacity(widen(nodes)),
         })
@@ -329,7 +356,7 @@ impl RangeBuffer {
         let range = self.ranges.take(ONE_BLOCK, bytes, align)?;
         let start = usize::try_from(range.offset).ok()?;
         let end = start.checked_add(usize::try_from(bytes).ok()?)?;
-        if let Some(kept) = self.kept.get_mut(start..end) {
+        if let Some(kept) = self.kept.as_mut_slice().get_mut(start..end) {
             kept.fill(0);
         }
         self.mark(
@@ -385,7 +412,11 @@ impl RangeBuffer {
         }
         let start = range.offset() + offset;
         let at = usize::try_from(start).map_err(|_| out())?;
-        let kept = self.kept.get_mut(at..at + bytes.len()).ok_or_else(out)?;
+        let kept = self
+            .kept
+            .as_mut_slice()
+            .get_mut(at..at + bytes.len())
+            .ok_or_else(out)?;
         let first = kept.iter().zip(bytes).position(|(old, new)| old != new);
         let Some(first) = first else {
             return Ok(());
@@ -455,12 +486,13 @@ impl RangeBuffer {
         let mut done = 0;
         let mut outcome = Ok(());
         let mut in_part_took = false;
+        let kept = self.kept.as_slice();
         for &node in &self.marked {
             let Some(pending) = self.pending.get_mut(widen(node)) else {
                 done += 1;
                 continue;
             };
-            match pending.hand_to(&self.kept, send) {
+            match pending.hand_to(kept, send) {
                 Ok(Handed::Whole) => {
                     *pending = NOT_LISTED;
                     done += 1;
@@ -506,7 +538,7 @@ impl RangeBuffer {
     pub fn destroy(&mut self, device: &GpuDevice) -> Result<(), GpuError> {
         device.destroy(DeviceObject::Buffer(self.buffer))?;
         self.ranges = SubAllocator::new(0, 0);
-        self.kept = Box::default();
+        self.kept.release();
         self.pending = Box::default();
         self.marked = Vec::new();
         Ok(())

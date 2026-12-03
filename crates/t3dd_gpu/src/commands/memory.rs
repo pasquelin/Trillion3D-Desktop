@@ -552,7 +552,7 @@ fn add_to(out: &mut Vec<MemoryGroup>, mut group: MemoryGroup) {
 /// What a command of the device answers when the state of the module reaches no device, with
 /// the reason `gpu.status` says (`detail`): the host opens none (`gpu.headless = none`); or the
 /// device is closed, the module that owned it gone.
-fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
+pub(crate) fn refusal_without_device(missing: NoDevice, state: &GpuState) -> CommandError {
     let (code, reason) = match missing {
         NoDevice::NotInThisHost => (
             t3dd_command::codes::UNSUPPORTED_IN_MODE,
@@ -625,6 +625,32 @@ pub(crate) struct UploadResult {
     pub(crate) region_bytes: u64,
     /// The slices refused for want of room since the opening.
     pub(crate) refused: u32,
+    /// The most bytes a region took in one turn since the opening, read at the service point.
+    pub(crate) high_bytes: u64,
+    /// The service points where a change of the ring waited for a background region leased.
+    pub(crate) switch_waiting: u64,
+    /// The changes of the ring the realization refused since the opening: the footprint of its
+    /// new buffer, its new buffer not made, or the switch to it refused.
+    pub(crate) switch_refused: u64,
+    /// The service points where a growth of the ring was held by the budget.
+    pub(crate) growth_held: u64,
+    /// The background regions ready to be leased now.
+    pub(crate) background_ready: u32,
+    /// The leases refused since the opening because no background region was ready.
+    pub(crate) background_refused: u64,
+}
+
+/// The rings of reading back, as `gpu.memory.status` says them.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.readback_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReadbackResult {
+    /// The rings given back that wait for the end of their copies, given back at a service
+    /// point.
+    pub(crate) rings_releasing: u32,
+    /// The read backs refused since the opening because every case of their ring was taken
+    /// (`gpu.readback_full`), every ring of the device together.
+    pub(crate) refused_full: u64,
 }
 
 /// The bytes of one group of the resources held.
@@ -671,6 +697,8 @@ pub(crate) struct MemoryStatusResult {
     pub(crate) card_limited: CardLimitedResult,
     /// The upload ring.
     pub(crate) upload: UploadResult,
+    /// The rings of reading back.
+    pub(crate) readback: ReadbackResult,
     /// The buffers and textures held that are not ready to be named yet, counted at the call.
     pub(crate) awaiting_residency: u32,
     /// With `by`, the bytes of the buffers and textures held, by group: the kinds in their
@@ -700,6 +728,10 @@ pub(crate) struct QueueLine {
     pub(crate) priority: String,
     /// The value the GPU reached on it.
     pub(crate) completed: u64,
+    /// The highest value submitted on its native queue since the opening; 0 for none.
+    pub(crate) submitted: u64,
+    /// The deposits of its native queue not submitted yet, behind a held token.
+    pub(crate) background_pending: u32,
 }
 
 /// What `gpu.queue.list` answers.
@@ -847,7 +879,7 @@ fn handle_text(sort: ResourceSort, raw: RawHandle) -> String {
 }
 
 /// The resource `text` names, in the form `handle_text` writes; none for any other text.
-fn handle_named(text: &str) -> Option<DeviceObject> {
+pub(crate) fn handle_named(text: &str) -> Option<DeviceObject> {
     let (sort, rest) = text.split_once(':')?;
     let sort = ResourceSort::ALL
         .into_iter()
@@ -890,7 +922,10 @@ fn account_named(name: &str) -> Result<MemoryAccount, CommandError> {
 }
 
 /// What `gpu.memory.status` answers of `device`, its resources grouped `by` when given.
-fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemoryStatusResult {
+pub(crate) fn memory_status_of(
+    device: &GpuDevice,
+    by: Option<MemoryGrouping>,
+) -> MemoryStatusResult {
     let report = device.memory_report();
     let ring = device.upload_ring();
     let groups = by.map(|by| {
@@ -917,6 +952,16 @@ fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemorySta
             regions: ring.regions(),
             region_bytes: ring.region_bytes(),
             refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
+            high_bytes: ring.high_bytes(),
+            switch_waiting: ring.switch_waiting(),
+            switch_refused: ring.switch_refused(),
+            growth_held: ring.growth_held(),
+            background_ready: ring.background_ready(),
+            background_refused: ring.background_refused(),
+        },
+        readback: ReadbackResult {
+            rings_releasing: u32::try_from(device.rings_releasing()).unwrap_or(u32::MAX),
+            refused_full: device.readback_refused_full(),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,
@@ -924,7 +969,7 @@ fn memory_status_of(device: &GpuDevice, by: Option<MemoryGrouping>) -> MemorySta
 }
 
 /// What `gpu.queue.list` answers of `device`.
-fn queue_list_of(device: &GpuDevice) -> QueueListResult {
+pub(crate) fn queue_list_of(device: &GpuDevice) -> QueueListResult {
     QueueListResult {
         queues: device
             .queue_report()
@@ -939,6 +984,8 @@ fn queue_list_of(device: &GpuDevice) -> QueueListResult {
                     native: entry.native.0,
                     priority: entry.priority.as_str().to_owned(),
                     completed: entry.completed,
+                    submitted: entry.submitted,
+                    background_pending: entry.background_pending,
                 }
             })
             .collect(),
@@ -1082,11 +1129,11 @@ mod set {
         observe_device(ctx, |device| Ok(memory_status_of(device, args.by)))
     }
 
-    /// The logical queues: native or folded, priority, value reached.
+    /// The logical queues: native or folded, priority, values reached and submitted.
     ///
     /// Each logical queue in the order of its rank: how it is served (`native`, `folded` into
-    /// another, or `off`), the rank of the native queue under it, its priority, and the value
-    /// the GPU reached on it.
+    /// another, or `off`), the rank of the native queue under it, its priority, the value the
+    /// GPU reached on it, and the highest value submitted on its native queue.
     #[command(
         name = "gpu.queue.list",
         effect = observe,
@@ -1194,13 +1241,17 @@ mod set {
     #[event_topic(name = "gpu.memory.pressure_changed")]
     pub(crate) type PressureChanged = GpuEventWords;
 
-    /// Empty blocks of the device's own heaps were given back.
+    /// Empty blocks of the device's own heaps, or the bytes of its grown upload ring, were given
+    /// back.
     ///
     /// Once per service point for the trim of a critical pressure, and once for all the trims
     /// of `gpu.memory.trim` since the service point before: the bytes given back (once every
     /// queue passed them), the blocks whose destruction was refused (those of the last trim of
     /// the command, which takes again every block refused before it), and whether the command
-    /// asked it.
+    /// asked it. For the command, the bytes given back also count those of the upload ring
+    /// brought back to the size of its setting at this service point; that return sends the
+    /// event even when no block was given back, and a return the realization refused counts
+    /// nothing.
     #[event_topic(name = "gpu.memory.trimmed")]
     pub(crate) type Trimmed = GpuEventWords;
 
@@ -1210,8 +1261,11 @@ mod set {
     /// destruction is taken (given back to the system once every queue passed them, at the
     /// next service point, which it asks), and the blocks whose destruction was refused (the
     /// queue of retirements full, or the realization): they stay open, and a later trim takes
-    /// them again. Its dry run says what would be given back, changing nothing; a refusal is
-    /// known only at the call.
+    /// them again. The answer counts those blocks only. An upload ring grown past the size of
+    /// its setting is asked back to it: the service point that brings it back says its bytes in
+    /// its `gpu.memory.trimmed`; a return the realization refuses says nothing of them, stays
+    /// asked, and is counted in `upload.switch_refused`. Its dry run says both parts apart,
+    /// changing nothing; a refusal is known only at the call.
     #[command(
         name = "gpu.memory.trim",
         effect = control,
@@ -1226,7 +1280,15 @@ mod set {
     ) -> HandlerResult {
         *result = ctx
             .with_module_state::<GpuState, _>(|state| {
-                let report = on_device(state, |device| device.trim(false))?;
+                // The grown upload ring goes back to the size of its setting at the service
+                // point: its bytes are said by the event of that point, once given back.
+                let (report, grown) = on_device(state, |device| {
+                    (
+                        device.trim(false),
+                        device.upload_ring().trimmable_bytes() != 0,
+                    )
+                })?;
+                state.asked.ring_trim |= grown;
                 // Deposited for the service point: the bytes added, the refusals replaced, each
                 // trim taking again the blocks refused before it.
                 let trims = &mut state.asked.trims;
@@ -1234,7 +1296,7 @@ mod set {
                     .given_back_bytes
                     .saturating_add(report.given_back_bytes);
                 trims.refused_blocks = report.refused_blocks;
-                if report != TrimReport::default()
+                if (report != TrimReport::default() || grown)
                     && let Some(requester) = &state.asked.requester
                 {
                     requester.request();
@@ -1250,14 +1312,15 @@ mod set {
     /// call, never a promise.
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (bytes, blocks) = observe_device(ctx, |device| {
+        let (bytes, blocks, ring) = observe_device(ctx, |device| {
             let bytes = device.trim(true).given_back_bytes;
             let block = device.objects.blocks.block_bytes();
-            Ok((bytes, bytes.checked_div(block).unwrap_or(0)))
+            let blocks = bytes.checked_div(block).unwrap_or(0);
+            Ok((bytes, blocks, device.upload_ring().trimmable_bytes()))
         })?;
         Ok(Plan {
             summary: format!(
-                "{bytes} bytes in {blocks} empty blocks would be given back; a refusal is known only at the call"
+                "{bytes} bytes in {blocks} empty blocks would be given back now, and {ring} bytes of the grown upload ring at the service point that brings it back to the size of its setting; a refusal is known only at the call"
             ),
             ..Plan::default()
         })

@@ -98,9 +98,13 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
 # not use it. The plan of the place of the buttons the binary drives the bridge with is the real
 # one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
-# only, which ships nothing; the library of the crate uses no crate of the engine.
+# only, which ships nothing; the library of the crate uses no crate of the engine. A click of a
+# person on the head's green is played by two events of the mouse made and posted to the
+# application (`NSEvent`; `NSGraphicsContext` only for the signature of their maker, the context
+# passed empty; docs/design/gpu.md amendment 15 line 13 (b)): the code of the crate does not take
+# these options.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { workspace = true, features = ["NSAlert", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
 

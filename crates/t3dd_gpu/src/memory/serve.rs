@@ -5,8 +5,9 @@
 //! `gpu.memory.trimmed`, at most three per service point: the pressure classed anew, the trim of
 //! a critical pressure, the trims of the command. It runs only when the service of the module
 //! is asked — by a destruction, by a service point that moved a request forward while some
-//! wait, by a trim of the command, by any other path that queues a request or puts one back
-//! aside outside a service point —, never per image and never at rest.
+//! wait, by a trim of the command, by a buffer the upload ring left that waits for the card,
+//! by any other path that queues a request or puts one back aside outside a service point —,
+//! never per image and never at rest.
 
 use t3dd_base::EngineError;
 use t3dd_command::EVENT_PAYLOAD_WORDS;
@@ -59,6 +60,9 @@ impl ObjectService {
         let pressure_changed = context.emitter(PRESSURE_CHANGED.name)?;
         let trimmed = context.emitter(TRIMMED.name)?;
         device.set_service_requester(context.opener().service_requester());
+        device.set_kept_service_requester(context.opener().service_requester());
+        // The first service point opens the background regions of the upload ring.
+        device.objects.ask_service();
         Ok(Self {
             facts: context.facts_out().clone(),
             pressure_changed,
@@ -66,7 +70,8 @@ impl ObjectService {
         })
     }
 
-    /// Serves the objects of `device` once: the service point of the device; then the budget
+    /// Serves the objects of `device` once: the service point of the device, then that of its
+    /// upload ring, back to the size of its setting when a trim asked it; then the budget
     /// it read published again when it changed; then, each at most once, the pressure it
     /// classed anew, the trim of a critical pressure it made, and what the trims of the command
     /// deposited in `state` since the last service point, taken. `state` is the state of the
@@ -78,7 +83,28 @@ impl ObjectService {
         device: &GpuDevice,
         state: Option<&mut ResourceWrite<'_, GpuState>>,
     ) {
+        device.drain_every_queue();
         let report = device.serve_objects();
+        if report.waiting != 0 && report.released.saturating_add(report.nulled) == 0 {
+            device.arm_service_on_submitted();
+        }
+        device.serve_releasing_rings();
+        // Read, not taken: the state is marked written only when a deposit is taken.
+        let shrink = state.as_ref().is_some_and(|state| state.asked.ring_trim);
+        let ring = device.serve_upload_ring(shrink);
+        if ring.leaving_waits {
+            // The buffer the ring left waits for the card: the next service point comes when the
+            // card moves, without an image. Left at this point on a card that reached every
+            // value submitted, nothing is armed: the service is asked again, once for it.
+            if ring.just_left {
+                device.arm_or_ask_service();
+            } else {
+                device.arm_service_on_submitted();
+            }
+        }
+        device.reread_every_queue();
+        device.serve_kept_forms();
+        device.end_service_point();
         if let Some(budget) = report.budget.budget_bytes {
             let published = self
                 .facts
@@ -102,12 +128,18 @@ impl ObjectService {
         let Some(state) = state else {
             return;
         };
-        // Read before it is taken: a service point the command deposited nothing for leaves
-        // the state unwritten.
-        if state.asked.trims == TrimReport::default() {
+        if shrink && !ring.shrink_left {
+            state.asked.ring_trim = false;
+        }
+        // Read before it is taken: a service point the command deposited nothing for, and where
+        // the ring did not go back, leaves the state unwritten.
+        if state.asked.trims == TrimReport::default() && ring.shrunk_bytes == 0 {
             return;
         }
-        let trims = core::mem::take(&mut state.asked.trims);
+        let mut trims = core::mem::take(&mut state.asked.trims);
+        // The bytes of the ring are said at the point that gives them back, never before: a
+        // return the realization refuses announces nothing.
+        trims.given_back_bytes = trims.given_back_bytes.saturating_add(ring.shrunk_bytes);
         self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
     }
 }

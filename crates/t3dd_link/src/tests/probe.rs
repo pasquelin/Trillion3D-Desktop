@@ -12,6 +12,8 @@ use t3dd_command::{
     SpawnRefused, command_args, command_result, command_set,
 };
 
+use t3dd_settings::commands::{SETTING_COMMANDS, SettingsCatalog};
+
 use super::{command_settings, host};
 
 /// The arguments of the calls of `probe`.
@@ -190,9 +192,31 @@ pub(super) fn registry() -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::
 pub(super) fn registry_with(
     settings: &CommandSettingsValues,
 ) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+    registry_built(settings, |_| Ok(()))
+}
+
+/// [`registry`], with the commands `setting.*` over `catalog`, the catalogue of the settings of
+/// the host, published as the facade publishes it.
+pub(super) fn registry_of_settings(
+    catalog: SettingsCatalog,
+) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+    registry_built(&command_settings(), |builder| {
+        builder.add_set(&SETTING_COMMANDS)?;
+        builder.publish(Box::new(catalog))?;
+        Ok(())
+    })
+}
+
+/// A registry of the foundation, of `probe` and of what `more` adds, with `settings`, its jobs
+/// held for the test.
+fn registry_built(
+    settings: &CommandSettingsValues,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, settings, host());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::SET)?;
+    more(&mut builder)?;
     let registry = Arc::new(builder.freeze()?);
     let jobs = Arc::new(HeldJobs::default());
     if !registry.set_runner(Box::new(SharedJobs(Arc::clone(&jobs)))) {

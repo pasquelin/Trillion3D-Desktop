@@ -2,24 +2,60 @@
 //! with its own realization and its own capabilities.
 
 use core::any::Any;
+use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
+use t3dd_collections::BoundedQueue;
+
+use crate::backend::submit::ReadRingId;
 use crate::backend::{DeviceBackend, DeviceOptions};
+use crate::encode::ImageWork;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::DriverIdentity;
-use crate::retire::DeviceObjects;
+use crate::retire::{DeviceObjects, widen};
+use crate::submit::BackgroundWork;
+use crate::system::GpuSystem;
+use crate::tape::chunk_pool::Tapes;
+use crate::watch::DeviceWatch;
 
 /// A device opened on one adapter by `GpuSystem::open`. Its fields drop in the order they are
-/// declared: the realization (`backend`) stays last, so that the parts of the layer drop
-/// first; dropped last, the realization gives back every native object it still holds.
+/// declared: the realization (`backend`) comes after the parts of the layer, so that they drop
+/// first; dropped after them, the realization gives back every native object it still holds;
+/// the system that made the device, given back by the module, drops after it.
 pub struct GpuDevice {
     adapter: AdapterId,
     identity: DriverIdentity,
     capabilities: GpuCapabilities,
     /// Its objects, its tables, its queues: dropped before the realization.
     pub(crate) objects: DeviceObjects,
-    backend: Box<dyn DeviceBackend>,
+    /// Its reservoir of chunks of tapes: processor memory, which tells the realization
+    /// nothing as it drops.
+    pub(crate) tapes: Tapes,
+    /// What the nodes of an image change: dropped before the realization.
+    pub(crate) image: ImageWork,
+    /// The deposits behind a held token, one queue per native queue: their native batches,
+    /// which the realization takes back as it drops after them.
+    pub(crate) background: BackgroundWork,
+    /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
+    /// it drops, so that the realization drops after its last call, here.
+    pub(crate) watch: DeviceWatch,
+    /// The rings of reading back given back while a copy ran into them, their identity and
+    /// their cases: `gpu.readback.max_rings` places reserved at the opening, a ring entering
+    /// once. The service point gives each back once no copy runs into it.
+    pub(crate) releasing: BoundedQueue<(ReadRingId, u32)>,
+    /// The read backs refused since the opening because every case of their ring was taken
+    /// (`gpu.readback_full`), every ring of the device together.
+    pub(crate) readback_full: AtomicU64,
+    /// The realization, shared with the watcher alone, which gives its share back before the
+    /// watch above ends.
+    pub(crate) backend: Arc<dyn DeviceBackend>,
+    /// The system that made the device, given back to it by each end of the module: declared
+    /// after the realization, it drops after it, with the last reference to the device, whoever
+    /// holds that reference. One place, filled once.
+    system: BoundedQueue<GpuSystem>,
 }
 
 impl GpuDevice {
@@ -36,13 +72,54 @@ impl GpuDevice {
         options: &DeviceOptions,
         backend: Box<dyn DeviceBackend>,
     ) -> Result<Self, GpuError> {
+        let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
+        let natives = objects.queues.native_count();
+        let in_flight = options.objects.flight.images_in_flight_capacity;
+        let background = BackgroundWork::new(
+            natives,
+            options.tapes.max_per_queue()?.get(),
+            options.tapes.kept_tapes()?,
+            in_flight,
+        );
+        // A handle armed per native queue and per image in flight: the rhythm of the images.
+        let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
+            .unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             adapter,
             identity,
-            objects: DeviceObjects::new(&capabilities, options, backend.as_ref())?,
+            objects,
+            tapes: Tapes::new(&options.tapes, in_flight)?,
+            image: ImageWork::new(&options.tapes, natives)?,
+            background,
+            watch: DeviceWatch::new(
+                natives,
+                wakes,
+                options.watch.hang_ms()?,
+                options.watch.thread_class(),
+                (
+                    options.watch.max_waiters()?,
+                    options.watch.wait_max_ms()?,
+                    options.watch.read_max_bytes()?,
+                ),
+            ),
+            releasing: BoundedQueue::new(
+                NonZeroUsize::new(widen(options.watch.max_rings()?.get()))
+                    .unwrap_or(NonZeroUsize::MIN),
+            ),
+            readback_full: AtomicU64::new(0),
             capabilities,
-            backend,
+            backend: Arc::from(backend),
+            system: BoundedQueue::new(NonZeroUsize::MIN),
         })
+    }
+
+    /// Keeps `system`, which made the device, until the device drops: it drops then after the
+    /// realization, on the thread that lets the last reference to the device go. Each end of the
+    /// module gives it once, off the frame.
+    pub(crate) fn keep_system(&self, system: GpuSystem) {
+        // One place, and the module gives its system once: a second one, never given, would
+        // drop here.
+        let _ = self.system.push(system);
     }
 
     /// The realization's device, for the parts of the layer: one indirect call per method.
@@ -65,6 +142,12 @@ impl GpuDevice {
     /// Its capabilities: a value of this device, chosen once at its opening.
     pub fn capabilities(&self) -> &GpuCapabilities {
         &self.capabilities
+    }
+
+    /// The step a slice of its upload ring and a row of a read back are aligned on,
+    /// `GpuLimits::upload_align_bytes` of its profile, one at least: the one reading of it.
+    pub(crate) fn upload_align(&self) -> u64 {
+        u64::from(self.capabilities.profile().limits.upload_align_bytes).max(1)
     }
 
     /// The realization's device, cold, never on the path of an image: only the realization
