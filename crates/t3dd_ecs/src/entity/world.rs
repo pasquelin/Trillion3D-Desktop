@@ -3000,10 +3000,14 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
 }
 
 /// The types a world in `remote` replays at once (`WorldCells::replayed_remote`): those of
-/// `replayed`, the authority and the switch of the predicted entities, `remote_keys`.
-fn replayed_remote(replayed: &BitSet, remote_keys: [Option<ComponentKey>; 2]) -> BitSet {
+/// `replayed`, the authority and the switch of the predicted entities.
+fn replayed_remote(
+    replayed: &BitSet,
+    authority: Option<ComponentKey>,
+    predicted: Option<ComponentKey>,
+) -> BitSet {
     let mut remote = replayed.clone();
-    for key in remote_keys.into_iter().flatten() {
+    for key in authority.into_iter().chain(predicted) {
         remote.insert(key.index());
     }
     remote
@@ -3073,7 +3077,7 @@ impl TypeTables {
             stable_key,
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
-            replayed_remote: replayed_remote(&replayed, [authority_key, predicted_key]),
+            replayed_remote: replayed_remote(&replayed, authority_key, predicted_key),
             replayed,
             authority_key,
             predicted_key,
