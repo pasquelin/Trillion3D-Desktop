@@ -55,7 +55,7 @@ mod apple {
 
     use objc2::MainThreadOnly;
     use objc2::rc::{Retained, Weak, autoreleasepool};
-    use objc2::runtime::NSObjectProtocol;
+    use objc2::runtime::{NSObjectProtocol, Sel};
     use objc2_app_kit::{
         NSAlert, NSApplication, NSButton, NSControl, NSMenu, NSScreen, NSView, NSWindow,
         NSWindowButton, NSWindowStyleMask,
@@ -973,6 +973,56 @@ mod apple {
                 .any(|moment| !moment.full_screen && moment.gave_back),
             || "never: a moment back out of full screen that gave the head back".to_owned(),
         )
+    }
+
+    /// The buttons a person can see that act as `action`, in every window of the application: a
+    /// window shown and not transparent, a button neither hidden nor under a hidden view, the views
+    /// walked from the frame of each window (the parent of its content view), so that the buttons of
+    /// a title bar count with those of a content view, and those of a bar AppKit keeps in a window of
+    /// its own with those of ours (the frame is found as the view the content view shares with a
+    /// button of the window: reading the parent of a view is not offered safely). For the notes,
+    /// each says whether it is in `ours`, and where, in the coordinates of its window.
+    fn seen_acting_as(main: MainThreadMarker, action: Sel, ours: &NSWindow) -> Vec<String> {
+        let mut seen = Vec::new();
+        for window in NSApplication::sharedApplication(main).windows().iter() {
+            if !window.isVisible() || window.alphaValue() <= 0.0 {
+                continue;
+            }
+            let Some(content) = window.contentView() else {
+                continue;
+            };
+            // The frame: the view the content view shares with a button of the window's title
+            // bar, if one is outside it; else the content view alone.
+            let root = [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ]
+            .into_iter()
+            .filter_map(|kind| window.standardWindowButton(kind))
+            .filter_map(|button| button.ancestorSharedWithView(&content))
+            .find(|shared| !core::ptr::eq::<NSView>(&**shared, &*content))
+            .unwrap_or(content);
+            let mut views = vec![root];
+            while let Some(view) = views.pop() {
+                match view.downcast::<NSButton>() {
+                    Ok(button) => {
+                        if !button.isHiddenOrHasHiddenAncestor() && button.action() == Some(action)
+                        {
+                            let place = if core::ptr::eq::<NSWindow>(&*window, ours) {
+                                "our window"
+                            } else {
+                                "another window"
+                            };
+                            let frame = button.convertRect_toView(button.bounds(), None);
+                            seen.push(format!("{place} at {frame:?}"));
+                        }
+                    }
+                    Err(view) => views.extend(view.subviews().iter()),
+                }
+            }
+        }
+        seen
     }
 
     /// Whether the window's mask says full screen.
@@ -2477,13 +2527,27 @@ mod apple {
     /// held the head, or none after it, out of full screen, gave it back before placing the
     /// buttons (the judgment below would then hold whatever the calls do); red if, the window back
     /// and still, a button made by AppKit is left in its content view beside the buttons of the
-    /// window, or a head is still held. Notes give each moment (what asked for it, in full screen
-    /// or not, and the answers): one at an event says winit gave it to the loop.
+    /// window, or a head is still held; red if, then, a person would see more than one button that
+    /// closes or more than one that zooms, in any window of the application (a bar AppKit keeps
+    /// in a window of its own counts). The window fills the screen first (zoomed, as the window of
+    /// the editor), so that winit fills it again at the exit, as for the editor. Notes give each
+    /// moment (what asked for it, in full screen or not, and the answers): one at an event says
+    /// winit gave it to the loop; then every button seen that closes or zooms, and where.
     fn full_screen_head_one_set_of_buttons_after_the_full_screen(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
+        let actions = {
+            let [close, _, zoom] = buttons_of(&made.appkit)?;
+            [
+                close.action().ok_or("the window's close has no action")?,
+                zoom.action().ok_or("the window's zoom has no action")?,
+            ]
+        };
+        made.appkit.zoom(None);
+        session.still(&made.appkit)?;
+        println!("    note: the window zoomed: {}", made.appkit.isZoomed());
         let mut head = None;
         let mut moments = vec![session.moment(&made, &mut head, MOMENT_AT_THE_START)?];
         let ran = session
@@ -2493,6 +2557,10 @@ mod apple {
             println!("    note: moment {index} {moment}");
         }
         let left_made = buttons_in_content(&made.appkit).map(|found| found.len());
+        let seen = actions.map(|action| seen_acting_as(session.main, action, &made.appkit));
+        for (what, found) in ["close", "zoom"].iter().zip(&seen) {
+            println!("    note: seen that act as {what}: {found:?}");
+        }
         let still_held = head.is_some();
         if let Some(head) = head.take() {
             session.release(head);
@@ -2506,6 +2574,13 @@ mod apple {
             format!(
                 "two sets of buttons after the full screen: {left_made} buttons made left in the \
                  content view, a head still held: {still_held}"
+            )
+        })?;
+        let [closes, zooms] = seen.each_ref().map(Vec::len);
+        check(closes == 1 && zooms == 1, || {
+            format!(
+                "two sets of buttons seen after the full screen: {closes} that close, {zooms} \
+                 that zoom"
             )
         })?;
         Ok(Outcome::Passed)
