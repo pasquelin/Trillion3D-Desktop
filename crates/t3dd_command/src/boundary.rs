@@ -283,6 +283,12 @@ pub struct TrackCommands {
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
     )]
     dated: Vec<Box<Envelope>>,
+    /// What `dated` holds, kept as it changes, so that a step with no action due walks
+    /// nothing: the earliest and the latest step aimed at by an action dated by a step
+    /// (`u64::MAX` and 0 for none), and the number of actions dated by an instant, whose
+    /// step only their time base says.
+    dated_steps: (u64, u64),
+    dated_by_instant: usize,
     #[expect(
         clippy::vec_box,
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
@@ -367,6 +373,28 @@ impl TrackCommands {
         let rank = self.rank;
         self.rank += 1;
         rank
+    }
+
+    /// Puts a game action in the table of dated actions, its date noted.
+    fn date(&mut self, envelope: Box<Envelope>) {
+        note_date(
+            &mut self.dated_steps,
+            &mut self.dated_by_instant,
+            envelope.stamp.map(|stamp| stamp.target),
+        );
+        self.dated.push(envelope);
+    }
+}
+
+/// The earliest and the latest step of a table that holds no action dated by a step.
+const NO_DATED_STEP: (u64, u64) = (u64::MAX, 0);
+
+/// Notes the date `target` of an action of the table of dated actions in what it holds: its
+/// step, or one more action dated by an instant (or by nothing, which only a walk judges).
+fn note_date(steps: &mut (u64, u64), by_instant: &mut usize, target: Option<StampTarget>) {
+    match target.and_then(StampTarget::as_tick) {
+        Some(aimed) => *steps = (steps.0.min(aimed.0), steps.1.max(aimed.0)),
+        None => *by_instant += 1,
     }
 }
 
@@ -551,6 +579,8 @@ impl Registry {
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
             dated: Vec::with_capacity(pending),
+            dated_steps: NO_DATED_STEP,
+            dated_by_instant: 0,
             order: Vec::with_capacity(per_step.min(pending)),
             capacity: places,
             record,
@@ -744,7 +774,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 .is_some_and(|decl| decl.play == PlayKind::Input);
         if is_play {
             if commands.dated.len() < commands.dated.capacity() {
-                commands.dated.push(envelope);
+                commands.date(envelope);
             } else {
                 let mut envelope = envelope;
                 envelope.fail(play_error(Admission::TooManySources, true));
@@ -980,9 +1010,23 @@ fn play_actions(
     report: &mut BoundaryReport,
     woke: &mut bool,
 ) {
+    if commands.dated.is_empty() {
+        return;
+    }
+    // The table is walked only when an action may be due (dated by an instant, or by a step
+    // reached) or aims past the lead now allowed, refused at once.
     let lead = limits.max_lead_steps(budget.step_ns);
+    let (earliest, latest) = commands.dated_steps;
+    if commands.dated_by_instant == 0 && earliest > tick.0 && latest <= tick.0 + lead {
+        return;
+    }
+    // What the table holds after the walk, noted as it goes.
+    let mut steps = NO_DATED_STEP;
+    let mut by_instant = 0;
     let mut rank = 0;
     while rank < commands.dated.len() {
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::DatedVisit);
         let target = commands.dated[rank].stamp.map(|stamp| stamp.target);
         let due = target.is_some_and(|target| is_due(registry, &target, tick));
         let too_early = target
@@ -1001,9 +1045,12 @@ fn play_actions(
         if due && commands.order.len() < commands.order.capacity() {
             commands.order.push(commands.dated.swap_remove(rank));
         } else {
+            note_date(&mut steps, &mut by_instant, target);
             rank += 1;
         }
     }
+    commands.dated_steps = steps;
+    commands.dated_by_instant = by_instant;
     if commands.order.is_empty() {
         return;
     }

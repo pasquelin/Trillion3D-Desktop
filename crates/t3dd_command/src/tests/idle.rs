@@ -138,6 +138,47 @@ fn an_idle_boundary_reads_no_clock() -> Outcome {
 }
 
 #[test]
+fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    let aimed = TickIndex(track.tick + 5);
+    let ticket = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":3}").at(crate::play::DateTarget::Tick(aimed)),
+    );
+    let CallTicket::Queued(invocation) = ticket else {
+        return Err("queued for its step".into());
+    };
+    let visited = counted_during(Probe::DatedVisit, || {
+        while track.tick < aimed.0 {
+            track.step(&registry);
+        }
+    });
+    assert_eq!(visited, 0, "the table walked before the step of its action");
+    assert_eq!(track.world.value, 0);
+    let visited = counted_during(Probe::DatedVisit, || {
+        track.step(&registry);
+    });
+    assert_eq!(visited, 1);
+    assert_eq!(track.world.value, 3);
+    let applied = drain(&registry);
+    let applied = applied
+        .iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or("its answer")?;
+    assert_eq!(applied.applied_at_tick, Some(aimed));
+    // Nothing left: the next steps walk nothing.
+    let visited = counted_during(Probe::DatedVisit, || {
+        for _ in 0..IDLE_STEPS {
+            track.step(&registry);
+        }
+    });
+    assert_eq!(visited, 0);
+    Ok(())
+}
+
+#[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;

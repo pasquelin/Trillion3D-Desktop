@@ -13,10 +13,12 @@ pub(crate) enum Probe {
     InboundPop,
     /// A read of the clock of the registry by node 1.
     BoundaryClock,
+    /// An entry of the table of dated game actions visited by node 1.
+    DatedVisit,
 }
 
 /// The number of probes.
-const PROBES: usize = 3;
+const PROBES: usize = 4;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
