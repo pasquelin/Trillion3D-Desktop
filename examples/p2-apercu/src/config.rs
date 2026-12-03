@@ -1648,37 +1648,38 @@ impl Config {
 
     /// The calls that write every value waiting, which stop waiting.
     fn take_staged(&mut self) -> Vec<(String, Option<String>)> {
+        let calls = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let words = value_words(row.staged.as_ref()?, row.whole)?;
+                Some((row.name.to_string(), Some(words)))
+            })
+            .collect();
         // What waited before an edit or a picker under way is written with the rest.
-        self.forget_before();
-        let mut calls = Vec::new();
-        for row in &mut self.rows {
-            if let Some(value) = row.staged.take()
-                && let Some(words) = value_words(&value, row.whole)
-            {
-                calls.push((row.name.to_string(), Some(words)));
-            }
-        }
+        self.unstage();
         calls
     }
 
-    /// Forgets what the lines waited for before an edit or a picker under way: once what waits is
-    /// written or forgotten, giving either up never brings it back.
-    fn forget_before(&mut self) {
-        // A text typed from nothing waiting is kept as it waits, in the room of what waited.
+    /// Forgets every value waiting, and what the lines waited for before an edit or a picker
+    /// under way: once what waits is written or forgotten, giving either up never brings it back.
+    fn unstage(&mut self) {
+        // A text typed from nothing waiting, written or forgotten, gives back the room it waited
+        // in: the rest of the edit allocates nothing.
         if let Some((line, false)) = self.typing.take()
             && let Some(row) = self.rows.get_mut(line)
         {
-            end_typed(&mut self.typed_before, &mut row.staged, true);
+            end_typed(&mut self.typed_before, &mut row.staged, false);
         }
         self.colour_before = None;
+        for row in &mut self.rows {
+            row.staged = None;
+        }
     }
 
     /// Forgets every value waiting; the lines show their values in `session` again.
     fn cancel(&mut self, session: &Session) {
-        self.forget_before();
-        for row in &mut self.rows {
-            row.staged = None;
-        }
+        self.unstage();
         self.sync(session);
     }
 
@@ -2837,8 +2838,9 @@ fn text_room() -> String {
 }
 
 /// The edit of a text typed from nothing waiting ends, the text in `staged` written in the room
-/// `typed_before` lent it: given up (`kept` false), nothing waits and that room comes back for the
-/// next edit; kept, the room stays with the text, and another is reserved, once.
+/// `typed_before` lent it: not `kept` (given up, written, or forgotten), nothing waits and that
+/// room comes back for the next edit; kept waiting, the room stays with the text, and another is
+/// reserved, once.
 fn end_typed(typed_before: &mut String, staged: &mut Option<Value>, kept: bool) {
     let given_back = if kept { None } else { staged.take() };
     *typed_before = match given_back {
@@ -3825,6 +3827,38 @@ mod tests {
                 "an edit allocates nothing (self-test: {by_the_self_test})"
             );
         }
+    }
+
+    #[test]
+    fn apply_while_a_text_is_typed_reserves_no_room() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let name = config.rows[index].name.to_string();
+        // A text typed from nothing waiting, applied while typed.
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        let _ = config.event(Event::Text("p"), setup, &session);
+        let Some(Value::Text(words)) = config.rows[index].staged.clone() else {
+            panic!("a text waits");
+        };
+        let typed = allocation_counter::measure(|| {
+            let _ = config.take_staged();
+        });
+        // The same text staged as the self-test does, then applied: the same cost, the room the
+        // typed text waited in given back for the rest of the edit.
+        assert!(config.stage(&name, &words));
+        let staged = allocation_counter::measure(|| {
+            let _ = config.take_staged();
+        });
+        assert_eq!(typed.bytes_total, staged.bytes_total);
+        assert!(
+            config.typed_before.capacity() >= TEXT_BYTES,
+            "the room back"
+        );
     }
 
     #[test]
