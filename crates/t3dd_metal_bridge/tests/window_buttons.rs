@@ -2426,12 +2426,7 @@ mod apple {
         let size = window.frame().size;
         Seen {
             bar: None,
-            buttons: buttons.each_ref().map(|button| {
-                from_top_left(
-                    size.height,
-                    button.convertRect_toView(button.bounds(), None),
-                )
-            }),
+            buttons: frames_of(size.height, buttons),
             window_width: size.width,
         }
     }
