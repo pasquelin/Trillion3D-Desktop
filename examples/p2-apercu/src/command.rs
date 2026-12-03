@@ -2479,24 +2479,26 @@ fn combination_words(combination: Combination) -> String {
     words.as_str().to_owned()
 }
 
+/// The sign, in small case, of the key at the place of the keyboard named `name` (`KeyQ`,
+/// `Digit1`, `Comma`), if it is a letter, a digit or the comma.
+pub(crate) fn place_sign(name: &str) -> Option<char> {
+    if name == "Comma" {
+        return Some(',');
+    }
+    let rest = name
+        .strip_prefix("Key")
+        .or_else(|| name.strip_prefix("Digit"))?;
+    let mut chars = rest.chars();
+    let first = chars.next()?.to_ascii_lowercase();
+    chars.next().is_none().then_some(first)
+}
+
 impl KeyMatch {
     /// The combination of this key as a control reads it (a letter or a sign, a named key, the
     /// keys held), if it has one: what the capture of a shortcut shows.
     fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
         use crate::widgets::{Key as Pressed, Mods};
-        let letter = |code: KeyCode| {
-            let name = format!("{code:?}");
-            let rest = name
-                .strip_prefix("Key")
-                .or_else(|| name.strip_prefix("Digit"))?;
-            let mut chars = rest.chars();
-            let first = chars.next()?.to_ascii_lowercase();
-            chars.next().is_none().then_some(first)
-        };
-        let place = |code: KeyCode| match code {
-            KeyCode::Comma => Some(','),
-            other => letter(other),
-        };
+        let place = |code: KeyCode| place_sign(&format!("{code:?}"));
         let (key, mods) = match self {
             Self::Named(name) => (control_key(&Key::Named(name), Mods::NONE)?, Mods::NONE),
             Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),

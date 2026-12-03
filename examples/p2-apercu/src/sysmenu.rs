@@ -17,7 +17,7 @@ use muda::{
 };
 
 use crate::canvas::Pixel;
-use crate::command::{self, Shortcuts};
+use crate::command::{self, Combination, Shortcuts};
 use crate::documents::{document_tile, held};
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
@@ -26,8 +26,9 @@ use crate::session::Editor;
 use crate::shell::{Line, MENUS, Row};
 use crate::theme;
 
-/// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them while
-/// the engine plays none of their rows, so that they reach the field that has the keyboard.
+/// The keys a field of text edits with (cut, copy, paste, all): the bar never holds them, neither
+/// for their rows while the engine plays none of them nor for a row a shortcut of the session
+/// gives one of them, so that they reach the field that has the keyboard.
 const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA"];
 
 /// A row of the bar that ticks: the row of the table it is, its item, and what it shows.
@@ -228,9 +229,35 @@ fn accelerator(line: &Line) -> Option<Accelerator> {
     line.keys.parse().ok()
 }
 
+/// The combination the keys `keys` of the table write (`Shift+Meta+KeyS`), as a capture reads it;
+/// none with Control held, which no combination holds, or for a key it does not read.
+fn table_combination(keys: &str) -> Option<Combination> {
+    let mut parts = keys.split('+');
+    let key = parts.next_back()?;
+    let mut mods = crate::widgets::Mods::NONE;
+    for part in parts {
+        mods = match part {
+            "Shift" => mods.with_shift(true),
+            "Meta" => mods.with_command(true),
+            "Alt" => mods.with_alt(true),
+            _ => return None,
+        };
+    }
+    Some((crate::widgets::Key::Letter(command::place_sign(key)?), mods))
+}
+
+/// Whether `combination` is one of the keys a field of text edits with ([`FIELD_KEYS`]).
+fn edits_fields(combination: Combination) -> bool {
+    FIELD_KEYS
+        .iter()
+        .any(|keys| table_combination(keys) == Some(combination))
+}
+
 /// The shortcut the bar of the system shows and plays for `line`, a row whose action the
 /// shortcuts of the session play: the first of its combinations held with Command, by the sign
-/// its key types, as a capture reads it; none when it holds none (any other stays the window's).
+/// its key types, as a capture reads it, but one a field of text edits with ([`FIELD_KEYS`]),
+/// which a field that has the keyboard keeps; none when it holds none (any other stays the
+/// window's).
 fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator> {
     let Row::Act(action) = line.row else {
         return None;
@@ -239,7 +266,7 @@ fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator
         .combinations(action)
         .into_iter()
         .flatten()
-        .find(|(_, mods)| mods.command)?;
+        .find(|combination| combination.1.command && !edits_fields(*combination))?;
     let mut held = Modifiers::META;
     held.set(Modifiers::SHIFT, mods.shift);
     held.set(Modifiers::ALT, mods.alt);
@@ -766,6 +793,38 @@ mod tests {
             muda::accelerator::Key::Named(muda::accelerator::NamedKey::Home),
         );
         assert_eq!(held_accelerator(&undo, &shortcuts), Some(named));
+    }
+
+    /// A key a field of text edits with, given to a row the session plays, stays the field's:
+    /// the bar holds the next combination of the row held with Command, or none.
+    #[test]
+    fn a_row_of_the_bar_never_holds_a_key_a_field_of_text_edits_with() {
+        use crate::command::{Action, Held};
+        use crate::widgets::{Key, Mods};
+        let Some(remove) = MENUS
+            .iter()
+            .flat_map(|(_, lines)| lines.iter())
+            .find(|line| line.row == Row::Act(Action::Remove))
+        else {
+            panic!("the row of removing");
+        };
+        let command = Mods::NONE.with_command(true);
+        let mut shortcuts = Shortcuts::new();
+        for letter in ['x', 'c', 'v', 'a'] {
+            let field_key = (Key::Letter(letter), command);
+            assert!(edits_fields(field_key), "{letter}");
+            assert!(shortcuts.set(Action::Remove, 0, Held::Given(Some(field_key))));
+            assert_eq!(held_accelerator(remove, &shortcuts), None, "⌘{letter}");
+        }
+        assert!(!edits_fields((Key::Letter('c'), command.with_shift(true))));
+        let command_d = (Key::Letter('d'), command);
+        assert!(shortcuts.set(Action::Remove, 1, Held::Given(Some(command_d))));
+        let character = muda::accelerator::Key::Character("d".into());
+        assert_eq!(
+            held_accelerator(remove, &shortcuts),
+            Some(KeyAccelerator::new(Modifiers::META, character)),
+            "the next held with Command"
+        );
     }
 
     #[test]
