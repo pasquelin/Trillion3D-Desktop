@@ -6,7 +6,10 @@
 
 use t3dd_base::NameKey;
 use t3dd_reflect::{TextSpan, ValueEvent};
-use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Key, Table, TableLike, Value};
+use toml_edit::{
+    ArrayIter, ArrayOfTables, ArrayOfTablesIter, Document, DocumentMut, InlineTableIter, Item,
+    Iter as TableIter, Key, Table, TableLike, Value,
+};
 
 use crate::codes;
 use crate::decl::Source;
@@ -22,7 +25,7 @@ use crate::file::{
     check_format, exact_fact_integer, newer_format_in, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
-use crate::own::RegistrySettings;
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
     FileOrigin, KeptEntry, ParsedSettingsFile, ProfileDef,
@@ -128,55 +131,46 @@ impl<'a> Node<'a> {
     }
 
     /// Checks the node before it is read: no deeper than `max_depth` tables and lists, no
-    /// date (no setting holds one). By an explicit stack: the text never decides the depth
-    /// of a call.
+    /// date (no setting holds one); the first fault in the order of the text is given. By an
+    /// explicit stack: the text never decides the depth of a call. A scalar is judged in
+    /// place, never stacked; the stack holds one entry per level open, the children still to
+    /// judge there and their depth, so never more than `max_depth + 1` entries, however many
+    /// items a list holds.
     fn check(self, max_depth: usize) -> Result<(), (TextSpan, &'static str)> {
-        // Most entries are a scalar: no stack to make.
-        if let Self::Value(
-            Value::String(_) | Value::Integer(_) | Value::Float(_) | Value::Boolean(_),
-        ) = self
-        {
-            return Ok(());
-        }
-        let mut stack: Vec<(Node<'a>, usize)> = vec![(self, 0)];
-        while let Some((node, depth)) = stack.pop() {
-            let deeper = |stack: &mut Vec<(Node<'a>, usize)>, child: Node<'a>| {
-                if depth + 1 > max_depth {
-                    return Err((child.span(), "nested deeper than the setting holds"));
+        let mut open: Vec<(Children<'a>, usize)> = Vec::new();
+        let mut next = Some((self, 0));
+        loop {
+            if let Some((node, depth)) = next.take() {
+                if depth > max_depth {
+                    return Err((node.span(), "nested deeper than the setting holds"));
                 }
-                stack.push((child, depth + 1));
-                Ok(())
+                let children = match node {
+                    Self::Value(Value::Datetime(date)) => {
+                        return Err((span_of(date.span()), "a date is no value of a setting"));
+                    }
+                    Self::Value(Value::Array(array)) => Some(Children::Items(array.iter())),
+                    Self::Value(Value::InlineTable(inline)) => {
+                        Some(Children::Fields(inline.iter()))
+                    }
+                    Self::Table(table) => Some(Children::Entries(table.iter())),
+                    Self::Tables(tables) => Some(Children::Tables(tables.iter())),
+                    // A text, a number or a flag: judged, nothing under it.
+                    Self::Value(_) => None,
+                };
+                if let Some(children) = children {
+                    open.push((children, depth + 1));
+                }
+            }
+            let Some((children, depth)) = open.last_mut() else {
+                return Ok(());
             };
-            match node {
-                Self::Value(Value::Datetime(date)) => {
-                    return Err((span_of(date.span()), "a date is no value of a setting"));
-                }
-                Self::Value(Value::Array(array)) => {
-                    for item in array.iter() {
-                        deeper(&mut stack, Self::Value(item))?;
-                    }
-                }
-                Self::Value(Value::InlineTable(inline)) => {
-                    for (_, item) in inline.iter() {
-                        deeper(&mut stack, Self::Value(item))?;
-                    }
-                }
-                Self::Value(_) => {}
-                Self::Table(table) => {
-                    for (_, item) in table.iter() {
-                        if let Some(child) = Self::of(item) {
-                            deeper(&mut stack, child)?;
-                        }
-                    }
-                }
-                Self::Tables(tables) => {
-                    for each in tables.iter() {
-                        deeper(&mut stack, Self::Table(each))?;
-                    }
+            match children.next() {
+                Some(child) => next = Some((child, *depth)),
+                None => {
+                    open.pop();
                 }
             }
         }
-        Ok(())
     }
 
     /// Gives the events of the node, in order. Called on a node checked: its depth is
@@ -224,6 +218,32 @@ impl<'a> Node<'a> {
                 }
                 out(ValueEvent::ListEnd, span);
             }
+        }
+    }
+}
+
+/// The children of a node still to check, in the order of the text: one level open of
+/// `Node::check`.
+enum Children<'a> {
+    /// The items of a list.
+    Items(ArrayIter<'a>),
+    /// The fields of a table in line.
+    Fields(InlineTableIter<'a>),
+    /// The entries of a table.
+    Entries(TableIter<'a>),
+    /// The tables of an array of tables.
+    Tables(ArrayOfTablesIter<'a>),
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = Node<'a>;
+
+    fn next(&mut self) -> Option<Node<'a>> {
+        match self {
+            Self::Items(items) => items.next().map(Node::Value),
+            Self::Fields(fields) => fields.next().map(|(_, item)| Node::Value(item)),
+            Self::Entries(entries) => entries.find_map(|(_, item)| Node::of(item)),
+            Self::Tables(tables) => tables.next().map(Node::Table),
         }
     }
 }
@@ -278,12 +298,14 @@ impl AuthorReading<'_, '_> {
             is_empty_table: node.is_empty_table(),
             emit: &emit,
         };
-        let mut errors = Vec::new();
-        let read = self.values.read(key, &syntax, &mut errors);
-        for error in errors {
-            self.entry_error(key, error.code, error.span, error.message);
-        }
-        read
+        // A file of the author may raise the cap of every list itself, or be read before it
+        // is resolved: read at the most it admits; the registry judges at the cap resolved.
+        self.values.read(
+            key,
+            &syntax,
+            (&mut self.errors, &self.lines),
+            LIST_ITEMS_MOST,
+        )
     }
 
     /// The setting `name`: its key, or why there is none (an entry of an absent module is
@@ -1030,6 +1052,8 @@ fn section_table<'d>(
                     )
                     .into_boxed_str(),
                     key: None,
+                    element: None,
+                    further: Vec::new(),
                 }));
             }
         }
@@ -1521,5 +1545,66 @@ mod tests {
         assert!(node("a").is_some_and(|node| node.check(2).is_ok()));
         assert!(node("b").is_some_and(|node| node.check(4).is_err()));
         assert!(node("c").is_some_and(|node| node.check(1).is_ok()));
+    }
+
+    /// The allocations `Node::check` makes for the entry `a` of `text`, at the depth `max_depth`,
+    /// and what it gives.
+    fn check_counted(text: &str, max_depth: usize) -> (Result<(), (TextSpan, &str)>, u64) {
+        let Ok(document) = Document::parse(text) else {
+            panic!("a document");
+        };
+        let Some(node) = document.as_table().get("a").and_then(Node::of) else {
+            panic!("an entry `a`");
+        };
+        let mut checked = Ok(());
+        let counted = allocation_counter::measure(|| checked = node.check(max_depth));
+        (checked, counted.count_total)
+    }
+
+    /// The span of the first `piece` of `text`.
+    fn span_in(text: &str, piece: &str) -> TextSpan {
+        let Some(start) = text.find(piece) else {
+            panic!("{piece} is in {text}");
+        };
+        TextSpan {
+            start,
+            end: start + piece.len(),
+        }
+    }
+
+    #[test]
+    fn checking_a_list_of_scalars_stacks_none_of_its_items() {
+        const LONG: usize = 65_536;
+        let long = format!("a = [{}]", vec!["0"; LONG].join(", "));
+        let (checked, short_allocations) = check_counted("a = [0, 0]", 1);
+        assert_eq!(checked, Ok(()));
+        let (checked, long_allocations) = check_counted(&long, 1);
+        assert_eq!(checked, Ok(()));
+        // A scalar is judged in place: the items of a list cost nothing, however many.
+        assert_eq!(
+            long_allocations, short_allocations,
+            "allocations of {LONG} items"
+        );
+        // A list of small vectors deeper than the setting holds: refused at the item at fault.
+        let deep = "a = [[1, 2], [3, 4]]";
+        assert_eq!(
+            check_counted(deep, 1).0,
+            Err((span_in(deep, "1"), "nested deeper than the setting holds"))
+        );
+        // A date in a list, at its own place.
+        let dated = "a = [1, 1979-05-27]";
+        assert_eq!(
+            check_counted(dated, 4).0,
+            Err((
+                span_in(dated, "1979-05-27"),
+                "a date is no value of a setting"
+            ))
+        );
+        // Two faults in one value: the first in the order of the text is the one given.
+        let both = "a = [[1], 1979-05-27]";
+        assert_eq!(
+            check_counted(both, 1).0,
+            Err((span_in(both, "1"), "nested deeper than the setting holds"))
+        );
     }
 }

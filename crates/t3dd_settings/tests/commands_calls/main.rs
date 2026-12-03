@@ -5,6 +5,7 @@
 mod admin_writes;
 #[cfg(feature = "author-files")]
 mod author;
+mod choice_lists;
 mod exchange;
 #[cfg(feature = "author-files")]
 mod files;

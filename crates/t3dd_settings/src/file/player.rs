@@ -158,6 +158,22 @@ pub fn parse_player_file(
     own: &RegistrySettings,
     limits: &FileLimits,
 ) -> (ParsedSettingsFile, KeptEntries) {
+    parse_player_file_keeping(text, origin, index, own, limits, &[])
+}
+
+/// Reads the file of the player `text` as `parse_player_file` does, and keeps as not applied,
+/// refused under `setting.list_too_long` and as written, every entry of a setting of
+/// `refused_lists`: the lists of this file the registry refused for the cap of every list since
+/// it last loaded it, whatever the cap now. The reading of a write of the file, which copies
+/// them back.
+pub(crate) fn parse_player_file_keeping(
+    text: &str,
+    origin: FileOrigin,
+    index: &DeclIndex,
+    own: &RegistrySettings,
+    limits: &FileLimits,
+    refused_lists: &[SettingKey],
+) -> (ParsedSettingsFile, KeptEntries) {
     let source = source_of(origin.layer);
     let mut parsed = ParsedSettingsFile::new(origin);
     let mut kept = KeptEntries::default();
@@ -172,6 +188,8 @@ pub fn parse_player_file(
                 at: FilePosition { line: 1, column: 1 },
                 message: Box::from(TOO_NEW),
                 key: None,
+                element: None,
+                further: Vec::new(),
             });
             kept.too_new = true;
             return (parsed, kept);
@@ -322,6 +340,7 @@ pub fn parse_player_file(
             own,
             source,
             section,
+            refused_lists,
         };
         for entry in document.members(key + 1) {
             reading.entry(entry, &mut parsed, &mut kept);
@@ -338,6 +357,8 @@ struct Reading<'r, 'i> {
     own: &'r RegistrySettings,
     source: Source,
     section: PlayerSection,
+    /// The settings whose entry is kept as a list refused for the cap, unread.
+    refused_lists: &'r [SettingKey],
 }
 
 impl Reading<'_, '_> {
@@ -409,6 +430,19 @@ impl Reading<'_, '_> {
             keep(KeptReason::Refused(code), Some(setting));
             return;
         }
+        // A list the registry refused for the cap since it loaded this file stays as written,
+        // whatever the cap now: under a cap that rose since, it would read without a refusal,
+        // and be written no more.
+        if self.refused_lists.contains(&setting) {
+            parsed.errors.push(self.lines.entry_error(
+                setting,
+                codes::LIST_TOO_LONG,
+                value.span,
+                index.name(setting),
+            ));
+            keep(KeptReason::Refused(codes::LIST_TOO_LONG), Some(setting));
+            return;
+        }
         // A number past what a setting holds refuses its entry alone.
         if let Some(span) = document.out_of_range(key + 1) {
             parsed.errors.push(self.lines.entry_error(
@@ -432,8 +466,13 @@ impl Reading<'_, '_> {
             is_empty_table: false,
             emit: &emit,
         };
-        let mut errors = Vec::new();
-        match self.values.read(setting, &syntax, &mut errors) {
+        let before = parsed.errors.len();
+        match self.values.read(
+            setting,
+            &syntax,
+            (&mut parsed.errors, self.lines),
+            self.own.max_list_items,
+        ) {
             Some(entry) => {
                 parsed.values.push(FileEntry {
                     key: setting,
@@ -445,15 +484,10 @@ impl Reading<'_, '_> {
                 }
             }
             None => {
-                let code = errors.first().map_or(codes::WRONG_TYPE, |error| error.code);
-                for error in errors {
-                    parsed.errors.push(self.lines.entry_error(
-                        setting,
-                        error.code,
-                        error.span,
-                        error.message,
-                    ));
-                }
+                let code = parsed
+                    .errors
+                    .get(before)
+                    .map_or(codes::WRONG_TYPE, |error| error.code);
                 keep(KeptReason::Refused(code), Some(setting));
             }
         }

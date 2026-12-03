@@ -295,6 +295,8 @@ fn refuse_lines_of(parsed: &mut ParsedSettingsFile, key: SettingKey, name: &str)
                 at: entry.at,
                 message: Box::from(name),
                 key: Some(key),
+                element: None,
+                further: Vec::new(),
             });
         }
         admitted

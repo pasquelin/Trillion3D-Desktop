@@ -8,6 +8,7 @@ use t3dd_base::{Timecode, TimecodeFormat};
 
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, field_rank};
 use crate::error::ReflectError;
+use crate::provided::ChosenVariant;
 use crate::visit::ValueVisitor;
 
 /// A value described by a static `TypeDesc`, whose fields are read and written by rank.
@@ -21,7 +22,9 @@ use crate::visit::ValueVisitor;
 /// own type, and a value of the type that carries its kind: `bool`, the integer and float
 /// types of its width, `String` for a text and a key of text, `NameId`, `StableId`,
 /// `RawHandle` for a reference to an entity, `AssetId`, `Rate`, `Timecode`, `CellCoords`.
-/// Its `visit` calls the method of its kind.
+/// Its `visit` calls the method of its kind. An enumeration has a carrier too, only to be
+/// made from (`Reflected::from_reflected`): `ChosenVariant`, a variant without fields chosen
+/// by its name.
 pub trait Reflect: Any + Send + Sync {
     /// The description of the type.
     fn type_desc(&self) -> &'static TypeDesc;
@@ -91,14 +94,18 @@ pub trait Reflect: Any + Send + Sync {
     }
     /// Sets the count of items of a list, new items at their starting value; `0` or `1`
     /// for an optional value. `TypeMismatch` for any other type, `NoDefault` when an item
-    /// to create has no starting value, `TooLong` past the count of an array.
+    /// to create has no starting value, `TooLong` past the count of an array. A list that
+    /// lends no item (`field_mut` gives `None`) may only shorten here: it grows by
+    /// `push_item` alone.
     fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
         let _ = count;
         Err(ReflectError::TypeMismatch)
     }
-    /// Adds an item at the end of a list, made from `item` (a value of the item's type, or
-    /// of the type that carries its kind): how a list of items without a starting value (a
-    /// reference to an entity, a name, an identity) grows. `TypeMismatch` for any other type.
+    /// Adds an item at the end of a list, made from `item` (a value of the item's type, of
+    /// the type that carries its kind, or a `ChosenVariant` for an enumeration): how a list
+    /// of items without a starting value (a reference to an entity, a name, an identity, a
+    /// variant without fields named by a text) grows, and the one way a list that lends no
+    /// item grows. `TypeMismatch` for any other type, or an item that cannot be made.
     fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
         let _ = item;
         Err(ReflectError::TypeMismatch)
@@ -124,11 +131,26 @@ pub trait Reflected: Reflect + Sized {
         boxed.downcast::<Self>().ok().map(|value| *value)
     }
 
-    /// A value made from `value` (of this type, or of the type that carries its kind): what
-    /// an optional value or a list creates its item from. By default, the starting value
-    /// assigned from `value`; a scalar without a starting value makes itself from its
-    /// carrier.
+    /// A value made from `value` (of this type, of the type that carries its kind, or a
+    /// `ChosenVariant` for an enumeration): what an optional value or a list creates its
+    /// item from. By default, the starting value assigned from `value`; a scalar without a
+    /// starting value makes itself from its carrier. A `ChosenVariant` gives `None` when its
+    /// rank names no variant of `TYPE_DESC`, or one with fields; otherwise the starting
+    /// value, then `select_variant`. A derived enumeration, and the enumerations of the
+    /// foundation, make the variant without a starting value.
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        if let Some(chosen) = value_as::<ChosenVariant>(value) {
+            let without_fields = Self::TYPE_DESC
+                .variants
+                .get(chosen.rank)
+                .is_some_and(|variant| variant.fields.is_empty());
+            if !without_fields {
+                return None;
+            }
+            let mut made = Self::starting()?;
+            made.select_variant(chosen.rank).ok()?;
+            return Some(made);
+        }
         let mut made = Self::starting()?;
         made.set_from(value).ok()?;
         Some(made)
