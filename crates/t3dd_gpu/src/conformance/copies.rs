@@ -237,6 +237,11 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
         resumes: false,
         suspends: false,
     };
+    // Made undefined: a cut brings it to a target of colour before the pass that clears it.
+    let prepare = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[layout(target, Layout::Undefined, Layout::ColorTarget)]);
+        Ok(())
+    })?;
     let clear = stage.render(&pass, |_| {})?;
     let source = ReadSource::Texture {
         from: corner(target),
@@ -250,7 +255,7 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
         ]);
         Ok(())
     })?;
-    let value = stage.run(QueueRole::Main, &[&clear, &read_tape])?;
+    let value = stage.run(QueueRole::Main, &[&prepare, &clear, &read_tape])?;
     stage.reach(QueueRole::Main, value)?;
     let row = u64::from(CLEARED_EXTENT[0]) * format.texel_bytes();
     let read = stage.read(ticket, row)?;

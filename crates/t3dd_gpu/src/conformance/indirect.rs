@@ -2,7 +2,7 @@
 //! execution, never past its most.
 
 use crate::backend::submit::SkipReason;
-use crate::conformance::cuts::AFTER_COPY;
+use crate::conformance::cuts::{AFTER_COPY, layout};
 use crate::conformance::{
     CaseFailure, CaseOutcome, Stage, corner, every_word_is, footprint, holds, whole,
 };
@@ -10,7 +10,7 @@ use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
-use crate::tape::cut::{AccessMask, StageMask, SyncCut};
+use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::tape::format::{
     ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction,
 };
@@ -90,7 +90,11 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
     let written = stage.copies(QueueRole::Main, |pass| {
         pass.fill_buffer(whole(args, args_bytes), 0);
         pass.fill_buffer(whole(count, COUNT_BYTES), COUNT_WRITTEN);
-        pass.cuts(&[BEFORE_INDIRECT]);
+        // The target made undefined, brought to a target of colour before the draws.
+        pass.cuts(&[
+            BEFORE_INDIRECT,
+            layout(target, Layout::Undefined, Layout::ColorTarget),
+        ]);
         Ok(())
     })?;
     let within = draws(stage, MOST)?;
