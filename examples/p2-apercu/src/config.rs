@@ -572,13 +572,10 @@ impl Config {
         config.add_samples(&session.samples);
         config.add_specials();
         config.add_engine(&session.settings);
-        config.groups_open = config
-            .pages
-            .get(config.page)
-            .is_some_and(|page| page.group.is_some());
         config.list_pages();
         config.sync(session);
-        config.show(text, look);
+        // Opened on its page as when its line is chosen: the page of the rendering with its groups.
+        config.choose(config.page, text, look);
         config
     }
 
@@ -624,6 +621,20 @@ impl Config {
             }
             NavIntent::Fold(_, open) => {
                 self.groups_open = open;
+                // Folded while one of its groups shows: its page is chosen, as in a tree of files.
+                let group = self
+                    .pages
+                    .get(self.page)
+                    .is_some_and(|page| page.group.is_some());
+                if !open
+                    && group
+                    && let Some(parent) = self
+                        .pages
+                        .iter()
+                        .position(|page| page.id == PageId::Rendering && page.group.is_none())
+                {
+                    self.show_line(parent, text, look);
+                }
                 self.list_pages();
                 true
             }
@@ -1937,11 +1948,18 @@ impl Config {
                 self.groups_open = true;
                 self.list_pages();
             }
-            self.page = line;
-            self.offset = 0.0;
-            self.search.set("");
-            self.show(text, look);
+            self.show_line(line, text, look);
         }
+    }
+
+    /// Shows the page of the line `line` of the list, from its top; the warning of a shortcut
+    /// held goes with the page it was on.
+    fn show_line(&mut self, line: usize, text: &Text, look: &Look) {
+        self.page = line;
+        self.offset = 0.0;
+        self.conflict = None;
+        self.search.set("");
+        self.show(text, look);
     }
 
     /// The button that puts the default back, at `rect` of the line `index`: the call that does it.
@@ -3704,6 +3722,52 @@ mod tests {
             "the cut line has no keys"
         );
         assert!(!config.row_edited(index));
+    }
+
+    #[test]
+    fn another_page_shown_closes_the_warning_of_a_shortcut_held() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let [Some((pause, mods)), _] = command::combinations_of(Action::TogglePause) else {
+            panic!("the pause has a key");
+        };
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        let _ = config.event(Event::Key(pause, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        // The arrow of the list of the pages shows the next page: the warning goes with its page.
+        let down = Event::Key(Key::Down, Mods::NONE);
+        let _ = config.event(down, setup, &session);
+        assert_ne!(config.page_id(), Some(PageId::Shortcuts));
+        assert_ne!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        // Escape then closes the window.
+        let escape = Event::Key(Key::Escape, Mods::NONE);
+        assert_eq!(config.event(escape, setup, &session), ConfigIntent::Close);
+    }
+
+    #[test]
+    fn the_page_of_the_rendering_opens_with_its_groups_and_takes_the_choice_when_they_fold() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        // Opened on it (`--settings rendering`): its groups under it, as when it is chosen.
+        let mut config = window(&session, setup, PageId::Rendering);
+        assert_eq!(config.nav_pages.len(), PAGES.len() + RENDER_GROUPS.len());
+        // One of its groups shown, then its groups folded by its chevron: its page is chosen.
+        let rendering = config.page;
+        config.choose(rendering + 1, &text, &look);
+        assert!(config.nav_intent(NavIntent::Fold(rendering, false), &text, &look));
+        assert_eq!(config.page, rendering);
+        assert_ne!(config.nav_chosen(), usize::MAX, "a line of the list chosen");
     }
 
     #[test]
