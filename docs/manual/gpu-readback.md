@@ -16,8 +16,39 @@ thread that makes an image, and its answer comes when it ends. Follow it with `j
   Direct3D 12 is in the module yet: `gpu.backend = auto` refuses by its name, and a binary
   built with the option `reference-backend` of the crate of the module opens the reference
   backend (`gpu.backend = reference`), which runs on the processor.
-- **The example that writes the test image into a file is not there yet.** Until it is, a
-  texture to read must be made by code that holds the device.
+
+## The test pattern, written to a file
+
+The example `p2-image-d-essai` makes the first image of the engine and writes it to a PNG
+file, without a window, on the reference backend. From the root of the repository:
+
+```
+cargo run -p p2-image-d-essai -- --project <folder>
+```
+
+It writes `<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export`
+on the standard output, as any client of the command reads it. Its options:
+
+| Option | Default | What it changes |
+|--------|---------|-----------------|
+| `--project <dir>` | the current folder | the folder of the project the file is written in |
+| `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
+| `--size <w>x<h>` | `256x256` | the size of the image, in texels |
+| `--wait-ms <ms>` | `5000` | how long each wait for the card may last |
+
+`--help` lists them. The image shows:
+
+- a gradient: red grows from left to right, green from top to bottom;
+- a checker of squares of 8 texels that turns blue on and off over the whole image: where it
+  is off, the corners are black (top left), red (top right), green (bottom left) and yellow
+  (bottom right); where it is on, blue, magenta, cyan and white;
+- a black square in the middle, half the width and half the height of the image.
+
+Each part comes from a different path of the card: the gradient and the checker are sent from
+the processor and copied into a texture, the black square is cleared by a render pass and
+copied into the middle, and the file is read back and written by `gpu.texture.export`, called
+through the registry of commands like any other call. An image that matches this description
+means the three paths work.
 
 ## Waiting for the card
 
