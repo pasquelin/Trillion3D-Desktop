@@ -15,6 +15,8 @@
 
 ## Où on en est
 
+**Le 2026-12-03 : `gpu-L3`, conformité finale (tête `d2b62bc4`) : à reprendre**, aucun grave, 5 moyens, 9 mineurs ; relecture complète en quatre tours (le quatrième propre). M1, M2, M4 et sept mineurs renvoyés à l'auteur ; M3 et M5 (exception au §14, verrous du backend de référence au §6) à l'architecte. Écarts suivis, **ouverts** : (m7) une conversion de flottant 32 vers 16 bits écrite dans le backend de référence (`crates/t3dd_gpu/src/reference/execute.rs:458`) : besoin commun à demander à `t3dd_math` ; (m8) la phrase du manuel `docs/manual/gpu-readback.md:101-102` à accorder à `gpu.md` ligne 234. Rapport : `.claude/worktrees/comptes-rendus/conformite/gpu-L3-finale-2026-12-03.md`.
+
 **Le 2026-12-03 : `commandes-L3-second-temps` (premier pas) fusionné dans `develop` (`ec596502`)**, `develop` poussé. Écarts suivis : voir l'entrée de sa conformité finale ci-dessous (M1, m1, m2).
 
 **Le 2026-12-03, plein écran et taille de la fenêtre.** Règle du mainteneur, ses mots : « on doit pas changer la taille de la fenetre avant de passer en fullscreen ca casse l'organisation utilisateur » (écrite dans `presentation.md` 16.17 (c), brouillon `1e40d331`). Question sur l'ouverture de l'éditeur (aujourd'hui en grand, `with_maximized`) : **réponse du mainteneur au questionnaire : « Rouvrir comme je l'ai laissée (Recommandé) »** : l'éditeur se rouvre à la taille et à la place de la dernière fois ; une taille par défaut à la toute première ouverture seulement. À écrire dans `editeur.md` par un architecte. Disque : 59 Go rendus (dossiers de build de `lot-commandes-L3-second-temps`, `lot-tasks-fin-sans-blocage`, `lot-gpu-L3`).
