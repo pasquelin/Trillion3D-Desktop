@@ -3836,10 +3836,7 @@ mod tests {
         };
         let mut earlier = command::Shortcuts::new();
         assert!(earlier.set(Action::Remove, 0, Held::Given(Some(copy))));
-        session.shortcuts = match command::Shortcuts::read(&earlier.written()) {
-            Ok(read) => read,
-            Err(why) => panic!("{why}"),
-        };
+        session.shortcuts = earlier;
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let setup = (&text, &look);

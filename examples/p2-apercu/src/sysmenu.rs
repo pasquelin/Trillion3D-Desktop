@@ -381,10 +381,9 @@ impl Kept {
         shortcuts: &Shortcuts,
     ) -> Result<(), muda::Error> {
         if session_plays(line) {
-            let mut shown = None;
-            if let Some(write) = keys_to_write(&mut shown, held_accelerator(line, shortcuts), true)
-            {
-                item.hold(write)?;
+            let shown = held_accelerator(line, shortcuts);
+            if shown.is_some() {
+                item.hold(shown.clone())?;
             }
             self.played.push((line, item, shown));
         } else if let Some(keys) = fixed {
@@ -898,9 +897,9 @@ mod tests {
         assert_eq!(held_accelerator(&undo, &shortcuts), Some(named));
     }
 
-    /// While a capture of a shortcut waits, a row holds no key, those the table writes as those
-    /// the session gives; once it ends, each holds its keys again, the keys given meanwhile
-    /// included. A row is written only when what it shows changes.
+    /// While a capture of a shortcut waits, a row the session plays holds no key; once it ends, it
+    /// holds its keys again, the keys given meanwhile included. A row is written only when what it
+    /// shows changes.
     #[test]
     fn a_row_of_the_bar_holds_no_key_while_a_capture_waits() {
         let keys = Some('i');
@@ -922,15 +921,6 @@ mod tests {
         );
         assert_eq!(keys_to_write(&mut shown, given, true), None);
         assert_eq!(keys_to_write(&mut shown, None, true), Some(None), "emptied");
-    }
-
-    /// A row the session plays is made with no key ([`Kept::keys_of`]): it is given keys only
-    /// when it has some.
-    #[test]
-    fn a_row_made_with_no_key_is_given_keys_only_when_it_has_some() {
-        let mut shown = None;
-        assert_eq!(keys_to_write(&mut shown, None::<char>, true), None, "none");
-        assert_eq!(keys_to_write(&mut shown, Some('i'), true), Some(Some('i')));
     }
 
     /// The rows the session does not play keep the keys the table writes beside them with
