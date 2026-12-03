@@ -263,6 +263,31 @@ fn a_locked_vector_keeps_its_proportions_step_by_step_through_zero_and_after_esc
 }
 
 #[test]
+fn tab_out_of_an_emptied_axis_of_a_locked_vector_puts_back_every_axis_then_types_the_next() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.01, 2);
+    let rect = Rect::new(0, 0, 330, look.control);
+    let mut vector = VectorField::new([1.0, 0.5, 2.0], true);
+    vector.locked = true;
+    let play = |vector: &mut VectorField, event| vector.event(event, rect, &spec, &look, &text);
+    for event in click((30.0, 10.0)) {
+        play(&mut vector, event);
+    }
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Text("2"));
+    assert_eq!(vector.values(), [2.0, 1.0, 4.0]);
+    // Emptied, then Tab: the first comes back, and the next follows it before it is typed.
+    play(&mut vector, Event::Key(Key::Letter('a'), COMMAND));
+    play(&mut vector, Event::Key(Key::Backspace, NONE));
+    assert_eq!(
+        play(&mut vector, Event::Key(Key::Tab, NONE)),
+        VectorIntent::Axis(0, Intent::Cancelled(1.0))
+    );
+    assert_eq!(vector.values(), [1.0, 0.5, 2.0]);
+    assert_eq!(vector.editing(), Some(1), "Tab types the next axis");
+}
+
+#[test]
 fn tab_validates_an_axis_and_types_the_next_and_a_press_on_the_padlock_validates_first() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.01, 2);

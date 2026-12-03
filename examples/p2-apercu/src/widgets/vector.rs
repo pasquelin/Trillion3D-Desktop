@@ -446,39 +446,46 @@ impl VectorField {
                 meant = VectorIntent::Axis(axis, intent);
             }
         }
+        if let (true, VectorIntent::Axis(axis, intent)) = (self.locked, meant) {
+            self.follow((axis, intent), before, spec);
+        }
+        // The next axis is typed once the others have followed: typed, it would take no value.
         if let Some(next) = tabbed
             && self.editing().is_none()
         {
             self.fields[next].start_typing(&Self::axis_spec(spec, look, next), look);
         }
-        if let (true, VectorIntent::Axis(axis, intent)) = (self.locked, meant) {
-            // The others follow the values at the start of the gesture or of the typing, never
-            // the last step: no rounding piles up, a value passing by zero loses nothing, and
-            // Escape puts them back. An axis held follows nothing.
-            let base = *self.base.get_or_insert(before);
-            let scaled = |other: usize, value: f64| {
-                if base[axis] == 0.0 {
-                    base[other]
-                } else {
-                    spec.constrain(base[other] * value / base[axis])
-                }
-            };
-            let follow = match intent {
-                Intent::Changed(value) | Intent::Committed(value) => Some(value),
-                Intent::Cancelled(_) => None,
-                _ => return meant,
-            };
-            let held = self.held;
-            for (other, field) in self.fields.iter_mut().enumerate() {
-                if other != axis && !held[other] {
-                    field.set(follow.map_or(base[other], |value| scaled(other, value)));
-                }
+        meant
+    }
+
+    /// The proportions kept: the other axes follow what `intent` did to `axis`, `before` the
+    /// values when the event came.
+    fn follow(&mut self, (axis, intent): (usize, Intent), before: [f64; AXES], spec: &NumberSpec) {
+        // The others follow the values at the start of the gesture or of the typing, never the
+        // last step: no rounding piles up, a value passing by zero loses nothing, and Escape puts
+        // them back. An axis held follows nothing.
+        let base = *self.base.get_or_insert(before);
+        let scaled = |other: usize, value: f64| {
+            if base[axis] == 0.0 {
+                base[other]
+            } else {
+                spec.constrain(base[other] * value / base[axis])
             }
-            if !matches!(intent, Intent::Changed(_)) {
-                self.base = None;
+        };
+        let follow = match intent {
+            Intent::Changed(value) | Intent::Committed(value) => Some(value),
+            Intent::Cancelled(_) => None,
+            _ => return,
+        };
+        let held = self.held;
+        for (other, field) in self.fields.iter_mut().enumerate() {
+            if other != axis && !held[other] {
+                field.set(follow.map_or(base[other], |value| scaled(other, value)));
             }
         }
-        meant
+        if !matches!(intent, Intent::Changed(_)) {
+            self.base = None;
+        }
     }
 
     /// Draws the field at `rect`, each value of `spec` (its axis set here).
