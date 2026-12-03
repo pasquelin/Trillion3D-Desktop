@@ -253,6 +253,11 @@ impl PresentMode {
         Self::Immediate,
     ];
 
+    /// Its bit in a mask of modes: its rank in `ALL`.
+    pub(crate) const fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+
     /// Its name, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {

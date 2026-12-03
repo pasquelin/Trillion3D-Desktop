@@ -154,6 +154,9 @@ pub struct GpuSurface {
     desc: SurfaceDesc,
     /// The list of one place its present submits.
     list: BatchList,
+    /// The bound of acquisition its record holds, written again only when it changes; `None`
+    /// before the first acquisition.
+    acquire_bound: Option<Option<NanoDuration>>,
 }
 
 impl core::fmt::Debug for GpuSurface {
@@ -171,25 +174,23 @@ const PATHS: usize = FinalPath::ALL.len();
 
 /// The paths `gpu.surface.final_copy` tries, in their order: the one it names; under `auto`,
 /// `wants`, then `copy`, then `compose`, each once.
-fn paths_tried(choice: FinalCopyChoice, wants: FinalPath) -> ([Option<FinalPath>; PATHS], bool) {
-    match choice {
-        FinalCopyChoice::Compose => ([Some(FinalPath::Compose), None, None], false),
-        FinalCopyChoice::Copy => ([Some(FinalPath::Copy), None, None], false),
-        FinalCopyChoice::Direct => ([Some(FinalPath::Direct), None, None], false),
-        FinalCopyChoice::Auto => {
-            let mut paths = [Some(wants), None, None];
-            let mut count = 1;
-            for next in [FinalPath::Copy, FinalPath::Compose] {
-                if next != wants
-                    && let Some(place) = paths.get_mut(count)
-                {
-                    *place = Some(next);
-                    count += 1;
-                }
-            }
-            (paths, true)
+fn paths_tried(choice: FinalCopyChoice, wants: FinalPath) -> [Option<FinalPath>; PATHS] {
+    let first = match choice {
+        FinalCopyChoice::Compose => FinalPath::Compose,
+        FinalCopyChoice::Copy => FinalPath::Copy,
+        FinalCopyChoice::Direct => FinalPath::Direct,
+        FinalCopyChoice::Auto => wants,
+    };
+    let mut paths = [Some(first), None, None];
+    if choice == FinalCopyChoice::Auto {
+        let next = [FinalPath::Copy, FinalPath::Compose]
+            .into_iter()
+            .filter(|next| *next != wants);
+        for (place, next) in paths.iter_mut().skip(1).zip(next) {
+            *place = Some(next);
         }
     }
+    paths
 }
 
 /// Whether `error`, the refusal of a path under `auto`, lets the next path be tried.
@@ -208,7 +209,8 @@ fn resolve_path<T>(
     wants: FinalPath,
     mut attempt: impl FnMut(FinalPath) -> Result<T, GpuError>,
 ) -> Result<(T, FinalPath), GpuError> {
-    let (paths, auto) = paths_tried(choice, wants);
+    let auto = choice == FinalCopyChoice::Auto;
+    let paths = paths_tried(choice, wants);
     let mut refusals: [Option<(FinalPath, GpuError)>; PATHS] = [None; PATHS];
     for (path, refusal) in paths.into_iter().flatten().zip(&mut refusals) {
         match attempt(path) {
@@ -242,11 +244,25 @@ fn resolve_path<T>(
     })
 }
 
-/// The mask of `modes`, a bit per rank of `PresentMode::ALL`.
-fn mode_mask(modes: &[PresentMode]) -> u8 {
-    modes
-        .iter()
-        .fold(0, |mask, mode| mask | (1 << (*mode as u8)))
+/// The shape the record of a surface says: `desc`, on `target`, as `backend` made it, on `path`.
+fn record_shape(
+    desc: &SurfaceDesc,
+    target: &SurfaceTarget,
+    backend: &dyn SurfaceBackend,
+    path: FinalPath,
+) -> RecordShape {
+    RecordShape {
+        desc: *desc,
+        target: target.sort(),
+        window: backend.window_kind(),
+        extent: backend.extent(),
+        path,
+        cases: backend.case_bound(),
+        modes: backend
+            .present_modes()
+            .iter()
+            .fold(0, |mask, mode| mask | mode.bit()),
+    }
 }
 
 impl GpuDevice {
@@ -318,16 +334,7 @@ impl GpuDevice {
                 return Err(error);
             }
         };
-        let cases = backend.case_bound();
-        let shape = RecordShape {
-            desc: *desc,
-            target: target.sort(),
-            window: backend.window_kind(),
-            extent: backend.extent(),
-            path,
-            cases,
-            modes: mode_mask(backend.present_modes()),
-        };
+        let shape = record_shape(desc, &target, backend.as_ref(), path);
         let record = table.fill(rank, &shape);
         table.write_mode(record, desc.present_mode);
         Ok(GpuSurface {
@@ -335,7 +342,7 @@ impl GpuDevice {
             target,
             table: Arc::clone(table),
             record,
-            marks: Arc::new(SurfaceMarks::new(cases)),
+            marks: Arc::new(SurfaceMarks::new(shape.cases)),
             device: self.mark(),
             path,
             desc: SurfaceDesc {
@@ -343,6 +350,7 @@ impl GpuDevice {
                 ..*desc
             },
             list: BatchList::with_places(1, 0),
+            acquire_bound: None,
         })
     }
 }
@@ -363,17 +371,10 @@ impl GpuSurface {
         self.marks.give_back(self.backend.as_mut());
     }
 
-    /// The shape its record says, after a change.
-    fn record_shape(&self, desc: &SurfaceDesc) -> RecordShape {
-        RecordShape {
-            desc: *desc,
-            target: self.target.sort(),
-            window: self.backend.window_kind(),
-            extent: self.backend.extent(),
-            path: self.path,
-            cases: self.backend.case_bound(),
-            modes: mode_mask(self.backend.present_modes()),
-        }
+    /// Writes its shape into its record again, after a change.
+    fn write_shape(&self) {
+        let shape = record_shape(&self.desc, &self.target, self.backend.as_ref(), self.path);
+        self.table.write_shape(self.record, &shape);
     }
 
     /// The formats and colour spaces it announces.
@@ -421,7 +422,10 @@ impl GpuSurface {
         self.take_marks();
         let acquired = self.backend.acquire(&self.target, timeout)?;
         let bound = self.backend.takes_acquire_timeout().then_some(timeout);
-        self.table.write_acquire(self.record, bound);
+        if self.acquire_bound != Some(bound) {
+            self.table.write_acquire(self.record, bound);
+            self.acquire_bound = Some(bound);
+        }
         Ok(acquired.map(|image| SurfaceImage {
             image,
             marks: Arc::clone(&self.marks),
@@ -453,8 +457,7 @@ impl GpuSurface {
         })?;
         self.path = path;
         self.desc = *desc;
-        let shape = self.record_shape(desc);
-        self.table.write_shape(self.record, &shape);
+        self.write_shape();
         if desc.present_mode.is_some() {
             self.table.write_mode(self.record, desc.present_mode);
         }
@@ -485,8 +488,7 @@ impl GpuSurface {
         self.take_marks();
         self.backend.recreate(&self.target, extent)?;
         self.desc.extent = self.backend.extent();
-        let shape = self.record_shape(&self.desc);
-        self.table.write_shape(self.record, &shape);
+        self.write_shape();
         Ok(())
     }
 

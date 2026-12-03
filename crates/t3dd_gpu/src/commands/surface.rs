@@ -22,6 +22,8 @@ use crate::surface::table::SurfaceSnapshot;
 const SURFACE_SORT: &str = "surface";
 /// Fixed (format): the state of a record a live surface holds.
 const LIVE: &str = "live";
+/// Fixed (format): the mode in service written while the realization chose it.
+const MODE_CHOSEN: &str = "chosen by the realization";
 
 /// A refusal of the layer, as a command of the surfaces answers it: its code, and its text.
 static SURFACE_REFUSAL: MessageTemplate =
@@ -112,7 +114,7 @@ fn deadline_of(device: &GpuDevice) -> Instant {
 fn mode_names(modes: u8) -> Vec<String> {
     PresentMode::ALL
         .iter()
-        .filter(|mode| modes & (1 << (**mode as u8)) != 0)
+        .filter(|mode| modes & mode.bit() != 0)
         .map(|mode| mode.as_str().to_owned())
         .collect()
 }
@@ -123,7 +125,10 @@ mod set {
         CommandError, ControlCtx, FileWrite, JobCtx, JobStep, NoArgs, ObserveCtx, Plan, Prepared,
     };
 
-    use super::{LIVE, deadline_of, handle_of, last_output, mode_names, observe_surfaces};
+    use super::{
+        LIVE, MODE_CHOSEN, deadline_of, handle_of, last_output, mode_names, observe_surfaces,
+    };
+    use crate::backend::surface::PresentMode;
     use crate::commands::read::{device_of_job, export_path, hand_the_device, texture_png};
 
     /// Fixed (format): the longest handle of a surface named in an argument, in bytes:
@@ -271,10 +276,10 @@ mod set {
                         path: snapshot.path.as_str().to_owned(),
                         images: snapshot.cases,
                         modes: mode_names(snapshot.modes),
-                        mode: snapshot.mode.map_or_else(
-                            || "chosen by the realization".to_owned(),
-                            |mode| mode.as_str().to_owned(),
-                        ),
+                        mode: snapshot
+                            .mode
+                            .map_or(MODE_CHOSEN, PresentMode::as_str)
+                            .to_owned(),
                         acquire_bound_ns: snapshot.acquire_bound.map(|bound| bound.0),
                         acquire_bound_of_the_layer: snapshot.acquire_bound.is_none(),
                         frame: snapshot.frame.0,
