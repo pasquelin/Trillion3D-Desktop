@@ -233,8 +233,10 @@ fn a_read_waits_for_every_queue() {
     assert!(device.reached(written));
     assert_eq!(read.len(), 64);
     assert!(
-        read.chunks_exact(4)
-            .all(|word| word == 0x0102_0304_u32.to_le_bytes()),
+        read.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| *word == 0x0102_0304_u32.to_le_bytes()),
         "the bytes written"
     );
 }
