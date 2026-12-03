@@ -266,8 +266,11 @@ impl Pane {
     /// The pointer moved over it, or dragged out of it, to `at`: its point is known again.
     pub(crate) fn pointer_moved(&mut self, at: (f64, f64)) {
         self.cursor = Some(at);
-        let inside = self.bounds().contains((at.0 as f32, at.1 as f32));
-        self.grip.moved(inside);
+        // Its size is asked of the system only while a drag is out of it.
+        if self.grip.left {
+            let inside = self.bounds().contains((at.0 as f32, at.1 as f32));
+            self.grip.moved(inside);
+        }
     }
 
     /// Its identity among the windows of the loop.

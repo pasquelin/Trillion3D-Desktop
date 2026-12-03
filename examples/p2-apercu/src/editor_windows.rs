@@ -519,16 +519,6 @@ fn draws_again(event: Event<'_>, before: Face, after: Face) -> bool {
 }
 
 impl Content {
-    /// Whether one of its bars still shows a moment after a scroll.
-    fn bars_linger(&self) -> bool {
-        match self {
-            Self::Modules { bar, .. } => bar.lingers(),
-            Self::NewDocument { nav, .. } => nav.lingers(),
-            Self::Licences { table, .. } => table.lingers(),
-            Self::About { .. } => false,
-        }
-    }
-
     /// Its face now: what a pointer moved may change of what it shows. No allocation.
     fn face(&self) -> Face {
         match self {
@@ -1034,7 +1024,12 @@ impl EditorWindow {
     /// Whether one of its bars still shows a moment after a scroll: the host then arms their
     /// hiding.
     pub(crate) fn bars_linger(&self) -> bool {
-        self.content.bars_linger()
+        match &self.content {
+            Content::Modules { bar, .. } => bar.lingers(),
+            Content::NewDocument { nav, .. } => nav.lingers(),
+            Content::Licences { table, .. } => table.lingers(),
+            Content::About { .. } => false,
+        }
     }
 
     /// Takes the folders read off the loop, if it reads some and they are read: drawn again then.
@@ -1290,7 +1285,7 @@ impl EditorWindow {
                 bar,
                 ..
             } => {
-                if let Some(event) = to_field(event)
+                if field_takes(event)
                     && search.event(event, layout.field, look, text) == Intent::Edited
                 {
                     find_modules(shown, search.text(), language);
@@ -1376,9 +1371,7 @@ impl EditorWindow {
                     *walking = has_place && layout.folders.contains(point);
                 }
                 let typed = matches!(event, Event::Key(..) | Event::Text(_));
-                if !(*walking && typed)
-                    && let Some(event) = to_field(event)
-                {
+                if !(*walking && typed) && field_takes(event) {
                     name.event(event, (text, look), layout.field, page_of(*kind).extension);
                 }
                 if has_place
@@ -1837,11 +1830,11 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
     *chosen = licence.and_then(|licence| order.iter().position(|place| *place == licence));
 }
 
-/// What the field typed in of a window takes of `event`: all but the loss of the focus of the
+/// Whether the field typed in of a window takes `event`: all but the loss of the focus of the
 /// window, after which it keeps the keys; the window back, it holds them again, all its text
 /// selected (`docs/specs/editeur.md` 18.15).
-fn to_field(event: Event<'_>) -> Option<Event<'_>> {
-    (event != Event::FocusLost).then_some(event)
+fn field_takes(event: Event<'_>) -> bool {
+    event != Event::FocusLost
 }
 
 /// Whether `event`, from the pointer, is inside `rect`.
@@ -2310,7 +2303,7 @@ mod tests {
             // keeps the keys.
             Event::FocusLost,
         ] {
-            if let Some(event) = super::to_field(event) {
+            if super::field_takes(event) {
                 let _ = search.event(event, rect, &look, &text);
             }
         }

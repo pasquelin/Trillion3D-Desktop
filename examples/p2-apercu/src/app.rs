@@ -4163,7 +4163,12 @@ impl Running {
     /// its command if it is not empty and not the one it had; Escape leaves it as it was. Whether
     /// the field took the event (a press elsewhere goes on to the tree).
     fn give_rename(&mut self, list: widgets::Rect, event: widgets::Event<'_>) -> bool {
-        let Some(entity) = self.inputs.renaming else {
+        // Time passing changes nothing of the name typed: the tree under it says if its bar hid.
+        let Some(entity) = self
+            .inputs
+            .renaming
+            .filter(|_| !matches!(event, widgets::Event::Tick(_)))
+        else {
             return false;
         };
         // Where the name lies, if its row is in view; else nowhere: a press anywhere is
@@ -4185,11 +4190,8 @@ impl Running {
                 let spec = widgets::Branches::row(&branches, index);
                 widgets::TreeRow::rename_rect(&look, row, (&spec, None))
             });
-        // Time passing changes nothing of the name typed: the tree under it says if its bar hid.
-        if !matches!(event, widgets::Event::Tick(_)) {
-            self.layer_stale = true;
-            self.woken = true;
-        }
+        self.layer_stale = true;
+        self.woken = true;
         let renamed = match self.inputs.rename.event(event, field, &look, &self.text) {
             widgets::NameIntent::None => return Self::rename_takes(event, field),
             widgets::NameIntent::Closed => None,
@@ -4768,8 +4770,12 @@ impl Running {
 
     /// Whether the bar of the list in the surface of `level` still shows a moment after a scroll
     /// (the lists with a bar: the models, the flyouts of the status bar).
-    fn surface_lingers(&mut self, level: widgets::Level) -> bool {
-        match self.host(level).owner() {
+    fn surface_lingers(&self, level: widgets::Level) -> bool {
+        let host = match level {
+            widgets::Level::List => &self.surface,
+            widgets::Level::Sub => &self.sub_surface,
+        };
+        match host.owner() {
             Some(Owner::Model) => self.inputs.model.lingers(),
             Some(Owner::Status(place)) => self
                 .inputs
@@ -6735,14 +6741,14 @@ impl App {
                 self.draw_settings_or_fail(event_loop);
             }
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
-            // The focus back to the window (an alert over it closed, the application came back
-            // in front): its field that held the keys keeps them, all its text selected (18.15).
             // No longer the active window: a press whose release was lost holds no drag.
             WindowEvent::Focused(false) => {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.grip.let_go();
                 }
             }
+            // The focus back to the window (an alert over it closed, the application came back
+            // in front): its field that held the keys keeps them, all its text selected (18.15).
             WindowEvent::Focused(true) => {
                 if let Some(config) = running.config.as_mut() {
                     config.focus_back();
@@ -6971,11 +6977,12 @@ impl App {
                     // moment after the release.
                     running.give_window(index, running.tick());
                     running.give_window(index, event);
-                    let lingers = running
-                        .windows
-                        .get(index)
-                        .is_some_and(EditorWindow::bars_linger);
-                    if !down && lingers {
+                    if !down
+                        && running
+                            .windows
+                            .get(index)
+                            .is_some_and(EditorWindow::bars_linger)
+                    {
                         running.scrolled();
                     }
                 }
