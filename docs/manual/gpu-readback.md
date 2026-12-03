@@ -38,8 +38,8 @@ people share the temporary folder. Its options:
 | `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
 | `--size <w>x<h>` | `256x256` | the size of the image, in texels; a side past what a texture of the device takes, or an image past what a background region of the upload ring holds, is refused before anything is made |
 | `--wait-ms <ms>` | `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
-| `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point served between two |
-| `--look-pause-ms <ms>` | `1` | the sleep between two looks of a wait of the example (an answer, the end of the closing) |
+| `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point served between two; at least 1 |
+| `--look-pause-ms <ms>` | `1` | the sleep between two looks of a wait of the example (an answer, the end of the closing); at least 1 |
 | `--prepare-warn-ms <ms>` | `100` | past this, the preparation of the module is said slow in the journal |
 
 `--help` lists them. The image shows:

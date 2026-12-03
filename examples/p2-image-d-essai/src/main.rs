@@ -167,8 +167,9 @@ of the process> in the temporary folder of the system)\n  \
 --file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
 --wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)\n  \
---lease-attempts <n>     how many times a background region all busy is asked again (default: 8)\n  \
---look-pause-ms <ms>     the sleep between two looks of a wait (default: 1)\n  \
+--lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
+(default: 8)\n  \
+--look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: 1)\n  \
 --prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)";
 
 /// `value`, the number `option` takes, read.
