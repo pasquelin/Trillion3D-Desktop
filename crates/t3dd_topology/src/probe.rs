@@ -417,7 +417,8 @@ mod tests {
             assert!(run.is_whole());
             assert_eq!(
                 clock.reads().len(),
-                usize::try_from(pieces).unwrap_or(0) + 1
+                usize::try_from(pieces).unwrap_or(0) + 1,
+                "{pieces}"
             );
         }
         // The loop shipped is cut in the pieces of the build, judged on what it read: read at
