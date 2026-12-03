@@ -143,10 +143,11 @@ fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
         wait: Some(SILENT_READ),
         ..ClientIdentity::default()
     };
-    assert!(matches!(
-        played.attach(&identity),
-        Err(LinkError::NotWelcomed)
-    ));
+    let attached = played.attach(&identity);
+    assert!(
+        matches!(attached, Err(LinkError::NotWelcomed)),
+        "{attached:?}"
+    );
     assert!(host.join().map_err(|_| "the played host panicked")??);
     Ok(())
 }
