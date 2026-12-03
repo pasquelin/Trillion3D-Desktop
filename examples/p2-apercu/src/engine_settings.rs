@@ -1,9 +1,10 @@
 //! The engine's settings, as the window of settings shows them: the registry of settings
 //! (`t3dd_settings`) with every set the engine's crates declare, inscribed as the engine
 //! inscribes them at its start (the registry's own, the scheduler's, the engine's, the world's,
-//! the conductor's, then the project's and the scene's as a host passes them), frozen once at the opening. A line of the window reads a setting here by its
-//! name, and the commands `preview.setting.set` and `preview.setting.reset` write it here, in the
-//! source of the session, through one batch of the registry.
+//! the conductor's, then the project's and the scene's as a host passes them), frozen once at
+//! the opening. A line of the window reads a setting here by its name, and the commands
+//! `preview.setting.set` and `preview.setting.clear` write it here, in the source of the
+//! session, through one batch of the registry.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_reflect::{NumericRange, VariantDesc};
@@ -18,6 +19,17 @@ use t3dd_settings::{
 const ENGINE_MODULE: ModuleName = ModuleName("engine");
 const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
+
+/// Why a setting refused a value: what the command that wrote it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// No setting has this name.
+    Unknown,
+    /// Only the files of the project, or the build, set it: not the window.
+    Fixed,
+    /// The value does not fit it.
+    Unfit,
+}
 
 /// The engine's settings and what a write answered last.
 pub(crate) struct EngineSettings {
@@ -156,28 +168,26 @@ impl EngineSettings {
         )
     }
 
-    /// The value the words `words` give the setting `name`, read as its kind holds it (`true`,
-    /// a number, the rank of a choice, a text); the refusal, said, if they do not fit.
-    pub(crate) fn parse(&self, name: &str, words: &str) -> Result<SettingValue, String> {
-        let refused = || format!("{words:?} does not fit {name}");
-        let kind = self
-            .key(name)
-            .and_then(|key| self.kind(key))
-            .ok_or_else(|| format!("{name} is not a setting of the engine"))?;
+    /// The value the words `words` give the setting `key`, read as its kind holds it (`true`,
+    /// a number, the rank of a choice, a text); refused if they do not fit.
+    fn parse(&self, key: SettingKey, words: &str) -> Result<SettingValue, Refusal> {
+        /// Words that do not read as the kind of the setting.
+        fn unfit<E>(_: E) -> Refusal {
+            Refusal::Unfit
+        }
+        let kind = self.kind(key).ok_or(Refusal::Unknown)?;
         Ok(match kind.scalar {
-            ScalarKind::Bool => SettingValue::Bool(words.parse().map_err(|_| refused())?),
+            ScalarKind::Bool => SettingValue::Bool(words.parse().map_err(unfit)?),
             ScalarKind::Int { signed: false, .. } => {
-                SettingValue::Unsigned(words.parse().map_err(|_| refused())?)
+                SettingValue::Unsigned(words.parse().map_err(unfit)?)
             }
             ScalarKind::Int { signed: true, .. } => {
-                SettingValue::Signed(words.parse().map_err(|_| refused())?)
+                SettingValue::Signed(words.parse().map_err(unfit)?)
             }
-            ScalarKind::Float { .. } => SettingValue::Float(words.parse().map_err(|_| refused())?),
-            ScalarKind::Choice { .. } => {
-                SettingValue::Choice(words.parse().map_err(|_| refused())?)
-            }
+            ScalarKind::Float { .. } => SettingValue::Float(words.parse().map_err(unfit)?),
+            ScalarKind::Choice { .. } => SettingValue::Choice(words.parse().map_err(unfit)?),
             ScalarKind::Text => SettingValue::Text(Box::from(words)),
-            _ => return Err(refused()),
+            _ => return Err(Refusal::Unfit),
         })
     }
 
@@ -201,16 +211,18 @@ impl EngineSettings {
         self.sources.get(key.index()).copied().flatten()
     }
 
-    /// The source the window writes `name` in; the refusal, said, if it does not set it.
-    fn source_of(&self, name: &str) -> Result<Source, String> {
-        self.key(name)
-            .and_then(|key| self.source(key))
-            .ok_or_else(|| format!("{name} is set by the files of the project, not here"))
+    /// The source the window writes `name` in; refused for a name no setting has, or for a
+    /// setting the window does not set.
+    fn source_of(&self, name: &str) -> Result<(SettingKey, Source), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        Ok((key, self.source(key).ok_or(Refusal::Fixed)?))
     }
 
-    /// Writes `value` to `name` in its source; the refusal, said, if any.
-    pub(crate) fn write(&mut self, name: &str, value: SettingValue) -> Result<(), String> {
-        let source = self.source_of(name)?;
+    /// Writes the value the words `words` give `name` ([`Self::parse`]) in its source; its
+    /// refusal, if any: a setting the window does not set is refused as such, whatever the words.
+    pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        let (key, source) = self.source_of(name)?;
+        let value = self.parse(key, words)?;
         self.apply(SettingsEntry::Write(WriteRequest {
             target: SettingTarget::Name(Box::from(name)),
             value: EntryValue::Value(value),
@@ -220,25 +232,28 @@ impl EngineSettings {
     }
 
     /// Clears what was written to `name` in its source: what is under shows again.
-    pub(crate) fn reset(&mut self, name: &str) -> Result<(), String> {
-        let source = self.source_of(name)?;
+    pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
+        let (_, source) = self.source_of(name)?;
         self.apply(SettingsEntry::Clear(ClearRequest {
             what: ClearWhat::One(SettingTarget::Name(Box::from(name))),
             source,
         }))
     }
 
-    /// Applies one entry in one batch of the registry; its refusal, said, if any.
-    fn apply(&mut self, entry: SettingsEntry) -> Result<(), String> {
+    /// Applies one entry in one batch of the registry; refused if the registry refused it. What
+    /// the batch before released (the values and the sources it replaced, its answers) is freed
+    /// first: the registry keeps it until then, and a session of writes would grow without end.
+    fn apply(&mut self, entry: SettingsEntry) -> Result<(), Refusal> {
+        self.out.free_released();
         self.invocation += 1;
         self.batch.push(self.invocation, entry);
-        self.out.replies.clear();
         if let Some(version) = self.registry.apply_batch(&mut self.batch, &mut self.out) {
             self.batch.give_back_version(version);
         }
         match self.out.replies.first().map(|reply| &reply.outcome) {
-            Some(ReplyOutcome::Written(Err(refusal))) => Err(format!("{refusal:?}")),
-            Some(ReplyOutcome::Cleared(Err(refusal))) => Err(format!("{refusal:?}")),
+            Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {
+                Err(Refusal::Unfit)
+            }
             _ => Ok(()),
         }
     }
@@ -288,16 +303,68 @@ mod tests {
         };
         let before = settings.value(key).cloned();
         assert!(!settings.changed(key));
-        assert_eq!(settings.write(name, SettingValue::Unsigned(7)), Ok(()));
+        assert_eq!(settings.set(name, "7"), Ok(()));
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(7)));
         assert!(settings.changed(key));
         assert_eq!(settings.reset(name), Ok(()));
         assert_eq!(settings.value(key).cloned(), before);
         assert!(!settings.changed(key));
+    }
+
+    #[test]
+    fn a_refusal_says_whether_the_setting_is_unknown_set_elsewhere_or_given_a_value_that_does_not_fit()
+     {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let unknown = "no.such.setting";
+        assert_eq!(settings.set(unknown, "true"), Err(Refusal::Unknown));
+        assert_eq!(settings.reset(unknown), Err(Refusal::Unknown));
+        let Some(fixed) = every_key(&settings.registry).find(|key| settings.source(*key).is_none())
+        else {
+            panic!("a setting only the files of the project set");
+        };
+        let fixed = settings.registry.name(fixed).to_owned();
+        assert_eq!(settings.reset(&fixed), Err(Refusal::Fixed));
+        assert_eq!(
+            settings.set(&fixed, "words that fit nothing"),
+            Err(Refusal::Fixed),
+            "set elsewhere, whatever the words"
+        );
+        let name = "history.max_steps";
+        assert_eq!(settings.set(name, "many"), Err(Refusal::Unfit));
+        assert_eq!(
+            settings.set(name, &u64::MAX.to_string()),
+            Err(Refusal::Unfit),
+            "past its bounds"
+        );
+    }
+
+    /// What each write replaces (the value, the source, the answers) is freed before the next:
+    /// a session of writes, as a slider dragged plays them, never makes the registry's lists of
+    /// what it released grow.
+    #[test]
+    fn what_a_write_replaces_is_freed_before_the_next() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        let released = |out: &VersionOut| {
+            out.released_sources.len()
+                + out.released_prepared.len()
+                + out.released_values.len()
+                + out.released_replies.len()
+                + out.released_notes.len()
+        };
+        let name = "history.max_steps";
+        assert_eq!(settings.set(name, "1"), Ok(()));
+        let after_one = released(&settings.out);
+        for steps in 2..200 {
+            assert_eq!(settings.set(name, &steps.to_string()), Ok(()));
+        }
         assert!(
-            settings
-                .write("no.such.setting", SettingValue::Bool(true))
-                .is_err()
+            released(&settings.out) <= after_one + 1,
+            "{} released after 200 writes, {after_one} after one",
+            released(&settings.out)
         );
     }
 }

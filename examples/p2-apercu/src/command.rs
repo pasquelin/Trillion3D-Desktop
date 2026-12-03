@@ -290,27 +290,53 @@ pub(crate) mod codes {
     );
 
     t3dd_base::error_code!(
-        /// The setting named is unknown, or the value does not fit it.
+        /// The value does not fit the setting named.
         pub SETTING_REFUSED = "preview.setting_refused"
+    );
+    t3dd_base::error_code!(
+        /// No setting has the name given.
+        pub SETTING_UNKNOWN = "preview.setting_unknown"
+    );
+    t3dd_base::error_code!(
+        /// Only the files of the project, or the build, set the setting named: not the editor.
+        pub SETTING_FIXED = "preview.setting_fixed"
     );
     t3dd_base::error_code!(
         /// A name given is empty (spaces alone count as none), or no more names can be kept.
         pub NO_NAME = "preview.no_name"
     );
+    t3dd_base::error_code!(
+        /// Nothing has the number given: a module, a branch of folders, a part of the scene.
+        pub UNKNOWN = "preview.unknown"
+    );
+    t3dd_base::error_code!(
+        /// A panel moved to a window of its own needs a place and a size, finite, the size above
+        /// zero.
+        pub BAD_FRAME = "preview.bad_frame"
+    );
 
-    /// Every code of the preview.
-    pub(crate) static ALL: &[&t3dd_base::ErrorCode] = &[
-        &AT_BOUND,
-        &MAKING,
-        &NONE_CHOSEN,
-        &NOTHING_TO_UNDO,
-        &NOTHING_TO_REDO,
-        &GONE,
-        &NO_SHAPE,
-        &SETTING_REFUSED,
-        &NO_NAME,
-    ];
+    /// The codes a write of a setting answers with: unknown, set elsewhere, a value that does not
+    /// fit.
+    pub(crate) static SETTING: &[&t3dd_base::ErrorCode] =
+        &[&SETTING_UNKNOWN, &SETTING_FIXED, &SETTING_REFUSED];
 }
+
+/// Every code of the preview and the words the log writes for it.
+static REFUSALS: [(&t3dd_base::ErrorCode, Label); 13] = [
+    (&codes::AT_BOUND, Label::RefusedMost),
+    (&codes::MAKING, Label::RefusedMaking),
+    (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
+    (&codes::NOTHING_TO_UNDO, Label::RefusedNothingToUndo),
+    (&codes::NOTHING_TO_REDO, Label::RefusedNothingToRedo),
+    (&codes::GONE, Label::RefusedGone),
+    (&codes::NO_SHAPE, Label::RefusedNotMovable),
+    (&codes::SETTING_REFUSED, Label::RefusedSetting),
+    (&codes::SETTING_UNKNOWN, Label::RefusedSettingUnknown),
+    (&codes::SETTING_FIXED, Label::RefusedSettingFixed),
+    (&codes::NO_NAME, Label::RefusedNoName),
+    (&codes::UNKNOWN, Label::RefusedUnknown),
+    (&codes::BAD_FRAME, Label::RefusedFrame),
+];
 
 /// The commands of the preview.
 #[t3dd_command::command_set(module = "preview")]
@@ -325,6 +351,7 @@ pub mod preview {
         SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs,
         codes,
     };
+    use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
@@ -335,14 +362,15 @@ pub mod preview {
     /// The factor between two sizes of the swarm.
     const FACTOR: u64 = 10;
 
-    /// The session the commands play on.
+    /// The session the commands play on; its absence is a fault of the host, answered with the
+    /// engine's general code.
     fn session<'a>(ctx: &'a mut ControlCtx<'_>) -> Result<&'a mut Session, CommandError> {
         ctx.world()?
             .as_any_mut()
             .downcast_mut::<Session>()
             .ok_or_else(|| {
                 refuse(
-                    &codes::GONE,
+                    &t3dd_command::codes::INTERNAL,
                     t3dd_base::message!("the session of the preview is missing"),
                 )
             })
@@ -472,7 +500,8 @@ pub mod preview {
     }
 
     /// Ten times more boxes in the swarm, made on a thread of their own.
-    #[command(name = "preview.swarm.add", effect = control, errors = codes::ALL,
+    #[command(name = "preview.swarm.add", effect = control,
+              errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -498,7 +527,8 @@ pub mod preview {
     }
 
     /// Ten times fewer boxes in the swarm; none below the first size.
-    #[command(name = "preview.swarm.remove", effect = control, errors = codes::ALL,
+    #[command(name = "preview.swarm.remove", effect = control,
+              errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -552,7 +582,7 @@ pub mod preview {
     ///
     /// It looks at its middle from the side it looked from, as near as its whole box stays in
     /// view; one with no shape, on where it stands.
-    #[command(name = "preview.camera_target.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.camera_target.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
     fn camera_target_set(
         args: &EntityArgs,
@@ -571,7 +601,8 @@ pub mod preview {
     }
 
     /// Point the camera at the entity chosen, as `preview.camera_target.set` points it at one.
-    #[command(name = "preview.camera_target.set_chosen", effect = control, errors = codes::ALL,
+    #[command(name = "preview.camera_target.set_chosen", effect = control,
+              errors(codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
     fn camera_target_set_chosen(
         _args: &NoArgs,
@@ -605,7 +636,8 @@ pub mod preview {
     }
 
     /// Undo the last edit of the scene.
-    #[command(name = "preview.edit.undo", effect = control, errors = codes::ALL,
+    #[command(name = "preview.edit.undo", effect = control,
+              errors(codes::MAKING, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -626,7 +658,8 @@ pub mod preview {
     }
 
     /// Redo the last edit undone.
-    #[command(name = "preview.edit.redo", effect = control, errors = codes::ALL,
+    #[command(name = "preview.edit.redo", effect = control,
+              errors(codes::MAKING, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -647,7 +680,7 @@ pub mod preview {
     }
 
     /// Make a box over the middle of the floor, and choose it.
-    #[command(name = "preview.entity.create", effect = control, errors = codes::ALL,
+    #[command(name = "preview.entity.create", effect = control, errors(codes::MAKING),
               example(args = "{}"))]
     fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -656,7 +689,7 @@ pub mod preview {
         let values = EntityValues::newborn(session.editor.made + 1);
         let entity = session.swarm.create(&values).map_err(|_| {
             refuse(
-                &codes::GONE,
+                &t3dd_command::codes::INTERNAL,
                 t3dd_base::message!("the world refused the entity"),
             )
         })?;
@@ -670,7 +703,8 @@ pub mod preview {
     }
 
     /// Remove the entity chosen.
-    #[command(name = "preview.entity.remove", effect = control, errors = codes::ALL,
+    #[command(name = "preview.entity.remove", effect = control,
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
     fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -695,7 +729,8 @@ pub mod preview {
     }
 
     /// Give an entity a colour: one step of undo.
-    #[command(name = "preview.colour.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.colour.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -718,7 +753,8 @@ pub mod preview {
     /// Show an entity in a colour during a gesture, or while the picker of its colour is open.
     ///
     /// No step of undo: the end of the gesture gives its colour by `preview.colour.set`.
-    #[command(name = "preview.colour_shown.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.colour_shown.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -763,7 +799,7 @@ pub mod preview {
     }
 
     /// Choose an entity.
-    #[command(name = "preview.selection.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.selection.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
     fn selection_set(
         args: &EntityArgs,
@@ -796,7 +832,8 @@ pub mod preview {
     /// Put an entity at a point while a gesture drags it.
     ///
     /// The gesture ends with `preview.entity.move`, its one step of undo.
-    #[command(name = "preview.position.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.position.set", effect = control,
+              errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
     fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
@@ -816,7 +853,8 @@ pub mod preview {
     }
 
     /// Move an entity from a point to another: one step of undo.
-    #[command(name = "preview.entity.move", effect = control, errors = codes::ALL,
+    #[command(name = "preview.entity.move", effect = control,
+              errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "from_x": 0.0, "from_y": 0.5, "from_z": 0.0, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
     fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
@@ -842,11 +880,13 @@ pub mod preview {
     }
 
     /// Show an entity in the view, or hide it.
-    #[command(name = "preview.visibility.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.visibility.set", effect = control,
+              errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
     fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
+        not_making(session)?;
         if !session.swarm.show(entity, args.shown) {
             return Err(entity_gone());
         }
@@ -865,7 +905,8 @@ pub mod preview {
     ///
     /// Its spaces at both ends are left out; past the longest name, it is cut. The same name
     /// again changes nothing; one step of undo otherwise.
-    #[command(name = "preview.entity_name.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.entity_name.set", effect = control,
+              errors(codes::MAKING, codes::GONE, codes::NO_NAME),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
     fn entity_name_set(
         args: &NameArgs,
@@ -873,6 +914,7 @@ pub mod preview {
     ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
+        not_making(session)?;
         let words = cut_name(args.name.trim());
         if words.is_empty() {
             return Err(refuse(
@@ -1123,7 +1165,7 @@ pub mod preview {
     ///
     /// The scene stays as it is, but nothing before can be undone. Refused when there is nothing
     /// to forget.
-    #[command(name = "preview.history.clear", effect = control, errors = codes::ALL,
+    #[command(name = "preview.history.clear", effect = control, errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
     fn history_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let history = &mut session(ctx)?.editor.history;
@@ -1155,7 +1197,7 @@ pub mod preview {
     /// Open a branch of the folders of the content browser (on), or fold it.
     ///
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
-    #[command(name = "preview.folder_branch.set", effect = control, errors = codes::ALL,
+    #[command(name = "preview.folder_branch.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"branch": 1, "on": false}"#))]
     fn folder_branch_set(
         args: &BranchArgs,
@@ -1165,7 +1207,7 @@ pub mod preview {
         let place = usize::try_from(args.branch).unwrap_or(usize::MAX);
         let open = editor.folders_open.get_mut(place).ok_or_else(|| {
             refuse(
-                &codes::GONE,
+                &codes::UNKNOWN,
                 t3dd_base::message!("no branch of this number"),
             )
         })?;
@@ -1268,14 +1310,14 @@ pub mod preview {
     }
 
     /// Switch a module of the engine on or off, for the whole project.
-    #[command(name = "preview.module.set", effect = control,
+    #[command(name = "preview.module.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         let place = usize::try_from(args.module).unwrap_or(usize::MAX);
         let module = editor.modules.get_mut(place).ok_or_else(|| {
             refuse(
-                &codes::GONE,
+                &codes::UNKNOWN,
                 t3dd_base::message!("no module of this number"),
             )
         })?;
@@ -1291,12 +1333,12 @@ pub mod preview {
     ///
     /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
     /// place of its section among those of the properties of the scene.
-    #[command(name = "preview.scene_part.set", effect = control,
+    #[command(name = "preview.scene_part.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"part": 3, "on": true}"#))]
     fn scene_part_set(args: &PartArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         if crate::panels::part_title(args.part).is_none() {
             return Err(refuse(
-                &codes::GONE,
+                &codes::UNKNOWN,
                 t3dd_base::message!("no part of the scene of this number"),
             ));
         }
@@ -1318,18 +1360,31 @@ pub mod preview {
     ///
     /// A setting of the engine is written in its registry, in the source of the session; a line
     /// of example of the window of settings, in the values of example.
-    #[command(name = "preview.setting.set", effect = control,
+    #[command(name = "preview.setting.set", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "history.max_steps", "value": "128"}"#))]
     fn setting_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?
             .set_setting(&args.name, &args.value)
-            .map_err(|_| {
-                refuse(
-                    &codes::SETTING_REFUSED,
-                    t3dd_base::message!("the setting refused the value"),
-                )
-            })?;
+            .map_err(setting_refused)?;
         Ok(NoResult::default())
+    }
+
+    /// The answer of a setting's refusal: its code says why.
+    fn setting_refused(refusal: Refusal) -> CommandError {
+        match refusal {
+            Refusal::Unknown => refuse(
+                &codes::SETTING_UNKNOWN,
+                t3dd_base::message!("no setting has this name"),
+            ),
+            Refusal::Fixed => refuse(
+                &codes::SETTING_FIXED,
+                t3dd_base::message!("the files of the project set this setting, not the editor"),
+            ),
+            Refusal::Unfit => refuse(
+                &codes::SETTING_REFUSED,
+                t3dd_base::message!("the setting does not take this value"),
+            ),
+        }
     }
     #[plan]
     fn setting_set_plan(args: &SettingArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -1339,18 +1394,15 @@ pub mod preview {
     /// Put a setting back to its default.
     ///
     /// What the session wrote to it is cleared.
-    #[command(name = "preview.setting.clear", effect = control,
+    #[command(name = "preview.setting.clear", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "history.max_steps"}"#))]
     fn setting_reset(
         args: &SettingNameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        session(ctx)?.reset_setting(&args.name).map_err(|_| {
-            refuse(
-                &codes::SETTING_REFUSED,
-                t3dd_base::message!("the setting is unknown"),
-            )
-        })?;
+        session(ctx)?
+            .reset_setting(&args.name)
+            .map_err(setting_refused)?;
         Ok(NoResult::default())
     }
     #[plan]
@@ -2288,10 +2340,10 @@ impl Log {
         match envelope.error_code() {
             None => text.push_str(Label::Done.text(language)),
             Some(code) => {
-                let label = codes::ALL
+                let label = REFUSALS
                     .iter()
-                    .position(|known| **known == code)
-                    .map(|place| REFUSALS[place]);
+                    .find(|(known, _)| **known == code)
+                    .map(|(_, label)| *label);
                 match label {
                     Some(label) => text.push_str(label.text(language)),
                     None => text.push_str(code.as_str()),
@@ -2350,19 +2402,6 @@ impl Log {
         (self.count > 0).then(|| &self.lines[(self.next + LOG_LINES - 1) % LOG_LINES])
     }
 }
-
-/// The words of each code of [`codes::ALL`], in its order.
-const REFUSALS: [Label; 9] = [
-    Label::RefusedMost,
-    Label::RefusedMaking,
-    Label::RefusedNoneChosen,
-    Label::RefusedNothingToUndo,
-    Label::RefusedNothingToRedo,
-    Label::RefusedGone,
-    Label::RefusedNotMovable,
-    Label::RefusedSetting,
-    Label::RefusedNoName,
-];
 
 #[cfg(test)]
 mod tests {
@@ -2533,7 +2572,189 @@ mod tests {
                 assert!(names.contains(&name), "{name}");
             }
         }
-        assert_eq!(REFUSALS.len(), codes::ALL.len());
+    }
+
+    /// The code `name` answers the arguments `json` with, sent as a terminal sends them, once
+    /// applied on `session`; none when it is done.
+    fn code_of(
+        (host, session): (&mut crate::session::Host, &mut crate::session::Session),
+        name: &str,
+        json: &str,
+    ) -> Option<t3dd_base::ErrorCode> {
+        if let Some(refused) = host.call_json(name, json) {
+            panic!("{name} {json}, refused at once: {:?}", refused.status);
+        }
+        assert_eq!(host.boundary(session), 1, "{name} is applied");
+        let Some(envelope) = host.answer() else {
+            panic!("{name} answers");
+        };
+        envelope.error_code()
+    }
+
+    /// The declaration of the command `name`.
+    fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
+        match preview::SET.commands.iter().find(|decl| decl.name == name) {
+            Some(decl) => decl,
+            None => panic!("{name} is a command of the set"),
+        }
+    }
+
+    /// Each refusal answers with the code that says why, one its command declares (the catalogue
+    /// MCP and UTCP read), and one the log has words for.
+    #[test]
+    fn every_refusal_answers_with_a_code_its_command_declares_and_the_log_has_words_for() {
+        let (mut host, mut session) = opened();
+        let mut shaped = None;
+        let mut bare = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            let slot = if seen.kind.has_shape() {
+                &mut shaped
+            } else {
+                &mut bare
+            };
+            slot.get_or_insert(entity_args(entity));
+        });
+        let (Ok(()), Some(shaped), Some(bare)) = (walked, shaped, bare) else {
+            panic!("an entity with a shape and one without");
+        };
+        let entity = |args: EntityArgs| {
+            format!(
+                r#"{{"index": {}, "generation": {}}}"#,
+                args.index, args.generation
+            )
+        };
+        let fixed = session
+            .settings
+            .names()
+            .find(|name| {
+                session
+                    .settings
+                    .key(name)
+                    .is_some_and(|key| session.settings.source(key).is_none())
+            })
+            .map(str::to_owned);
+        let Some(fixed) = fixed else {
+            panic!("a setting only the files of the project set");
+        };
+        let cases: Vec<(&str, String, &t3dd_base::ErrorCode)> = vec![
+            (
+                "preview.module.set",
+                r#"{"module": 99, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.scene_part.set",
+                r#"{"part": 30, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.folder_branch.set",
+                r#"{"branch": 9, "on": true}"#.to_owned(),
+                &codes::UNKNOWN,
+            ),
+            (
+                "preview.setting.set",
+                r#"{"name": "no.such", "value": "1"}"#.to_owned(),
+                &codes::SETTING_UNKNOWN,
+            ),
+            (
+                "preview.setting.set",
+                format!(r#"{{"name": "{fixed}", "value": "?"}}"#),
+                &codes::SETTING_FIXED,
+            ),
+            (
+                "preview.setting.set",
+                r#"{"name": "history.max_steps", "value": "many"}"#.to_owned(),
+                &codes::SETTING_REFUSED,
+            ),
+            (
+                "preview.setting.clear",
+                r#"{"name": "no.such"}"#.to_owned(),
+                &codes::SETTING_UNKNOWN,
+            ),
+            (
+                "preview.setting.clear",
+                format!(r#"{{"name": "{fixed}"}}"#),
+                &codes::SETTING_FIXED,
+            ),
+            (
+                "preview.selection.set",
+                r#"{"index": 99999, "generation": 1}"#.to_owned(),
+                &codes::GONE,
+            ),
+            (
+                "preview.camera_target.set_chosen",
+                "{}".to_owned(),
+                &codes::NONE_CHOSEN,
+            ),
+            (
+                "preview.entity.remove",
+                "{}".to_owned(),
+                &codes::NONE_CHOSEN,
+            ),
+            (
+                "preview.edit.undo",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_UNDO,
+            ),
+            (
+                "preview.edit.redo",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_REDO,
+            ),
+            (
+                "preview.history.clear",
+                "{}".to_owned(),
+                &codes::NOTHING_TO_UNDO,
+            ),
+            ("preview.swarm.remove", "{}".to_owned(), &codes::AT_BOUND),
+            (
+                "preview.entity_name.set",
+                format!(r#"{{"entity": {}, "name": "  "}}"#, entity(shaped)),
+                &codes::NO_NAME,
+            ),
+            (
+                "preview.colour.set",
+                format!(
+                    r#"{{"entity": {}, "red": 1, "green": 2, "blue": 3}}"#,
+                    entity(bare)
+                ),
+                &codes::NO_SHAPE,
+            ),
+        ];
+        for (name, json, code) in &cases {
+            let answered = code_of((&mut host, &mut session), name, json);
+            assert_eq!(answered, Some(**code), "{name} {json}");
+            assert!(decl(name).errors.contains(code), "{name} declares {code:?}");
+        }
+        // While a world is made, no edit.
+        session.editor.making = Some(1);
+        let making = [
+            ("preview.swarm.add", "{}".to_owned()),
+            (
+                "preview.visibility.set",
+                format!(r#"{{"entity": {}, "shown": false}}"#, entity(shaped)),
+            ),
+            (
+                "preview.entity_name.set",
+                format!(r#"{{"entity": {}, "name": "Table"}}"#, entity(shaped)),
+            ),
+        ];
+        for (name, json) in &making {
+            let answered = code_of((&mut host, &mut session), name, json);
+            assert_eq!(answered, Some(codes::MAKING), "{name} {json}");
+            assert!(decl(name).errors.contains(&&codes::MAKING), "{name}");
+        }
+        // Every code a command declares has its words in the log.
+        for decl in preview::SET.commands {
+            for code in decl.errors {
+                assert!(
+                    REFUSALS.iter().any(|(known, _)| known == code),
+                    "{}: {code:?} has words",
+                    decl.name
+                );
+            }
+        }
     }
 
     #[test]

@@ -19,7 +19,7 @@ use t3dd_ecs::EntityHandle;
 use t3dd_reflect::Reflect;
 
 use crate::command;
-use crate::engine_settings::EngineSettings;
+use crate::engine_settings::{EngineSettings, Refusal};
 use crate::history::History;
 use crate::sample_data::Samples;
 use crate::space::Camera;
@@ -560,16 +560,15 @@ pub(crate) struct Session {
 impl Session {
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the
     /// engine read as its kind holds it.
-    pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), String> {
+    pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         if let Some(rank) = Samples::rank(name) {
-            return self.samples.set(rank, words);
+            return self.samples.set(rank, words).map_err(|_| Refusal::Unfit);
         }
-        let value = self.settings.parse(name, words)?;
-        self.settings.write(name, value)
+        self.settings.set(name, words)
     }
 
     /// Puts the setting `name` back to its default.
-    pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), String> {
+    pub(crate) fn reset_setting(&mut self, name: &str) -> Result<(), Refusal> {
         if let Some(rank) = Samples::rank(name) {
             self.samples.reset(rank);
             return Ok(());
@@ -707,10 +706,19 @@ impl Host {
     /// Calls the command `name` with `args`: applied at the next boundary. A call refused at
     /// once (an unknown name, arguments out of their bounds) gives its envelope at once.
     pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
-        match self
-            .registry
-            .call(&mut self.source, CallRequest::value(name, args))
-        {
+        self.request(CallRequest::value(name, args))
+    }
+
+    /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:
+    /// the registry reads them against their bounds.
+    #[cfg(test)]
+    pub(crate) fn call_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
+        self.request(CallRequest::json(name, args))
+    }
+
+    /// Sends `request`: its envelope if it is refused at once.
+    fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
+        match self.registry.call(&mut self.source, request) {
             CallTicket::Ready(envelope) => Some(envelope),
             CallTicket::Queued(_) => None,
         }
