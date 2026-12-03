@@ -6811,12 +6811,7 @@ impl App {
                         .settings_pane
                         .as_ref()
                         .map_or(1.0, |pane| pane.window.scale_factor());
-                    let down = match delta {
-                        MouseScrollDelta::LineDelta(_, lines) => {
-                            -lines * running.inputs.look.control as f32
-                        }
-                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
-                    };
+                    let down = wheel_down(delta, scale, running.inputs.look.control);
                     // The clock first: the bar shows from now.
                     running.give_settings(running.tick());
                     running.give_settings(widgets::Event::Wheel(point, down));
@@ -7139,12 +7134,7 @@ impl App {
                         .windows
                         .get(index)
                         .map_or(1.0, |window| window.pane.window.scale_factor());
-                    let down = match delta {
-                        MouseScrollDelta::LineDelta(_, lines) => {
-                            -lines * running.inputs.look.control as f32
-                        }
-                        MouseScrollDelta::PixelDelta(position) => -(position.y * scale) as f32,
-                    };
+                    let down = wheel_down(delta, scale, running.inputs.look.control);
                     // The clock first: the bar shows from now.
                     running.give_window(index, running.tick());
                     running.give_window(index, widgets::Event::Wheel(point, down));
@@ -9213,6 +9203,13 @@ fn lines_moved(delta: MouseScrollDelta, scale: f64) -> f32 {
     }
 }
 
+/// The distance `delta` scrolls a window of `scale` pixels a point down by, a line `control`
+/// high: its lines ([`lines_moved`]: winit gives the move of two fingers in real pixels already,
+/// never to be multiplied by the scale again).
+fn wheel_down(delta: MouseScrollDelta, scale: f64, control: i64) -> f32 {
+    -lines_moved(delta, scale) * control as f32
+}
+
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
 /// rows its setting says (`rows_per_line`, `preview.wheel_rows`), as the command that scrolls it;
 /// two fingers on a trackpad follow the fingers, a line a row, as every other list.
@@ -10597,6 +10594,21 @@ mod tests {
             tree_rows(fingers, lines_moved(fingers, scale), rows_per_line),
             -1.0
         );
+    }
+
+    /// The window of settings and the windows of the editor: a notch scrolls a line, `control`
+    /// high; two fingers scroll a line each [`WHEEL_POINTS_PER_STEP`] points, the same on a screen
+    /// of one or two pixels a point (winit gives their move in real pixels).
+    #[test]
+    fn two_fingers_scroll_a_window_by_their_points_whatever_the_scale() {
+        let control = 24;
+        let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+        assert_eq!(wheel_down(notch, 2.0, control), -24.0);
+        for scale in [1.0, 2.0] {
+            let position = winit::dpi::PhysicalPosition::new(0.0, WHEEL_POINTS_PER_STEP * scale);
+            let fingers = MouseScrollDelta::PixelDelta(position);
+            assert_eq!(wheel_down(fingers, scale, control), -24.0, "scale {scale}");
+        }
     }
 
     #[test]
