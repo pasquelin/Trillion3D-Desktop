@@ -260,9 +260,13 @@ pub struct UploadRing {
     growth_held_said: AtomicBool,
 }
 
+/// Fixed (format): the bits of the generation in the word of a buffer of the ring, its low half;
+/// its rank takes the half above.
+const GENERATION_BITS: u32 = u32::BITS;
+
 /// The word of `slot` in the ring: its rank and its generation.
 fn slot_word(slot: NativeSlot) -> u64 {
-    (u64::from(slot.rank()) << 32) | u64::from(slot.generation())
+    (u64::from(slot.rank()) << GENERATION_BITS) | u64::from(slot.generation())
 }
 
 /// The bytes of a region that would have held what a sealed region took and refused in its
@@ -348,7 +352,7 @@ impl UploadRing {
     /// The native slot of `word`, on the device of the ring.
     fn slot_of(&self, word: u64) -> NativeSlot {
         NativeSlot::new(
-            u32::try_from(word >> 32).unwrap_or(u32::MAX),
+            u32::try_from(word >> GENERATION_BITS).unwrap_or(u32::MAX),
             u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
             self.device,
         )
