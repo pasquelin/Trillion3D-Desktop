@@ -999,6 +999,67 @@ mod tests {
         );
     }
 
+    /// A good control with `field` (a path of keys) set to `value`.
+    fn control_with(field: &[&str], value: Value) -> Value {
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        let mut at = &mut control;
+        for key in field {
+            at = &mut at[*key];
+        }
+        *at = value;
+        control
+    }
+
+    /// (3) The result of another bench has neither this rule nor these paths: it does not
+    /// serve, issue 3.
+    #[test]
+    fn a_result_of_another_bench_does_not_serve() {
+        let other = control_with(&["bench"], json!("prep-ordonnanceur"));
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (7) A control whose run the machine side says was not at rest decides nothing, even
+    /// « passed »: issue 3.
+    #[test]
+    fn a_control_not_at_rest_does_not_serve() {
+        let busy = control_with(&["machine_at_rest"], json!(false));
+        assert_eq!(issue_after(&busy), json!(UNDECIDED));
+    }
+
+    /// (9) A run whose reference is another commit than its head is not a control for a
+    /// measure, even with the measure's head: issue 3.
+    #[test]
+    fn a_control_whose_reference_is_not_its_head_does_not_serve() {
+        let other = control_with(
+            &["bench_settings", "settings_by_variable", REFERENCE],
+            json!("r"),
+        );
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (10) A control at another setting than the measure's, the head the same, checked another
+    /// rule: issue 3.
+    #[test]
+    fn a_control_at_another_setting_does_not_serve() {
+        let other = control_with(
+            &[
+                "bench_settings",
+                "settings_by_variable",
+                "T3DD_ORDONNANCEUR_LOTS",
+            ],
+            json!(400),
+        );
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (11) A control at other settings of the machine side (a wider noise factor) checked
+    /// another rule: issue 3.
+    #[test]
+    fn a_control_at_other_machine_side_settings_does_not_serve() {
+        let wider = control_with(&["settings", "noise_iqr_permille"], json!(3000));
+        assert_eq!(issue_after(&wider), json!(UNDECIDED));
+    }
+
     /// (13) A control that ran on another machine proves the rule holds there, not here: it
     /// does not serve, issue 3.
     #[test]
