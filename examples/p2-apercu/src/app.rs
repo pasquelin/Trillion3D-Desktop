@@ -1589,12 +1589,10 @@ impl Running {
                 &mut self.events,
             ) {
                 // Refused: the window keeps the full screen, and so does the flag.
-                let filled = self.window.fullscreen().is_some();
-                editor.fullscreen = filled;
-                self.fullscreen_asked = filled;
+                self.fullscreen_from_window();
             }
         }
-        if let Some(asked) = editor.asked_world.take() {
+        if let Some(asked) = self.session.editor.asked_world.take() {
             self.make_world(asked);
         }
         self.follow_settings(event_loop);
@@ -1605,6 +1603,14 @@ impl Running {
             &self.session.shortcuts,
             self.inputs.documents.recent(),
         );
+    }
+
+    /// The editor's flag of the full screen, and the one last asked, as the window says it: the
+    /// window may fill the screen by its own button, or keep it when an exit fails.
+    fn fullscreen_from_window(&mut self) {
+        let filled = self.window.fullscreen().is_some();
+        self.session.editor.fullscreen = filled;
+        self.fullscreen_asked = filled;
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
@@ -8981,9 +8987,7 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::Resized(_) => {
                 // The window may fill the screen by its own button: the editor says it as it is.
                 if let Some(running) = self.running.as_mut() {
-                    let filled = running.window.fullscreen().is_some();
-                    running.session.editor.fullscreen = filled;
-                    running.fullscreen_asked = filled;
+                    running.fullscreen_from_window();
                 }
                 self.draw_or_fail(event_loop);
             }
@@ -9031,9 +9035,7 @@ impl ApplicationHandler<Wake> for App {
                 .system_buttons
                 .settle(&running.window, now, &mut running.events)
         {
-            let filled = running.window.fullscreen().is_some();
-            running.session.editor.fullscreen = filled;
-            running.fullscreen_asked = filled;
+            running.fullscreen_from_window();
             running.layer_stale = true;
             running.woken = true;
         }

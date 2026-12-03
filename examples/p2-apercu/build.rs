@@ -34,17 +34,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let fallback = table
         .lines()
         .find_map(|line| line.trim().strip_prefix(FALLBACK_HEAD))
-        .and_then(|rest| rest.strip_suffix(';'))
+        .and_then(|rest| rest.split(';').next().map(str::trim))
         .ok_or_else(|| format!("{LABELS}: no line `{FALLBACK_HEAD}…;`"))?;
     let development_language = rows
         .iter()
         .find(|(name, _)| *name == fallback)
         .map(|(_, code)| *code)
         .ok_or_else(|| format!("{LABELS}: no row for the fallback {fallback}"))?;
-    let codes: Vec<&str> = rows.iter().map(|(_, code)| *code).collect();
-    let entries: String = codes
+    let entries: String = rows
         .iter()
-        .map(|code| format!("\t\t<string>{code}</string>\n"))
+        .map(|(_, code)| format!("\t\t<string>{code}</string>\n"))
         .collect();
     let list = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
