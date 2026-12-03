@@ -350,7 +350,7 @@ impl SurfaceTable {
     }
 
     /// Takes the record of rank `rank`, reserved, for a surface of `shape`: its generation
-    /// raised, its words written.
+    /// raised, its words written in one write, the mode its description asks among them.
     pub(crate) fn fill(&self, rank: u32, shape: &RecordShape) -> RecordId {
         let generation = self.records.get(widen(rank)).map_or(1, |record| {
             record
@@ -364,7 +364,9 @@ impl SurfaceTable {
             record.taken.store(1, Ordering::Relaxed);
             record.output.store(0, Ordering::Relaxed);
             record.frame.store(0, Ordering::Relaxed);
-            record.mode.store(mode_byte(None), Ordering::Relaxed);
+            record
+                .mode
+                .store(mode_byte(shape.desc.present_mode), Ordering::Relaxed);
             write_acquire(record, AcquireBound::NotYet);
             for counter in &record.counters {
                 counter.store(0, Ordering::Relaxed);

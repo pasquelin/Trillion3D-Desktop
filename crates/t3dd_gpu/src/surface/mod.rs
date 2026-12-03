@@ -337,7 +337,6 @@ impl GpuDevice {
         };
         let shape = record_shape(desc, &target, backend.as_ref(), path);
         let record = table.fill(rank, &shape);
-        table.write_mode(record, desc.present_mode);
         Ok(GpuSurface {
             backend,
             target,
@@ -570,6 +569,8 @@ pub(crate) mod tests {
     pub(crate) const SIDE: u32 = 4;
     /// Fixed (test): a delay of acquisition the reference never waits for.
     pub(crate) const NO_WAIT: NanoDuration = NanoDuration(0);
+    /// Fixed (test): the steps of the sequence of a record at one write: odd, then even again.
+    const ONE_WRITE: u32 = 2;
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
@@ -872,6 +873,12 @@ pub(crate) mod tests {
         assert_eq!(
             record.map(|record| (record.cases, record.mode)),
             Some((2, Some(PresentMode::Mailbox)))
+        );
+        // Its record written once at the creation, the mode asked among its words: a reader
+        // never sees it without its mode.
+        assert_eq!(
+            device.surfaces.sequence(surface.record.rank),
+            Some(ONE_WRITE)
         );
         // Out of the bounds of the reference.
         let nine = SurfaceDesc {
