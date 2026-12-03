@@ -245,10 +245,45 @@ impl Affine {
 
     /// The inverse transform. A transform whose linear part cannot be inverted gives
     /// non-finite values; [`Self::try_inverse`] says so instead.
+    ///
+    /// Under `deterministic`, computed by the crate's scalar code, each product rounded, then
+    /// the sum: the rows of the inverse linear part are the cross products of the columns
+    /// `y × z`, `z × x`, `x × y` (as [`Vec3A::cross`]), each scaled by `1 / d`, where
+    /// `d = (x₀·r₀ + x₁·r₁) + x₂·r₂` and `r = y × z`; the translation is
+    /// `−((c₀·t₀ + c₁·t₁) + c₂·t₂)`, `c` the new columns and `t` the old translation. The
+    /// library fuses inside its cross products on some machines and not on others. Without
+    /// the option, the library's form.
     #[inline]
     #[must_use]
     pub fn inverse(&self) -> Self {
-        Self(self.0.inverse())
+        if cfg!(feature = "deterministic") {
+            self.inverse_in_order()
+        } else {
+            Self(self.0.inverse())
+        }
+    }
+
+    /// The inverse in the fixed order of [`Self::inverse`].
+    #[inline]
+    fn inverse_in_order(&self) -> Self {
+        let linear = &self.0.matrix3;
+        let x = linear.x_axis.to_array();
+        let y = linear.y_axis.to_array();
+        let z = linear.z_axis.to_array();
+        let rows = [
+            packed::cross(y, z),
+            packed::cross(z, x),
+            packed::cross(x, y),
+        ];
+        let scale = 1.0 / (x[0] * rows[0][0] + x[1] * rows[0][1] + x[2] * rows[0][2]);
+        let rows = rows.map(|row| row.map(|value| value * scale));
+        let t = self.0.translation.to_array();
+        let moved = rows.map(|row| -(row[0] * t[0] + row[1] * t[1] + row[2] * t[2]));
+        let column = |c: usize| glam::Vec3A::new(rows[0][c], rows[1][c], rows[2][c]);
+        Self(glam::Affine3A {
+            matrix3: glam::Mat3A::from_cols(column(0), column(1), column(2)),
+            translation: glam::Vec3A::from_array(moved),
+        })
     }
 
     /// The inverse transform, or `None` when it is not finite.
