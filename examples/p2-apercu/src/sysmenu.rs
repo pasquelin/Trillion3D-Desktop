@@ -38,9 +38,9 @@ type Tick = (&'static Line, CheckMenuItem, Shown);
 /// its item, and the shortcut it shows ([`held_accelerator`]), written again only when it changes.
 type Played = (&'static Line, RowItem, Option<KeyAccelerator>);
 
-/// A row of the bar that holds the keys the table writes beside it ([`accelerator`]): its item,
-/// those keys, and the keys it shows, none while a capture of a shortcut waits.
-type Fixed = (RowItem, Accelerator, Option<Accelerator>);
+/// A row of the bar that holds the keys the table writes beside it ([`accelerator`]): its item and
+/// those keys, which it shows while the bar holds its keys ([`SystemMenu::hold_keys`]).
+type Fixed = (RowItem, Accelerator);
 
 /// The item of a row of the bar that holds keys: a row that ticks or not.
 enum RowItem {
@@ -66,9 +66,9 @@ impl RowItem {
     }
 }
 
-/// The keys to write to a row that shows `shown`, its keys being `keys`, the bar holding the
-/// keys of its rows (`holding`) or none, while a capture of a shortcut waits: none to write when
-/// it shows them already; then shown.
+/// The keys to write to a row the session plays that shows `shown`, its keys being `keys`, the bar
+/// holding the keys of its rows (`holding`) or none, while a capture of a shortcut waits: none to
+/// write when it shows them already; then shown.
 fn keys_to_write<K: Clone + PartialEq>(
     shown: &mut Option<K>,
     keys: Option<K>,
@@ -247,12 +247,18 @@ pub(crate) fn event_of(row: Row) -> Option<MenuEvent> {
     })
 }
 
+/// Whether the shortcuts of the session play the action of `line`: the bar gives it their keys,
+/// never those of the table ([`held_accelerator`]).
+fn session_plays(line: &Line) -> bool {
+    matches!(line.row, Row::Act(action) if command::plays(action))
+}
+
 /// The shortcut the bar of the system shows and plays for `line`, from the keys the table writes
 /// beside it: those held with Command, which the system keeps for its menus; a key alone, or with
 /// Option, Shift or Control only, stays the window's, where a field of text types it. None for a
 /// row whose action the shortcuts of the session play ([`held_accelerator`]).
 fn accelerator(line: &Line) -> Option<Accelerator> {
-    if matches!(line.row, Row::Act(action) if command::plays(action)) {
+    if session_plays(line) {
         return None;
     }
     if !line.keys.split('+').any(|part| part == "Meta") || FIELD_KEYS.contains(&line.keys) {
@@ -297,9 +303,11 @@ pub(crate) fn kept_by_bar(combination: Combination) -> Option<&'static Line> {
                 Row::Sub(hung) => hung,
                 _ => std::slice::from_ref(line),
             })
-            .filter(|line| !matches!(line.row, Row::Act(action) if command::plays(action)))
-            .filter(|line| line.keys.split('+').any(|part| part == "Meta"))
-            .filter_map(|line| Some((table_combination(line.keys)?, line)))
+            .filter(|line| !session_plays(line))
+            .filter_map(|line| {
+                let combination = table_combination(line.keys)?;
+                combination.1.command.then_some((combination, line))
+            })
             .collect()
     });
     kept.iter()
@@ -369,19 +377,20 @@ struct Kept {
 
 impl Kept {
     /// Keeps `item`, the item of `line`, among the rows that hold keys: those the session plays
-    /// with the keys of `shortcuts`, given now, and those the table writes keys beside.
+    /// with the keys of `shortcuts`, given now, and those the table writes keys beside, `fixed`
+    /// ([`accelerator`]), which the item holds already.
     fn keys_of(
         &mut self,
-        line: &'static Line,
-        item: RowItem,
+        (line, item): (&'static Line, RowItem),
+        fixed: Option<Accelerator>,
         shortcuts: &Shortcuts,
     ) -> Result<(), muda::Error> {
-        if matches!(line.row, Row::Act(action) if command::plays(action)) {
+        if session_plays(line) {
             let keys = held_accelerator(line, shortcuts);
             item.hold(keys.clone())?;
             self.played.push((line, item, keys));
-        } else if let Some(keys) = accelerator(line) {
-            self.fixed.push((item, keys, Some(keys)));
+        } else if let Some(keys) = fixed {
+            self.fixed.push((item, keys));
         }
         Ok(())
     }
@@ -398,16 +407,17 @@ fn item_of(
     let (language, editor) = (state.language, state.editor);
     let words = line.text_now(language, editor);
     let id = id_of(menu, row, within);
+    let fixed = accelerator(line);
     let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row {
         Row::Separator => return Ok(Box::new(PredefinedMenuItem::separator())),
         // Greyed as the editor of the style greys a row it cannot play; a heading greyed too,
         // the system's menus having no heading of their own.
         Row::Inert | Row::Heading => {
-            let plain = MenuItem::with_id(id, words, false, accelerator(line));
+            let plain = MenuItem::with_id(id, words, false, fixed);
             (Box::new(plain.clone()), RowItem::Plain(plain))
         }
         Row::Switch(on) => {
-            let check = CheckMenuItem::with_id(id, words, false, on, accelerator(line));
+            let check = CheckMenuItem::with_id(id, words, false, on, fixed);
             (Box::new(check.clone()), RowItem::Check(check))
         }
         Row::Sub(lines) => {
@@ -432,7 +442,7 @@ fn item_of(
         }
         _ => match line.row.ticked(editor) {
             Some(on) => {
-                let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
+                let check = CheckMenuItem::with_id(id, words, true, on, fixed);
                 let shown = Shown {
                     tick: Some(on),
                     apart: apart(line, editor),
@@ -441,12 +451,12 @@ fn item_of(
                 (Box::new(check.clone()), RowItem::Check(check))
             }
             None => {
-                let plain = MenuItem::with_id(id, words, true, accelerator(line));
+                let plain = MenuItem::with_id(id, words, true, fixed);
                 (Box::new(plain.clone()), RowItem::Plain(plain))
             }
         },
     };
-    kept.keys_of(line, keyed, state.shortcuts)?;
+    kept.keys_of((line, keyed), fixed, state.shortcuts)?;
     Ok(item)
 }
 
@@ -487,10 +497,8 @@ impl SystemMenu {
             return;
         }
         self.holding = holding;
-        for (item, keys, shown) in &mut self.fixed {
-            if let Some(write) = keys_to_write(shown, Some(*keys), holding)
-                && let Err(error) = item.hold_fixed(write)
-            {
+        for (item, keys) in &self.fixed {
+            if let Err(error) = item.hold_fixed(holding.then_some(*keys)) {
                 eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
             }
         }

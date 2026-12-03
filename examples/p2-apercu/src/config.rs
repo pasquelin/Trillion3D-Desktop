@@ -174,7 +174,7 @@ fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
 
 /// What holds a combination a capture is given: the line of another command, or a row of the
 /// menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 enum Holder {
     Line(usize),
     Menu(&'static crate::shell::Line),
@@ -1606,12 +1606,15 @@ impl Config {
                 outcome = Some((slot, intent));
             }
         }
-        // A row of the menus of the system keeps it: the system would play that row, never this
-        // command; nothing takes it.
-        let kept = match outcome {
+        // Held by another command, or kept by a row of the menus of the system: the system would
+        // play that row, never this command; nothing takes it.
+        let held = match outcome {
             Some((slot, CaptureIntent::Captured(key, mods))) => {
                 crate::sysmenu::kept_by_bar((key, mods))
                     .map(|row| (slot, Holder::Menu(row), (key, mods)))
+            }
+            Some((slot, CaptureIntent::Conflict(key, mods, holder))) => {
+                Some((slot, Holder::Line(holder), (key, mods)))
             }
             _ => None,
         };
@@ -1622,7 +1625,7 @@ impl Config {
             // A combination its other place holds already: the capture ends, nothing changes. Its
             // own place showing it by default takes it given: the key that types it.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
-                && kept.is_none()
+                && held.is_none()
                 && !(shortcut.shown().iter().enumerate())
                     .any(|(other, shown)| other != slot && *shown == Some((key, mods)))
                 && let Some(place) = shortcut.slots.get_mut(slot)
@@ -1632,12 +1635,6 @@ impl Config {
                 self.find_clashes();
             }
         }
-        let held = match outcome {
-            Some((slot, CaptureIntent::Conflict(key, mods, holder))) => {
-                Some((slot, Holder::Line(holder), (key, mods)))
-            }
-            _ => kept,
-        };
         if let Some((slot, holder, combination)) = held {
             self.warn_held((index, slot), holder, combination, (text, look));
         }

@@ -3745,8 +3745,12 @@ impl Running {
             picker.pane.stale = true;
         }
         self.play_settings(intent, settings_source(event));
-        // Time passing neither starts nor ends a capture.
-        if !matches!(event, widgets::Event::Tick(_)) {
+        // Time passing, the pointer moving or the wheel neither start nor end a capture: its rows
+        // are not read again for them.
+        if !matches!(
+            event,
+            widgets::Event::Tick(_) | widgets::Event::Move(..) | widgets::Event::Wheel(..)
+        ) {
             self.follow_capture();
         }
         true
@@ -3775,8 +3779,8 @@ impl Running {
             }
         }
         // Closed once what it asked is played.
-        if let Some((close, source)) = closing {
-            self.call(close, source);
+        if let Some(source) = closing {
+            self.call(Action::Settings(false), source);
         }
     }
 
@@ -9171,11 +9175,10 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-/// The call that closes the window of settings, if `intent` asks it, played by `source`, what
-/// closed it (Escape, a key; its button or OK, a button), as the log tells it.
-fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<(Action, Source)> {
-    matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true))
-        .then_some((Action::Settings(false), source))
+/// What closes the window of settings, if `intent` asks it to close: `source`, what closed it
+/// (Escape, a key; its button or OK, a button), as the log tells it.
+fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
+    matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true)).then_some(source)
 }
 
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
@@ -9225,7 +9228,7 @@ fn status_lines<'a>(
         .take(if jobs { 0 } else { usize::MAX })
         .map(|line| (line.text.as_str(), None));
     let count = if jobs {
-        task.iter().count()
+        usize::from(task.is_some())
     } else {
         log.kept_count(filter)
     };
@@ -10529,15 +10532,14 @@ mod tests {
     fn the_window_of_settings_closed_is_told_by_what_closed_it() {
         let mods = widgets::Mods::NONE;
         let escape = settings_source(widgets::Event::Key(widgets::Key::Escape, mods));
-        let close = Action::Settings(false);
         assert_eq!(
             settings_closing(&ConfigIntent::Close, escape),
-            Some((close, Source::Key))
+            Some(Source::Key)
         );
         let ok = settings_source(widgets::Event::Up((0.0, 0.0), mods));
         assert_eq!(
             settings_closing(&ConfigIntent::Calls(Vec::new(), true), ok),
-            Some((close, Source::Button))
+            Some(Source::Button)
         );
         let kept = ConfigIntent::Calls(Vec::new(), false);
         assert_eq!(settings_closing(&kept, escape), None);
