@@ -2016,12 +2016,69 @@ pub(crate) fn key_action(
         .map(|(_, action)| *action)
 }
 
+/// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
+/// in the editor (its parent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyContext {
+    Everywhere,
+    View,
+}
+
+impl KeyContext {
+    /// Every context.
+    pub(crate) const ALL: [Self; 2] = [Self::Everywhere, Self::View];
+
+    /// The context it lies in, if any.
+    pub(crate) fn parent(self) -> Option<Self> {
+        match self {
+            Self::Everywhere => None,
+            Self::View => Some(Self::Everywhere),
+        }
+    }
+
+    /// Whether it lies in `other`, at any depth.
+    pub(crate) fn lies_in(self, other: Self) -> bool {
+        let mut up = self.parent();
+        while let Some(context) = up {
+            if context == other {
+                return true;
+            }
+            up = context.parent();
+        }
+        false
+    }
+}
+
 impl Action {
-    /// Whether the key of this action is heard: one that acts on what is chosen in the scene is
-    /// heard only while the scene is shown and something is chosen (its row of a menu is greyed
-    /// otherwise, and the key of a greyed row does nothing); any other is always heard.
+    /// Where its key plays: what acts on the view (the camera, the tools, the world, what is
+    /// chosen in the scene) in the 3D view; the rest everywhere in the editor. The one list the
+    /// keys heard and the page of the shortcuts read.
+    pub(crate) fn context(self) -> KeyContext {
+        match self {
+            Self::Camera(..)
+            | Self::CameraBack
+            | Self::ToolSelect
+            | Self::ToolMove
+            | Self::TogglePause
+            | Self::MoreBoxes
+            | Self::FewerBoxes
+            | Self::Remove
+            | Self::FrameChosen => KeyContext::View,
+            _ => KeyContext::Everywhere,
+        }
+    }
+
+    /// Whether the key of this action is heard: one of the view only while the scene is shown, as
+    /// the page of the shortcuts says; one that acts on what is chosen there only while something
+    /// is chosen too (its row of a menu is greyed otherwise, and the key of a greyed row does
+    /// nothing); any other always.
     pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
-        !matches!(self, Self::Remove | Self::FrameChosen) || (scene_shown && chosen)
+        match self.context() {
+            KeyContext::Everywhere => true,
+            KeyContext::View => {
+                scene_shown && (chosen || !matches!(self, Self::Remove | Self::FrameChosen))
+            }
+        }
     }
 
     /// The action as it plays with `editor` as it stands: a switch of what the editor shows
@@ -2414,6 +2471,22 @@ mod tests {
         }
         assert!(Action::Undo.key_heard(false, false));
         assert!(Action::CameraBack.key_heard(true, false));
+    }
+
+    #[test]
+    fn a_key_of_the_view_is_heard_only_on_the_scene_as_the_page_of_the_shortcuts_says() {
+        // Every command a key plays on the view, those on what is chosen among them.
+        for (action, _) in bindings() {
+            let heard_off_the_scene = action.key_heard(false, true);
+            match action.context() {
+                KeyContext::View => assert!(!heard_off_the_scene, "{action:?}"),
+                KeyContext::Everywhere => assert!(heard_off_the_scene, "{action:?}"),
+            }
+        }
+        // Removing what is chosen plays on the view.
+        assert_eq!(Action::Remove.context(), KeyContext::View);
+        assert_eq!(Action::CameraBack.context(), KeyContext::View);
+        assert_eq!(Action::Undo.context(), KeyContext::Everywhere);
     }
 
     #[test]

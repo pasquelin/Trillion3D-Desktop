@@ -946,8 +946,9 @@ impl Running {
         self.woken = true;
     }
 
-    /// Calls the command of `action`, played by a key, if its key is heard now: one that acts
-    /// on what is chosen does nothing while the scene is not shown or nothing is chosen.
+    /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
+    /// does nothing while the scene is not shown, one that acts on what is chosen nothing either
+    /// while nothing is chosen ([`Action::key_heard`]).
     fn call_key(&mut self, action: Action) {
         let scene_shown = self.inputs.documents.scene_shown();
         if action.key_heard(scene_shown, self.session.editor.chosen.is_some()) {

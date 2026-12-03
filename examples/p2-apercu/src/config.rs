@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use t3dd_settings::{ScalarKind, SettingKey, SettingValue, Shape};
 
 use crate::canvas::{Canvas, Pixel};
-use crate::command::{self, Action};
+use crate::command::{self, Action, KeyContext};
 use crate::engine_settings::EngineSettings;
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
@@ -174,39 +174,6 @@ fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
         Rect::new(control.x, control.y, width, control.h),
         Rect::new(control.right() - width, control.y, width, control.h),
     ]
-}
-
-/// Where a shortcut plays: everywhere in the editor, or only in the 3D view, which lies in the
-/// editor (its parent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyContext {
-    Everywhere,
-    View,
-}
-
-impl KeyContext {
-    /// Every context.
-    const ALL: [Self; 2] = [Self::Everywhere, Self::View];
-
-    /// The context it lies in, if any.
-    fn parent(self) -> Option<Self> {
-        match self {
-            Self::Everywhere => None,
-            Self::View => Some(Self::Everywhere),
-        }
-    }
-
-    /// Whether it lies in `other`, at any depth.
-    fn lies_in(self, other: Self) -> bool {
-        let mut up = self.parent();
-        while let Some(context) = up {
-            if context == other {
-                return true;
-            }
-            up = context.parent();
-        }
-        false
-    }
 }
 
 /// A combination pressed in a capture that another command holds, or given back by the button that
@@ -789,22 +756,7 @@ impl Config {
             Control::None,
         );
         for (action, keys) in command::bindings() {
-            // What plays on the view (the camera, the tools, the world) is of the 3D view; the
-            // rest, everywhere in the editor.
-            let context = if matches!(
-                action,
-                Action::Camera(..)
-                    | Action::CameraBack
-                    | Action::ToolSelect
-                    | Action::ToolMove
-                    | Action::TogglePause
-                    | Action::MoreBoxes
-                    | Action::FewerBoxes
-            ) {
-                KeyContext::View
-            } else {
-                KeyContext::Everywhere
-            };
+            let context = action.context();
             let scope = match context {
                 KeyContext::View => Label::ScopeScene,
                 KeyContext::Everywhere => Label::ScopeGlobal,
