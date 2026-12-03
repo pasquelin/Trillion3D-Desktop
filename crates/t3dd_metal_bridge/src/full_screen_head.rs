@@ -1963,6 +1963,93 @@ mod tests {
         assert_eq!(after.held, Some((FIRST, SECOND, SHOWN)));
     }
 
+    /// `replaced_in_part_then_given_back_gives_each_part_its_value` (presentation.md 16.16, the bar
+    /// replaced in part), in two cases: (a) the content view replaced in the same window, (b) the
+    /// same content view in another window. A first call holds and hides the bar; the double
+    /// replaces the part; the second call, whose plan gives what the plan of the caller gives (the
+    /// values from before the first call, the part not shared given back), reads the two parts
+    /// compared each to its own and answers `Held { bar: Hidden, wrote: true }`; then the giving
+    /// back of `release_full_screen_head` and of the drop of a head: every part of both bars has
+    /// its value from before the first call, and the bar is said given back. Red if the value read
+    /// is kept for the part shared, if the window is compared twice, if the flags of the two parts
+    /// are crossed, or if the giving back at the exit is bounded to the parts not shared.
+    #[test]
+    fn replaced_in_part_then_given_back_gives_each_part_its_value() {
+        // The case, the bar found once the part is replaced (window, content view), the parts of
+        // the bar held the plan gives back (content view, window), and the parts the read finds
+        // the same (window, content view).
+        let cases = [
+            (
+                "the content view replaced in the same window",
+                (FIRST, SECOND),
+                [true, false],
+                (true, false),
+            ),
+            (
+                "the same content view in another window",
+                (SECOND, FIRST),
+                [false, true],
+                (false, true),
+            ),
+        ];
+        for (case, found, give_back_held, (same_window, same_content)) in cases {
+            let mut double = Double::new();
+            let before = double.seen();
+            let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
+            assert!(
+                matches!(
+                    answer,
+                    Ok(HeadAnswer::Held {
+                        bar: BarState::Hidden,
+                        ..
+                    })
+                ),
+                "{case}: the first call: {answer:?}"
+            );
+            let held = made.unwrap_or_else(|| panic!("{case}: no buttons held"));
+
+            double.found = Some(found);
+            let mut plan = TestPlan::answering(HeadStep::Write(HeadWrite {
+                origins_pt: [None; BUTTONS],
+                raise: [false; BUTTONS],
+                grey_minimise: false,
+                hide_bar: true,
+                keep_bar: Some(SHOWN),
+                give_back_held,
+            }));
+            let (answer, _) = call(&mut double, &mut plan, Some(&held));
+            assert!(
+                matches!(
+                    answer,
+                    Ok(HeadAnswer::Held {
+                        bar: BarState::Hidden,
+                        wrote: true,
+                        ..
+                    })
+                ),
+                "{case}: the call that follows: {answer:?}"
+            );
+            let read = plan
+                .read
+                .unwrap_or_else(|| panic!("{case}: the plan was not asked"));
+            let compared = HeldBarRead::Held {
+                same_window,
+                same_content,
+                kept: SHOWN,
+            };
+            assert_eq!(read.held_bar, compared, "{case}: the parts compared");
+
+            let given_back = give_whole_bar_back(double.state.held.take());
+            assert!(given_back, "{case}: the bar not said given back");
+            let after = double.seen();
+            assert_eq!(
+                (after.windows, after.contents),
+                (before.windows, before.contents),
+                "{case}: (windows ignoring the mouse, content views hidden), the head given back"
+            );
+        }
+    }
+
     /// The factory refuses: `Unheld { FactoryRefused }`, the plan never asked, nothing written.
     /// Red if anything is.
     #[test]
