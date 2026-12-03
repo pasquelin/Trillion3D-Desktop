@@ -6831,7 +6831,9 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
             // No longer the active window: a press whose release was lost holds no drag, and a
-            // pointer that left the window during it is said gone.
+            // pointer that left the window during it is said gone; a capture that waits ends,
+            // not while the self-test plays, as the other windows, which another application in
+            // front must not disturb.
             WindowEvent::Focused(false) => {
                 let gone = running
                     .settings_pane
@@ -6840,7 +6842,9 @@ impl App {
                 if gone {
                     running.settings_gone(mods);
                 }
-                running.settings_keys_gone();
+                if self.self_test.is_none() {
+                    running.settings_keys_gone();
+                }
             }
             // The focus back to the window (an alert over it closed, the application came back
             // in front): its field that held the keys keeps them, all its text selected (18.15).
