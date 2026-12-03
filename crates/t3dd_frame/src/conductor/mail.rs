@@ -387,37 +387,60 @@ mod tests {
         Ok(())
     }
 
-    /// The reservation of « at least n in all » asks only what lacks, and never shrinks.
+    /// Three values held in a list reserved for them.
+    fn three_held() -> Vec<u32> {
+        let mut values = Vec::with_capacity(3);
+        values.extend([1, 2, 3]);
+        values
+    }
+
+    /// The reservation of « at least n in all » asks only what lacks, and never shrinks: it
+    /// gives at least the room asked, less than a list reserved for n more than it holds.
     #[test]
     fn a_reservation_counts_what_is_held() {
-        let mut values: Vec<u32> = Vec::with_capacity(3);
-        values.extend([1, 2, 3]);
+        let mut values = three_held();
         reserve_total(&mut values, 10);
-        assert_eq!(values.capacity(), 10);
+        let room = values.capacity();
+        assert!(room >= 10, "{room}");
+        // The same list, given room for 10 past what it holds.
+        let mut witness = three_held();
+        witness.reserve_exact(10);
+        assert!(
+            room < witness.capacity(),
+            "{room} not under {}",
+            witness.capacity()
+        );
+        // Room enough: nothing asked, nothing moves.
         reserve_total(&mut values, 4);
-        assert_eq!(values.capacity(), 10);
+        assert_eq!(values.capacity(), room);
         assert_eq!(values, [1, 2, 3]);
     }
 
     /// A list takes the room of an empty and larger spare, what it holds moved in without an
-    /// allocation; otherwise nothing moves.
+    /// allocation, and its own room waits in the spare; otherwise nothing moves.
     #[test]
     fn a_list_takes_the_room_of_a_larger_empty_spare() {
         let mut values: Vec<u32> = Vec::with_capacity(2);
         values.extend([1, 2]);
         let mut spare: Vec<u32> = Vec::with_capacity(8);
+        let (small, large) = (values.capacity(), spare.capacity());
+        assert!(large > small, "a larger spare");
         let counted = allocation_counter::measure(|| exchange_room(&mut values, &mut spare));
         assert_eq!(counted.count_total, 0);
         assert_eq!(values, [1, 2]);
-        assert_eq!(values.capacity(), 8);
+        assert_eq!(values.capacity(), large);
         assert!(spare.is_empty());
-        assert_eq!(spare.capacity(), 2, "the smaller waits in the spare");
+        assert_eq!(spare.capacity(), small, "the smaller waits in the spare");
         // A spare not larger, or not empty, is left alone.
         exchange_room(&mut values, &mut spare);
-        assert_eq!((values.capacity(), spare.capacity()), (8, 2));
-        let mut full: Vec<u32> = Vec::with_capacity(16);
+        assert_eq!((values.capacity(), spare.capacity()), (large, small));
+        let mut full: Vec<u32> = Vec::with_capacity(2 * large);
         full.push(9);
+        let roomy = full.capacity();
+        assert!(roomy > large, "a larger spare");
         exchange_room(&mut values, &mut full);
-        assert_eq!((values.capacity(), full.as_slice()), (8, [9].as_slice()));
+        assert_eq!(values, [1, 2]);
+        assert_eq!((values.capacity(), full.capacity()), (large, roomy));
+        assert_eq!(full, [9]);
     }
 }
