@@ -364,16 +364,10 @@ pub mod preview {
         SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs,
         codes,
     };
-    use crate::engine_settings::Refusal;
+    use crate::engine_settings::{PreviewSettings, Refusal};
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
     use crate::swarm::{BASE_ENTITIES, EntityKind, EntityValues};
-
-    /// The most boxes the swarm takes: four million.
-    const MOST_BOXES: u64 = 4_000_000;
-
-    /// The factor between two sizes of the swarm.
-    const FACTOR: u64 = 10;
 
     /// The session the commands play on; its absence is a fault of the host, answered with the
     /// engine's general code.
@@ -512,26 +506,32 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Ten times more boxes in the swarm, made on a thread of their own.
+    /// More boxes in the swarm, made on a thread of their own.
+    ///
+    /// Ten times more by default (`preview.growth`), up to `preview.most_boxes`; refused at that
+    /// size, or past it.
     #[command(name = "preview.swarm.add", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(session)?;
+        let PreviewSettings {
+            most_boxes, growth, ..
+        } = session.settings.preview();
         let boxes = session.swarm.swarm();
-        let asked = if boxes == 0 {
-            BASE_ENTITIES
-        } else {
-            boxes.saturating_mul(FACTOR).min(MOST_BOXES)
-        };
-        if asked == boxes {
+        if boxes >= most_boxes {
             return Err(refuse(
                 &codes::AT_BOUND,
                 t3dd_base::message!("the swarm has the most boxes already"),
             ));
         }
-        session.editor.asked_world = Some(asked);
+        let asked = if boxes == 0 {
+            BASE_ENTITIES
+        } else {
+            boxes.saturating_mul(growth)
+        };
+        session.editor.asked_world = Some(asked.min(most_boxes));
         Ok(NoResult::default())
     }
     #[plan]
@@ -539,7 +539,8 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Ten times fewer boxes in the swarm; none below the first size.
+    /// Fewer boxes in the swarm, ten times fewer by default (`preview.growth`); none below the
+    /// first size.
     #[command(name = "preview.swarm.remove", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
@@ -556,7 +557,7 @@ pub mod preview {
         let asked = if boxes <= BASE_ENTITIES {
             0
         } else {
-            boxes / FACTOR
+            boxes / session.settings.preview().growth
         };
         session.editor.asked_world = Some(asked);
         Ok(NoResult::default())
@@ -1116,12 +1117,14 @@ pub mod preview {
     }
 
     /// Scroll the tree of the scene by lines of a wheel.
+    ///
+    /// A line is `preview.wheel_rows` rows, three by default.
     #[command(name = "preview.scroll.move", effect = control,
               example(args = r#"{"lines": -1.0}"#))]
     fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
-        let moved = (-args.lines * super::WHEEL_ROWS).round() as i64;
+        let moved = (-args.lines * session.settings.preview().wheel_rows).round() as i64;
         let first = i64::try_from(session.editor.tree_first)
             .unwrap_or(0)
             .saturating_add(moved);
@@ -1511,13 +1514,11 @@ pub mod preview {
     }
 }
 
-/// The rows a line of the wheel scrolls.
-const WHEEL_ROWS: f32 = 3.0;
-
-/// The lines of the wheel that scroll the tree of the scene down by `rows` rows: what
-/// [`Action::Scroll`] carries when the tree scrolled by itself (its wheel, its bar, its keys).
-pub(crate) fn wheel_lines(rows: i64) -> f32 {
-    -(rows as f32) / WHEEL_ROWS
+/// The lines of the wheel that scroll the tree of the scene down by `rows` rows, a line being
+/// `rows_per_line` rows (`preview.wheel_rows`): what [`Action::Scroll`] carries when the tree
+/// scrolled by itself (its wheel, its bar, its keys).
+pub(crate) fn wheel_lines(rows: i64, rows_per_line: f32) -> f32 {
+    -(rows as f32) / rows_per_line
 }
 
 /// The turn of a key that turns the camera, in radians; the steps closer of a key.
@@ -2197,8 +2198,9 @@ impl Source {
     }
 }
 
-/// The lines the log keeps: the last ones.
-pub(crate) const LOG_LINES: usize = 64;
+/// The most lines the log keeps (`preview.log_lines`, at most): the room of the lists that show
+/// them.
+pub(crate) const LOG_ROOM: usize = crate::engine_settings::LOG_LINES_MOST as usize;
 
 /// The room of a line of the log, in bytes.
 const LINE_BYTES: usize = 160;
@@ -2330,10 +2332,12 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    /// An empty log.
-    pub(crate) fn new() -> Self {
+    /// An empty log that keeps the last `lines` lines (`preview.log_lines`), one at least and
+    /// [`LOG_ROOM`] at most.
+    pub(crate) fn new(lines: usize) -> Self {
+        let lines = lines.clamp(1, LOG_ROOM);
         Self {
-            lines: (0..LOG_LINES)
+            lines: (0..lines)
                 .map(|_| LogLine {
                     text: String::with_capacity(LINE_BYTES),
                     level: LogLevel::Info,
@@ -2342,14 +2346,19 @@ impl Log {
                 .collect(),
             next: 0,
             count: 0,
-            sources: std::collections::VecDeque::with_capacity(LOG_LINES),
+            sources: std::collections::VecDeque::with_capacity(lines),
             version: 0,
         }
     }
 
+    /// How many lines it keeps.
+    fn room(&self) -> usize {
+        self.lines.len()
+    }
+
     /// A call by `source` waits for its answer.
     pub(crate) fn called(&mut self, source: Source) {
-        if self.sources.len() == LOG_LINES {
+        if self.sources.len() == self.room() {
             self.sources.pop_front();
         }
         self.sources.push_back(source);
@@ -2407,8 +2416,8 @@ impl Log {
     /// The line begun by [`Self::start`] is written: the next one follows, and the panel paints
     /// again.
     fn written(&mut self) {
-        self.next = (self.next + 1) % LOG_LINES;
-        self.count = (self.count + 1).min(LOG_LINES);
+        self.next = (self.next + 1) % self.room();
+        self.count = (self.count + 1).min(self.room());
         self.version += 1;
     }
 
@@ -2422,19 +2431,24 @@ impl Log {
 
     /// The lines written, oldest first.
     pub(crate) fn lines(&self) -> impl DoubleEndedIterator<Item = &LogLine> {
-        let start = (self.next + LOG_LINES - self.count) % LOG_LINES;
-        (0..self.count).map(move |offset| &self.lines[(start + offset) % LOG_LINES])
+        let room = self.room();
+        let start = (self.next + room - self.count) % room;
+        (0..self.count).map(move |offset| &self.lines[(start + offset) % room])
     }
 
     /// The last line written, if any.
     pub(crate) fn last(&self) -> Option<&LogLine> {
-        (self.count > 0).then(|| &self.lines[(self.next + LOG_LINES - 1) % LOG_LINES])
+        let room = self.room();
+        (self.count > 0).then(|| &self.lines[(self.next + room - 1) % room])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boxes of the swarm of a test that wants one.
+    const BASE_ENTITIES_OF_TEST: u64 = crate::swarm::BASE_ENTITIES;
 
     /// The registry and the session of the preview over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
@@ -2741,6 +2755,85 @@ mod tests {
         assert_eq!(shown(&mut session), Some(true), "shown, as before the step");
         play(&mut session, Action::Redo);
         assert_eq!(shown(&mut session), Some(false));
+    }
+
+    /// More boxes never means fewer: a swarm at `preview.most_boxes` or past it (from `--swarm`)
+    /// refuses; under it, the swarm grows by `preview.growth`, up to that bound.
+    #[test]
+    fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
+        let swarm = match crate::swarm::Swarm::new(BASE_ENTITIES_OF_TEST, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let boxes = session.swarm.swarm();
+        let mut play = |session: &mut crate::session::Session, setting: (&str, u64)| {
+            let (name, value) = setting;
+            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
+            let set = (&mut host, &mut *session);
+            assert_eq!(code_of(set, "preview.setting.set", &json), None);
+            session.editor.asked_world = None;
+            let code = code_of((&mut host, &mut *session), "preview.swarm.add", "{}");
+            (code, session.editor.asked_world)
+        };
+        assert_eq!(
+            play(&mut session, ("preview.most_boxes", boxes - 1)),
+            (Some(codes::AT_BOUND), None),
+            "past the bound: refused, never fewer boxes"
+        );
+        assert_eq!(
+            play(&mut session, ("preview.most_boxes", boxes * 5)),
+            (None, Some(boxes * 5)),
+            "up to the bound"
+        );
+        assert_eq!(
+            play(&mut session, ("preview.growth", 2)),
+            (None, Some(boxes * 2)),
+            "by the growth"
+        );
+    }
+
+    /// A line of the wheel is `preview.wheel_rows` rows of the tree.
+    #[test]
+    fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
+        let swarm = match crate::swarm::Swarm::new(BASE_ENTITIES_OF_TEST, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let json = r#"{"name": "preview.wheel_rows", "value": "1"}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.setting.set", json),
+            None
+        );
+        let scroll = r#"{"lines": -2.0}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.scroll.move", scroll),
+            None
+        );
+        assert_eq!(session.editor.tree_first, 2);
+        assert_eq!(wheel_lines(2, 1.0), -2.0, "what the tree sends back");
+    }
+
+    /// A log keeps the lines `preview.log_lines` gives it, the last ones.
+    #[test]
+    fn a_log_keeps_the_count_of_lines_it_was_given() {
+        let mut log = Log::new(8);
+        let about = (LogLevel::Info, LogTopic::Shell);
+        for rank in 0..10 {
+            log.noted(["line", &rank.to_string(), "kept"], about);
+        }
+        assert_eq!(log.lines().count(), 8);
+        assert_eq!(
+            log.lines().next().map(|line| line.text.as_str()),
+            Some("line · 2 · kept")
+        );
     }
 
     /// The tree scrolled by a count of lines past any number stays within its rows.
@@ -3544,7 +3637,7 @@ mod tests {
 
     #[test]
     fn a_log_cleared_is_empty_and_writes_again_from_its_start() {
-        let mut log = Log::new();
+        let mut log = Log::new(LOG_ROOM);
         let about = (LogLevel::Error, LogTopic::Import);
         log.noted(["a", "1", "b"], about);
         log.noted(["c", "2", "d"], about);

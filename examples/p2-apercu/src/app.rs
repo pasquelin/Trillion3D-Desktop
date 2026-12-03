@@ -1847,7 +1847,7 @@ impl Running {
     }
 
     /// The lines of the flyout of the face `place` of the status bar, and their count.
-    fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_LINES], usize) {
+    fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_ROOM], usize) {
         status_lines(
             place,
             (
@@ -4124,7 +4124,11 @@ impl Running {
         let moved = first - i64::try_from(self.inputs.tree_first).unwrap_or(i64::MAX);
         if moved != 0 {
             self.inputs.tree_first = usize::try_from(first).unwrap_or(0);
-            self.call(Action::Scroll(command::wheel_lines(moved)), source);
+            let rows_per_line = self.session.settings.preview().wheel_rows;
+            self.call(
+                Action::Scroll(command::wheel_lines(moved, rows_per_line)),
+                source,
+            );
         }
         if self.inputs.tree != before || intent != widgets::TreeIntent::None {
             self.layer_stale = true;
@@ -5549,7 +5553,8 @@ impl App {
             self.options.history,
         )?;
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
-        let mut log = Log::new();
+        let lines = session.settings.preview().log_lines;
+        let mut log = Log::new(usize::try_from(lines).unwrap_or(command::LOG_ROOM));
         if let Some(path) = self.layout_file() {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
@@ -9138,8 +9143,8 @@ fn status_lines<'a>(
     place: u8,
     (log, language, filter): (&'a Log, Language, (u32, u32)),
     (samples, chosen): (&crate::sample_data::Samples, &[usize; panels::LISTS]),
-) -> ([widgets::StatusLine<'a>; command::LOG_LINES], usize) {
-    let mut lines: [widgets::StatusLine<'a>; command::LOG_LINES] = [("", None); command::LOG_LINES];
+) -> ([widgets::StatusLine<'a>; command::LOG_ROOM], usize) {
+    let mut lines: [widgets::StatusLine<'a>; command::LOG_ROOM] = [("", None); command::LOG_ROOM];
     if place == crate::ui::STATUS_JOBS {
         let (words, count, at) =
             panels::list_choices(panels::LIST_GEN_OPERATION, language, (samples, chosen));
@@ -9680,7 +9685,7 @@ mod tests {
         let words = crate::layout::written(&moved.layout, &moved.panels, moved.readout);
         let written = std::fs::write(&path, &words);
         assert!(written.is_ok(), "{written:?}");
-        let mut log = Log::new();
+        let mut log = Log::new(command::LOG_ROOM);
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
         assert_eq!(editor.readout, crate::readout::ReadoutMode::Image);
         restore_layout(
@@ -10349,7 +10354,7 @@ mod tests {
     #[test]
     fn the_flyout_of_the_activity_keeps_the_lines_the_filters_of_the_journal_keep() {
         use crate::command::{LogLevel, LogTopic};
-        let mut log = Log::new();
+        let mut log = Log::new(command::LOG_ROOM);
         log.noted(["a", "1", "b"], (LogLevel::Info, LogTopic::Import));
         log.noted(["c", "2", "d"], (LogLevel::Error, LogTopic::Import));
         let samples = crate::sample_data::Samples::new();

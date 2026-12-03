@@ -74,7 +74,7 @@ const FALLBACK: PageId = PageId::Debug;
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
+    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation", "preview"], scoped: false },
     PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
     PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },

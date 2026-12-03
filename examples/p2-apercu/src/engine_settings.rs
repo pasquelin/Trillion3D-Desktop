@@ -7,18 +7,122 @@
 //! session, through one batch of the registry.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
-use t3dd_reflect::{NumericRange, VariantDesc};
+use t3dd_reflect::{NumericRange, Reflect, VariantDesc};
 use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, Lookup, Position, ReplyOutcome, ScalarKind,
-    SettingKey, SettingKind, SettingTarget, SettingValue, SettingsBatch, SettingsBuilder,
+    SettingKey, SettingKind, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
     SettingsEntry, SettingsRegistry, Source, VersionOut, WriteRequest,
 };
 
-/// The modules the sets are inscribed for, as the engine inscribes them.
+/// The modules the sets are inscribed for, as the engine inscribes them; the preview's own.
 const ENGINE_MODULE: ModuleName = ModuleName("engine");
 const ECS_MODULE: ModuleName = ModuleName("ecs");
 const FRAME_MODULE: ModuleName = ModuleName("frame");
+const PREVIEW_MODULE: ModuleName = ModuleName("preview");
+
+/// Setting bound (preview.most_boxes): the most boxes a swarm takes, from `--swarm` as from the
+/// command that adds boxes: a world beyond would not fit the memory of a machine.
+pub(crate) const SWARM_MOST: u64 = 100_000_000;
+/// Setting default (preview.most_boxes): the most boxes the command that adds boxes makes.
+const MOST_BOXES_DEFAULT: u64 = 4_000_000;
+/// Setting bound (preview.most_boxes): at least one box.
+const MOST_BOXES_LEAST: u64 = 1;
+
+/// Setting default (preview.growth): ten times more boxes, or fewer, at each step.
+const GROWTH_DEFAULT: u64 = 10;
+/// Setting bounds (preview.growth): twice at least; a thousand times at most.
+const GROWTH_LEAST: u64 = 2;
+const GROWTH_MOST: u64 = 1000;
+
+/// Setting default (preview.wheel_rows): the rows of the tree one line of a wheel scrolls.
+const WHEEL_ROWS_DEFAULT: f32 = 3.0;
+/// Setting bounds (preview.wheel_rows).
+const WHEEL_ROWS_LEAST: f32 = 0.25;
+const WHEEL_ROWS_MOST: f32 = 100.0;
+
+/// Setting default (preview.key_turn): the turn of the camera at a press of its key, in radians.
+const KEY_TURN_DEFAULT: f32 = 0.1;
+/// Setting bounds (preview.key_turn): a thousandth of a radian at least, a quarter turn at most.
+const KEY_TURN_LEAST: f32 = 0.001;
+const KEY_TURN_MOST: f32 = std::f32::consts::FRAC_PI_2;
+
+/// Setting default (preview.key_steps): the steps closer of the camera at a press of its key.
+const KEY_STEPS_DEFAULT: f32 = 1.0;
+/// Setting bounds (preview.key_steps).
+const KEY_STEPS_LEAST: f32 = 0.01;
+const KEY_STEPS_MOST: f32 = 100.0;
+
+/// Setting default (preview.log_lines): the lines the log keeps, the last ones.
+const LOG_LINES_DEFAULT: u32 = 64;
+/// Setting bounds (preview.log_lines): the room of the lists that show the log is the greatest.
+const LOG_LINES_LEAST: u32 = 8;
+pub(crate) const LOG_LINES_MOST: u32 = 256;
+
+/// The settings of the preview itself, `preview.*`: the size of the swarm, the keys of the
+/// camera, the wheel of the tree, the log. A person sets them, for the session or in their own
+/// file; the commands and the keys read them when they play.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "preview.settings", version = 1, default)]
+#[settings(domain = "preview", group = none)]
+pub(crate) struct PreviewSettings {
+    /// The most boxes the command that adds boxes makes; a swarm larger already, from
+    /// `--swarm`, takes no more.
+    #[reflect(range(MOST_BOXES_LEAST..=SWARM_MOST), unit = "count(objects)")]
+    #[setting(default = MOST_BOXES_DEFAULT, machine = none,
+              origin = "reasoning: four million boxes keep the preview fluid on a machine of today; more is a choice",
+              sources = "user, session", writer = author)]
+    pub(crate) most_boxes: u64,
+
+    /// How many times more boxes, or fewer, at each step of the commands that add or remove
+    /// boxes.
+    #[reflect(range(GROWTH_LEAST..=GROWTH_MOST), unit = "count(units)")]
+    #[setting(default = GROWTH_DEFAULT, machine = none,
+              origin = "reasoning: a power of ten at each step, the sizes a person reads at a glance",
+              sources = "user, session", writer = author)]
+    pub(crate) growth: u64,
+
+    /// The rows of the tree of the scene one line of a wheel scrolls, through
+    /// `preview.scroll.move`.
+    #[reflect(range(WHEEL_ROWS_LEAST..=WHEEL_ROWS_MOST), unit = "count(rows)")]
+    #[setting(default = WHEEL_ROWS_DEFAULT, machine = none,
+              origin = "reasoning: three rows a line, as the lists of the systems scroll",
+              sources = "user, session", writer = author)]
+    pub(crate) wheel_rows: f32,
+
+    /// The turn of the camera at a press of a key that turns it, in radians.
+    #[reflect(range(KEY_TURN_LEAST..=KEY_TURN_MOST), unit = "rad")]
+    #[setting(default = KEY_TURN_DEFAULT, machine = none,
+              origin = "reasoning: a tenth of a radian, a small turn that a key held repeats smoothly",
+              sources = "user, session", writer = author)]
+    pub(crate) key_turn: f32,
+
+    /// The steps closer of the camera at a press of a key that brings it closer or farther.
+    #[reflect(range(KEY_STEPS_LEAST..=KEY_STEPS_MOST), unit = "count(steps)")]
+    #[setting(default = KEY_STEPS_DEFAULT, machine = none,
+              origin = "reasoning: one step of the wheel of the view per press",
+              sources = "user, session", writer = author)]
+    pub(crate) key_steps: f32,
+
+    /// The lines the log of the commands keeps, the last ones; read when the editor opens.
+    #[reflect(range(LOG_LINES_LEAST..=LOG_LINES_MOST), unit = "count(records)")]
+    #[setting(default = LOG_LINES_DEFAULT, machine = none,
+              origin = "reasoning: a screen of lines and more; the log reserves them once",
+              sources = "user, session", writer = author,
+              takes_effect = reload(host, reason = "the log reserves its lines when the editor opens"))]
+    pub(crate) log_lines: u32,
+}
+
+/// The keys of the settings of the preview, found once at the opening.
+#[derive(Debug, Clone, Copy)]
+struct PreviewKeys {
+    most_boxes: SettingKey,
+    growth: SettingKey,
+    wheel_rows: SettingKey,
+    key_turn: SettingKey,
+    key_steps: SettingKey,
+    log_lines: SettingKey,
+}
 
 /// Why a setting refused a value: what the command that wrote it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +146,8 @@ pub(crate) struct EngineSettings {
     out: VersionOut,
     /// The number of the next write, for its answer.
     invocation: u64,
+    /// Where the settings of the preview lie.
+    preview: PreviewKeys,
 }
 
 impl std::fmt::Debug for EngineSettings {
@@ -101,19 +207,59 @@ impl EngineSettings {
                 .add_set(ModuleName(module), set)
                 .map_err(|error| failed(set.type_name, &error))?;
         }
+        builder
+            .add_set(PREVIEW_MODULE, PreviewSettings::DECL)
+            .map_err(|error| failed("preview.*", &error))?;
         let (registry, _) = builder
             .freeze()
             .map_err(|error| failed("the registry of settings", &error))?;
         let sources = every_key(&registry)
             .map(|key| writable(&registry, key))
             .collect();
+        let found = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => Ok(key),
+            Lookup::ModuleAbsent(_) | Lookup::Unknown => Err(format!("{name} is not declared")),
+        };
+        let preview = PreviewKeys {
+            most_boxes: found("preview.most_boxes")?,
+            growth: found("preview.growth")?,
+            wheel_rows: found("preview.wheel_rows")?,
+            key_turn: found("preview.key_turn")?,
+            key_steps: found("preview.key_steps")?,
+            log_lines: found("preview.log_lines")?,
+        };
         Ok(Self {
             registry,
             sources,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
+            preview,
         })
+    }
+
+    /// The settings of the preview as they stand: what the commands and the keys read when
+    /// they play. A value the registry would not hold (none: never) is its default.
+    pub(crate) fn preview(&self) -> PreviewSettings {
+        let keys = self.preview;
+        let defaults = PreviewSettings::default();
+        let whole = |key, default| match self.value(key) {
+            Some(SettingValue::Unsigned(value)) => *value,
+            _ => default,
+        };
+        let number = |key, default| match self.value(key) {
+            Some(SettingValue::Float(value)) => *value as f32,
+            _ => default,
+        };
+        PreviewSettings {
+            most_boxes: whole(keys.most_boxes, defaults.most_boxes),
+            growth: whole(keys.growth, defaults.growth),
+            wheel_rows: number(keys.wheel_rows, defaults.wheel_rows),
+            key_turn: number(keys.key_turn, defaults.key_turn),
+            key_steps: number(keys.key_steps, defaults.key_steps),
+            log_lines: u32::try_from(whole(keys.log_lines, defaults.log_lines.into()))
+                .unwrap_or(defaults.log_lines),
+        }
     }
 
     /// How many writes were asked (each written or refused): what reads the settings reads them
@@ -337,6 +483,26 @@ mod tests {
             settings.set(name, &u64::MAX.to_string()),
             Err(Refusal::Unfit),
             "past its bounds"
+        );
+    }
+
+    /// The settings of the preview are declared with their defaults, set like any other, and
+    /// read back as they stand.
+    #[test]
+    fn the_settings_of_the_preview_hold_their_defaults_and_follow_a_write() {
+        let Ok(mut settings) = EngineSettings::open() else {
+            panic!("the registry of settings opens");
+        };
+        assert_eq!(settings.preview(), PreviewSettings::default());
+        assert_eq!(settings.preview().most_boxes, MOST_BOXES_DEFAULT);
+        assert_eq!(settings.set("preview.key_turn", "0.25"), Ok(()));
+        assert_eq!(settings.set("preview.log_lines", "16"), Ok(()));
+        let preview = settings.preview();
+        assert_eq!((preview.key_turn, preview.log_lines), (0.25, 16));
+        assert_eq!(
+            settings.set("preview.most_boxes", &(SWARM_MOST + 1).to_string()),
+            Err(Refusal::Unfit),
+            "no more boxes than a machine holds"
         );
     }
 

@@ -20,9 +20,6 @@ const DEFAULT_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
 /// Default: the boxes of the swarm at the opening: none, the scene alone.
 const DEFAULT_SWARM: u64 = 0;
 
-/// The most boxes `--swarm` takes: a world beyond would not fit the memory of a machine.
-const MAX_SWARM_ARGUMENT: f64 = 100_000_000.0;
-
 /// Default: the zoom of the interface: one point of the style is one point of the screen.
 const DEFAULT_ZOOM: f64 = 1.0;
 
@@ -285,11 +282,11 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
             "--self-test" => options.self_test = true,
             "--full-screen" => options.full_screen = true,
             "--swarm" => {
+                // The bound of the boxes of a swarm, the one the settings of the preview keep.
+                let most = crate::engine_settings::SWARM_MOST;
                 let value = positive(&name, arguments.next())?;
-                if value.fract() != 0.0 || value > MAX_SWARM_ARGUMENT {
-                    return Err(format!(
-                        "{name} needs a whole number up to {MAX_SWARM_ARGUMENT}"
-                    ));
+                if value.fract() != 0.0 || value > most as f64 {
+                    return Err(format!("{name} needs a whole number up to {most}"));
                 }
                 options.swarm = value as u64;
             }
