@@ -81,8 +81,9 @@ pub use encode::{
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};
 pub use full_screen_head::{
-    BarState, FullScreenHead, HeadAnswer, HeadGivenBack, MenuBand, UnheldWhy,
-    hold_full_screen_head, read_menu_band, release_full_screen_head, show_full_screen_signs,
+    BarRead, BarState, BarValues, FullScreenHead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan,
+    HeadRead, HeadStep, HeadWrite, HeldBarRead, MenuBand, UnheldWhy, hold_full_screen_head,
+    read_menu_band, release_full_screen_head, show_full_screen_signs,
 };
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
@@ -103,7 +104,7 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
 pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice, upload_slice_alignment};
 pub use window_buttons::{
-    ButtonRow, ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
+    ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
     TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
 };
 
@@ -203,9 +204,10 @@ pub enum BridgeError {
     /// A presentation at a time, or after a minimum duration, asked of a surface that has a live
     /// display link (`gpu.surface.target_time_with_link`, P158).
     TargetTimeWithLink,
-    /// A row of the buttons of the system not finite, negative, of no height or lower than a
-    /// button read, or a tolerance of zero or less; refused before anything is written
-    /// (`gpu.surface.button_row_invalid`, F35).
+    /// The row of the buttons of the system refused by the plan of the caller (judged alone, or
+    /// lower than a button read), a value to write that is not finite, or a plan that keeps the
+    /// buttons a call just made; refused before anything is written
+    /// (`gpu.surface.button_row_invalid`, F35 and F36).
     ButtonRowInvalid,
 }
 

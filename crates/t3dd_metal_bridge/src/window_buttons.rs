@@ -20,10 +20,6 @@
 //! the handle by the one conversion the surface uses (P169), and no other `unsafe` is here.
 //!
 //! Under UIKit, a view answers [`ButtonsPlacement::NoButtons`], touching nothing.
-//!
-//! The row of the head held in full screen ([`ButtonRow`]) and the few computations it shares with
-//! it (the side the buttons start from, the centre in the row, the rectangle of the group) are
-//! the head's (`full_screen_head`).
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
@@ -67,10 +63,10 @@ const KINDS: [NSWindowButton; BUTTONS] = [
 pub(crate) const RECT_PARTS: usize = 4;
 
 /// Fixed (format): the parts of a point (left, top) or of a size (width, height).
-const PAIR_PARTS: usize = 2;
+pub(crate) const PAIR_PARTS: usize = 2;
 
-/// Fixed (math): half of a length; the centre of a frame read, and a button centred in its row by
-/// half the room left.
+/// Fixed (math): half of a length; the centre of a frame read (the hit test of a button held in
+/// full screen).
 #[cfg(target_os = "macos")]
 pub(crate) const HALF: f64 = 0.5;
 
@@ -145,20 +141,6 @@ pub trait TitleBarPlan {
     fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite;
     /// Whether the putting back, read back, leaves the buttons as they were before the call.
     fn as_before(&mut self, back: &TitleBarRead) -> bool;
-}
-
-/// The row of the head held in full screen, in points from the window's top-left corner.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ButtonRow {
-    /// The top of the row, from the top of the window.
-    pub top_pt: f64,
-    /// The height of the row; the buttons are centred in it.
-    pub height_pt: f64,
-    /// The margin of the first button (close) from the window's starting side: the left edge, or
-    /// the right one in a language written from right to left.
-    pub left_pt: f64,
-    /// How far a frame read may be from its target and still be at it.
-    pub tolerance_pt: f64,
 }
 
 /// The place of the buttons as the system had it, read before a call wrote: the container of the
@@ -323,44 +305,6 @@ fn judged(plan: &mut dyn TitleBarPlan) -> Result<(), BridgeError> {
     }
 }
 
-/// A row every value of which is finite and not negative, of some height, its bottom (the height
-/// the container grows to) finite too, with a tolerance above zero; else
-/// `gpu.surface.button_row_invalid`.
-pub(crate) fn check_row(row: &ButtonRow) -> Result<(), BridgeError> {
-    let placed = [row.top_pt, row.height_pt, row.left_pt];
-    if placed
-        .iter()
-        .any(|value| !value.is_finite() || *value < 0.0)
-        || row.height_pt <= 0.0
-        || !(row.top_pt + row.height_pt).is_finite()
-    {
-        return Err(BridgeError::ButtonRowInvalid);
-    }
-    check_tolerance(row.tolerance_pt)
-}
-
-/// A tolerance finite and above zero; else `gpu.surface.button_row_invalid`.
-fn check_tolerance(tolerance_pt: f64) -> Result<(), BridgeError> {
-    if tolerance_pt.is_finite() && tolerance_pt > 0.0 {
-        Ok(())
-    } else {
-        Err(BridgeError::ButtonRowInvalid)
-    }
-}
-
-/// A row at least as high as each button read; else `gpu.surface.button_row_invalid`.
-#[cfg(target_os = "macos")]
-pub(crate) fn check_fits(
-    row_height_pt: f64,
-    button_heights: [f64; BUTTONS],
-) -> Result<(), BridgeError> {
-    if button_heights.iter().any(|height| row_height_pt < *height) {
-        Err(BridgeError::ButtonRowInvalid)
-    } else {
-        Ok(())
-    }
-}
-
 /// A rectangle in points, from the window's top-left corner, `top` going down.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -374,17 +318,13 @@ pub(crate) struct Rect {
 #[cfg(target_os = "macos")]
 impl Rect {
     /// The rectangle of its parts: left, top, width, height.
-    fn of([left, top, width, height]: RectPt) -> Self {
+    pub(crate) fn of([left, top, width, height]: RectPt) -> Self {
         Rect {
             left,
             top,
             width,
             height,
         }
-    }
-
-    pub(crate) fn right(&self) -> f64 {
-        self.left + self.width
     }
 
     /// The rectangle given out: left, top, width, height.
@@ -431,58 +371,6 @@ pub(crate) fn three_buttons(
 #[cfg(target_os = "macos")]
 pub(crate) fn standard_buttons(window: &NSWindow) -> Option<[Retained<NSButton>; BUTTONS]> {
     three_buttons(|kind| window.standardWindowButton(kind))
-}
-
-/// The top of a button `height` high, centred in `row`, from the window's top.
-#[cfg(target_os = "macos")]
-pub(crate) fn top_in_row(row: &ButtonRow, height: f64) -> f64 {
-    row.top_pt + (row.height_pt - height) * HALF
-}
-
-/// The side the buttons start from: the left, or the right in a language written from right to
-/// left (close is then the rightmost).
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Side {
-    Left,
-    Right,
-}
-
-/// The side the buttons start from, read from their frames.
-#[cfg(target_os = "macos")]
-pub(crate) fn side_of(buttons: &[Rect; BUTTONS]) -> Side {
-    if buttons[CLOSE].left > buttons[ZOOM].left {
-        Side::Right
-    } else {
-        Side::Left
-    }
-}
-
-/// Whether `a` is within `tolerance` of `b`.
-#[cfg(target_os = "macos")]
-pub(crate) fn near(a: f64, b: f64, tolerance: f64) -> bool {
-    (a - b).abs() <= tolerance
-}
-
-/// The rectangle of the three buttons.
-#[cfg(target_os = "macos")]
-pub(crate) fn group_of(buttons: &[Rect; BUTTONS]) -> Rect {
-    let left = buttons.iter().map(|b| b.left).fold(f64::INFINITY, f64::min);
-    let top = buttons.iter().map(|b| b.top).fold(f64::INFINITY, f64::min);
-    let right = buttons
-        .iter()
-        .map(Rect::right)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let bottom = buttons
-        .iter()
-        .map(|b| b.top + b.height)
-        .fold(f64::NEG_INFINITY, f64::max);
-    Rect {
-        left,
-        top,
-        width: right - left,
-        height: bottom - top,
-    }
 }
 
 /// A place and the container it was read in, as the core sees it: `B` is AppKit's weak reference,
@@ -888,72 +776,6 @@ fn child_holding(children: &NSArray<NSView>, inner: &NSView) -> Option<Retained<
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// A row of the head every bound of which is refused, value by value and by the bottom of the
-    /// row, before anything is read.
-    #[test]
-    fn row_out_of_bounds_is_refused() {
-        let row = ButtonRow {
-            top_pt: 6.0,
-            height_pt: 40.0,
-            left_pt: 6.0,
-            tolerance_pt: 0.5,
-        };
-        assert_eq!(check_row(&row), Ok(()));
-        let refused = [
-            ButtonRow {
-                top_pt: f64::NAN,
-                ..row
-            },
-            ButtonRow {
-                left_pt: f64::INFINITY,
-                ..row
-            },
-            ButtonRow {
-                top_pt: -1.0,
-                ..row
-            },
-            ButtonRow {
-                left_pt: -1.0,
-                ..row
-            },
-            ButtonRow {
-                height_pt: 0.0,
-                ..row
-            },
-            // Each value finite, their sum not: the container would grow to an infinite height.
-            ButtonRow {
-                top_pt: f64::MAX,
-                height_pt: f64::MAX,
-                ..row
-            },
-            ButtonRow {
-                tolerance_pt: 0.0,
-                ..row
-            },
-            ButtonRow {
-                tolerance_pt: -0.5,
-                ..row
-            },
-            ButtonRow {
-                tolerance_pt: f64::NAN,
-                ..row
-            },
-        ];
-        for refused in refused {
-            assert_eq!(
-                check_row(&refused),
-                Err(BridgeError::ButtonRowInvalid),
-                "{refused:?}"
-            );
-        }
-        assert_eq!(
-            BridgeError::ButtonRowInvalid.code(),
-            "gpu.surface.button_row_invalid"
-        );
-    }
-
     /// The bridge of F35 driving a plan of the test, against a double of the title bar.
     #[cfg(target_os = "macos")]
     mod on_a_double {

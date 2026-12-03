@@ -55,14 +55,16 @@ mod apple {
     };
     use objc2_foundation::{NSPoint, NSRect};
     use t3dd_metal_bridge::{
-        BarState, BridgeError, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer,
-        HeadGivenBack, MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead,
-        TitleBarStep, TitleBarWrite, hold_full_screen_head, place_system_buttons, read_menu_band,
+        BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, FullScreenHead, HeadAnswer,
+        HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep, HeadWrite, HeldBarRead,
+        MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead, TitleBarStep,
+        TitleBarWrite, UnheldWhy, hold_full_screen_head, place_system_buttons, read_menu_band,
         release_full_screen_head, restore_system_buttons, show_full_screen_signs,
     };
     use t3dd_platform::{
-        ButtonsOnRow, PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision, TitleBarReading,
-        TitleBarWriting, button_group,
+        ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
+        HeadReading, HeldBarReading, PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision,
+        TitleBarReading, TitleBarWriting, button_group,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -80,13 +82,15 @@ mod apple {
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
-    /// tolerance of half a point.
-    const ROW: ButtonRow = ButtonRow {
+    /// tolerance of half a point beside it.
+    const ROW: SystemButtonsRow = SystemButtonsRow {
         top_pt: 6.0,
         height_pt: 40.0,
         left_pt: 6.0,
-        tolerance_pt: 0.5,
     };
+
+    /// How far a frame read may be from its target and still be at it, in points.
+    const TOLERANCE: f64 = 0.5;
 
     /// The middle of the row, in points down from the window's top.
     const ROW_CENTRE: f64 = ROW.top_pt + ROW.height_pt / 2.0;
@@ -96,7 +100,7 @@ mod apple {
 
     /// A row of the same height that ends lower (at 52 points): the one placed before the row of
     /// the header when the header gets lower (presentation.md 15.13 (d)).
-    const ROW_ENDING_LOWER: ButtonRow = ButtonRow {
+    const ROW_ENDING_LOWER: SystemButtonsRow = SystemButtonsRow {
         top_pt: 12.0,
         ..ROW
     };
@@ -162,7 +166,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 29] = [
+    const TESTS: [Test<Body>; 30] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -264,6 +268,11 @@ mod apple {
             body: Body::WithSession(full_screen_head_second_call_writes_nothing),
         },
         Test {
+            name: "full_screen_head_raise_undone",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_raise_undone),
+        },
+        Test {
             name: "full_screen_head_signs_follow_the_pointer",
             allocation: false,
             body: Body::WithSession(full_screen_head_signs_follow_the_pointer),
@@ -320,14 +329,9 @@ mod apple {
     }
 
     impl RealPlan {
-        /// The placement in `row`, at its tolerance.
-        fn on(row: &ButtonRow) -> Self {
-            let line = SystemButtonsRow {
-                top_pt: row.top_pt,
-                height_pt: row.height_pt,
-                left_pt: row.left_pt,
-            };
-            RealPlan::Row(ButtonsOnRow::new(line, row.tolerance_pt))
+        /// The placement in `row`, at the tolerance of the tests.
+        fn on(row: &SystemButtonsRow) -> Self {
+            RealPlan::Row(ButtonsOnRow::new(*row, TOLERANCE))
         }
     }
 
@@ -400,6 +404,86 @@ mod apple {
                 RealPlan::Row(plan) => plan.as_before(&reading(back)),
                 RealPlan::Back(plan) => plan.as_before(&reading(back)),
             }
+        }
+    }
+
+    /// The plan of the head the tests drive the bridge with: the real one, of `t3dd_platform`, its
+    /// fields copied from one type to the other and back, nothing computed (presentation.md
+    /// 16.16 (c)).
+    struct RealHead(HeadOnRow);
+
+    impl RealHead {
+        /// The head held in the row of the tests, at their tolerance.
+        fn on_row() -> Self {
+            RealHead(HeadOnRow::new(ROW, TOLERANCE))
+        }
+    }
+
+    fn bar_values(values: BarValues) -> DetachedBarValues {
+        DetachedBarValues {
+            hidden: values.hidden,
+            ignores_mouse: values.ignores_mouse,
+        }
+    }
+
+    fn bar_values_back(values: DetachedBarValues) -> BarValues {
+        BarValues {
+            hidden: values.hidden,
+            ignores_mouse: values.ignores_mouse,
+        }
+    }
+
+    impl HeadPlan for RealHead {
+        fn judge_alone(&mut self) -> bool {
+            self.0.judge_alone()
+        }
+
+        fn first(&mut self, read: &HeadRead) -> HeadStep {
+            let reading = HeadReading {
+                window_pt: read.window_pt,
+                system_buttons_pt: read.system_buttons_pt,
+                buttons_pt: read.buttons_pt,
+                made: read.made,
+                minimise_enabled: read.minimise_enabled,
+                covered: read.covered,
+                bar: match read.bar {
+                    BarRead::Guarded(values) => DetachedBarReading::Guarded(bar_values(values)),
+                    BarRead::NotFound => DetachedBarReading::NotFound,
+                    BarRead::InWindow => DetachedBarReading::InWindow,
+                },
+                held_bar: match read.held_bar {
+                    HeldBarRead::None => HeldBarReading::None,
+                    HeldBarRead::Held {
+                        same_window,
+                        same_content,
+                        kept,
+                    } => HeldBarReading::Held {
+                        same_window,
+                        same_content,
+                        kept: bar_values(kept),
+                    },
+                },
+            };
+            match self.0.first(&reading) {
+                HeadDecision::Refused => HeadStep::Refused,
+                HeadDecision::NoSystemGap => HeadStep::Unheld(UnheldWhy::NoSystemGap),
+                HeadDecision::Keep => HeadStep::Keep,
+                HeadDecision::Write(write) => HeadStep::Write(HeadWrite {
+                    origins_pt: write.origins_pt,
+                    raise: write.raise,
+                    grey_minimise: write.grey_minimise,
+                    hide_bar: write.hide_bar,
+                    keep_bar: write.keep_bar.map(bar_values_back),
+                    give_back_held: write.give_back_held,
+                }),
+            }
+        }
+
+        fn holds(&mut self, back: &HeadBack) -> bool {
+            self.0.holds(&HeadReadBack {
+                buttons_pt: back.buttons_pt,
+                covered: back.covered,
+            })
         }
     }
 
@@ -610,7 +694,7 @@ mod apple {
         }
 
         /// The placement of `row` on the window, by the function, with the real plan.
-        fn place(&self, made: &Made, row: &ButtonRow) -> Result<ButtonsPlacement, String> {
+        fn place(&self, made: &Made, row: &SystemButtonsRow) -> Result<ButtonsPlacement, String> {
             place_system_buttons(&handle_of(&made.window)?, self.main, &mut RealPlan::on(row))
                 .map_err(|error| format!("place_system_buttons refused: {error}"))
         }
@@ -621,7 +705,7 @@ mod apple {
                 &handle_of(&made.window)?,
                 self.main,
                 place,
-                &mut RealPlan::Back(PlaceBack::new(ROW.tolerance_pt)),
+                &mut RealPlan::Back(PlaceBack::new(TOLERANCE)),
             )
             .map_err(|error| format!("restore_system_buttons refused: {error}"))
         }
@@ -632,8 +716,13 @@ mod apple {
             made: &Made,
             head: &mut Option<FullScreenHead>,
         ) -> Result<HeadAnswer, String> {
-            hold_full_screen_head(&handle_of(&made.window)?, self.main, &ROW, head)
-                .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+            hold_full_screen_head(
+                &handle_of(&made.window)?,
+                self.main,
+                &mut RealHead::on_row(),
+                head,
+            )
+            .map_err(|error| format!("hold_full_screen_head refused: {error}"))
         }
 
         /// The head given back, by the function: it takes no window and cannot fail.
@@ -766,7 +855,7 @@ mod apple {
                 (self.height, other.height),
             ]
             .iter()
-            .all(|(a, b)| (a - b).abs() <= ROW.tolerance_pt)
+            .all(|(a, b)| (a - b).abs() <= TOLERANCE)
         }
     }
 
@@ -951,7 +1040,7 @@ mod apple {
         let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
             check(
-                (button.centre_down() - ROW_CENTRE).abs() <= ROW.tolerance_pt,
+                (button.centre_down() - ROW_CENTRE).abs() <= TOLERANCE,
                 || {
                     format!(
                         "button {index} centred at {} down, the row at {ROW_CENTRE}",
@@ -961,7 +1050,7 @@ mod apple {
             )?;
         }
         let first = seen.across(&seen.buttons[0], side);
-        check((first - ROW.left_pt).abs() <= ROW.tolerance_pt, || {
+        check((first - ROW.left_pt).abs() <= TOLERANCE, || {
             format!(
                 "the first button at {first}{}, the margin is {}",
                 side.said(),
@@ -972,7 +1061,7 @@ mod apple {
             let gap = seen.across(&seen.buttons[index], side) - first;
             let system_gap = system.across(&system.buttons[index], side)
                 - system.across(&system.buttons[0], side);
-            check((gap - system_gap).abs() <= ROW.tolerance_pt, || {
+            check((gap - system_gap).abs() <= TOLERANCE, || {
                 format!("button {index} at {gap} from the first, the system had {system_gap}")
             })?;
         }
@@ -1071,31 +1160,38 @@ mod apple {
         let system = seen(&made.appkit)?;
         let low = system.buttons[0].height - 1.0;
         let rows = [
-            ButtonRow {
-                top_pt: f64::NAN,
-                ..ROW
-            },
-            ButtonRow {
-                left_pt: -1.0,
-                ..ROW
-            },
-            ButtonRow {
-                height_pt: low,
-                ..ROW
-            },
-            ButtonRow {
-                tolerance_pt: 0.0,
-                ..ROW
-            },
+            (
+                SystemButtonsRow {
+                    top_pt: f64::NAN,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (
+                SystemButtonsRow {
+                    left_pt: -1.0,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (
+                SystemButtonsRow {
+                    height_pt: low,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (ROW, 0.0),
         ];
         let handle = handle_of(&made.window)?;
-        for row in rows {
-            let answer = place_system_buttons(&handle, session.main, &mut RealPlan::on(&row));
+        for (row, tolerance) in rows {
+            let mut plan = RealPlan::Row(ButtonsOnRow::new(row, tolerance));
+            let answer = place_system_buttons(&handle, session.main, &mut plan);
             check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
-                format!("{row:?} answered {answer:?}")
+                format!("{row:?} at {tolerance} answered {answer:?}")
             })?;
             check(seen(&made.appkit)?.same(&system), || {
-                format!("a frame moved before the refusal of {row:?}")
+                format!("a frame moved before the refusal of {row:?} at {tolerance}")
             })?;
         }
         Ok(Outcome::Passed)
@@ -1147,7 +1243,7 @@ mod apple {
                 matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
                 || format!("{out} out of the bar: a valid row answered {answer:?}"),
             )?;
-            let low = ButtonRow {
+            let low = SystemButtonsRow {
                 height_pt: otherwise.buttons[taken].height - 1.0,
                 ..ROW
             };
@@ -1227,16 +1323,13 @@ mod apple {
         check(system_bottom < ROW_BOTTOM, || {
             format!("the system's container ends at {system_bottom}, past the row's bottom")
         })?;
-        check(
-            bar.top + bar.height >= ROW_BOTTOM - ROW.tolerance_pt,
-            || {
-                format!(
-                    "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
+        check(bar.top + bar.height >= ROW_BOTTOM - TOLERANCE, || {
+            format!(
+                "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
                      was gained",
-                    bar.top + bar.height
-                )
-            },
-        )?;
+                bar.top + bar.height
+            )
+        })?;
         let downs = [
             ROW_CENTRE,
             (system_bottom + ROW_BOTTOM) / 2.0,
@@ -1314,7 +1407,7 @@ mod apple {
             .bar
             .ok_or("the container is not found after the placement")?;
         let highest = system_bar.height.max(ROW_BOTTOM);
-        check(bar.height <= highest + ROW.tolerance_pt, || {
+        check(bar.height <= highest + TOLERANCE, || {
             format!(
                 "the container is {} high, past {highest}: it overflows under the header",
                 bar.height
@@ -1619,10 +1712,10 @@ mod apple {
     fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
         match answer {
             HeadAnswer::Held {
-                group_pt,
+                buttons_pt,
                 bar,
                 wrote,
-            } => Ok((group_pt, bar, wrote)),
+            } => Ok((button_group(&buttons_pt), bar, wrote)),
             other => Err(format!("{other:?} where Held was due")),
         }
     }
@@ -1773,7 +1866,7 @@ mod apple {
         })?;
         if band.safe_top_pt > 0.0 {
             check(
-                band.left_by_system_pt + ROW.tolerance_pt >= band.safe_top_pt,
+                band.left_by_system_pt + TOLERANCE >= band.safe_top_pt,
                 || {
                     format!(
                         "a screen with a housing, the system leaves less than its safe area: {band:?}"
@@ -1876,6 +1969,68 @@ mod apple {
         })
     }
 
+    /// The real plan of the head, whose read back never holds: what it wrote must be undone.
+    struct NeverHolds(RealHead);
+
+    impl HeadPlan for NeverHolds {
+        fn judge_alone(&mut self) -> bool {
+            self.0.judge_alone()
+        }
+
+        fn first(&mut self, read: &HeadRead) -> HeadStep {
+            self.0.first(read)
+        }
+
+        fn holds(&mut self, _back: &HeadBack) -> bool {
+            false
+        }
+    }
+
+    /// The children of the content view of `window`, by address, from the lowest.
+    fn children_of(window: &NSWindow) -> Result<Vec<*const NSView>, String> {
+        let content = window.contentView().ok_or("no content view")?;
+        Ok(content
+            .subviews()
+            .iter()
+            .map(|child| Retained::as_ptr(&child))
+            .collect())
+    }
+
+    /// presentation.md 16.16 (b) and (f): a view put above the buttons of a head held (as the
+    /// surface recreated is); the real plan puts them above again, then the read back does not
+    /// hold: the call answers `Unheld { OffTarget }`, and the order of the children of the content
+    /// view, read again, is the one of before the call. Red if the rank is not undone.
+    fn full_screen_head_raise_undone(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        session.with_head(&made, |session, head, answer| {
+            let _ = held(answer)?;
+            let content = made.appkit.contentView().ok_or("no content view")?;
+            let cover = NSView::initWithFrame(NSView::alloc(session.main), content.bounds());
+            content.addSubview(&cover);
+            let before = children_of(&made.appkit)?;
+            let answer = hold_full_screen_head(
+                &handle_of(&made.window)?,
+                session.main,
+                &mut NeverHolds(RealHead::on_row()),
+                head,
+            )
+            .map_err(|error| format!("hold_full_screen_head refused: {error}"))?;
+            let after = children_of(&made.appkit)?;
+            cover.removeFromSuperview();
+            let why = UnheldWhy::OffTarget;
+            check(answer == HeadAnswer::Unheld { why }, || {
+                format!("{answer:?} where Unheld {{ OffTarget }} was due")
+            })?;
+            check(after == before, || {
+                format!("the order of the children changed: {before:?}, then {after:?}")
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
     /// presentation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
     /// allocate nothing. Red if they allocate (a test of allocation, without debug assertions:
     /// the step `bridge-alloc`, with `--shown`).
@@ -1889,9 +2044,10 @@ mod apple {
         session.with_head(&made, |_, head, answer| {
             let _ = held(answer)?;
             let mut read = None;
+            let mut plan = RealHead::on_row();
             let counted = allocation_counter::measure(|| {
                 let band = read_menu_band(&handle, main);
-                read = Some((band, hold_full_screen_head(&handle, main, &ROW, head)));
+                read = Some((band, hold_full_screen_head(&handle, main, &mut plan, head)));
             });
             let (band, answer) = read.ok_or("the measure ran nothing")?;
             band.map_err(|error| format!("read_menu_band refused: {error}"))?;
