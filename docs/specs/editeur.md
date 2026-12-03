@@ -546,6 +546,14 @@ La « zone de travail préférée » (utilisée pour centrer les dialogues et re
 
 Trous à ne pas reproduire : aucune commande pour agir sur une fenêtre, aucune lecture de la liste des fenêtres, aucune valeur de comportement d'en-tête, de menu ou d'avis en réglage.
 
+### 17.11 Où se rangent les outils de débogage et d'essai, et quand un réglage changé prend effet (lu le 2026-12-03)
+
+Lu dans le source pour le calibreur de mires (`docs/design/mires.md`, amendement 1), par DEC-277 ; rien n'a été observé en lançant Unreal.
+
+- **Le menu.** Les outils de développement de l'éditeur de niveau se rangent dans le menu « Outils » : une rubrique « Instrumentation » y porte un sous-menu « Débogage », lui-même en deux groupes, « Débogage » et « Essais » (ce dernier pour les outils d'essais automatiques), puis d'autres rubriques (profilage, audit, plateformes, divers). Il n'y a pas de menu « Débogage » en tête de barre.
+- **La fenêtre des réglages.** Elle n'a pas de bouton « Appliquer » : une propriété modifiée est écrite aussitôt dans le fichier de configuration de sa section ; si la propriété porte la marque « redémarrage nécessaire », la fenêtre le signale (l'application doit être relancée pour la prendre).
+- **Les variables de réglage du moteur** (la console) forment un seul ensemble par processus : deux valeurs d'une même variable ne peuvent pas coexister dans un même processus.
+
 ## 18. Sept comportements de pièces d'interface de base
 
 Section ajoutée le 2026-11-30, à la demande du mainteneur (DEC-277 : en cas de doute sur un comportement, on prend la logique d'Unreal, c'est-à-dire ce que la personne voit et obtient, jamais le code). Lecture étroite : sept questions posées par l'auteur des pièces d'interface de notre éditeur, rien d'autre. Source lu seulement, rien lancé. Ce n'est ni une étude ni une mesure. Les sections 4 à 16 ne sont pas modifiées. Les repères de lecture (fichiers, fonctions) sont dans la trace locale de lecture, repères L18-1 à L18-7 (un par sous-section). Corrigée le même jour après la relecture de conformité, qui a rouvert le source. Chaque phrase non établie par la lecture porte `[à vérifier]`.
