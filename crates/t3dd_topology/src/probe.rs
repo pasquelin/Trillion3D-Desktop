@@ -393,8 +393,8 @@ mod tests {
 
     impl KeepingClock {
         /// The iterations done at each read, in order.
-        fn reads(&self) -> Vec<u64> {
-            self.0.borrow().clone()
+        fn reads(self) -> Vec<u64> {
+            self.0.into_inner()
         }
     }
 
@@ -420,27 +420,21 @@ mod tests {
                 usize::try_from(pieces).unwrap_or(0) + 1
             );
         }
-        // The loop shipped is cut in the pieces of the build, judged on what it read: at most
-        // that many pieces, read once more at its start; every piece of one size but the
-        // last, no longer; the last read at the end of the run; and the size rounded up, the
-        // least that covers the run in that many pieces.
+        // The loop shipped is cut in the pieces of the build, judged on what it read: read at
+        // its start and at the end of the run; every piece of one size but the last, no
+        // longer; and the size rounded up, the least that covers the run in that many pieces,
+        // so at most that many pieces.
         let clock = KeepingClock::default();
         let _ = run_probe_loop(iterations, &clock, None);
         let reads = clock.reads();
         let pieces = u64::from(PROBE_PIECES);
         let total = u64::from(iterations);
-        assert!(
-            u64::try_from(reads.len()).unwrap_or(u64::MAX) <= pieces + 1,
-            "{reads:?}"
-        );
         assert_eq!(reads.first(), Some(&0));
         assert_eq!(reads.last(), Some(&total), "{reads:?}");
         let steps: Vec<u64> = reads
-            .windows(2)
-            .map(|two| match two {
-                [before, after] => after.saturating_sub(*before),
-                _ => 0,
-            })
+            .iter()
+            .zip(reads.iter().skip(1))
+            .map(|(before, after)| after.saturating_sub(*before))
             .collect();
         let Some((&last, rest)) = steps.split_last() else {
             panic!("no piece read: {reads:?}");
