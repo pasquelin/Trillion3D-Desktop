@@ -24,7 +24,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, RunFolder, Stop, VariantOutput, git, machine_cpu, output_of, text_in,
+    Bench, Context, CpuLevel, RunFolder, Stop, VariantOutput, machine_cpu, output_of, text_in,
 };
 use copies::{Build, TIMED_PROGRAM, WorkCopy};
 use rules::Launch;
@@ -183,8 +183,7 @@ impl Bench for Ordonnanceur {
         let root = &context.root;
         let s = self.read_settings()?;
         let (work, head, reference) = (s.work.clone(), s.head.clone(), s.reference.clone());
-        self.bench_commit = git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
-            .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))?;
+        self.bench_commit = s.bench_commit.clone();
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
         let (folder, removed) =

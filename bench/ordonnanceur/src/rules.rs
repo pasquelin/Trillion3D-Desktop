@@ -287,19 +287,23 @@ pub enum Control {
     },
 }
 
+/// What the control of a measure is judged against: the measure, as its result writes it.
+pub struct Measure<'a> {
+    /// The commit of the bench the measure runs at: the control must have run at it.
+    pub commit: &'a str,
+    /// Its settings by variable.
+    pub settings: &'a Value,
+    /// The settings of its machine side.
+    pub machine: &'a Value,
+    /// Its start, in UTC, in RFC 3339: the control must be of its day.
+    pub now: &'a str,
+}
+
 impl Control {
     /// The control of a measure from the result file `file` of a control, as read
-    /// (`envelope`), against the measure: its settings by variable (`measure`), those of the
-    /// machine side (`machine`), both as a result writes them, and its start (`now`, in UTC, in
-    /// RFC 3339), whose day the control must be of.
-    pub fn judged(
-        file: &str,
-        envelope: &Value,
-        measure: &Value,
-        machine: &Value,
-        now: &str,
-    ) -> Control {
-        let why = control_refusals(envelope, measure, machine, day_of(now));
+    /// (`envelope`), against the `measure`.
+    pub fn judged(file: &str, envelope: &Value, measure: &Measure) -> Control {
+        let why = control_refusals(envelope, measure);
         if why.is_empty() {
             Control::Passed {
                 file: file.to_owned(),
@@ -334,18 +338,21 @@ fn day_of(date: &str) -> Option<&str> {
 /// not a result of this bench; it does not say « control passed », or its run was not at rest;
 /// its reference is not its head; one of its settings differs from the measure's, but those of
 /// [`NOT_COMPARED`] (its head among them: another head); the settings of its machine side differ;
-/// it is not of the measure's day.
-fn control_refusals(
-    envelope: &Value,
-    measure: &Value,
-    machine: &Value,
-    day: Option<&str>,
-) -> Vec<String> {
+/// it is not of the measure's day; it ran at another commit of the bench.
+fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
+    let (settings, machine, day) = (measure.settings, measure.machine, day_of(measure.now));
     let mut why = Vec::new();
     if envelope["bench"] != json!("ordonnanceur") {
         why.push(format!(
             "it is not a result of this bench: {}",
             envelope["bench"]
+        ));
+    }
+    if envelope["commit"] != json!(measure.commit) {
+        why.push(format!(
+            "it ran at the commit {} of the bench, not at the measure's {}: the rule it checked \
+             is not the one that decides",
+            envelope["commit"], measure.commit
         ));
     }
     let decision = &envelope["result"]["decision"];
@@ -374,16 +381,16 @@ fn control_refusals(
     let mut names: Vec<&str> = its
         .as_object()
         .into_iter()
-        .chain(measure.as_object())
-        .flat_map(|settings| settings.keys().map(String::as_str))
+        .chain(settings.as_object())
+        .flat_map(|object| object.keys().map(String::as_str))
         .filter(|name| !NOT_COMPARED.contains(name))
         .collect();
     names.sort_unstable();
     names.dedup();
     let differing: Vec<String> = names
         .into_iter()
-        .filter(|&name| its[name] != measure[name])
-        .map(|name| format!("{name} {} (the measure: {})", its[name], measure[name]))
+        .filter(|&name| its[name] != settings[name])
+        .map(|name| format!("{name} {} (the measure: {})", its[name], settings[name]))
         .collect();
     if !differing.is_empty() {
         why.push(format!(
@@ -707,10 +714,42 @@ mod tests {
         })
     }
 
-    /// The result of a control of the head `head`, passed or not, of the day `date`.
+    /// Fixed (test): the commit of the bench of the measure.
+    const BENCH_COMMIT: &str = "b";
+    /// Fixed (test): the start of the measure.
+    const NOW: &str = "2026-12-03T10:00:00Z";
+
+    /// The settings of the machine side, the same for the measure and its control.
+    fn machine() -> Value {
+        json!({ "noise_iqr_permille": 2000 })
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r`.
+    fn judged(envelope: &Value) -> Control {
+        let (settings, machine) = (measure("r"), machine());
+        let measure = Measure {
+            commit: BENCH_COMMIT,
+            settings: &settings,
+            machine: &machine,
+            now: NOW,
+        };
+        Control::judged("control.json", envelope, &measure)
+    }
+
+    /// The net loss the measures of these tests read: issue 2 when a control serves.
+    fn loss() -> Vec<Launch> {
+        run(
+            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
+            |e| lots(MIDDLE, tail_share(e, 0)),
+        )
+    }
+
+    /// The result of a control of the head `head`, passed or not, of the day `date`, at the
+    /// commit of the bench of the measure.
     fn control_file(head: &str, passed: bool, date: &str) -> Value {
         json!({
             "bench": "ordonnanceur",
+            "commit": BENCH_COMMIT,
             "machine_at_rest": true,
             "date_utc": date,
             "settings": { "noise_iqr_permille": 2000 },
@@ -728,14 +767,7 @@ mod tests {
     /// reference set aside: issue 3; after one, issue 2.
     #[test]
     fn a_measure_without_a_passed_control_does_not_decide() {
-        let loss = run(
-            |e| lots(MIDDLE + 1.0, tail_share(e, 0)),
-            |e| lots(MIDDLE, tail_share(e, 0)),
-        );
-        let machine = json!({ "noise_iqr_permille": 2000 });
-        let now = "2026-12-03T10:00:00Z";
-        let judged =
-            |file: &Value| Control::judged("control.json", file, &measure("r"), &machine, now);
+        let loss = loss();
         let unset = Control::Missing {
             file: None,
             why: vec!["unset".to_owned()],
@@ -752,6 +784,20 @@ mod tests {
         let decided = decision(&loss, &good);
         assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
         assert_eq!(decided["control"]["file"], json!("control.json"));
+    }
+
+    /// A control that ran at another commit of the bench checked another rule: it does not
+    /// serve, issue 3.
+    #[test]
+    fn a_control_of_another_commit_of_the_bench_does_not_serve() {
+        let mut other = control_file("h", true, "2026-12-03T08:00:00Z");
+        other["commit"] = json!("a");
+        let control = judged(&other);
+        assert_eq!(
+            decision(&loss(), &control)["issue"],
+            json!(UNDECIDED),
+            "{control:?}"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use bench_runner::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-use crate::rules::Control;
+use crate::rules::{Control, Measure};
 
 /// The paths of the part « fire », in the order a launch plays them: the names of the measured
 /// program (`timed/src/fire.rs`, `Path::name`).
@@ -125,6 +125,8 @@ pub struct Revision {
 
 /// The settings, as read.
 pub struct Settings {
+    /// The bench's commit: the tree of both copies, and the commit a control must have run at.
+    pub bench_commit: String,
     pub head: Revision,
     pub reference: Revision,
     /// The bench's own folder in the work folder, resolved and outside the repository.
@@ -262,6 +264,8 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         }
     };
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
+    let bench_commit = git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))?;
 
     let paths = paths(setting_text(FIRE_PATHS)?)?;
     let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
@@ -357,7 +361,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let control = if same_crate {
         Control::ThisRun
     } else {
-        read_control(control_named.as_deref(), &by_variable)?
+        read_control(control_named.as_deref(), &bench_commit, &by_variable)?
     };
     if let Control::Missing { file, why } = &control {
         eprintln!(
@@ -393,6 +397,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         },
     });
     Ok(Settings {
+        bench_commit,
         head,
         reference,
         work,
@@ -429,10 +434,15 @@ fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop
 }
 
 /// The control of a measure: the result file `named` (relative to the current folder, as
-/// `--output`), read and judged against the measure's settings `by_variable`, those of the
-/// machine side in force and the day of today (UTC), all as a result writes them, the personal
-/// folders hidden. Missing, unread, or not serving: the measure decides nothing.
-fn read_control(named: Option<&str>, by_variable: &Value) -> Result<Control, Stop> {
+/// `--output`), read and judged against the measure: the commit of the bench `bench_commit`, its
+/// settings `by_variable`, those of the machine side in force and the day of today (UTC), all as
+/// a result writes them, the personal folders hidden. Missing, unread, or not serving: the
+/// measure decides nothing.
+fn read_control(
+    named: Option<&str>,
+    bench_commit: &str,
+    by_variable: &Value,
+) -> Result<Control, Stop> {
     let Some(named) = named else {
         return Ok(Control::Missing {
             file: None,
@@ -457,14 +467,17 @@ fn read_control(named: Option<&str>, by_variable: &Value) -> Result<Control, Sto
             });
         }
     };
-    let machine = MachineSettings::from_environment()?.to_json();
-    Ok(Control::judged(
-        named,
-        &envelope,
-        &as_written(by_variable)?,
-        &as_written(&machine)?,
-        &utc_now()?,
-    ))
+    let (settings, machine) = (
+        as_written(by_variable)?,
+        as_written(&MachineSettings::from_environment()?.to_json())?,
+    );
+    let measure = Measure {
+        commit: bench_commit,
+        settings: &settings,
+        machine: &machine,
+        now: &utc_now()?,
+    };
+    Ok(Control::judged(named, &envelope, &measure))
 }
 
 /// `value` as a result file writes it: the personal folders and names hidden
