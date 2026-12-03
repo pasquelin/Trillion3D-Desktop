@@ -2596,6 +2596,67 @@ mod objects_served {
         Ok(())
     }
 
+    /// What the ends of the devices of `late_ends_noted` and of their systems say.
+    static LATE_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `LATE_ENDS`.
+    fn late_ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&LATE_ENDS)))
+    }
+
+    static LATE: GpuModule = GpuModule::new(&[realization(late_ends_noted)], None);
+    static P_LATE: PresentModule = present(&LATE);
+
+    #[test]
+    fn a_device_given_as_its_watcher_ends_is_still_closed() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let watch = GpuWatchSettings {
+            hang_ms: IN_FLIGHT_HANG_MS,
+            ..GpuWatchSettings::default()
+        };
+        let mut host = host_of(
+            &P_LATE,
+            &Start::on(vec![Box::new(watch)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        let deadline = Instant::now() + WAIT_LIMIT;
+        in_flight(&device, deadline)?;
+        // The watcher ends before the stop: cut, it stops between its first look at the share
+        // the stop gives, which finds none, and `done`.
+        let hold = device.hold_watcher_before_done();
+        device.backend_ref().cut_wait();
+        while !hold.held() {
+            if Instant::now() >= deadline {
+                hold.release();
+                return Err("the watcher ends".into());
+            }
+            std::thread::yield_now();
+        }
+        let weak = Arc::downgrade(&device);
+        drop(device);
+        // The stop gives the device to the watcher, still serving, and reads `done` not written
+        // yet: it leaves the device to it.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        hold.release();
+        let ends = ends_in_time(&LATE_ENDS, 2);
+        let on = ends.first().map(|(_, thread)| *thread);
+        let on = on.ok_or("the device closed once the watcher wrote its end")?;
+        assert_ne!(
+            on,
+            std::thread::current().id(),
+            "not on the node of the stop"
+        );
+        assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
     #[test]
     fn the_drop_of_the_watch_cuts_its_wait() -> Outcome {
         let scheduler = scheduler()?;

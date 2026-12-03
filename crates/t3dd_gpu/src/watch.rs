@@ -137,6 +137,13 @@ struct WatchShared {
     /// of the realization, in milliseconds.
     #[cfg(test)]
     pause_after_cut: AtomicU64,
+    /// For the tests: the watcher, as it ends, stops between its first look at the share of the
+    /// device the stop gives and `done`, while this is set.
+    #[cfg(test)]
+    hold_before_done: AtomicBool,
+    /// For the tests: the watcher stopped there.
+    #[cfg(test)]
+    held_before_done: AtomicBool,
 }
 
 impl WatchShared {
@@ -183,6 +190,35 @@ impl WatchShared {
         if pause > 0 {
             thread::sleep(core::time::Duration::from_millis(pause));
         }
+    }
+
+    /// For the tests: the watcher that ends stops here while a test holds it.
+    #[cfg(test)]
+    fn hold_before_done(&self) {
+        if self.hold_before_done.load(Ordering::SeqCst) {
+            self.held_before_done.store(true, Ordering::SeqCst);
+            while self.hold_before_done.load(Ordering::SeqCst) {
+                thread::yield_now();
+            }
+        }
+    }
+}
+
+/// For the tests: what holds the watcher of a device, as it ends, between its first look at the
+/// share of the device the stop gives and `done`.
+#[cfg(test)]
+pub(crate) struct WatcherHold(Arc<WatchShared>);
+
+#[cfg(test)]
+impl WatcherHold {
+    /// Whether the watcher stopped there.
+    pub(crate) fn held(&self) -> bool {
+        self.0.held_before_done.load(Ordering::SeqCst)
+    }
+
+    /// Lets the watcher go on.
+    pub(crate) fn release(&self) {
+        self.0.hold_before_done.store(false, Ordering::SeqCst);
     }
 }
 
@@ -245,6 +281,10 @@ impl DeviceWatch {
                 let_go: AtomicBool::new(false),
                 #[cfg(test)]
                 pause_after_cut: AtomicU64::new(0),
+                #[cfg(test)]
+                hold_before_done: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_done: AtomicBool::new(false),
             }),
             thread: OnceLock::new(),
             class,
@@ -332,7 +372,8 @@ impl Drop for DeviceWatch {
 /// What ends the watcher, even by a panic: its share of the realization given back first, then
 /// the share of the device the stop gave let go, so that the share of the realization the device
 /// holds is the last, and the system the device keeps drops after it; then its end told to the
-/// thread that waits for it.
+/// thread that waits for it. The share is looked for again once `done` is written: a stop that
+/// gave it after the first look read `done` before it was written, and left it to the watcher.
 struct Ending {
     backend: Option<Arc<dyn DeviceBackend>>,
     shared: Arc<WatchShared>,
@@ -342,9 +383,13 @@ impl Drop for Ending {
     fn drop(&mut self) {
         drop(self.backend.take());
         self.shared.close_given();
+        #[cfg(test)]
+        self.shared.hold_before_done();
         self.shared.done.store(true, Ordering::SeqCst);
-        // SeqCst: see the drop of `DeviceWatch`.
+        // SeqCst: see the drop of `DeviceWatch`; and the stop pushes the share before it reads
+        // `done`: a share this second look misses is one the stop sees `done` after, and lets go.
         fence(Ordering::SeqCst);
+        self.shared.close_given();
         if let Some(closer) = self.shared.closer.get() {
             closer.unpark();
         }
@@ -447,6 +492,17 @@ impl GpuDevice {
             .shared
             .pause_after_cut
             .store(millis, Ordering::SeqCst);
+    }
+
+    /// For the tests: the watcher, as it ends, stops between its first look at the share of the
+    /// device the stop gives and `done`, until the hold given is released.
+    #[cfg(test)]
+    pub(crate) fn hold_watcher_before_done(&self) -> WatcherHold {
+        self.watch
+            .shared
+            .hold_before_done
+            .store(true, Ordering::SeqCst);
+        WatcherHold(Arc::clone(&self.watch.shared))
     }
 
     /// Wakes `wake` once the GPU reached `point`: at once when it is reached already, or when
