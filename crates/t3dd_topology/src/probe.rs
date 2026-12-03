@@ -423,7 +423,12 @@ mod tests {
         // The loop shipped is cut in the pieces of the build, judged on what it read: read at
         // its start and at the end of the run; every piece of one size but the last, no
         // longer; and the size rounded up, the least that covers the run in that many pieces,
-        // so at most that many pieces.
+        // so at most that many pieces. The run is one iteration longer than the most pieces
+        // admitted, a count no admitted number of pieces above one divides: a size rounded
+        // down would leave a remainder, in every build.
+        let longer = PROBE_PIECES_MOST + 1;
+        assert!((2..=PROBE_PIECES_MOST).all(|each| longer % each != 0));
+        let iterations = u32::try_from(longer).unwrap_or(u32::MAX);
         let clock = KeepingClock::default();
         let _ = run_probe_loop(iterations, &clock, None);
         let reads = clock.reads();
