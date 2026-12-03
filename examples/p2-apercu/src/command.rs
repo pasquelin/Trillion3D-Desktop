@@ -2005,7 +2005,8 @@ const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
 /// The keys of each action by default, and the place of its shortcut each fills, read in this
 /// order (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo and redo,
-/// Delete removes; F frames what is chosen, as the menu of a row of the tree says). A key and its
+/// Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types with fn; F
+/// frames what is chosen, as the menu of a row of the tree says). A key and its
 /// other forms (the same key named, or at its place, or on the keypad) fill one place: a place
 /// given another combination drops them all.
 const KEYS: [(KeyMatch, Action, usize); 28] = [
@@ -2018,10 +2019,10 @@ const KEYS: [(KeyMatch, Action, usize); 28] = [
     (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo, 0),
     (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo, 0),
     (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone, 0),
-    (KeyMatch::Named(NamedKey::Delete), Action::Remove, 0),
-    (KeyMatch::Named(NamedKey::Backspace), Action::Remove, 1),
-    (KeyMatch::Place(KeyCode::Delete), Action::Remove, 0),
-    (KeyMatch::Place(KeyCode::Backspace), Action::Remove, 1),
+    (KeyMatch::Named(NamedKey::Backspace), Action::Remove, 0),
+    (KeyMatch::Named(NamedKey::Delete), Action::Remove, 1),
+    (KeyMatch::Place(KeyCode::Backspace), Action::Remove, 0),
+    (KeyMatch::Place(KeyCode::Delete), Action::Remove, 1),
     (KeyMatch::Place(KeyCode::KeyP), Action::TogglePause, 0),
     (KeyMatch::Sign("+"), Action::MoreBoxes, 0),
     (KeyMatch::Sign("="), Action::MoreBoxes, 1),
@@ -4131,12 +4132,13 @@ mod capture_tests {
 
     #[test]
     fn a_command_of_two_keys_has_both_places_filled_each_once() {
-        // Delete and Backspace both remove; their places on the keyboard are not read twice.
+        // Backspace and Delete both remove, Backspace first, the key every keyboard has; their
+        // places on the keyboard are not read twice.
         assert_eq!(
             defaults(Action::Remove),
             [
-                Some((Key::Delete, Mods::NONE)),
-                Some((Key::Backspace, Mods::NONE))
+                Some((Key::Backspace, Mods::NONE)),
+                Some((Key::Delete, Mods::NONE))
             ]
         );
     }
@@ -4244,21 +4246,23 @@ mod capture_tests {
         );
         assert_eq!(shortcuts.action_of(&z, z_place, command), None);
         assert_eq!(shortcuts.words(Action::Undo), Some("⌘U"));
-        // Delete emptied: neither its name nor its place removes any more.
-        let delete = Logical::Named(NamedKey::Delete);
-        let delete_place = PhysicalKey::Code(KeyCode::Delete);
+        // Backspace, the key a menu writes beside removing: emptied, neither its name nor its
+        // place removes any more, and the menu writes Delete, its other place.
+        let backspace = Logical::Named(NamedKey::Backspace);
+        let backspace_place = PhysicalKey::Code(KeyCode::Backspace);
         let none = ModifiersState::empty();
+        assert_eq!(shortcuts.words(Action::Remove), Some("⌫"));
         assert!(shortcuts.set(Action::Remove, 0, Held::Given(None)));
-        assert_eq!(shortcuts.action_of(&delete, delete_place, none), None);
+        assert_eq!(shortcuts.action_of(&backspace, backspace_place, none), None);
         assert_eq!(
             shortcuts.words(Action::Remove),
-            Some("⌫"),
+            Some("⌦"),
             "its other place"
         );
         // Its default again: every form of the key plays.
         assert!(shortcuts.set(Action::Remove, 0, Held::Default));
         assert_eq!(
-            shortcuts.action_of(&delete, delete_place, none),
+            shortcuts.action_of(&backspace, backspace_place, none),
             Some(Action::Remove)
         );
         assert!(
@@ -4293,15 +4297,15 @@ mod capture_tests {
             shortcuts.action_of(&press.0, press.1, none),
             Some(Action::CreateBox)
         );
-        // Backspace, the other place of removing, taken by the undo: Delete stays.
+        // Backspace, the first place of removing, taken by the undo: Delete stays.
         let backspace = (Key::Backspace, Mods::NONE);
         assert!(shortcuts.set(Action::Undo, 1, Held::Given(Some(backspace))));
         assert_eq!(
             shortcuts.combinations(Action::Remove),
-            [defaults(Action::Remove)[0], None]
+            [None, defaults(Action::Remove)[1]]
         );
         // Removing given its defaults back: the undo keeps Backspace too.
-        assert!(shortcuts.set(Action::Remove, 1, Held::Default));
+        assert!(shortcuts.set(Action::Remove, 0, Held::Default));
         assert_eq!(shortcuts.combinations(Action::Undo)[1], Some(backspace));
     }
 

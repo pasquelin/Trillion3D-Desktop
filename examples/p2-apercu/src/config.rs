@@ -3749,7 +3749,7 @@ mod tests {
         let delete = (Key::Delete, Mods::NONE);
         let backspace = (Key::Backspace, Mods::NONE);
         // The second place of the undo, empty, given Backspace, which removing holds in its
-        // second place: replaced, removing keeps Delete, its second place empty.
+        // first place: replaced, removing keeps Delete, its first place empty.
         assert!(config.press_shortcut((Action::Undo, 1), setup, &session));
         let _ = config.event(Event::Key(backspace.0, backspace.1), setup, &session);
         assert_eq!(
@@ -3763,16 +3763,16 @@ mod tests {
         );
         assert_eq!(
             config.capture_seen(Action::Remove),
-            Some(CaptureSeen::Shows([Some(delete), None]))
+            Some(CaptureSeen::Shows([None, Some(delete)]))
         );
         // A combination no other command holds is taken at once, in its place alone.
-        assert!(config.press_shortcut((Action::Remove, 1), setup, &session));
+        assert!(config.press_shortcut((Action::Remove, 0), setup, &session));
         let _ = config.event(Event::Text("j"), setup, &session);
         assert_eq!(
             config.capture_seen(Action::Remove),
             Some(CaptureSeen::Shows([
-                Some(delete),
-                Some((Key::Letter('j'), Mods::NONE))
+                Some((Key::Letter('j'), Mods::NONE)),
+                Some(delete)
             ]))
         );
         // Put back to its defaults: both places; the undo still holds Backspace: the conflict is
@@ -3789,8 +3789,8 @@ mod tests {
             config.capture_seen(Action::Remove),
             Some(CaptureSeen::Conflict)
         );
-        // Until replaced, both hold Backspace in their second places: each says so on its button.
-        assert_eq!(config.clashing(remove), [false, true]);
+        // Until replaced, both hold Backspace: each says so on the button of its place.
+        assert_eq!(config.clashing(remove), [true, false]);
         assert_eq!(config.clashing(undo_line), [false, true]);
         // The mark of the alert before its buttons says why in its bubble.
         config.place(&look);
@@ -3813,7 +3813,7 @@ mod tests {
         assert_eq!(config.clashing(undo_line), [false; SLOTS]);
         assert_eq!(
             config.capture_seen(Action::Remove),
-            Some(CaptureSeen::Shows([Some(delete), Some(backspace)]))
+            Some(CaptureSeen::Shows([Some(backspace), Some(delete)]))
         );
         assert_eq!(
             config.capture_seen(Action::Undo),

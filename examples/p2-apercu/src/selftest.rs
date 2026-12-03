@@ -861,8 +861,8 @@ impl SelfTest {
                 Gesture::ResetShortcut(Action::Undo),
                 Expect::Capture(Action::Undo, CaptureSeen::Shows([Some(UNDO_KEYS), None])),
             ),
-            // The second place of the undo given Backspace, the second of removing: replaced,
-            // removing keeps Delete, its second place empty.
+            // The second place of the undo given Backspace, the first of removing: replaced,
+            // removing keeps Delete, its first place empty.
             step(
                 Gesture::Shortcut(Action::Undo, 1, Some(BACKSPACE_KEYS)),
                 Expect::Capture(Action::Undo, CaptureSeen::Conflict),
@@ -871,7 +871,7 @@ impl SelfTest {
                 Gesture::ReplaceShortcut,
                 Expect::Capture(
                     Action::Remove,
-                    CaptureSeen::Shows([Some(DELETE_KEYS), None]),
+                    CaptureSeen::Shows([None, Some(DELETE_KEYS)]),
                 ),
             ),
             step(
@@ -882,7 +882,7 @@ impl SelfTest {
                 Gesture::ResetShortcut(Action::Remove),
                 Expect::Capture(
                     Action::Remove,
-                    CaptureSeen::Shows([Some(DELETE_KEYS), Some(BACKSPACE_KEYS)]),
+                    CaptureSeen::Shows([Some(BACKSPACE_KEYS), Some(DELETE_KEYS)]),
                 ),
             ),
             step(key(KeyCode::Escape), Expect::Settings(false)),
