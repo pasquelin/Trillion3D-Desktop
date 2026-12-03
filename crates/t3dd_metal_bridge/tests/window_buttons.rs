@@ -1013,7 +1013,10 @@ mod apple {
         /// finished, then the buttons placed (F35); then the loop runs until the frame has stood
         /// still for [`FULL_SCREEN_STILL_TURNS`] turns. Each call made in the transition is noted
         /// with its turn. Red if that is not reached within [`FULL_SCREEN_SETTLE_LIMIT`] ("never
-        /// settled", "never: the exit by …" if winit never said the window out).
+        /// settled", "never: the exit by …" if winit never said the window out). From F35 on, the
+        /// place of the three buttons of the system is read at each turn, every change noted
+        /// ([`ExitSeen::buttons`]), and the stillness asks for them too: the window's frame and
+        /// theirs the same for those turns.
         fn leave(
             &mut self,
             made: &Made,
@@ -1082,11 +1085,14 @@ mod apple {
                 }
                 events = self.windows.layout_events;
                 let frame = made.appkit.frame();
-                still = if head.is_none() && !winit_full && !mask_full && frame == last_frame {
-                    still + 1
-                } else {
-                    0
-                };
+                let moved = head.is_none() && exit_seen.buttons_read(&made.appkit, turn, now)?;
+                still =
+                    if head.is_none() && !winit_full && !mask_full && frame == last_frame && !moved
+                    {
+                        still + 1
+                    } else {
+                        0
+                    };
                 last_frame = frame;
             }
             exit_seen.still = Some(start.elapsed());
@@ -1148,6 +1154,9 @@ mod apple {
         winit_out: Option<(u32, Duration, bool)>,
         /// The turn and the time the mask first lost the full screen.
         mask_lost: Option<(u32, Duration)>,
+        /// The place of the three buttons of the system read at F35, then each change of it until
+        /// the stillness: its turn, its time since the « out » of winit, the place.
+        buttons: Vec<(u32, Duration, ButtonsPlace)>,
         /// The time the frame was taken as still.
         still: Option<Duration>,
     }
@@ -1169,6 +1178,28 @@ mod apple {
             if !mask_full && self.mask_lost.is_none() {
                 self.mask_lost = Some((turn, now));
             }
+        }
+
+        /// The place of the three buttons of the system of `window` read at the turn `turn`, at
+        /// `now`, noted if it is the first read or differs from the last; whether it was noted.
+        fn buttons_read(
+            &mut self,
+            window: &NSWindow,
+            turn: u32,
+            now: Duration,
+        ) -> Result<bool, String> {
+            let place = buttons_place(window)?;
+            let changed = self
+                .buttons
+                .last()
+                .is_none_or(|&(_, _, last)| last != place);
+            if changed {
+                let since_out = self
+                    .winit_out
+                    .map_or(Duration::ZERO, |(_, out, _)| now.saturating_sub(out));
+                self.buttons.push((turn, since_out, place));
+            }
+            Ok(changed)
         }
 
         /// `call` made at the turn `turn`, noted if that turn is in the transition.
@@ -1567,6 +1598,43 @@ mod apple {
                 .each_ref()
                 .map(|button| top_left(button.convertRect_toView(button.bounds(), None))),
             window_width: size.width,
+        })
+    }
+
+    /// Where the three buttons of the system of a window are, read on the real window
+    /// ([`buttons_place`]).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct ButtonsPlace {
+        /// Close, minimize and zoom, each from the top-left corner of the window, in points.
+        frames: [Frame; 3],
+        /// Each of the three is in the window.
+        in_ours: bool,
+    }
+
+    impl ButtonsPlace {
+        /// Each frame within [`TOLERANCE`] of the one of `other`.
+        fn near(&self, other: &ButtonsPlace) -> bool {
+            self.frames
+                .iter()
+                .zip(other.frames.iter())
+                .all(|(mine, theirs)| mine.near(theirs))
+        }
+    }
+
+    /// The place of the three buttons of the system of `window` (`standardWindowButton`), brought
+    /// to the window's coordinates, and whether each is in it (presentation.md 16.17 (f) 1 (g)).
+    fn buttons_place(window: &NSWindow) -> Result<ButtonsPlace, String> {
+        let height = window.frame().size.height;
+        let buttons = buttons_of(window)?;
+        Ok(ButtonsPlace {
+            frames: buttons.each_ref().map(|button| {
+                from_top_left(height, button.convertRect_toView(button.bounds(), None))
+            }),
+            in_ours: buttons.iter().all(|button| {
+                button
+                    .window()
+                    .is_some_and(|its| core::ptr::eq(&*its, window))
+            }),
         })
     }
 
@@ -2807,21 +2875,30 @@ mod apple {
     }
 
     /// presentation.md 16.17 (f) 1: one set of buttons, and the frame as the person left it, after
-    /// every exit from the full screen. For each start ([`Start`]) and each exit ([`Exit`]): the
-    /// frame read once the window is laid out; the entry by `toggleFullScreen`; the head held
-    /// (`Held { bar: Hidden }`); the signs shown; the exit, the head followed as the service will
-    /// ([`Session::leave`]). Red if (a) more than one button acts as close or as the green, or one
-    /// of them is out of our window, or a button made is left in the content view; (b) another
-    /// window of the application is seen over the buttons; (c) the frame, the exit finished,
-    /// differs from the one read before the entry by more than [`TOLERANCE`]; (d) the frame moved
-    /// between its reading and the asking of the entry, read again after the loop has run until the
-    /// frame stood still; (e) the full screen was not left by the way asked; (f) the head was given
-    /// back, F35 called or `hold` called at a turn of the transition (winit still saying the window
-    /// in full screen, the mask no longer); and, in every exit, if the mask still said full screen
-    /// at the « out » of winit, or if that « out » came at the turn the mask lost the full screen
-    /// (the stop of 16.17 (h) (5)). Every case runs; their faults are given together.
-    /// Notes: what the giving back answered, each `Unheld` of the exit, the turns of winit and of
-    /// the mask, and their times.
+    /// every exit from the full screen, and the three buttons where they were. For each start
+    /// ([`Start`]) and each exit ([`Exit`]): the window laid out, the three buttons of the system
+    /// placed by F35 on the row of the test and their place read; the frame read; the entry by
+    /// `toggleFullScreen`; the head held (`Held { bar: Hidden }`); the signs shown; the exit, the
+    /// head followed as the service will ([`Session::leave`]: nothing called in the transition,
+    /// the head given back with the plan at the « out » of winit, then F35), the place of the
+    /// buttons read at each turn from F35 to the stillness. Red if (a) more than one button acts as
+    /// close or as the green, or one of them is out of our window, or a button made is left in the
+    /// content view; (b) another window of the application is seen over the buttons; (c) the frame,
+    /// the exit finished, differs from the one read before the entry by more than [`TOLERANCE`]
+    /// (its posed fault: the frame changed by the test between the « out » of winit and the
+    /// stillness); (d) the frame moved between its reading and the asking of the entry, read again
+    /// after the loop has run until the frame stood still; (e) the full screen was not left by the
+    /// way asked; (f) the head was given back, F35 called or `hold` called at a turn of the
+    /// transition (winit still saying the window in full screen, the mask no longer; its posed
+    /// fault: the giving back and F35 at the first turn the mask lost the full screen); (g) the
+    /// window and the buttons still, one of the three buttons is more than [`TOLERANCE`] from its
+    /// place read before the entry, or out of our window (its posed fault: the same as (f)); and,
+    /// in every exit, if the mask still said full screen at the « out » of winit, or if that
+    /// « out » came at the turn the mask lost the full screen (the stop of 16.17 (h) (5)). Every
+    /// case runs; their faults are given together. Notes: what the giving back answered, each
+    /// `Unheld` of the exit, the turns of winit and of the mask, and their times; the place of the
+    /// buttons of AppKit, the one F35 gave before the entry, and each change of it from F35 to the
+    /// stillness, with its turn and its time since the « out ».
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2841,6 +2918,9 @@ mod apple {
     /// One case of [`full_screen_exit_leaves_one_set_of_buttons_and_the_frame`].
     fn exit_case(session: &mut Session, start: Start, exit: Exit) -> Result<(), String> {
         let made = session.started(start)?;
+        let of_appkit = buttons_place(&made.appkit)?;
+        let _ = placed(session.place(&made, &ROW)?)?;
+        let placed_before = buttons_place(&made.appkit)?;
         let before = made.appkit.frame();
         let actions = {
             let [close, _, zoom] = buttons_of(&made.appkit)?;
@@ -2888,6 +2968,12 @@ mod apple {
             exit_seen.mask_lost,
             exit_seen.still,
         );
+        println!(
+            "    note: {start:?}, by {exit:?}: the buttons at the place of AppKit {of_appkit:?}, \
+             placed by F35 before the entry {placed_before:?}; from F35 at the « out » to the \
+             stillness (turn, time since the « out », place) {:?}",
+            exit_seen.buttons
+        );
         check(exit_seen.in_transition.is_empty(), || {
             format!(
                 "called in the transition (turn, call): {:?}",
@@ -2895,6 +2981,19 @@ mod apple {
             )
         })?;
         exit_seen.out_after_the_mask()?;
+        let (_, _, at_the_end) = exit_seen
+            .buttons
+            .last()
+            .ok_or("the buttons never read after F35")?;
+        check(
+            at_the_end.in_ours && at_the_end.near(&placed_before),
+            || {
+                format!(
+                    "(g) the buttons are not at their place from before the entry: {at_the_end:?}, \
+                 where {placed_before:?} was read"
+                )
+            },
+        )?;
         let seen = actions.map(|action| seen_acting_as(main, action, &made.appkit));
         check(
             seen.iter()
