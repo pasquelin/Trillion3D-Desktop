@@ -41,6 +41,7 @@ use crate::backend::DeviceBackend;
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::WaitOutcome;
 use crate::device::GpuDevice;
+use crate::encode::queue_at;
 use crate::model::error::GpuError;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
@@ -60,7 +61,7 @@ struct WakeArm {
 
 /// A tool that waits for a value of the card (`wait_until`): the native value awaited, the
 /// deadline, the thread to wake. A `Thread` copies by its count, without allocation.
-pub(crate) struct ValueWaiter {
+struct ValueWaiter {
     wait: NativeWait,
     until: Instant,
     thread: Thread,
@@ -89,6 +90,21 @@ struct ToolWaits {
     max_ms: AtomicU32,
 }
 
+impl ToolWaits {
+    /// The longest delay a wait of a tool may take now, `gpu.wait.max_ms`.
+    fn wait_max(&self) -> NanoDuration {
+        // Relaxed: a value of a setting, read once per wait.
+        let max_ms = u64::from(self.max_ms.load(Ordering::Relaxed));
+        NanoDuration(max_ms.saturating_mul(NANOS_PER_MS))
+    }
+
+    /// Wakes the thread of a wait for a value the watcher let go, and gives its place back.
+    fn give_back(&self, waiter: &ValueWaiter) {
+        waiter.thread.unpark();
+        self.admitted.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// What the device and its watcher share: atomics and a box, no lock.
 struct WatchShared {
     /// Per native queue, the highest value submitted on it through the layer: what the watcher
@@ -104,8 +120,6 @@ struct WatchShared {
     hang_ms: AtomicU32,
     /// The watcher sleeps without a deadline: an arm wakes it.
     idle: AtomicBool,
-    /// The watcher was started.
-    started: AtomicBool,
     /// The device drops: the watcher ends at its next return.
     stop: AtomicBool,
     /// The watcher ended, its share of the realization given back.
@@ -135,12 +149,6 @@ impl WatchShared {
         {
             watcher.unpark();
         }
-    }
-
-    /// Whether a watcher serves the arms: started, and not ended. A watcher whose body has not
-    /// run yet serves them: it reads the box before it first sleeps.
-    fn served(&self) -> bool {
-        self.started.load(Ordering::SeqCst) && !self.done.load(Ordering::SeqCst)
     }
 
     /// Whether the current thread is the watcher, whose identity its body notes as it starts.
@@ -229,7 +237,6 @@ impl DeviceWatch {
                 },
                 hang_ms: AtomicU32::new(hang_ms),
                 idle: AtomicBool::new(false),
-                started: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
                 done: AtomicBool::new(false),
                 watcher: OnceLock::new(),
@@ -260,9 +267,13 @@ impl DeviceWatch {
 
     /// The longest delay a wait of a tool may take now, `gpu.wait.max_ms`.
     pub(crate) fn wait_max(&self) -> NanoDuration {
-        // Relaxed: a value of a setting, read once per wait.
-        let max_ms = u64::from(self.shared.tools.max_ms.load(Ordering::Relaxed));
-        NanoDuration(max_ms.saturating_mul(NANOS_PER_MS))
+        self.shared.tools.wait_max()
+    }
+
+    /// Whether a watcher serves the arms: started, and not ended. A watcher whose body has not
+    /// run yet serves them: it reads the box before it first sleeps.
+    fn served(&self) -> bool {
+        self.thread.get().is_some() && !self.shared.done.load(Ordering::SeqCst)
     }
 
     /// Takes a change of `gpu.watch.hang_ms`: the next wait of the watcher reads it.
@@ -371,18 +382,17 @@ impl GpuDevice {
         let shared = Arc::clone(&self.watch.shared);
         let backend = Arc::clone(&self.backend);
         let requester = self.objects.requester.clone();
-        let capacity = self.watch.shared.wakes.capacity();
         let thread = spawn(
             spec,
             index,
             Box::new(move |_: &DedicatedContext| {
-                watch(shared, backend, requester.as_ref(), capacity);
+                watch(shared, backend, requester.as_ref());
             }),
         )?;
-        // Never taken: checked above, and only the module starts it, once.
-        let _ = self.watch.thread.set(thread);
+        // Never taken: checked above, and only the module starts it, once. The share first: the
+        // thread set says the watcher serves.
         let _ = self.watch.backend.set(Arc::clone(&self.backend));
-        self.watch.shared.started.store(true, Ordering::SeqCst);
+        let _ = self.watch.thread.set(thread);
         Ok(())
     }
 
@@ -397,7 +407,7 @@ impl GpuDevice {
     pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
         self.keep_system(system);
         let shared = Arc::clone(&self.watch.shared);
-        let Some(thread) = self.watch.thread.get().filter(|_| shared.served()) else {
+        let Some(thread) = self.watch.thread.get().filter(|_| self.watch.served()) else {
             return drop(self);
         };
         thread.request_stop();
@@ -444,7 +454,7 @@ impl GpuDevice {
     /// admits), or when the box of the arms is full; otherwise by the watcher, once. No lock,
     /// no allocation: a load of the counter, a push, a load.
     pub fn arm_wake(&self, point: TimelinePoint, wake: &WakeHandle) {
-        if self.reached(point) || !self.watch.shared.served() {
+        if self.reached(point) || !self.watch.served() {
             wake.wake();
             return;
         }
@@ -495,8 +505,7 @@ impl GpuDevice {
             shared.submitted.iter().zip(&shared.service).enumerate()
         {
             let value = submitted.load(Ordering::SeqCst);
-            let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
-            if value > self.backend_ref().completed(queue) {
+            if value > self.backend_ref().completed(queue_at(queue)) {
                 service.fetch_max(value, Ordering::SeqCst);
                 armed = true;
             }
@@ -542,7 +551,7 @@ impl GpuDevice {
         if backend.completed(queue) >= point.value {
             return Ok(());
         }
-        if shared.served() {
+        if self.watch.served() {
             shared.admit_value_wait()?;
             let waiter = ValueWaiter {
                 wait: NativeWait {
@@ -658,9 +667,7 @@ impl WatchShared {
     /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`: never brought back in
     /// silence.
     fn deadline(&self, timeout: NanoDuration) -> Result<Instant, GpuError> {
-        // Relaxed: a value of a setting, read once per wait.
-        let max_ms = u64::from(self.tools.max_ms.load(Ordering::Relaxed));
-        if timeout.0 > max_ms.saturating_mul(NANOS_PER_MS) {
+        if timeout > self.tools.wait_max() {
             return Err(GpuError::OutOfBounds {
                 what: "a GPU wait longer than gpu.wait.max_ms",
             });
@@ -709,7 +716,6 @@ fn watch(
     shared: Arc<WatchShared>,
     backend: Arc<dyn DeviceBackend>,
     requester: Option<&ServiceRequester>,
-    capacity: usize,
 ) {
     let ending = Ending {
         backend: Some(backend),
@@ -721,16 +727,11 @@ fn watch(
     let shared = &*ending.shared;
     // Never taken: the body runs once.
     let _ = shared.watcher.set(thread::current());
-    let mut wakes: Vec<WakeArm> = Vec::with_capacity(capacity);
+    let mut wakes: Vec<WakeArm> = Vec::with_capacity(shared.wakes.capacity());
     let mut tools: Vec<ValueWaiter> = Vec::with_capacity(widen(shared.tools.places));
     let mut armed: Vec<NativeWait> = Vec::with_capacity(shared.submitted.len());
     while !shared.stop.load(Ordering::SeqCst) {
-        while wakes.len() < capacity {
-            let Some(arm) = shared.wakes.pop() else {
-                break;
-            };
-            wakes.push(arm);
-        }
+        refill(&shared.wakes, &mut wakes);
         wakes.retain(|arm| {
             let reached = backend.completed(arm.wait.queue) >= arm.wait.value;
             if reached {
@@ -776,6 +777,16 @@ fn watch(
     }
 }
 
+/// Takes values out of `from` into `into`, up to the room `into` reserved: it never grows.
+fn refill<T>(from: &BoundedQueue<T>, into: &mut Vec<T>) {
+    while into.len() < into.capacity() {
+        let Some(value) = from.pop() else {
+            break;
+        };
+        into.push(value);
+    }
+}
+
 /// Takes the waits of the tools out of their box into `tools` (both hold at most the places
 /// admitted: neither overflows), then wakes and takes out each one whose value is reached or
 /// whose deadline passed, and gives its place back. The nearest deadline of those left.
@@ -784,19 +795,13 @@ fn serve_tools(
     backend: &dyn DeviceBackend,
     tools: &mut Vec<ValueWaiter>,
 ) -> Option<Instant> {
-    while tools.len() < tools.capacity() {
-        let Some(waiter) = shared.tools.values.pop() else {
-            break;
-        };
-        tools.push(waiter);
-    }
+    refill(&shared.tools.values, tools);
     let now = Instant::now();
     let mut nearest: Option<Instant> = None;
     tools.retain(|waiter| {
         let done = backend.completed(waiter.wait.queue) >= waiter.wait.value || waiter.until <= now;
         if done {
-            waiter.thread.unpark();
-            shared.tools.admitted.fetch_sub(1, Ordering::SeqCst);
+            shared.tools.give_back(waiter);
         } else {
             nearest = Some(nearest.map_or(waiter.until, |nearest| nearest.min(waiter.until)));
         }
@@ -817,7 +822,7 @@ fn collect(
     armed.clear();
     let mut ask = false;
     for (queue, (submitted, service)) in shared.submitted.iter().zip(&shared.service).enumerate() {
-        let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+        let queue = queue_at(queue);
         let completed = backend.completed(queue);
         let mut value = service.load(Ordering::SeqCst);
         // A higher value armed meanwhile fails the exchange: it is read at the next turn.
@@ -863,9 +868,8 @@ fn anything_armed(shared: &WatchShared, backend: &dyn DeviceBackend) -> bool {
             .zip(&shared.service)
             .enumerate()
             .any(|(queue, (submitted, service))| {
-                let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
                 service.load(Ordering::SeqCst) != 0
-                    || submitted.load(Ordering::SeqCst) > backend.completed(queue)
+                    || submitted.load(Ordering::SeqCst) > backend.completed(queue_at(queue))
             })
 }
 
@@ -881,17 +885,15 @@ fn lost(
     for arm in wakes.drain(..) {
         arm.wake.wake();
     }
-    let free = |waiter: ValueWaiter| {
-        waiter.thread.unpark();
-        shared.tools.admitted.fetch_sub(1, Ordering::SeqCst);
-    };
-    tools.drain(..).for_each(free);
+    for waiter in tools.drain(..) {
+        shared.tools.give_back(&waiter);
+    }
     let empty_boxes = || {
         while let Some(arm) = shared.wakes.pop() {
             arm.wake.wake();
         }
         while let Some(waiter) = shared.tools.values.pop() {
-            free(waiter);
+            shared.tools.give_back(&waiter);
         }
     };
     empty_boxes();

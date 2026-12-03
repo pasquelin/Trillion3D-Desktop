@@ -65,25 +65,21 @@ impl GpuDevice {
     ) -> Result<Self, GpuError> {
         let objects = DeviceObjects::new(&capabilities, options, backend.as_ref())?;
         let natives = objects.queues.native_count();
+        let in_flight = options.objects.flight.images_in_flight_capacity;
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
             options.tapes.kept_tapes()?,
-            options.objects.flight.images_in_flight_capacity,
+            in_flight,
         );
         // A handle armed per native queue and per image in flight: the rhythm of the images.
-        let wakes = NonZeroUsize::new(
-            widen(natives).saturating_mul(widen(options.objects.flight.images_in_flight_capacity)),
-        )
-        .unwrap_or(NonZeroUsize::MIN);
+        let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
+            .unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             adapter,
             identity,
             objects,
-            tapes: Tapes::new(
-                &options.tapes,
-                options.objects.flight.images_in_flight_capacity,
-            )?,
+            tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(&options.tapes, natives)?,
             background,
             watch: DeviceWatch::new(
