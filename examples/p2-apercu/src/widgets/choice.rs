@@ -139,17 +139,19 @@ impl RadioList {
         })
     }
 
-    /// The answer of the list of `rounds` at `rect` whose line holds `point`: the lines above it
-    /// laid once each, none under it.
+    /// The answer of the list of `rounds` at `rect` whose line holds `point`, and its line: the
+    /// lines above it laid once each, none under it.
     fn under(
         (text, look): (&Text, &Look),
         rect: Rect,
         rounds: &[Round<'_>],
         point: (f32, f32),
-    ) -> Option<usize> {
+    ) -> Option<(usize, Rect)> {
         Self::lines((text, look), rect, rounds)
             .take_while(|(line, _)| line.y as f32 <= point.1)
-            .position(|(line, _)| line.contains(point))
+            .enumerate()
+            .find(|(_, (line, _))| line.contains(point))
+            .map(|(index, (line, _))| (index, line))
     }
 
     /// The round of the line at `line`.
@@ -159,14 +161,16 @@ impl RadioList {
     }
 
     /// What the pointer looks like over `point` of the list of `rounds` at `rect`: the hand over a
-    /// line, which a click chooses, the arrow elsewhere.
+    /// round, the arrow elsewhere, over its words too (a click on them chooses all the same), as
+    /// the web editor's.
     pub(crate) fn cursor_at(
         (text, look): (&Text, &Look),
         rect: Rect,
         rounds: &[Round<'_>],
         point: (f32, f32),
     ) -> Cursor {
-        if Self::under((text, look), rect, rounds, point).is_some() {
+        let under = Self::under((text, look), rect, rounds, point);
+        if under.is_some_and(|(_, line)| Self::round(look, line).contains(point)) {
             Cursor::Pointer
         } else {
             Cursor::Default
@@ -182,7 +186,7 @@ impl RadioList {
         rect: Rect,
         (rounds, chosen): (&[Round<'_>], usize),
     ) -> Intent {
-        let under = |point| Self::under((text, look), rect, rounds, point);
+        let under = |point| Self::under((text, look), rect, rounds, point).map(|(index, _)| index);
         self.choice
             .event_under(event, (rounds.len(), under), chosen, (Key::Down, Key::Up))
     }
