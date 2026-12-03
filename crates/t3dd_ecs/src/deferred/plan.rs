@@ -856,6 +856,10 @@ impl Planner<'_> {
             }
             let current = writer.round.load(Ordering::Acquire);
             let Ok(cases) = writer.cases.try_borrow() else {
+                // This writer is not reached: it waits, written, for the next application, and
+                // in a step abandoned its system and those after it are taken back (amendment
+                // 24 point 20).
+                self.first_not_reached = Some(writer.system);
                 close_open_before(table, at);
                 return Err(EcsError::Busy);
             };
@@ -2965,6 +2969,39 @@ mod tests {
         Ok(())
     }
 
+    /// A point of application whose plan stops before `writer`, its cases written elsewhere.
+    fn plan_stopped_before(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let _written = table
+            .live(writer)?
+            .cases
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        Ok(())
+    }
+
+    /// A step of base `start`, entered at its node 6, and four writers: left open, written,
+    /// left open, written.
+    fn four_rounds_in_a_step(start: u64) -> Result<(World, Vec<WriterId>), EcsError> {
+        let (mut world, writers) = plan_world(4)?;
+        world.open_step_untimed(crate::change::VersionRange {
+            start: crate::change::WorldVersion(start),
+            end: crate::change::WorldVersion(start + 8),
+        })?;
+        world.enter_node(crate::change::WorldVersion(start + 6))?;
+        left_open(&mut world, writers[0])?;
+        create_one(&mut world, writers[1])?;
+        left_open(&mut world, writers[2])?;
+        create_one(&mut world, writers[3])?;
+        Ok((world, writers))
+    }
+
     /// A point with nothing waiting has no plan: it borrows not even the table of the
     /// writers, held here elsewhere, without a round as with a round begun and left empty,
     /// and begins no application. A record makes the plan borrow it, and stop on it held:
@@ -3107,22 +3144,31 @@ mod tests {
     /// point 20), not from the next written.
     #[test]
     fn a_plan_stopped_resumes_from_the_first_round_open_it_did_not_reach() -> Result<(), EcsError> {
-        let (mut world, writers) = plan_world(4)?;
         let start = 10;
-        world.open_step_untimed(crate::change::VersionRange {
-            start: crate::change::WorldVersion(start),
-            end: crate::change::WorldVersion(start + 8),
-        })?;
-        world.enter_node(crate::change::WorldVersion(start + 6))?;
-        left_open(&mut world, writers[0])?;
-        create_one(&mut world, writers[1])?;
-        left_open(&mut world, writers[2])?;
-        create_one(&mut world, writers[3])?;
+        let (mut world, writers) = four_rounds_in_a_step(start)?;
         plan_stopped_in(&mut world, writers[1])?;
         // The third writer's system, of rank 3: the first not reached.
         assert_eq!(world.apply.point_in_step, Some(start + 3));
         world.begin_writes(writers[0], 1)?;
         assert_eq!(world.begin_writes(writers[2], 1), Err(EcsError::Busy));
+        Ok(())
+    }
+
+    /// A plan stopped before a writer whose cases it cannot read: that writer is not reached,
+    /// its records wait, and the systems taken back if the step is abandoned start from its
+    /// own (amendment 24 point 20); the round left open before it is closed, the one after it
+    /// stays open.
+    #[test]
+    fn a_plan_stopped_before_a_writer_resumes_from_it() -> Result<(), EcsError> {
+        let start = 10;
+        let (mut world, writers) = four_rounds_in_a_step(start)?;
+        plan_stopped_before(&mut world, writers[1])?;
+        // The second writer's system, of rank 2.
+        assert_eq!(world.apply.point_in_step, Some(start + 2));
+        world.begin_writes(writers[0], 1)?;
+        for &waiting in &writers[1..3] {
+            assert_eq!(world.begin_writes(waiting, 1), Err(EcsError::Busy));
+        }
         Ok(())
     }
 
