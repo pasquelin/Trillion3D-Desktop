@@ -553,17 +553,21 @@ impl Content {
     }
 
     /// Its words in `language`: its captions, the answers of its question, its version, and the
-    /// modules its search finds in the words of that language. Off the images.
+    /// modules its search finds in the words of that language, their list back at its top. Off
+    /// the images.
     fn set_language(&mut self, language: Language) {
         match self {
             Self::Modules {
                 captions: kept,
                 search,
                 shown,
+                offset,
                 ..
             } => {
                 *kept = captions(language);
+                // Other modules found: the list back at its top, as when the search is typed.
                 find_modules(shown, search.text(), language);
+                *offset = 0;
             }
             Self::NewDocument { scene, .. } => scene.words = linked_words(language),
             Self::About { version, .. } => *version = version_line(language),
@@ -2306,7 +2310,8 @@ mod tests {
     }
 
     /// The modules found by a search are those of the language of the window: changed, the list
-    /// follows at once, the search and the list saying the same thing.
+    /// follows at once, the search and the list saying the same thing, back at its top as when
+    /// the search is typed.
     #[test]
     fn the_modules_found_follow_the_language_of_the_window() {
         use super::{Content, FieldKind, ScrollBar, TextField, Toggle, find_modules};
@@ -2320,17 +2325,18 @@ mod tests {
             shown,
             switches: vec![Toggle::default(); 1],
             captions: Vec::new(),
-            offset: 0,
+            offset: 120,
             bar: ScrollBar::default(),
         };
         content.set_language(Language::English);
-        let Content::Modules { shown, .. } = &content else {
+        let Content::Modules { shown, offset, .. } = &content else {
             panic!("the modules")
         };
         let mut english = Vec::new();
         find_modules(&mut english, "paysage", Language::English);
         assert_eq!(*shown, english, "found in English");
         assert!(shown.is_empty());
+        assert_eq!(*offset, 0, "the list back at its top");
     }
 
     /// At every zoom, a window opens at a size no smaller than the least it is resized to, and
