@@ -246,22 +246,12 @@ impl LaneLog {
     /// once at most, so its room is never short: naming a queue filled never allocates in the
     /// task of a system.
     pub(crate) fn made_value_queues(&mut self, made: usize) {
-        self.made_values = self.made_values.saturating_add(made);
-        room_for(&mut self.filled_values, self.made_values);
+        note_made(&mut self.filled_values, &mut self.made_values, made);
     }
 
     /// The same, for a queue of events just made.
     pub(crate) fn made_event_queue(&mut self) {
-        self.made_events = self.made_events.saturating_add(1);
-        room_for(&mut self.filled_events, self.made_events);
-    }
-
-    /// Counts again the queues made in the lane, `values` and `events`, after a rekey kept
-    /// some and forgot the others: the room of the lists stays, at least their count, and the
-    /// queues made after it take the places the forgotten ones left.
-    fn made_kept(&mut self, values: usize, events: usize) {
-        self.made_values = values;
-        self.made_events = events;
+        note_made(&mut self.filled_events, &mut self.made_events, 1);
     }
 
     /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
@@ -319,19 +309,27 @@ impl LaneLog {
             queue.trim();
         }
         // The lists of the queues filled keep a place per queue made, as the cells keep the
-        // queues made (`DeferredCells::trim`); the room past it is given back.
-        let values = self.made_values.max(self.filled_values.len());
-        self.filled_values.shrink_to(values);
-        let events = self.made_events.max(self.filled_events.len());
-        self.filled_events.shrink_to(events);
+        // queues made (`DeferredCells::trim`), and never less than their length; the room past
+        // it is given back.
+        self.filled_values.shrink_to(self.made_values);
+        self.filled_events.shrink_to(self.made_events);
         before.saturating_sub(self.held())
     }
 }
 
-/// Gives `list` room for `count` entries, growing it as `Vec::reserve` does: nothing when it
-/// has that room.
-fn room_for<T>(list: &mut Vec<T>, count: usize) {
-    list.reserve(count.saturating_sub(list.len()));
+/// Counts `more` queues made into `made`, and gives `list` room for that count, growing it as
+/// `Vec::reserve` does: nothing when it has that room.
+fn note_made<T>(list: &mut Vec<T>, made: &mut usize, more: usize) {
+    *made = made.saturating_add(more);
+    list.reserve(made.saturating_sub(list.len()));
+}
+
+/// The queues made in `cells`: the cells that hold one.
+fn queues_made<T>(cells: &mut [AtomicRefCell<Option<T>>]) -> usize {
+    cells
+        .iter_mut()
+        .filter_map(|cell| cell.get_mut().as_ref())
+        .count()
 }
 
 /// The queue of the values of one type in a lane, made at its first use.
@@ -779,18 +777,9 @@ impl DeferredCells {
             // in place. Their room stays: a rekey keeps or forgets the queues made, never
             // makes one, so it stays at least their count, counted again here, so that the
             // queues made after it take the places of those forgotten.
-            let values = lane
-                .values
-                .iter_mut()
-                .filter_map(|cell| cell.get_mut().as_ref())
-                .count();
-            let events = lane
-                .events
-                .iter_mut()
-                .filter_map(|cell| cell.get_mut().as_ref())
-                .count();
             let log = lane.log.get_mut();
-            log.made_kept(values, events);
+            log.made_values = queues_made(&mut lane.values);
+            log.made_events = queues_made(&mut lane.events);
             log.filled_values
                 .retain_mut(|key| match map.component(*key) {
                     Some(new) => {
