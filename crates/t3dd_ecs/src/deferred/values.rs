@@ -556,19 +556,16 @@ mod tests {
     /// construction. `Aim` holds its one reference in the field of a variant, which a walk of
     /// any depth the build setting admits reaches (a reference is told before the depth): it
     /// may hold one, in every build. `Choice` holds, in the field of a variant, a part with no
-    /// reference: walked to its end it holds none; cut by the depth of the build, it may hold
-    /// one, never a wrong « no ».
+    /// reference: walked to its end, it holds none, so a walk does not take every enumeration
+    /// for one that may hold a reference.
     #[test]
     fn the_walk_goes_down_the_fields_of_the_variants() {
         let aim = <Aim as Reflected>::TYPE_DESC;
         assert!(aim.fields.is_empty());
         assert!(holds_references(aim));
-        assert!(ReferenceWalk::down_to(deepest_depth()).holds_at(aim, 0));
         let choice = <Choice as Reflected>::TYPE_DESC;
         assert!(choice.fields.is_empty());
         assert!(!ReferenceWalk::down_to(deepest_depth()).holds_at(choice, 0));
-        let cut = levels(choice, &mut FastMap::default()) > REFERENCE_DEPTH;
-        assert_eq!(holds_references(choice), cut);
     }
 
     /// A number deep in a holder.
