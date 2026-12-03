@@ -1073,8 +1073,9 @@ fn run_turns(
 /// left for its rest, decided on the word in hand without a call nor a write, unless the task it
 /// just ran was of no band of an image: its rest reads the bit again. `after` is the band of the
 /// task it just ran, `None` with no task in hand; `slot` is the place `place`, held by the loop.
-/// With no task in hand, no request of priming is played here: only a departure is decided, by a
-/// call that takes the slot and the word alone. Whether it leaves.
+/// With no task in hand, no request of priming is played here: only a departure is decided, in
+/// line, without a call — a frame for a call would cost more than the exchange of the word, on
+/// some targets. Whether it leaves.
 #[inline(always)]
 fn ends_turn(
     shared: &Shared,
@@ -1090,7 +1091,7 @@ fn ends_turn(
         return false;
     }
     match after {
-        None => word != super::PRIMING_ASKED && leaves_at_look(slot, word),
+        None => word != super::PRIMING_ASKED && decides_to_leave(slot, word),
         Some(band) => {
             let off_image = !band.is_frame();
             (word != super::PRIMING_ASKED || off_image)
@@ -1099,17 +1100,9 @@ fn ends_turn(
     }
 }
 
-/// The word of departure of the worker of `slot`, read non-zero at the look of a turn with no
-/// task in hand, and not a request of priming alone: asked to leave, it decides here; kept by a
-/// growth meanwhile, it stays. Whether it leaves.
-#[cold]
-#[inline(never)]
-fn leaves_at_look(slot: &super::ParticipantSlot, word: u32) -> bool {
-    decides_to_leave(slot, word)
-}
-
 /// Whether the word of departure `word` of the worker of `slot` asks it to leave and it decides
-/// so; kept by a growth meanwhile, it stays.
+/// so; kept by a growth meanwhile, it stays. At the look of a turn with no task in hand, the word
+/// read non-zero and not a request of priming alone; and in `asked_at_turn`.
 #[inline]
 fn decides_to_leave(slot: &super::ParticipantSlot, word: u32) -> bool {
     super::departure_of(word) != super::STAYING && slot.state.decide_to_leave()
