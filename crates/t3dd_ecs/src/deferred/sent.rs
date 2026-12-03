@@ -130,7 +130,11 @@ impl World {
     /// Allocates nothing of its own.
     ///
     /// The table of the writers stays in the world, borrowed for writing, while the commands
-    /// run: any call of a command that reads or changes that table is refused as `Busy`.
+    /// run. A call of a command that needs the table finds it lent: what registers, retires or
+    /// gives lanes to writers, opens or writes a round, applies the changes waiting, looks a
+    /// writer up or drains again is refused as `Busy`; what only reports on the table answers
+    /// as for a table lent (`sent_commands_pending` says none waits, the bytes held and given
+    /// back count none of the lanes, the changes pending count as waiting).
     /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
     /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
     /// is at rest; a writer whose changes still wait keeps its lanes for its point of
@@ -162,7 +166,8 @@ impl World {
     }
 
     /// Runs the commands of `table` in the order of the key. The drain holds the table alone:
-    /// its writers, their cases and their lanes are read without a borrow of their own.
+    /// its writers, the output of their cases and the records of their lanes are reached
+    /// without a borrow of their own; only the output still borrows each case it reads.
     fn run_sent_commands(
         &mut self,
         table: &mut WriterTable,
@@ -216,8 +221,10 @@ impl World {
 }
 
 /// The table of the writers held while their commands run. Dropped on every way out of the
-/// drain, an unwinding panic included: it clears the marks of the round and empties the lanes
-/// of the writers whose changes are applied, their capacity kept, then gives the table back.
+/// drain, an unwinding panic included: it clears the mark `sent` of every writer, and each
+/// writer whose changes are applied has its lanes emptied, their capacity kept, and is at rest;
+/// a writer whose changes still wait keeps its lanes, and no number of round changes. Then the
+/// table is given back.
 struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
 
 impl Drop for SentRound<'_> {
