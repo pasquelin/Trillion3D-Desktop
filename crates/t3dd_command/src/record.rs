@@ -705,6 +705,9 @@ impl ScriptRun {
     /// A replay of `script`, its derived source numbered by `run`. `run` is never 0, nor the
     /// number of another replay still running on the same registry: two replays of one number
     /// share their source, and the end of one (`end`) would take the requests of the other out.
+    /// Nor is it the number of a replay ended whose mark of end is still owed: that mark frees
+    /// every place of its number, and an answer of the new replay would take one off the old
+    /// wait. At the simplest, a number is never taken again while the registry lives.
     pub fn new(script: Script, run: u32, grants: Grants, stop_on_error: bool) -> Self {
         Self {
             source: CallSource::replay(run, REPLAYED_SOURCE, grants),
