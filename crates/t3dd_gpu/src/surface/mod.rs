@@ -27,7 +27,7 @@ use crate::backend::surface::{
 use crate::device::GpuDevice;
 use crate::retire::widen;
 use crate::settings::surface::FinalCopyChoice;
-use crate::surface::table::{RecordId, RecordShape, SurfaceTable};
+use crate::surface::table::{AcquireBound, RecordId, RecordShape, SurfaceTable};
 use crate::tape::format::EXTENT_AXES;
 use crate::watch::image_thread;
 
@@ -156,9 +156,8 @@ pub struct GpuSurface {
     desc: SurfaceDesc,
     /// The list of one place its present submits.
     list: BatchList,
-    /// The bound of acquisition its record holds, written again only when it changes; `None`
-    /// before the first acquisition.
-    acquire_bound: Option<Option<NanoDuration>>,
+    /// The bound of acquisition its record holds, written again only when it changes.
+    acquire_bound: AcquireBound,
 }
 
 impl core::fmt::Debug for GpuSurface {
@@ -352,7 +351,7 @@ impl GpuDevice {
                 ..*desc
             },
             list: BatchList::with_places(1, 0),
-            acquire_bound: None,
+            acquire_bound: AcquireBound::NotYet,
         })
     }
 }
@@ -423,10 +422,14 @@ impl GpuSurface {
         self.check_device(device)?;
         self.take_marks();
         let acquired = self.backend.acquire(&self.target, timeout)?;
-        let bound = self.backend.takes_acquire_timeout().then_some(timeout);
-        if self.acquire_bound != Some(bound) {
+        let bound = if self.backend.takes_acquire_timeout() {
+            AcquireBound::Given(timeout)
+        } else {
+            AcquireBound::OfTheLayer
+        };
+        if self.acquire_bound != bound {
             self.table.write_acquire(self.record, bound);
-            self.acquire_bound = Some(bound);
+            self.acquire_bound = bound;
         }
         Ok(acquired.map(|image| SurfaceImage {
             image,
@@ -944,6 +947,43 @@ pub(crate) mod tests {
         }
         assert_eq!(images.len(), widen(surface.case_bound()));
         assert!(images.iter().all(|image| image.image.generation == 2));
+    }
+
+    #[test]
+    fn the_record_says_the_bound_of_acquisition() {
+        let bound = |device: &GpuDevice, made: &GpuSurface| {
+            device
+                .surfaces
+                .read(made.record.rank)
+                .map(|record| record.acquire_bound)
+        };
+        let device = device(&DeviceOptions::default());
+        let mut made = surface(&device);
+        assert_eq!(
+            bound(&device, &made),
+            Some(AcquireBound::NotYet),
+            "none yet"
+        );
+        // A delay given, even the longest, is said as given.
+        let longest = NanoDuration(u64::MAX);
+        drop(made.acquire(&device, longest));
+        assert_eq!(bound(&device, &made), Some(AcquireBound::Given(longest)));
+        // The same delay again leaves the record unwritten; another one is written.
+        let written = device.surfaces.sequence(made.record.rank);
+        drop(made.acquire(&device, longest));
+        assert_eq!(
+            device.surfaces.sequence(made.record.rank),
+            written,
+            "written on a change only"
+        );
+        drop(made.acquire(&device, NO_WAIT));
+        assert_eq!(bound(&device, &made), Some(AcquireBound::Given(NO_WAIT)));
+        // A realization that takes no delay: the layer of the API bounds the wait.
+        let (layer, _calls) =
+            device_probing_surfaces(SurfaceProbe::BoundByTheLayer, &DeviceOptions::default());
+        let mut bounded = surface(&layer);
+        drop(acquired(&mut bounded, &layer));
+        assert_eq!(bound(&layer, &bounded), Some(AcquireBound::OfTheLayer));
     }
 
     #[test]

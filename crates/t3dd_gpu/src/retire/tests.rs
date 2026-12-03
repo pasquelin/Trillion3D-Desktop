@@ -126,6 +126,8 @@ pub(crate) enum SurfaceProbe {
     /// Its devices pose neither a number of images nor a mode at a creation: refused by their
     /// name.
     WithoutChoices,
+    /// Its surfaces take no delay of acquisition: the layer of the API bounds the wait.
+    BoundByTheLayer,
 }
 
 /// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
@@ -436,6 +438,7 @@ impl DeviceSurfaceBackend for ProbeDevice {
         Ok(Box::new(CountedSurface {
             inner,
             calls: Arc::clone(&self.surface_calls),
+            bound_by_the_layer: self.surfaces == SurfaceProbe::BoundByTheLayer,
         }))
     }
 
@@ -448,6 +451,8 @@ impl DeviceSurfaceBackend for ProbeDevice {
 struct CountedSurface {
     inner: Box<dyn SurfaceBackend>,
     calls: Arc<AtomicU32>,
+    /// Whether it says it takes no delay of acquisition.
+    bound_by_the_layer: bool,
 }
 
 impl CountedSurface {
@@ -483,7 +488,7 @@ impl SurfaceBackend for CountedSurface {
     }
     fn takes_acquire_timeout(&self) -> bool {
         self.called();
-        self.inner.takes_acquire_timeout()
+        !self.bound_by_the_layer && self.inner.takes_acquire_timeout()
     }
     fn case_bound(&self) -> u32 {
         self.called();

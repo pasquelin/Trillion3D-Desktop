@@ -130,6 +130,7 @@ mod set {
     };
     use crate::backend::surface::PresentMode;
     use crate::commands::read::{device_of_job, export_path, hand_the_device, texture_png};
+    use crate::surface::table::AcquireBound;
 
     /// Fixed (format): the longest handle of a surface named in an argument, in bytes:
     /// `surface:<rank>v<generation>`, its two numbers of 32 bits, holds under it.
@@ -184,8 +185,8 @@ mod set {
         /// The mode in service; `chosen by the realization` while the realization chose it.
         #[reflect(trusted)]
         pub(crate) mode: String,
-        /// The bound of its last acquisition, in nanoseconds; absent where the layer of the API
-        /// bounds it (`acquire_bound_of_the_layer`).
+        /// The bound of its last acquisition, in nanoseconds; absent before any acquisition, or
+        /// where the layer of the API bounds it (`acquire_bound_of_the_layer`).
         pub(crate) acquire_bound_ns: Option<u64>,
         /// Whether the layer of the API bounds its acquisitions itself.
         pub(crate) acquire_bound_of_the_layer: bool,
@@ -280,8 +281,9 @@ mod set {
                             .mode
                             .map_or(MODE_CHOSEN, PresentMode::as_str)
                             .to_owned(),
-                        acquire_bound_ns: snapshot.acquire_bound.map(|bound| bound.0),
-                        acquire_bound_of_the_layer: snapshot.acquire_bound.is_none(),
+                        acquire_bound_ns: snapshot.acquire_bound.given_ns(),
+                        acquire_bound_of_the_layer: snapshot.acquire_bound
+                            == AcquireBound::OfTheLayer,
                         frame: snapshot.frame.0,
                         output: snapshot
                             .output

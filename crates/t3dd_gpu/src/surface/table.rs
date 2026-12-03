@@ -27,8 +27,58 @@ use crate::tape::format::EXTENT_AXES;
 const WRITING: u32 = 1;
 /// Fixed (format): the mode in service written while the realization chose it.
 const MODE_CHOSEN: u8 = u8::MAX;
-/// Fixed (format): the bound of acquisition written where the layer of the API bounds it.
-const BOUND_OF_THE_LAYER: u64 = u64::MAX;
+/// Fixed (format): the state of the bound of acquisition of a record before any acquisition.
+const ACQUIRE_NOT_YET: u8 = 0;
+/// Fixed (format): the state of the bound of acquisition of a record that holds a delay given.
+const ACQUIRE_GIVEN: u8 = 1;
+/// Fixed (format): the state of the bound of acquisition of a record where the layer of the API
+/// bounds it.
+const ACQUIRE_OF_THE_LAYER: u8 = 2;
+
+/// The bound of the acquisitions of a surface, as its record says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AcquireBound {
+    /// No acquisition yet.
+    NotYet,
+    /// The delay its caller gave the last acquisition, which the realization takes.
+    Given(NanoDuration),
+    /// The layer of the API bounds the wait; the realization takes no delay.
+    OfTheLayer,
+}
+
+impl AcquireBound {
+    /// Its byte of state and its word of delay, as a record holds them.
+    fn words(self) -> (u8, u64) {
+        match self {
+            Self::NotYet => (ACQUIRE_NOT_YET, 0),
+            Self::Given(delay) => (ACQUIRE_GIVEN, delay.0),
+            Self::OfTheLayer => (ACQUIRE_OF_THE_LAYER, 0),
+        }
+    }
+
+    /// The bound a byte of state and a word of delay say.
+    fn of_words(state: u8, delay: u64) -> Self {
+        match state {
+            ACQUIRE_GIVEN => Self::Given(NanoDuration(delay)),
+            ACQUIRE_OF_THE_LAYER => Self::OfTheLayer,
+            _ => Self::NotYet,
+        }
+    }
+
+    /// The delay given, in nanoseconds; `None` before any acquisition, or where the layer of
+    /// the API bounds it.
+    pub(crate) fn given_ns(self) -> Option<u64> {
+        match self {
+            Self::Given(delay) => Some(delay.0),
+            Self::NotYet | Self::OfTheLayer => None,
+        }
+    }
+}
+
+/// The byte of a mode in service in a record; `MODE_CHOSEN` while the realization chose it.
+fn mode_byte(mode: Option<PresentMode>) -> u8 {
+    mode.map_or(MODE_CHOSEN, |mode| mode as u8)
+}
 
 /// The words of one record.
 #[derive(Debug, Default)]
@@ -52,6 +102,9 @@ struct SurfaceRecord {
     cases: AtomicU32,
     modes: AtomicU8,
     mode: AtomicU8,
+    /// The state of its bound of acquisition: none yet, a delay given, or the layer's.
+    acquire_state: AtomicU8,
+    /// The delay given, when `acquire_state` says one.
     acquire_bound: AtomicU64,
     /// The handle word of the last output presented: its rank and generation; 0, none yet.
     output: AtomicU64,
@@ -169,8 +222,8 @@ pub(crate) struct SurfaceSnapshot {
     pub(crate) modes: u8,
     /// The mode in service; `None` while the realization chose it.
     pub(crate) mode: Option<PresentMode>,
-    /// The bound of the last acquisition; `None` where the layer of the API bounds it.
-    pub(crate) acquire_bound: Option<NanoDuration>,
+    /// The bound of the last acquisition.
+    pub(crate) acquire_bound: AcquireBound,
     /// The handle word of the last output presented, rank and generation; `None` before any.
     pub(crate) output: Option<(u32, u32)>,
     /// The number of the image of the last present.
@@ -311,8 +364,8 @@ impl SurfaceTable {
             record.taken.store(1, Ordering::Relaxed);
             record.output.store(0, Ordering::Relaxed);
             record.frame.store(0, Ordering::Relaxed);
-            record.mode.store(MODE_CHOSEN, Ordering::Relaxed);
-            record.acquire_bound.store(0, Ordering::Relaxed);
+            record.mode.store(mode_byte(None), Ordering::Relaxed);
+            write_acquire(record, AcquireBound::NotYet);
             for counter in &record.counters {
                 counter.store(0, Ordering::Relaxed);
             }
@@ -356,22 +409,13 @@ impl SurfaceTable {
     /// Writes the mode in service of the surface of `id`.
     pub(crate) fn write_mode(&self, id: RecordId, mode: Option<PresentMode>) {
         self.write(id.rank, |record| {
-            record.mode.store(
-                mode.map_or(MODE_CHOSEN, |mode| mode as u8),
-                Ordering::Relaxed,
-            );
+            record.mode.store(mode_byte(mode), Ordering::Relaxed);
         });
     }
 
-    /// Writes the bound of an acquisition of the surface of `id`; `None` where the layer of
-    /// the API bounds it.
-    pub(crate) fn write_acquire(&self, id: RecordId, bound: Option<NanoDuration>) {
-        self.write(id.rank, |record| {
-            record.acquire_bound.store(
-                bound.map_or(BOUND_OF_THE_LAYER, |bound| bound.0),
-                Ordering::Relaxed,
-            );
-        });
+    /// Writes the bound of an acquisition of the surface of `id`.
+    pub(crate) fn write_acquire(&self, id: RecordId, bound: AcquireBound) {
+        self.write(id.rank, |record| write_acquire(record, bound));
     }
 
     /// Writes what a present of the surface of `id` did: the handle word of its output, the
@@ -418,6 +462,16 @@ impl SurfaceTable {
     }
 }
 
+#[cfg(test)]
+impl SurfaceTable {
+    /// The sequence of the record of rank `rank`: it moves at each write.
+    pub(crate) fn sequence(&self, rank: u32) -> Option<u32> {
+        self.records
+            .get(widen(rank))
+            .map(|record| record.sequence.load(Ordering::Acquire))
+    }
+}
+
 /// Writes `shape` into `record`.
 fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
     let desc = &shape.desc;
@@ -441,6 +495,13 @@ fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
     record.modes.store(shape.modes, Ordering::Relaxed);
 }
 
+/// Writes `bound` into `record`.
+fn write_acquire(record: &SurfaceRecord, bound: AcquireBound) {
+    let (state, delay) = bound.words();
+    record.acquire_state.store(state, Ordering::Relaxed);
+    record.acquire_bound.store(delay, Ordering::Relaxed);
+}
+
 /// The words of `record`, read relaxed; `None` when no surface holds it.
 fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
     if record.taken.load(Ordering::Relaxed) == 0 {
@@ -448,7 +509,10 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
     }
     let byte = |word: &AtomicU8| usize::from(word.load(Ordering::Relaxed));
     let output = record.output.load(Ordering::Relaxed);
-    let bound = record.acquire_bound.load(Ordering::Relaxed);
+    let acquire_bound = AcquireBound::of_words(
+        record.acquire_state.load(Ordering::Relaxed),
+        record.acquire_bound.load(Ordering::Relaxed),
+    );
     let mut words = [0; COUNTER_WORDS];
     for (word, counter) in words.iter_mut().zip(&record.counters) {
         *word = counter.load(Ordering::Relaxed);
@@ -473,7 +537,7 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         cases: record.cases.load(Ordering::Relaxed),
         modes: record.modes.load(Ordering::Relaxed),
         mode: PresentMode::ALL.get(byte(&record.mode)).copied(),
-        acquire_bound: (bound != BOUND_OF_THE_LAYER).then_some(NanoDuration(bound)),
+        acquire_bound,
         output: (output != 0).then_some((
             u32::try_from(output & u64::from(u32::MAX)).unwrap_or(0),
             u32::try_from(output >> u32::BITS).unwrap_or(0),
