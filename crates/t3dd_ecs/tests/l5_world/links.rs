@@ -11,7 +11,10 @@ use t3dd_ecs::{
 };
 
 use crate::apply::deferred_world;
-use crate::support::{Bundle, CHUNK_SIZES, ChildOf, Holds, Mood, Outcome, PartOf, Remembers, key};
+use crate::support::{
+    Bundle, CHUNK_SIZES, ChildOf, Holds, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS, key,
+    steady_allocations,
+};
 
 /// The records an observer saw, in their order: the kind and the entity of each.
 #[derive(Clone, Default)]
@@ -230,6 +233,48 @@ fn a_destroyed_target_follows_the_rule_of_its_link() -> Outcome {
     let remembered = targets_of::<Remembers>(&world, rememberer)?;
     assert_eq!(remembered.len(), 1);
     assert!(!world.contains(remembered[0]));
+    Ok(())
+}
+
+#[test]
+fn a_cascade_under_the_three_rules_allocates_nothing() -> Outcome {
+    let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let writer = writers[0];
+    let keep = world.create_now(&mut Bundle::at(0.0))?;
+    let mut destroyed = 0;
+    // A round: a target with a mood, held twice, remembered, and the root of a cascade of parts
+    // two deep; the target destroyed, then the one that remembers it and one holder.
+    let mut round = |world: &mut World| -> Result<(), EcsError> {
+        let target = world.create_now(&mut Bundle {
+            mood: Some(Mood { level: 1.0 }),
+            ..Bundle::at(1.0)
+        })?;
+        let mut made = [EntityHandle::DANGLING; 4];
+        for slot in &mut made {
+            *slot = world.create_now(&mut Bundle::at(2.0))?;
+        }
+        let [holder, rememberer, part, sub] = made;
+        deferred(world, writer, &mut |deferred| {
+            deferred.relate(holder, target, Holds);
+            deferred.relate(keep, target, Holds);
+            deferred.relate(rememberer, target, Remembers);
+            deferred.relate(part, target, PartOf);
+            deferred.relate(sub, part, PartOf);
+        })?;
+        destroyed += deferred(world, writer, &mut |deferred| deferred.destroy(target))?.destroyed;
+        // The pair left dangling goes with its source.
+        destroyed += deferred(world, writer, &mut |deferred| {
+            deferred.destroy(rememberer);
+            deferred.destroy(holder);
+        })?
+        .destroyed;
+        Ok(())
+    };
+    assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
+    assert_eq!(destroyed, 5 * (WARM_ROUNDS + 1));
+    assert_eq!(census.live(), [keep]);
+    assert_eq!(world.status()?.links, 0);
+    assert_eq!(world.status()?.keyed_values, 0);
     Ok(())
 }
 

@@ -8,8 +8,8 @@ use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, Wor
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
-    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, Mood, Outcome, Position, Velocity, key,
-    layout, read,
+    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, Mood, Outcome, Position, Velocity,
+    WARM_ROUNDS, key, layout, read, steady_allocations,
 };
 
 /// Moving, not frozen.
@@ -330,7 +330,7 @@ fn bulk_allocates_nothing() -> Outcome {
     let heavy = key::<Heavy>(&world)?;
     let frozen = key::<Frozen>(&world)?;
     // A round: heavy entities created in one record, frozen, thawed, destroyed in bulk.
-    let round = |world: &mut World| -> Result<(), EcsError> {
+    let mut round = |world: &mut World| -> Result<(), EcsError> {
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
             deferred.create_n(
@@ -354,17 +354,43 @@ fn bulk_allocates_nothing() -> Outcome {
         }
         Ok(())
     };
-    for _ in 0..50 {
-        round(&mut world)?;
-    }
-    let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| {
-        outcome = round(&mut world);
-    })
-    .count_total;
-    outcome?;
-    assert_eq!(allocations, 0);
+    assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
     assert_eq!(census.live().len(), 300);
     assert!(!world.has(census.live()[0], heavy)?);
+    Ok(())
+}
+
+#[test]
+fn bulk_by_types_outside_the_archetypes_allocates_nothing() -> Outcome {
+    let (mut world, census, writer) = heavy_and_light(0, 300)?;
+    // A round: calm and moody heavy entities created, the calm ones destroyed by a filter
+    // without a keyed type, then the others by a filter without a link.
+    let mut destroyed = [0_u32; 2];
+    let mut round = |world: &mut World| -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for mood in [None, Some(Mood { level: 1.0 })] {
+                deferred.create_n(
+                    &mut Bundle {
+                        heavy: Some(Heavy::default()),
+                        mood,
+                        ..Bundle::at(1.0)
+                    },
+                    100,
+                );
+            }
+        })?;
+        world.write_queued_now()?;
+        for (count, filter) in destroyed.iter_mut().zip([&CALM_HEAVY, &EMPTY_HANDED]) {
+            record_bulk(world, writer, Bulk::Destroy(filter))?;
+            *count += world.write_queued_now()?.destroyed;
+        }
+        Ok(())
+    };
+    assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
+    // Each filter destroyed its hundred, every round.
+    assert_eq!(destroyed, [100 * (WARM_ROUNDS + 1); 2]);
+    assert_eq!(census.live().len(), 300);
+    assert_eq!(world.status()?.keyed_values, 0);
     Ok(())
 }

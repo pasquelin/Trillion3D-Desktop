@@ -345,6 +345,25 @@ pub fn read<T: Component + Reflect + Copy>(
         .ok_or(EcsError::WrongType)
 }
 
+/// The rounds a world plays before its allocations are counted: enough for every list it keeps
+/// to reach the room the round needs.
+pub const WARM_ROUNDS: u32 = 50;
+
+/// The allocations of one `round` of `world`, played once it is warm (`WARM_ROUNDS` rounds
+/// before): what a test of a hot path asks to be zero.
+pub fn steady_allocations(
+    world: &mut World,
+    round: &mut dyn FnMut(&mut World) -> Result<(), EcsError>,
+) -> Result<u64, EcsError> {
+    for _ in 0..WARM_ROUNDS {
+        round(world)?;
+    }
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
+    outcome?;
+    Ok(allocations)
+}
+
 /// A mix of 32 bits, the same on every machine: what the scripts decide by.
 pub fn mix(value: u64) -> u32 {
     let mut x = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
