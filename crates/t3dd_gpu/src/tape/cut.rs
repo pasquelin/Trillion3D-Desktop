@@ -11,7 +11,7 @@ use crate::binding::{SamplerId, ViewId};
 use crate::memory::kinds::DeviceObject;
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::queue::QueueRole;
-use crate::tape::format::{CommandWords, Opcode};
+use crate::tape::format::{CommandWords, Opcode, WordSink};
 use crate::tape::recorder::PassRecorder;
 
 /// Stages of the pipelines, as a set of bits.
@@ -277,8 +277,9 @@ fn queue_word(role: QueueRole) -> u32 {
     u32::try_from(role.rank()).unwrap_or(u32::MAX)
 }
 
-/// The words of `cut`, given one by one to `word`.
-fn write_cut(cut: &SyncCut, word: &mut dyn FnMut(u32)) {
+/// Writes the words of `cut` into `sink`.
+fn write_cut(cut: &SyncCut, sink: &mut impl WordSink) {
+    let mut word = |value| sink.word(value);
     match *cut {
         SyncCut::Stages {
             before,
@@ -436,10 +437,10 @@ impl PassRecorder<'_> {
             let (group, after) = rest.split_at(taken);
             rest = after;
             let count = u32::try_from(group.len()).unwrap_or(u32::MAX);
-            self.encoded_command(Opcode::Cuts, words, |word| {
-                word(count);
+            self.command(Opcode::Cuts, words, |sink| {
+                sink.word(count);
                 for cut in group {
-                    write_cut(cut, word);
+                    write_cut(cut, sink);
                 }
             });
         }
@@ -450,6 +451,15 @@ impl PassRecorder<'_> {
 mod tests {
     use super::*;
     use core::sync::atomic::AtomicU32;
+
+    /// The words written, for a test.
+    struct Written(Vec<u32>);
+
+    impl WordSink for Written {
+        fn word(&mut self, word: u32) {
+            self.0.push(word);
+        }
+    }
 
     #[test]
     fn every_cut_reads_back_as_written() {
@@ -489,16 +499,16 @@ mod tests {
                 texture: TextureId::from_raw(raw),
             },
         ];
-        let mut written = vec![u32::try_from(cuts.len()).unwrap_or(0)];
+        let mut written = Written(vec![u32::try_from(cuts.len()).unwrap_or(0)]);
         for cut in &cuts {
-            let before = written.len();
-            write_cut(cut, &mut |word| written.push(word));
+            let before = written.0.len();
+            write_cut(cut, &mut written);
             assert_eq!(
-                written.len() - before,
+                written.0.len() - before,
                 usize::try_from(cut_words(cut)).unwrap_or(0)
             );
         }
-        let words: Vec<AtomicU32> = written.into_iter().map(AtomicU32::new).collect();
+        let words: Vec<AtomicU32> = written.0.into_iter().map(AtomicU32::new).collect();
         let read: Vec<SyncCut> = read_cuts(CommandWords::new(&words)).collect();
         assert_eq!(read, cuts);
     }

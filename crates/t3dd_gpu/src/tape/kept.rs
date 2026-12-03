@@ -370,7 +370,7 @@ impl ChunkPool {
             .ok()
             .and_then(|mut shape| shape.take());
         if let Some(shape) = shape {
-            self.give_back(shape);
+            self.give_tape(shape.first);
         }
         let form = part
             .form
@@ -786,6 +786,13 @@ pub(crate) mod tests {
     use crate::encode::ImageTape;
     use crate::encode::tests::Images;
     use crate::memory::kinds::DeviceObject;
+    use crate::model::handles::BufferId;
+    use crate::queue::QueueRole;
+    use crate::readback::ReadSource;
+    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::settings::tape::{CHUNK_BYTES_LOWEST, WORD_BYTES};
+    use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
+    use crate::tape::recorder::{PassHeader, PassRegion};
 
     /// Resubmits `form` alone on `queue` of the reference `device`, as an image does: verified,
     /// then submitted as the entry of a list.
@@ -802,13 +809,6 @@ pub(crate) mod tests {
             .submit(queue, &mut list, &[])
             .map_err(KeptStale::Refused)
     }
-    use crate::model::handles::BufferId;
-    use crate::queue::QueueRole;
-    use crate::readback::ReadSource;
-    use crate::retire::tests::{buffer_desc, device, reference};
-    use crate::settings::tape::{CHUNK_BYTES_LOWEST, WORD_BYTES};
-    use crate::tape::format::{BufferCopy, BufferRange, BufferRef};
-    use crate::tape::recorder::{PassHeader, PassRegion};
 
     /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
     const HEADER: PassHeader<'static> = PassHeader {

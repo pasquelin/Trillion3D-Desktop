@@ -30,7 +30,6 @@ use crate::model::error::GpuError;
 use crate::retire::widen;
 use crate::settings::tape::{TapeOptions, TapeSizes};
 use crate::tape::kept::{KeptParts, KeptRetreat};
-use crate::tape::recorder::TapeShape;
 
 /// Fixed (format): the link word of a chunk that ends its tape.
 pub(crate) const NO_LINK: u32 = 0;
@@ -170,13 +169,9 @@ impl ChunkPool {
         let _ = self.free.push(chunk);
     }
 
-    /// Gives back the chunks of the tape of `shape`: the routine of the drop of a tape, and of
-    /// whoever ends the last hold on a part of the kept table.
-    pub(crate) fn give_back(&self, shape: TapeShape) {
-        self.give_tape(shape.first);
-    }
-
-    /// Gives back the chunks of the tape that starts at `first`, following their links.
+    /// Gives back the chunks of the tape that starts at `first`, following their links: the
+    /// routine of the drop of a tape or a recorder, and of whoever ends the last hold on a part
+    /// of the kept table.
     pub(crate) fn give_tape(&self, first: u32) {
         let mut chunk = Some(first);
         while let Some(held) = chunk {

@@ -137,11 +137,21 @@ fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
     view.setting(name).and_then(SettingValue::as_unsigned)
 }
 
+/// The unsigned setting `name` the view reads, when it fits.
+fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
+    setting_unsigned(view, name).and_then(|value| u32::try_from(value).ok())
+}
+
 /// The unsigned setting `name` the view reads, else `default`.
 fn setting_or(view: &FactView<'_>, name: &str, default: u32) -> u32 {
-    setting_unsigned(view, name)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(default)
+    setting_u32(view, name).unwrap_or(default)
+}
+
+/// `count` brought within `range`.
+fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
+    u32::try_from(count)
+        .unwrap_or(*range.end())
+        .clamp(*range.start(), *range.end())
 }
 
 /// W, the bytes of the worst image: `commands` commands of `TYPICAL_COMMAND_WORDS` words.
@@ -186,9 +196,7 @@ pub(crate) fn chunk_bytes_of(ceiling: Option<u64>, commands: u32, tapes: u32) ->
     let average = worst_image_bytes(commands) / u64::from(tapes.max(1));
     let share = ceiling.min(average);
     let power = share.checked_ilog2().map_or(0, |power| 1_u64 << power);
-    u32::try_from(power)
-        .unwrap_or(CHUNK_BYTES_HIGHEST)
-        .clamp(CHUNK_BYTES_LOWEST, CHUNK_BYTES_HIGHEST)
+    count_within(power, CHUNK_BYTES_LOWEST..=CHUNK_BYTES_HIGHEST)
 }
 
 /// `gpu.tape.chunk_bytes` on the facts and the settings the view reads: `chunk_bytes_of` under
@@ -227,17 +235,13 @@ pub(crate) fn chunks_rule(worst: WorstImage, chunk_bytes: u32, kept_tapes: u32) 
     let chunks = per_image
         .saturating_mul(u64::from(worst.images))
         .saturating_add(u64::from(kept_tapes));
-    u32::try_from(chunks)
-        .unwrap_or(CHUNKS_HIGHEST)
-        .clamp(CHUNKS_LOWEST, CHUNKS_HIGHEST)
+    count_within(chunks, CHUNKS_LOWEST..=CHUNKS_HIGHEST)
 }
 
 /// `gpu.tape.chunks` as a default derived from the settings it reads; the size of a chunk is
 /// the one set, else the one of its own rule.
 fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let chunk_bytes = setting_unsigned(view, CHUNK_BYTES)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or_else(|| chunk_bytes_rule(view));
+    let chunk_bytes = setting_u32(view, CHUNK_BYTES).unwrap_or_else(|| chunk_bytes_rule(view));
     let worst = WorstImage {
         commands: setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
         tapes: setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
@@ -401,13 +405,6 @@ pub(crate) fn kept_service_budget(step_ns: u128, fraction: u32) -> u32 {
         )
 }
 
-/// `count` brought within `range`.
-fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
-    u32::try_from(count)
-        .unwrap_or(*range.end())
-        .clamp(*range.start(), *range.end())
-}
-
 /// `gpu.pools.spare`: one spare reserve per worker that may play a part of the encoding, the
 /// frame workers `frame` and the service workers `service` (an absent count is 0); with none,
 /// the caller alone, 1.
@@ -438,11 +435,6 @@ pub(crate) fn pool_max_per_queue_of(
         .saturating_mul(u64::from(growth));
     let reserves = u64::from(participants).saturating_add(reservoirs);
     count_within(reserves, PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST)
-}
-
-/// The unsigned setting `name` the view reads, when it fits.
-fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
-    setting_unsigned(view, name).and_then(|value| u32::try_from(value).ok())
 }
 
 /// `gpu.pools.spare` on the settings the view reads.

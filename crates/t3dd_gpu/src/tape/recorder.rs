@@ -39,7 +39,7 @@ use crate::tape::format::{
     EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch, MAX_COMMAND_WORDS, Opcode,
     RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS, ReadKind, RenderPassDesc,
     TEXELS_WORDS, TextureCopy, TimingLabel, WIDE_WORDS, WordSink, accel_word, header,
-    pipeline_word, read_header, texture_copy_kind,
+    pipeline_word, read_header,
 };
 
 /// The kinds of pass a tape records.
@@ -247,7 +247,7 @@ pub struct PassRecorder<'d> {
 }
 
 /// The words of a command being written into a chunk.
-struct ChunkSink<'p> {
+pub(crate) struct ChunkSink<'p> {
     words: &'p [AtomicU32],
     at: u32,
     /// Whether the command names the buffer of the upload ring.
@@ -367,7 +367,12 @@ impl<'d> PassRecorder<'d> {
     /// the tape; a refused tape counts it instead. A command longer than a chunk is refused
     /// too: a recorder never writes one.
     #[inline]
-    fn command(&mut self, opcode: Opcode, words: u32, write: impl FnOnce(&mut ChunkSink<'_>)) {
+    pub(crate) fn command(
+        &mut self,
+        opcode: Opcode,
+        words: u32,
+        write: impl FnOnce(&mut ChunkSink<'_>),
+    ) {
         let pool: &'d ChunkPool = self.pool;
         let room = pool.chunk_words() - LINK_WORDS;
         let fits = words < room && words <= MAX_COMMAND_WORDS;
@@ -426,17 +431,6 @@ impl<'d> PassRecorder<'d> {
     /// header and its link.
     pub(crate) fn command_words_limit(&self) -> u32 {
         (self.pool.chunk_words() - LINK_WORDS - 1).min(MAX_COMMAND_WORDS)
-    }
-
-    /// Writes a command of `opcode` and `words` words, which `write` gives one by one to the
-    /// function it receives: the cuts.
-    pub(crate) fn encoded_command(
-        &mut self,
-        opcode: Opcode,
-        words: u32,
-        write: impl FnOnce(&mut dyn FnMut(u32)),
-    ) {
-        self.command(opcode, words, |sink| write(&mut |word| sink.word(word)));
     }
 
     /// Binds `pipeline`.
@@ -528,14 +522,7 @@ impl<'d> PassRecorder<'d> {
                 what: "a range send in a render pass",
             });
         }
-        let step = u64::from(
-            self.device
-                .capabilities()
-                .profile()
-                .limits
-                .upload_align_bytes,
-        )
-        .max(1);
+        let step = self.upload_step();
         let target = ranges.buffer();
         let region = self.header.region;
         let mut ring_refused = false;
@@ -547,6 +534,19 @@ impl<'d> PassRecorder<'d> {
                 .add_refused_upload_bytes(region.index, ranges.pending_bytes());
         }
         outcome
+    }
+
+    /// The copy step of the upload ring and of the rows of a read back on this device,
+    /// `GpuLimits::upload_align_bytes`, one at least.
+    fn upload_step(&self) -> u64 {
+        u64::from(
+            self.device
+                .capabilities()
+                .profile()
+                .limits
+                .upload_align_bytes,
+        )
+        .max(1)
     }
 
     /// Sends one span of a buffer of ranges, `bytes` at `offset` of `target`: what
@@ -696,13 +696,14 @@ impl<'d> PassRecorder<'d> {
 
     /// A copy of texels.
     pub fn copy_texture(&mut self, copy: &TextureCopy) {
-        let (from, to) = match copy {
-            TextureCopy::BufferToTexture { .. } => (TEXELS_WORDS, REGION_WORDS),
-            TextureCopy::TextureToBuffer { .. } => (REGION_WORDS, TEXELS_WORDS),
-            TextureCopy::TextureToTexture { .. } => (REGION_WORDS, REGION_WORDS),
+        let ends = match copy {
+            TextureCopy::BufferToTexture { .. } | TextureCopy::TextureToBuffer { .. } => {
+                TEXELS_WORDS + REGION_WORDS
+            }
+            TextureCopy::TextureToTexture { .. } => REGION_WORDS + REGION_WORDS,
         };
-        self.command(Opcode::CopyTexture, 1 + from + to + EXTENT_WORDS, |sink| {
-            sink.word(texture_copy_kind(copy));
+        self.command(Opcode::CopyTexture, 1 + ends + EXTENT_WORDS, |sink| {
+            sink.word(copy.kind() as u32);
             let extent = match copy {
                 TextureCopy::BufferToTexture { from, to, extent } => {
                     sink.texels(from);
@@ -772,17 +773,9 @@ impl<'d> PassRecorder<'d> {
             ReadSource::Texture { extent, format, .. } => {
                 // The bytes of a texel from the format its caller declares: no lock, no table.
                 let texel = format.texel_bytes();
-                let align = u64::from(
-                    self.device
-                        .capabilities()
-                        .profile()
-                        .limits
-                        .upload_align_bytes,
-                )
-                .max(1);
                 let row = u64::from(extent[0])
                     .checked_mul(texel)
-                    .and_then(|row| row.checked_next_multiple_of(align))
+                    .and_then(|row| row.checked_next_multiple_of(self.upload_step()))
                     .ok_or(past)?;
                 let bytes = u64::from(extent[1]).checked_mul(row).ok_or(past)?;
                 (bytes, row, READ_TEXTURE_WORDS)
@@ -1133,7 +1126,7 @@ impl Iterator for DeclaredAccesses<'_> {
 impl Drop for CommandTape {
     fn drop(&mut self) {
         if self.owns_chunks {
-            self.pool.give_back(self.shape);
+            self.pool.give_tape(self.shape.first);
         }
     }
 }
@@ -1658,9 +1651,9 @@ mod tests {
                     .begin_copy(&HEADER)
                     .unwrap_or_else(|error| panic!("a pass: {error}"));
                 for _ in 0..per_tape {
-                    recorder.encoded_command(Opcode::Cuts, typical - 1, |word| {
+                    recorder.command(Opcode::Cuts, typical - 1, |sink| {
                         for _ in 1..typical {
-                            word(0);
+                            sink.word(0);
                         }
                     });
                 }

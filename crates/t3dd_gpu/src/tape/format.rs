@@ -318,6 +318,16 @@ pub struct TextureRegion {
     pub y: u32,
 }
 
+impl TextureRegion {
+    /// Its handle word and its place, `[mip, layer, x, y]`.
+    const fn place(&self) -> (HandleWord, [u32; PLACE_FIELDS]) {
+        (
+            HandleWord::of(HandleKind::Texture, self.texture.raw()),
+            [self.mip, self.layer, self.x, self.y],
+        )
+    }
+}
+
 /// The texels of a buffer laid out in rows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BufferTexels {
@@ -507,12 +517,12 @@ pub(crate) const WIDE_WORDS: u32 = PAIR as u32;
 /// Fixed (format): the words of a range of a buffer: its handle, its offset, its bytes.
 pub(crate) const RANGE_WORDS: u32 = HandleWord::WORDS + 2 * WIDE_WORDS;
 /// Fixed (format): the words of a place in a texture: its handle, level, layer, x, y.
-pub(crate) const REGION_WORDS: u32 = HandleWord::WORDS + 4;
+pub(crate) const REGION_WORDS: u32 = HandleWord::WORDS + PLACE_FIELDS as u32;
 /// Fixed (format): the words of the rows of a buffer: its range and the bytes of a row.
 pub(crate) const TEXELS_WORDS: u32 = RANGE_WORDS + 1;
 /// Fixed (format): the words of an attachment: its place, its load (its kind and four
 /// channels), its store.
-pub(crate) const ATTACHMENT_WORDS: u32 = REGION_WORDS + 1 + 4 + 1;
+pub(crate) const ATTACHMENT_WORDS: u32 = REGION_WORDS + 1 + CHANNELS as u32 + 1;
 /// Fixed (format): the words of a batch of indirect draws: two ranges, the most draws and the
 /// bytes of a record.
 pub(crate) const INDIRECT_WORDS: u32 = 2 * RANGE_WORDS + 2;
@@ -545,11 +555,6 @@ const fn load_kind(load: LoadAction) -> u32 {
         LoadAction::Clear(_) => LoadKind::Clear,
         LoadAction::DontCare => LoadKind::DontCare,
     }) as u32
-}
-
-/// The kinds of a copy of texels, as a word.
-pub(crate) const fn texture_copy_kind(copy: &TextureCopy) -> u32 {
-    copy.kind() as u32
 }
 
 /// The kinds of a store action, as their word says them.
@@ -594,10 +599,8 @@ pub(crate) trait WordSink {
 
     /// Writes a place in a texture.
     fn region(&mut self, region: &TextureRegion) {
-        self.place(
-            HandleWord::of(HandleKind::Texture, region.texture.raw()),
-            [region.mip, region.layer, region.x, region.y],
-        );
+        let (texture, place) = region.place();
+        self.place(texture, place);
     }
 
     /// Writes the place `[mip, layer, x, y]` of the texture `texture` names.
@@ -616,12 +619,8 @@ pub(crate) trait WordSink {
 
     /// Writes an attachment.
     fn attachment(&mut self, target: &TextureRegion, load: LoadAction, store: StoreAction) {
-        self.attachment_at(
-            HandleWord::of(HandleKind::Texture, target.texture.raw()),
-            [target.mip, target.layer, target.x, target.y],
-            load,
-            store == StoreAction::Store,
-        );
+        let (texture, place) = target.place();
+        self.attachment_at(texture, place, load, store == StoreAction::Store);
     }
 
     /// Writes an attachment at the place `place` of the texture `texture` names, stored or
