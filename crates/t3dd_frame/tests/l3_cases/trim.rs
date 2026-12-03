@@ -8,8 +8,8 @@ use t3dd_ecs::{Component, ReflectedValues};
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::ServiceTemplate;
 
-use super::trial::{Mark, SECOND, add_served_track, core, service_graph, service_lots};
-use crate::l2_common::{Rig, wait_for, within};
+use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
+use crate::l2_common::{Rig, service_lots, wait_for, within};
 
 /// The size of the test: the entities made then destroyed, so that the world keeps emptied
 /// chunks well past its spare ones.

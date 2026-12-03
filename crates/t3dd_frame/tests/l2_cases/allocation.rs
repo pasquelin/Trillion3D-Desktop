@@ -5,7 +5,7 @@
 //! sees an allocation.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,13 +14,12 @@ use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
-use t3dd_tasks::Band;
 
-use super::lots::{jam, short_queues};
+use super::lots::with_refused_track;
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    images_made, locked, main_service, settle_but_held, within,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    images_made, locked, main_service, service_lots, settle_but_held, within,
 };
 
 #[test]
@@ -222,37 +221,30 @@ fn host_driven_images_allocate_nothing() {
 #[test]
 fn a_refused_lot_allocates_nothing() {
     within(|| {
-        let config = short_queues();
-        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.alloc_refused", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        let release = Arc::new(AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
-        jam(&rig, &release, &config, &[Band::Frame]);
-        let refused = |rig: &Rig| {
-            rig.conductor
-                .track_lots(track)
-                .map_or(0, |(_, refused)| refused[0])
-        };
-        let mut now = start.0 + STEP_120;
-        let _ = rig.cycle(Nanos(now));
-        let before = refused(&rig);
-        assert!(before >= 1, "the lot was refused");
-        let allocations = allocation_counter::measure(|| {
-            for _ in 0..200 {
-                now += STEP_120 / 2;
-                let _ = rig.cycle(Nanos(now));
-            }
+        with_refused_track("l2.alloc_refused", |setup| {
+            let (rig, track) = (&mut setup.rig, setup.track);
+            let refused = |rig: &Rig| {
+                rig.conductor
+                    .track_lots(track)
+                    .map_or(0, |(_, refused)| refused[0])
+            };
+            let mut now = setup.start.0 + STEP_120;
+            let _ = rig.cycle(Nanos(now));
+            let before = refused(rig);
+            assert!(before >= 1, "the lot was refused");
+            let allocations = allocation_counter::measure(|| {
+                for _ in 0..200 {
+                    now += STEP_120 / 2;
+                    let _ = rig.cycle(Nanos(now));
+                }
+            });
+            assert_eq!(
+                allocations.count_total, 0,
+                "a lot refused and retried allocates nothing"
+            );
+            assert!(refused(rig) > before, "the lot was retried, and refused");
+            assert!(!rig.conductor.in_flight_of(track), "its input is home");
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "a lot refused and retried allocates nothing"
-        );
-        assert!(refused(&rig) > before, "the lot was retried, and refused");
-        assert!(!rig.conductor.in_flight_of(track), "its input is home");
     });
 }
 
@@ -495,14 +487,9 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         // The lot of service held out.
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
-        let lots = |rig: &Rig| {
-            rig.conductor
-                .track_lots(main)
-                .map_or(0, |(lots, _)| lots[1])
-        };
-        let before = lots(&rig);
+        let before = service_lots(&rig, main);
         let started = Instant::now();
-        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "no lot of service"
@@ -578,14 +565,9 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         // The lot of service held out, with the three lists of returns.
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
-        let lots = |rig: &Rig| {
-            rig.conductor
-                .track_lots(main)
-                .map_or(0, |(lots, _)| lots[1])
-        };
-        let before = lots(&rig);
+        let before = service_lots(&rig, main);
         let started = Instant::now();
-        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "no lot of service"

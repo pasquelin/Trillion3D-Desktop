@@ -135,46 +135,79 @@ static FILL: TaskKind = TaskKind {
     run: fill,
 };
 
+/// A track of 120 steps a second, `probe` its probe, at home at `start`, whose next lot is
+/// refused: every worker of `rig` held until `release`, every queue of the bands of a frame
+/// full.
+pub(super) struct RefusedTrack {
+    pub rig: Rig,
+    pub probe: Arc<Probe>,
+    pub track: TrackId,
+    pub start: Nanos,
+    pub release: Arc<core::sync::atomic::AtomicBool>,
+}
+
+/// Runs `body` on a `RefusedTrack` named `name`. The workers are released once `body` is done,
+/// or has failed, before the rig goes: never a rig that waits for its held workers.
+pub(super) fn with_refused_track(name: &str, body: impl FnOnce(&mut RefusedTrack)) {
+    let config = short_queues();
+    let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track(name, Rate::whole(120), false, &probe, service);
+    let start = rig.conductor.time();
+    rig.settle(start);
+    let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let mut refused = RefusedTrack {
+        rig,
+        probe,
+        track,
+        start,
+        release: Arc::clone(&release),
+    };
+    // Taken after the rig, dropped before it.
+    let _lift = Lift::new(&release, true);
+    jam(&refused.rig, &release, &config, &[Band::Frame]);
+    body(&mut refused);
+}
+
 #[test]
 fn refused_run_is_retried() {
     within(|| {
-        let config = short_queues();
-        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.refused", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        // Every worker held, every queue of the bands of a frame full: the next lot is
-        // refused.
-        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
-        jam(&rig, &release, &config, &[Band::Frame]);
-        let now = Nanos(start.0 + STEP_120);
-        let report = rig.cycle(now);
-        // Refused, the lot is tried again within a period, or when a lot comes back: the
-        // loop never spins on a full queue.
-        assert!(
-            report.deadline.is_some_and(|deadline| deadline > now),
-            "{report:?}"
-        );
-        let refused = rig
-            .conductor
-            .track_lots(track)
-            .map_or(0, |(_, refused)| refused[0]);
-        assert!(refused >= 1, "the lot was refused");
-        assert_eq!(rig.conductor.status().run_refused[0], refused);
-        assert!(!rig.conductor.in_flight_of(track), "the input came back");
-        release.store(true, Ordering::Release);
-        wait_for("the lot retried", || {
-            rig.settle(Nanos(start.0 + STEP_120));
-            probe.count_of(track) >= 2
+        with_refused_track("l2.refused", |refused| {
+            let RefusedTrack {
+                rig,
+                probe,
+                track,
+                start,
+                release,
+            } = refused;
+            let (track, start) = (*track, *start);
+            let now = Nanos(start.0 + STEP_120);
+            let report = rig.cycle(now);
+            // Refused, the lot is tried again within a period, or when a lot comes back: the
+            // loop never spins on a full queue.
+            assert!(
+                report.deadline.is_some_and(|deadline| deadline > now),
+                "{report:?}"
+            );
+            let refused = rig
+                .conductor
+                .track_lots(track)
+                .map_or(0, |(_, refused)| refused[0]);
+            assert!(refused >= 1, "the lot was refused");
+            assert_eq!(rig.conductor.status().run_refused[0], refused);
+            assert!(!rig.conductor.in_flight_of(track), "the input came back");
+            release.store(true, Ordering::Release);
+            wait_for("the lot retried", || {
+                rig.settle(Nanos(start.0 + STEP_120));
+                probe.count_of(track) >= 2
+            });
+            assert_eq!(
+                probe.steps_of(track),
+                vec![0, 1],
+                "no step lost nor played twice"
+            );
         });
-        assert_eq!(
-            probe.steps_of(track),
-            vec![0, 1],
-            "no step lost nor played twice"
-        );
     });
 }
 

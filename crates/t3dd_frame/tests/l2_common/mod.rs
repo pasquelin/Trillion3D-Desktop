@@ -22,7 +22,7 @@ use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
-    ImageReport, ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter,
+    ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputStage, ParkWaiter,
     TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
@@ -1006,4 +1006,11 @@ pub fn spec(name: &str, rate: Rate, step_mode: StepMode, paused: bool) -> TrackS
 /// Whether two lots overlapped in time.
 pub fn overlap(a: &LotSeen, b: &LotSeen) -> bool {
     a.start < b.end && b.start < a.end
+}
+
+/// The lots of service `track` launched.
+pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }
