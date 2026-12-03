@@ -182,10 +182,10 @@ pub(crate) struct ApplyState {
     /// The types of links that hold a pair, in the order of their stable names, with the rule
     /// of each: found once per application, so that a destruction walks no type nothing links
     /// (docs/design/ecs.md §3.18).
-    live_links: Vec<(ComponentKey, OnTargetDestroyed)>,
+    occupied_links: Vec<(ComponentKey, OnTargetDestroyed)>,
     /// The keyed types that hold a value, found with them.
-    live_keyed: Vec<ComponentKey>,
-    /// The searches of the stores a destruction walks (`find_live_stores` past its first
+    occupied_keyed: Vec<ComponentKey>,
+    /// The searches of the stores a destruction walks (`find_occupied_stores` past its first
     /// read), counted for the tests only.
     #[cfg(test)]
     store_finds: u64,
@@ -289,8 +289,8 @@ impl ApplyState {
             bytes(&self.terms),
             bytes(&self.cascade),
             bytes(&self.spared),
-            bytes(&self.live_links),
-            bytes(&self.live_keyed),
+            bytes(&self.occupied_links),
+            bytes(&self.occupied_keyed),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
             bytes(&self.asking),
@@ -324,8 +324,8 @@ impl ApplyState {
         self.terms = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
-        self.live_links = Vec::new();
-        self.live_keyed = Vec::new();
+        self.occupied_links = Vec::new();
+        self.occupied_keyed = Vec::new();
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
@@ -511,10 +511,10 @@ struct Planner<'a> {
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
     /// Whether the stores of links and of keyed values that hold something are found for this
-    /// application (`find_live_stores`): false at its start, and again when the plan fills an
+    /// application (`find_occupied_stores`): false at its start, and again when the plan fills an
     /// empty one. Never kept from one application to the next, which immediate changes, a
     /// change of keys or a trim may come between.
-    live_found: bool,
+    stores_found: bool,
 }
 
 impl World {
@@ -578,7 +578,7 @@ impl World {
             check,
             first_not_reached: None,
             clearing: None,
-            live_found: false,
+            stores_found: false,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -1645,8 +1645,8 @@ impl Planner<'_> {
         })?;
         // A value added to a store empty until now, and missing from the stores found: they
         // are found again.
-        if self.live_found && !replaced && values == 1 {
-            self.live_found = self.st.live_keyed.contains(&key);
+        if self.stores_found && !replaced && values == 1 {
+            self.stores_found = self.st.occupied_keyed.contains(&key);
         }
         self.change.touch(&[key]);
         Ok(!replaced)
@@ -2155,8 +2155,12 @@ impl Planner<'_> {
         })?;
         // A pair added to a store empty until now, and missing from the stores found: they are
         // found again.
-        if self.live_found && linked == Linked::New && pairs == 1 {
-            self.live_found = self.st.live_links.iter().any(|&(listed, _)| listed == key);
+        if self.stores_found && linked == Linked::New && pairs == 1 {
+            self.stores_found = self
+                .st
+                .occupied_links
+                .iter()
+                .any(|&(listed, _)| listed == key);
         }
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
@@ -2220,7 +2224,7 @@ impl Planner<'_> {
         if self.live(entity).is_none() {
             return Ok(());
         }
-        self.find_live_stores()?;
+        self.find_occupied_stores()?;
         self.destroy_found(cx, entity)
     }
 
@@ -2234,8 +2238,8 @@ impl Planner<'_> {
     /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
     /// when one was empty and is missing from the lists; a store emptied meanwhile stays in
     /// the lists, a walk for nothing, and filled again needs no new search.
-    fn find_live_stores(&mut self) -> Result<(), EcsError> {
-        if self.live_found {
+    fn find_occupied_stores(&mut self) -> Result<(), EcsError> {
+        if self.stores_found {
             return Ok(());
         }
         #[cfg(test)]
@@ -2244,12 +2248,12 @@ impl Planner<'_> {
         }
         let cells = self.cells;
         let ApplyState {
-            live_links,
-            live_keyed,
+            occupied_links,
+            occupied_keyed,
             ..
         } = &mut *self.st;
-        live_links.clear();
-        live_keyed.clear();
+        occupied_links.clear();
+        occupied_keyed.clear();
         for &relation in cells.relations_by_name.iter() {
             let pairs = cells
                 .pairs(relation)?
@@ -2263,7 +2267,7 @@ impl Planner<'_> {
                     .map_or(OnTargetDestroyed::Remove, |relation| {
                         relation.on_target_destroyed
                     });
-                live_links.push((relation, rule));
+                occupied_links.push((relation, rule));
             }
         }
         for &key in cells.keyed_keys.iter() {
@@ -2272,10 +2276,10 @@ impl Planner<'_> {
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?;
             if values.len() != 0 {
-                live_keyed.push(key);
+                occupied_keyed.push(key);
             }
         }
-        self.live_found = true;
+        self.stores_found = true;
         Ok(())
     }
 
@@ -2327,12 +2331,12 @@ impl Planner<'_> {
             let ApplyState {
                 cascade,
                 doomed,
-                live_links,
+                occupied_links,
                 #[cfg(test)]
                 store_turns,
                 ..
             } = &mut *self.st;
-            for &(relation, rule) in live_links.iter() {
+            for &(relation, rule) in occupied_links.iter() {
                 #[cfg(test)]
                 {
                     *store_turns += 1;
@@ -2364,17 +2368,17 @@ impl Planner<'_> {
         };
         self.record(entity, None, StructureKind::Destroy);
         let node = self.node;
-        // Only the stores that hold a pair or a value (`find_live_stores`).
+        // Only the stores that hold a pair or a value (`find_occupied_stores`).
         let ApplyState {
             records,
-            live_links,
-            live_keyed,
+            occupied_links,
+            occupied_keyed,
             #[cfg(test)]
             store_turns,
             ..
         } = &mut *self.st;
         // First every pair the entity is the source of, type by type in the order of the names.
-        for &(relation, _) in live_links.iter() {
+        for &(relation, _) in occupied_links.iter() {
             #[cfg(test)]
             {
                 *store_turns += 1;
@@ -2394,7 +2398,7 @@ impl Planner<'_> {
         // Then, type by type in the same order, the pairs that target it, in the order of the
         // ring of the target: the rule of the type applies (a source to destroy is in the
         // cascade already).
-        for &(relation, rule) in live_links.iter() {
+        for &(relation, rule) in occupied_links.iter() {
             #[cfg(test)]
             {
                 *store_turns += 1;
@@ -2411,7 +2415,7 @@ impl Planner<'_> {
             });
             self.change.touch(&[relation]);
         }
-        for &key in live_keyed.iter() {
+        for &key in occupied_keyed.iter() {
             #[cfg(test)]
             {
                 *store_turns += 1;
@@ -2574,7 +2578,7 @@ impl Planner<'_> {
         let fast =
             !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
         // The stores of links and of keyed values found, if not yet, for the whole list.
-        self.find_live_stores()?;
+        self.find_occupied_stores()?;
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -3131,8 +3135,8 @@ mod tests {
         state.terms.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
-        state.live_links.reserve(N);
-        state.live_keyed.reserve(N);
+        state.occupied_links.reserve(N);
+        state.occupied_keyed.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
         state.asking.reserve(N);
