@@ -151,7 +151,7 @@ without a window, on the reference backend.\n\
 options:\n  --project <dir>   the folder of the project (default: the current folder)\n  \
 --file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
---wait-ms <ms>    the bound of each wait (default: 5000)";
+--wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)";
 
 impl Options {
     /// The options `arguments` give; `None` for `--help`.
@@ -181,6 +181,17 @@ impl Options {
                 }
                 _ => return Err(format!("unknown option {option}")),
             }
+        }
+        // The device of the example runs with the default settings: a wait past the default of
+        // `gpu.wait.max_ms` would be refused by the device, after the work.
+        let most = WatchOptions::default()
+            .wait_max_ms()
+            .map_err(|error| error.to_string())?;
+        if options.wait_ms > u64::from(most) {
+            return Err(format!(
+                "--wait-ms takes at most {most}, the default of gpu.wait.max_ms, not {}",
+                options.wait_ms
+            ));
         }
         Ok(Some(options))
     }

@@ -89,5 +89,13 @@ fn the_options_are_read_and_refused_by_name() {
     assert_eq!(parsed(&["--help"]), Ok(None));
     assert!(parsed(&["--size", "0x2"]).is_err());
     assert!(parsed(&["--wait-ms"]).is_err());
+    // A wait the device would refuse is refused here, before any work.
+    let most = WatchOptions::default().wait_max_ms().unwrap_or(0);
+    let past = (u64::from(most) + 1).to_string();
+    assert_eq!(
+        parsed(&["--wait-ms", &most.to_string()]).map(|options| options.map(|o| o.wait_ms)),
+        Ok(Some(u64::from(most)))
+    );
+    assert!(parsed(&["--wait-ms", &past]).is_err());
     assert!(parsed(&["--colour", "red"]).is_err());
 }

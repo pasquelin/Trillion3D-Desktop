@@ -34,7 +34,7 @@ on the standard output, as any client of the command reads it. Its options:
 | `--project <dir>` | the current folder | the folder of the project the file is written in |
 | `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
 | `--size <w>x<h>` | `256x256` | the size of the image, in texels |
-| `--wait-ms <ms>` | `5000` | how long each wait for the card may last |
+| `--wait-ms <ms>` | `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
 
 `--help` lists them. The image shows:
 
