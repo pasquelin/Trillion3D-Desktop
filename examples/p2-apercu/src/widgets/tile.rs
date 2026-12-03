@@ -3,7 +3,8 @@
 //! document) and the grid of tiles (the content browser in icons: a picture square, its name
 //! under it, cut with an ellipsis, renamed in place by the one field of text). The line or tile
 //! chosen is on the soft accent; the tile of a grid under the pointer is on the surface, a line
-//! takes no hover; a second click or Enter opens; the arrows move in the grid.
+//! takes no hover; a double click on the one chosen, or Enter, opens it; the arrows move in the
+//! grid.
 
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, TextField, paint};
@@ -359,7 +360,8 @@ impl Tiles {
             }
             Event::Down(point, mods) => {
                 return match under(point) {
-                    Some(index) if self.chosen == Some(index) && !mods.command => {
+                    // The second press of a double click on the tile chosen opens it.
+                    Some(index) if mods.double && self.chosen == Some(index) && !mods.command => {
                         TileIntent::Open(index)
                     }
                     Some(index) => {

@@ -2680,6 +2680,11 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     );
     assert_eq!(
         play(&mut tiles, Event::Down(second, NONE)),
+        TileIntent::Choose(1, false),
+        "a press a minute later opens nothing"
+    );
+    assert_eq!(
+        play(&mut tiles, Event::Down(second, NONE.with_double(true))),
         TileIntent::Open(1)
     );
     assert_eq!(

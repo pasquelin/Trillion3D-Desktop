@@ -527,7 +527,7 @@ mod tests {
     /// them; a click picks one (letting go of the template chosen) and shows its card, whose
     /// button opens it again; a second click opens it, and it becomes the most recent.
     #[test]
-    fn the_recent_documents_chosen_show_their_tiles_a_click_picks_one_a_second_opens_it() {
+    fn the_recent_documents_chosen_show_their_tiles_a_click_picks_one_a_double_click_opens_it() {
         let (mut inputs, mut ui, text) = welcome();
         let place = LibraryPlace::Start;
         painted(&mut inputs, &mut ui, &text);
@@ -592,8 +592,19 @@ mod tests {
         assert!(ui.rect_of(Hit::RecentFold).is_some());
         inputs.documents.start.recent_folded = false;
         painted(&mut inputs, &mut ui, &text);
-        // A second press opens it: the welcome gives way to it, the most recent now.
+        // A plain press again opens nothing; a double click opens it: the welcome gives way to
+        // it, the most recent now.
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
+        assert_eq!(
+            inputs.documents.shown(),
+            None,
+            "a plain press opens nothing"
+        );
+        let widgets::Event::Down(point, mods) = press else {
+            panic!("a press");
+        };
+        let double = widgets::Event::Down(point, mods.with_double(true));
+        crate::panels::library_tiles_event(&mut inputs, tiles_at, (double, &text), found);
         assert_eq!(inputs.documents.shown(), Some(1));
         assert_eq!(inputs.documents.recent()[..2], [1, 0]);
     }
