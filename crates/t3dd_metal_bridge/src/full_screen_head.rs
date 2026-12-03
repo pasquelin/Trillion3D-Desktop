@@ -762,22 +762,17 @@ fn band_of(tops: &Tops, reported: f64, safe_top_pt: f64, scale: f64) -> MenuBand
     }
 }
 
-/// What a head gives back once it is let go, whatever the way: its buttons removed, then its bar
-/// given its values; whether the bar still existed.
+/// What [`release_full_screen_head`] reads and writes: the giving back driven by a plan
+/// (presentation.md 16.17 (d)), as AppKit has it or as the double of the tests.
 #[cfg(target_os = "macos")]
-trait GiveBack {
-    /// The buttons out of their view, then the values from before given to the bar.
-    fn give_back(self) -> bool;
-}
-
-/// What [`release_full_screen_head`] reads and writes more than a head dropped: the giving back
-/// driven by a plan (presentation.md 16.17 (d)), as AppKit has it or as the double of the tests.
-#[cfg(target_os = "macos")]
-trait GiveBackSide: GiveBack {
+trait GiveBackSide {
     /// Every read of the giving back, before any write.
     fn read(&mut self) -> GiveBackRead;
     /// Takes the window of the bar read by [`GiveBackSide::read`] off the screen.
     fn put_away_bar_window(&mut self);
+    /// The buttons out of their view, then the values from before given to the bar; whether the
+    /// bar still existed. It takes the side: nothing of it can be written after.
+    fn give_back(self) -> bool;
 }
 
 /// The giving back of [`release_full_screen_head`], in this order: every read; the order of the
@@ -807,19 +802,6 @@ fn give_back_planned<S: GiveBackSide>(mut side: S, plan: &mut dyn GiveBackPlan) 
 struct AppKitGiveBack {
     head: FullScreenHead,
     bar_window: Option<Retained<NSWindow>>,
-}
-
-#[cfg(target_os = "macos")]
-impl GiveBack for AppKitGiveBack {
-    /// The bar taken out of the head first; the head's drop then removes its buttons (its bar
-    /// gone, it gives nothing back), and the bar is given its values here, to say whether it still
-    /// existed.
-    fn give_back(self) -> bool {
-        let AppKitGiveBack { mut head, .. } = self;
-        let bar = head.bar.take();
-        drop(head);
-        give_whole_bar_back(bar)
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -870,39 +852,30 @@ impl GiveBackSide for AppKitGiveBack {
             bar_window.orderOut(None);
         }
     }
-}
 
-/// What a head dropped gives back: its buttons, and its bar taken out of it. It has no
-/// [`GiveBackSide`]: no plan, no read, no window off the screen.
-#[cfg(target_os = "macos")]
-struct AppKitDropped<'h> {
-    buttons: &'h [Retained<NSButton>; BUTTONS],
-    bar: Option<AppKitBar>,
-}
-
-#[cfg(target_os = "macos")]
-impl GiveBack for AppKitDropped<'_> {
+    /// The bar taken out of the head first; the head's drop then removes its buttons (its bar
+    /// gone, it gives nothing back), and the bar is given its values here, to say whether it still
+    /// existed.
     fn give_back(self) -> bool {
-        for button in self.buttons {
-            button.removeFromSuperview();
-        }
-        give_whole_bar_back(self.bar)
+        let AppKitGiveBack { mut head, .. } = self;
+        let bar = head.bar.take();
+        drop(head);
+        give_whole_bar_back(bar)
     }
 }
 
 /// A head dropped gives back what it still holds, as [`release_full_screen_head`] does, without a
 /// plan: its buttons out of their view, then its bar given its values (presentation.md 16.3:
-/// everything is given back at the exit); no window is taken off the screen (16.17 (d)); the
-/// references to the window's own buttons go with it. On the main thread: the head is neither
-/// `Send` nor `Sync`.
+/// everything is given back at the exit); it reads nothing and takes no window off the screen
+/// (16.17 (d)); the references to the window's own buttons go with it. On the main thread: the
+/// head is neither `Send` nor `Sync`.
 #[cfg(target_os = "macos")]
 impl Drop for FullScreenHead {
     fn drop(&mut self) {
-        AppKitDropped {
-            buttons: &self.held.buttons,
-            bar: self.bar.take(),
+        for button in &self.held.buttons {
+            button.removeFromSuperview();
         }
-        .give_back();
+        give_whole_bar_back(self.bar.take());
     }
 }
 
@@ -2378,13 +2351,6 @@ mod tests {
         done: &'d mut Vec<&'static str>,
     }
 
-    impl GiveBack for DoubleGiveBack<'_> {
-        fn give_back(self) -> bool {
-            self.done.push("given back");
-            true
-        }
-    }
-
     impl GiveBackSide for DoubleGiveBack<'_> {
         fn read(&mut self) -> GiveBackRead {
             self.done.push("read");
@@ -2393,6 +2359,11 @@ mod tests {
 
         fn put_away_bar_window(&mut self) {
             self.done.push("put away");
+        }
+
+        fn give_back(self) -> bool {
+            self.done.push("given back");
+            true
         }
     }
 
@@ -2445,11 +2416,11 @@ mod tests {
     /// of the bar away only on the plan's order, before anything else is written, never when that
     /// window, as read, is ours or gone (the order refused, and said), always removes the buttons
     /// and gives the values back, and tells where the content view was. Red if a window is put
-    /// away without the order, or if an order on our window or on a window gone is carried out. Two
-    /// faults do not compile, and so cannot be posed: the order carried out after the values given
-    /// back (the giving back takes the side), and the drop of a head of AppKit going through the
-    /// read or the putting away of a side (its side, [`AppKitDropped`], has no [`GiveBackSide`]);
-    /// an `orderOut` written in the drop itself is seen by no test of the double.
+    /// away without the order, or if an order on our window or on a window gone is carried out. The
+    /// order carried out after the values given back does not compile, and so cannot be posed (the
+    /// giving back takes the side). The drop of a head goes through no side: a window it would take
+    /// off the screen is seen on the real AppKit, by the shown test
+    /// `full_screen_head_dropped_after_the_exit_puts_nothing_away`.
     #[test]
     fn release_follows_the_give_back_order() {
         let (answer, done) = given_back(LEFT_ON_SCREEN, true);
