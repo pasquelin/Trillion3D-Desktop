@@ -27,11 +27,13 @@ cargo run -p p2-image-d-essai -- --project <folder>
 ```
 
 It writes `<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export`
-on the standard output, as any client of the command reads it. Its options:
+on the standard output, as any client of the command reads it. Without `--project`, it writes
+into the folder `p2-image-d-essai` of the temporary folder of the system, never into the
+repository. Its options:
 
 | Option | Default | What it changes |
 |--------|---------|-----------------|
-| `--project <dir>` | the current folder | the folder of the project the file is written in |
+| `--project <dir>` | `p2-image-d-essai` in the temporary folder of the system | the folder of the project the file is written in |
 | `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
 | `--size <w>x<h>` | `256x256` | the size of the image, in texels; a side past what a texture of the device takes, or an image past what a background region of the upload ring holds, is refused before anything is made |
 | `--wait-ms <ms>` | `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |

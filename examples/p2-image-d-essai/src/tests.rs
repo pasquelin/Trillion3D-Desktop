@@ -107,6 +107,11 @@ fn the_options_are_read_and_refused_by_name() {
         Ok(Some(([3, 2], "a.png".to_owned())))
     );
     assert_eq!(parsed(&["--help"]), Ok(None));
+    // By default, a folder of the temporary folder of the system: never the repository.
+    assert_eq!(
+        parsed(&[]).map(|options| options.map(|options| options.project)),
+        Ok(Some(std::env::temp_dir().join(DEFAULT_PROJECT)))
+    );
     assert!(parsed(&["--size", "0x2"]).is_err());
     assert!(parsed(&["--wait-ms"]).is_err());
     // A wait the device would refuse is refused here, before any work.
