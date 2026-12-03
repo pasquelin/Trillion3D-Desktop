@@ -15,6 +15,7 @@ mod events;
 mod gate;
 mod global_service;
 mod history;
+mod idle;
 mod jobs;
 mod lot;
 mod play;

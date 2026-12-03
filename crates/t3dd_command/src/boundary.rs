@@ -674,7 +674,13 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     woke |= report.passed_on > 0;
     // The reads still with node 2 hold their places: admission counts them.
     let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
-        while let Some(envelope) = reads.finished.pop() {
+        // A look before each pop: a pop that finds the queue empty passes a full barrier.
+        while !reads.finished.is_empty() {
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::FinishedPop);
+            let Some(envelope) = reads.finished.pop() else {
+                break;
+            };
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
         }
         reads.pending.len() + reads.finished.len()
@@ -688,7 +694,16 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The calls held before the read, whatever becomes of them: places the read cannot take.
     let held = commands.deferred.len();
     registry.calls_about_to_be_read(inbound);
-    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get() {
+    // A look before each pop, as for the reads finished. The look reads the head and the
+    // tail of the queue in the one total order of `BoundedQueue`: a deposit whose barrier
+    // comes before the barrier of `calls_about_to_be_read` is seen by it as a pop would see
+    // it, so the proof of `wake_service_for` holds; while the track is open this boundary is
+    // the one consumer of the queue, so a queue seen with a call keeps it until the pop.
+    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get()
+        && !inbound.inbound.is_empty()
+    {
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::InboundPop);
         let Some(envelope) = inbound.inbound.pop() else {
             break;
         };

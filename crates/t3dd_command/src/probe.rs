@@ -1,0 +1,34 @@
+//! For the tests: counts of the work the boundary and its neighbours do, on the thread that
+//! does it, so that a test sees what a step with nothing to do skips. Compiled for the tests
+//! only: the code it counts carries a counted call under `#[cfg(test)]`, nothing else.
+
+use core::cell::Cell;
+
+/// What a probe counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Probe {
+    /// A pop tried on the queue of the reads node 2 finished, by node 1.
+    FinishedPop,
+    /// A pop tried on the inbound queue of a track, by node 1.
+    InboundPop,
+}
+
+/// The number of probes.
+const PROBES: usize = 2;
+
+thread_local! {
+    static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
+}
+
+/// Counts one `probe` on this thread.
+pub(crate) fn count(probe: Probe) {
+    COUNTS.with(|counts| {
+        let cell = &counts[probe as usize];
+        cell.set(cell.get() + 1);
+    });
+}
+
+/// What this thread counted of `probe` since its start.
+pub(crate) fn counted(probe: Probe) -> u64 {
+    COUNTS.with(|counts| counts[probe as usize].get())
+}
