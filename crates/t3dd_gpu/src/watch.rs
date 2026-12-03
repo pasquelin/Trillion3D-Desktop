@@ -916,15 +916,15 @@ fn collect(
         let queue = queue_at(queue);
         let completed = backend.completed(queue);
         let mut value = service.load(Ordering::SeqCst);
-        // A higher value armed meanwhile fails the exchange: it is read at the next turn.
-        if value != 0
-            && completed >= value
-            && service
-                .compare_exchange(value, 0, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            ask = true;
-            value = 0;
+        // A higher value armed meanwhile fails the exchange: it is armed at this turn.
+        if value != 0 && completed >= value {
+            match service.compare_exchange(value, 0, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => {
+                    ask = true;
+                    value = 0;
+                }
+                Err(now) => value = now,
+            }
         }
         let mut lowest = if value > completed { value } else { u64::MAX };
         for arm in wakes.iter().filter(|arm| arm.wait.queue == queue) {
