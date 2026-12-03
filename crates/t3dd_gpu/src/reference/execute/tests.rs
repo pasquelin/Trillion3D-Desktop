@@ -215,6 +215,49 @@ fn a_cut_wait_returns_at_once() {
 }
 
 #[test]
+fn a_woken_wait_returns_once_and_is_not_final() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let never = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: never,
+    }];
+    let long = NanoDuration(u64::try_from(CUT_DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    let short = NanoDuration(u64::try_from(DEADLINE.as_nanos()).unwrap_or(u64::MAX));
+    // A wake posed while no wait is in progress is kept: the next wait returns at once, once.
+    reference.wake_wait();
+    let started = Instant::now();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Woken);
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    assert_eq!(reference.wait_any(&armed, short), WaitOutcome::TimedOut);
+    // A wake posed during a wait ends it at once, and the wait after it still waits for its
+    // value: not final, unlike a cut.
+    let started = Instant::now();
+    let outcome = thread::scope(|scope| {
+        let waiting = scope.spawn(|| reference.wait_any(&armed, long));
+        while reference.execution.waiter.is_empty() {
+            thread::yield_now();
+        }
+        reference.wake_wait();
+        waiting.join()
+    });
+    assert!(matches!(outcome, Ok(WaitOutcome::Woken)), "{outcome:?}");
+    assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
+    reference.simulate_progress(MAIN, never);
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Reached);
+    // A cut goes before a wake posed with it.
+    let later = reference.simulate_submission(MAIN);
+    let armed = [NativeWait {
+        queue: MAIN,
+        value: later,
+    }];
+    reference.wake_wait();
+    reference.cut_wait();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Cut);
+}
+
+#[test]
 fn a_buffer_fill_writes_every_word() {
     let device = device(&DeviceOptions::default());
     let target = buffer(&device, 64);
