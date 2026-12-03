@@ -34,8 +34,8 @@ pub struct GpuDevice {
     pub(crate) tapes: Tapes,
     /// What the nodes of an image change: dropped before the realization.
     pub(crate) image: ImageWork,
-    /// The deposits behind a held token, one queue per native queue: their batches discarded
-    /// by the realization as they drop, so dropped before it.
+    /// The deposits behind a held token, one queue per native queue: their native batches,
+    /// which the realization takes back as it drops after them.
     pub(crate) background: BackgroundWork,
     /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
     /// it drops, so that the realization drops after its last call, here.
