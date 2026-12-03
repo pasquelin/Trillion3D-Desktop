@@ -6591,17 +6591,23 @@ impl App {
                 running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
             }
             WindowEvent::CursorLeft { .. } => {
-                if let Some(pane) = running.settings_pane.as_mut() {
+                let held = running.settings_pane.as_mut().is_some_and(|pane| {
                     pane.cursor = None;
-                }
+                    pane.held
+                });
                 // Nothing stays lit under a pointer gone: a page of the list, a control.
-                running.give_settings(widgets::pointer_gone(mods));
+                if let Some(gone) = pointer_left(held, widgets::pointer_gone(mods)) {
+                    running.give_settings(gone);
+                }
             }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
             } => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.held = state == ElementState::Pressed;
+                }
                 if let Some(point) = at {
                     running.give_settings(match state {
                         ElementState::Pressed => widgets::Event::Down(point, mods),
@@ -9236,6 +9242,14 @@ fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
     }
 }
 
+/// What the controls of a window are told as the pointer leaves it, `gone` what they would be
+/// told, the main button `held` over it or not: held, nothing, a drag going on out of the window
+/// as the system follows it (a slider, a number, a selection dragged keeps its value); not held,
+/// `gone`, so that nothing stays lit.
+fn pointer_left(held: bool, gone: widgets::Event<'static>) -> Option<widgets::Event<'static>> {
+    (!held).then_some(gone)
+}
+
 /// The main window `attributes`, asked hidden: it is shown once the device, the text, the
 /// registry and the session are made, so that a window seen never ignores a click.
 fn hidden_until_ready(
@@ -9419,6 +9433,17 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_leaving_a_window_while_its_button_is_held_lets_the_drag_go_on() {
+        let gone = widgets::pointer_gone(widgets::Mods::NONE);
+        assert_eq!(pointer_left(true, gone), None, "held: the drag goes on");
+        assert_eq!(
+            pointer_left(false, gone),
+            Some(gone),
+            "free: nothing stays lit"
+        );
+    }
 
     #[test]
     fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {

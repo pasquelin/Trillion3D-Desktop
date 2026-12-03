@@ -98,6 +98,9 @@ pub(crate) struct Pane {
     pub(crate) stale: bool,
     /// Where the pointer is over it, in pixels, if it is.
     pub(crate) cursor: Option<(f64, f64)>,
+    /// Whether the main button went down over it and is not up yet: a drag the system follows
+    /// out of the window.
+    pub(crate) held: bool,
     /// The shape of the pointer it was last given.
     pointer: widgets::Cursor,
 }
@@ -208,6 +211,7 @@ impl Pane {
             canvas: Canvas::with_capacity(pixels),
             stale: true,
             cursor: None,
+            held: false,
             pointer: widgets::Cursor::Default,
         })
     }
