@@ -2368,15 +2368,12 @@ impl Planner<'_> {
             store_turns,
             ..
         } = &mut *self.st;
-        // The three walks below, one turn per store each lists: the pairs of the entity as a
-        // source, then as a target, then its keyed values.
-        #[cfg(test)]
-        {
-            let turns = live_links.len() + live_links.len() + live_keyed.len();
-            *store_turns += u64::try_from(turns).unwrap_or(u64::MAX);
-        }
         // First every pair the entity is the source of, type by type in the order of the names.
         for &(relation, _) in live_links.iter() {
+            #[cfg(test)]
+            {
+                *store_turns += 1;
+            }
             let mut pairs = cells
                 .pairs(relation)?
                 .try_borrow_mut()
@@ -2393,6 +2390,10 @@ impl Planner<'_> {
         // ring of the target: the rule of the type applies (a source to destroy is in the
         // cascade already).
         for &(relation, rule) in live_links.iter() {
+            #[cfg(test)]
+            {
+                *store_turns += 1;
+            }
             let mut pairs = cells
                 .pairs(relation)?
                 .try_borrow_mut()
@@ -2406,6 +2407,10 @@ impl Planner<'_> {
             self.change.touch(&[relation]);
         }
         for &key in live_keyed.iter() {
+            #[cfg(test)]
+            {
+                *store_turns += 1;
+            }
             let removed = cells
                 .keyed(key)?
                 .try_borrow_mut()
