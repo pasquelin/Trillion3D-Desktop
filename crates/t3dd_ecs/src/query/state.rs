@@ -100,13 +100,12 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// of the query: where the walk of a range of chunks finds its first archetype, by halves.
     /// Its room grows with `matched` only.
     ends: Vec<u32>,
-    /// The count of changes of structure the layouts had at the last plan
-    /// (`Stores::layout_changes`): `ends` holds for a walk while the count is the same.
-    /// `None` before a plan, or after one that failed.
-    planned_layouts: Option<u64>,
-    /// The chunks and rows of the last plan: given again, without a walk of the archetypes,
-    /// while neither the world, the archetypes matched nor the layouts changed.
-    planned_work: WorkPlan,
+    /// The last plan: the count of changes of the layouts then (`Stores::layout_changes`), and
+    /// its chunks and rows. `ends` holds for a walk while the count is the same; the chunks
+    /// and rows are given again, without a walk of the archetypes, while neither the world,
+    /// the archetypes matched nor the layouts changed. `None` before a plan, or after one that
+    /// failed.
+    planned: Option<(u64, WorkPlan)>,
     /// The switch `Predicted` and where the query holds its store, for a query that keeps the
     /// rows of the entities predicted only (`predicted_only`, a query that writes): what a
     /// write by handle reads, without a second borrow.
@@ -285,8 +284,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             matched: Vec::new(),
             checked: 0,
             ends: Vec::new(),
-            planned_layouts: None,
-            planned_work: WorkPlan::default(),
+            planned: None,
             predicted_switch,
             types: PhantomData,
         })
@@ -448,15 +446,18 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// The plan on the world of `cells`.
     fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
         // Taken first: a plan that fails leaves nothing kept.
-        let kept = self.planned_layouts.take();
+        let kept = self.planned.take();
         let matched_changed = self.update(cells)?;
         let layouts = cells.stores.read_layouts()?;
         // Read while the layouts are borrowed: no change comes between it and the sums.
         let layout_changes = cells.stores.layout_changes();
-        if !matched_changed && kept == Some(layout_changes) {
+        if let Some((changes, work)) = kept
+            && !matched_changed
+            && changes == layout_changes
+        {
             // The same archetypes, in the same layouts: the sums of the last plan.
-            self.planned_layouts = kept;
-            return Ok(self.planned_work);
+            self.planned = kept;
+            return Ok(work);
         }
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
@@ -466,12 +467,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
             self.ends.push(blocks);
         }
-        self.planned_work = WorkPlan {
+        let work = WorkPlan {
             blocks,
             rows: Some(rows),
         };
-        self.planned_layouts = Some(layout_changes);
-        Ok(self.planned_work)
+        self.planned = Some((layout_changes, work));
+        Ok(work)
     }
 
     /// Where the walk of the chunks from the rank `first` in the order of the query starts:
@@ -480,7 +481,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// when the layouts had `layout_changes` changes then too; from the first archetype
     /// otherwise, the walk counting their chunks again.
     pub(crate) fn walk_start(&self, first: u32, layout_changes: u64) -> (usize, u32) {
-        if self.planned_layouts != Some(layout_changes) {
+        if self.planned.map(|(changes, _)| changes) != Some(layout_changes) {
             return (0, 0);
         }
         let at = self.ends.partition_point(|&end| end <= first);
@@ -639,6 +640,12 @@ mod tests {
         })
     }
 
+    /// Writes `kept` as the sums of the last plan of `state`, its count of changes left as is.
+    fn keep<D: RowAccess, F: RowFilter>(state: &mut QueryState<D, F>, kept: WorkPlan) {
+        assert!(state.planned.is_some(), "a plan to keep");
+        state.planned = state.planned.map(|(changes, _)| (changes, kept));
+    }
+
     #[test]
     fn a_plan_gives_the_sums_of_the_last_while_nothing_changed() -> Result<(), EcsError> {
         let types = types()?;
@@ -651,12 +658,12 @@ mod tests {
             rows: Some(5),
         };
         // Nothing changed: the sums kept, without a walk.
-        state.planned_work = kept;
+        keep(&mut state, kept);
         assert_eq!(state.plan_world(&world)?, kept);
         // A plan that failed (built for other types): the next one sums again.
-        let other_types = World::new(&self::types()?, &rules())?;
+        let world_of_other_types = World::new(&self::types()?, &rules())?;
         assert_eq!(
-            state.plan_world(&other_types).err(),
+            state.plan_world(&world_of_other_types).err(),
             Some(EcsError::TypesChanged)
         );
         assert_eq!(state.plan_world(&world)?, first);
@@ -666,11 +673,11 @@ mod tests {
             other.cells.stores.layout_changes(),
             world.cells.stores.layout_changes()
         );
-        state.planned_work = kept;
+        keep(&mut state, kept);
         assert_eq!(state.plan_world(&other)?, first);
         // An archetype matched made without a change of the layouts (none holds it yet): the
         // plan sums again, and finds no layout for it.
-        state.planned_work = kept;
+        keep(&mut state, kept);
         let gauge = types.key_of::<Gauge0>().ok_or(EcsError::UnknownType)?;
         other.cells.archetypes_mut()?.step(
             EMPTY_ARCHETYPE,
@@ -700,7 +707,7 @@ mod tests {
             blocks: 77,
             rows: Some(5),
         };
-        state.planned_work = kept;
+        keep(&mut state, kept);
         // A point of application with nothing waiting: the layouts not written, the sums kept.
         world.write_queued_now()?;
         assert_eq!(state.plan_world(&world)?, kept);
@@ -731,7 +738,7 @@ mod tests {
         let mut state = QueryState::<&Gauge0>::new(&types()?)?;
         // Archetypes of 0, 3, 0, 2, 0, 0, 4 and 0 chunks: empty ones first, between, last.
         state.ends = vec![0, 3, 3, 5, 5, 5, 9, 9];
-        state.planned_layouts = Some(7);
+        state.planned = Some((7, WorkPlan::default()));
         // Each rank (in an archetype, at a border, after empty ones, past the end): the place
         // of the first archetype that holds a chunk at or after it, and its first chunk.
         let expected = [
@@ -750,7 +757,7 @@ mod tests {
         }
         // The layouts changed since the plan, or no plan: from the first archetype.
         assert_eq!(state.walk_start(4, 8), (0, 0));
-        state.planned_layouts = None;
+        state.planned = None;
         assert_eq!(state.walk_start(4, 7), (0, 0));
         Ok(())
     }
