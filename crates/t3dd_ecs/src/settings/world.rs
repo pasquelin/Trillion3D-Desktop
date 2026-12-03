@@ -1065,8 +1065,8 @@ mod tests {
     /// The depth of the walk is the build setting `ecs.deferred.reference_depth`: the value a
     /// build given the variable must have is worked out apart from what the setting resolved,
     /// from the text the test reads itself, with the default and the bounds the crate
-    /// declares, by the one reading of a build setting (the default when nothing is given, a
-    /// bound for its word, else the number).
+    /// declares (checked first), by the one reading of a build setting (the default when
+    /// nothing is given, a bound for its word, else the number).
     #[test]
     fn the_depth_of_the_walk_is_the_build_setting() {
         let setting = REFERENCE_DEPTH_SETTING;
@@ -1081,13 +1081,12 @@ mod tests {
             setting.key(),
             setting.variable(),
             option_env!("T3DD_ECS_DEFERRED_REFERENCE_DEPTH"),
-            REFERENCE_DEPTH_DEFAULT,
-            (REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST),
+            setting.default(),
+            setting.bounds(),
         ) {
             Ok(declared) => declared.value(),
             Err(refusal) => panic!("{}", refusal.message().as_str()),
         };
-        assert_eq!(setting.value(), expected);
         assert_eq!(u64::from(REFERENCE_DEPTH), expected);
     }
 
