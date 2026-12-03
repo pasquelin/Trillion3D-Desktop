@@ -25,7 +25,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{IMAGE_OFF_MAIN, LEASED, NO_REGION, OPEN};
+use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId};
 use crate::queue::QueueRole;
@@ -114,14 +114,15 @@ impl DeclaredAccess {
     }
 }
 
-/// The region of the upload ring a pass uploads into, and the state an upload expects it in:
-/// the region of an image, open; a background region, leased; or no region at all. The
-/// recorder keeps it on its own line of cache, so that an upload compares the state of the
-/// region to it with the same load and the same comparison for every kind of region.
+/// The region of the upload ring a pass uploads into, and the word an upload expects it in:
+/// the region of an image, open; a background region, leased under the number of its lease;
+/// or no region at all. The recorder keeps it on its own line of cache, so that an upload
+/// compares the word of the region to it with the same load and the same comparison for every
+/// kind of region.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PassRegion {
     index: u32,
-    expected: u8,
+    expected: u64,
 }
 
 impl PassRegion {
@@ -129,15 +130,16 @@ impl PassRegion {
     pub const fn image(region: u32) -> Self {
         Self {
             index: region,
-            expected: OPEN,
+            expected: OPEN as u64,
         }
     }
 
-    /// The background region `region` of a lease, expected leased.
-    pub(crate) const fn leased(region: u32) -> Self {
+    /// The background region `region` of a lease, expected in `word`: leased, under the number
+    /// of the lease.
+    pub(crate) const fn leased(region: u32, word: u64) -> Self {
         Self {
             index: region,
-            expected: LEASED,
+            expected: word,
         }
     }
 
@@ -146,8 +148,14 @@ impl PassRegion {
     pub const fn without() -> Self {
         Self {
             index: u32::MAX,
-            expected: NO_REGION,
+            expected: NO_REGION as u64,
         }
+    }
+
+    /// For the tests: the index of its region and the word an upload expects it in.
+    #[cfg(test)]
+    pub(crate) const fn parts(self) -> (u32, u64) {
+        (self.index, self.expected)
     }
 
     /// The region of an image named by a pass of a native queue other than the main one: it
@@ -157,27 +165,23 @@ impl PassRegion {
     const fn image_off_main() -> Self {
         Self {
             index: IMAGE_OFF_MAIN,
-            expected: NO_REGION,
+            expected: NO_REGION as u64,
         }
     }
 
     /// Whether it is the region of an image.
     pub(crate) const fn is_image(self) -> bool {
-        self.expected == OPEN
+        self.expected == OPEN as u64
     }
 
     /// Whether it is the region of an image named off the main queue.
     const fn is_image_off_main(self) -> bool {
-        self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION
+        self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION as u64
     }
 
-    /// The background region of a lease it names, if any.
-    pub(crate) const fn lease(self) -> Option<u32> {
-        if self.expected == LEASED {
-            Some(self.index)
-        } else {
-            None
-        }
+    /// The lease of a background region it names, if any: its region and its number.
+    pub(crate) fn lease(self) -> Option<Lease> {
+        Lease::of_word(self.index, self.expected)
     }
 }
 

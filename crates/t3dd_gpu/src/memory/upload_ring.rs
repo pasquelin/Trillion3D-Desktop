@@ -27,7 +27,7 @@
 //! lock on the path of an image.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_base::HasErrorCode;
 use t3dd_collections::BoundedQueue;
@@ -64,6 +64,55 @@ pub(crate) const LEASED: u8 = 4;
 /// not submitted yet: no upload takes from it, no drop of the lease touches it; whoever submits
 /// the deposit seals it.
 const GIVEN: u8 = 5;
+/// Fixed (format): the bits of the state in the word of a region, its low byte; the number of
+/// its last lease takes the 56 bits above.
+const STATE_BITS: u32 = u8::BITS;
+
+/// The word of a region in `state` under the lease `number`; 0 for a region never leased.
+pub(crate) fn region_word(state: u8, number: u64) -> u64 {
+    (number << STATE_BITS) | u64::from(state)
+}
+
+/// The state the word `word` of a region holds.
+fn state_of(word: u64) -> u8 {
+    u8::try_from(word & u64::from(u8::MAX)).unwrap_or(u8::MAX)
+}
+
+/// The number of the lease the word `word` of a region holds.
+const fn number_of(word: u64) -> u64 {
+    word >> STATE_BITS
+}
+
+/// The word `word` with its state changed to `state`, its number kept.
+fn with_state(word: u64, state: u8) -> u64 {
+    region_word(state, number_of(word))
+}
+
+/// A lease of a background region: its index, and its number, raised by each lease of the
+/// region and never coming back in the life of the device; a lease spent names a number gone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct Lease {
+    /// The index of the region in the ring.
+    pub(crate) region: u32,
+    /// The number of the lease.
+    pub(crate) number: u64,
+}
+
+impl Lease {
+    /// The lease the word `word` of the region `region` expects, when it expects one.
+    pub(crate) fn of_word(region: u32, word: u64) -> Option<Self> {
+        (state_of(word) == LEASED).then_some(Self {
+            region,
+            number: number_of(word),
+        })
+    }
+
+    /// The word of its region while it is in `state` under this lease.
+    fn word(self, state: u8) -> u64 {
+        region_word(state, self.number)
+    }
+}
+
 /// Fixed (structure): the queue of the seal of a region sealed on the main queue only, or never
 /// sealed (at its value zero).
 const ON_MAIN: u32 = u32::MAX;
@@ -87,7 +136,9 @@ pub struct UploadChunk {
 
 /// One region of the ring.
 struct Region {
-    state: AtomicU8,
+    /// Its word: its state in the low byte, the number of its last lease above (0 for a region
+    /// of an image, never leased); a change of the ring never sets the number back.
+    state: AtomicU64,
     /// The value its last image, or its last background submission, was submitted at.
     after: AtomicU64,
     /// The native queue of that submission; `ON_MAIN` for the main queue.
@@ -103,7 +154,7 @@ impl Region {
     /// A region never opened, nothing refused.
     fn idle() -> Self {
         Self {
-            state: AtomicU8::new(IDLE),
+            state: AtomicU64::new(u64::from(IDLE)),
             after: AtomicU64::new(0),
             queue: AtomicU32::new(ON_MAIN),
             refused_bytes: AtomicU64::new(0),
@@ -295,7 +346,8 @@ impl UploadRing {
                 break;
             };
             // Acquire: a seal read shows the value and the queue written before it (release).
-            let after = match held.state.load(Ordering::Acquire) {
+            let word = held.state.load(Ordering::Acquire);
+            let after = match state_of(word) {
                 IDLE => None,
                 SEALED => {
                     // What its turn took and wanted, before the opening sets it back to zero
@@ -310,7 +362,8 @@ impl UploadRing {
             }
             held.forget_refusals();
             // Release: a lease that takes it from the queue finds it open in the realization.
-            held.state.store(READY, Ordering::Release);
+            // Its number kept: the next lease raises it.
+            held.state.store(with_state(word, READY), Ordering::Release);
             // The queue holds every background region: it never refuses.
             let _ = self.ready.push(region);
         }
@@ -352,7 +405,7 @@ impl UploadRing {
     fn wanted_bytes(&self, backend: &dyn DeviceBackend, align: u64) -> Option<u64> {
         for (index, held) in self.regions.iter().enumerate() {
             // Acquire: a seal read shows the refusals counted before it.
-            match held.state.load(Ordering::Acquire) {
+            match state_of(held.state.load(Ordering::Acquire)) {
                 OPEN => return None,
                 SEALED if held.refused_slices.load(Ordering::Relaxed) != 0 => {
                     let region = u32::try_from(index).ok()?;
@@ -482,7 +535,9 @@ impl UploadRing {
         // Relaxed: published by the release store of the state below.
         held.after.store(point.value, Ordering::Relaxed);
         // Release: an opening that reads the seal (acquire) reads the value written above.
-        held.state.store(SEALED, Ordering::Release);
+        let word = held.state.load(Ordering::Acquire);
+        held.state
+            .store(with_state(word, SEALED), Ordering::Release);
         Ok(())
     }
 
@@ -496,16 +551,21 @@ impl UploadRing {
             return;
         };
         // Acquire: the opening stored the state with release.
-        if region >= self.images || held.state.load(Ordering::Acquire) != OPEN {
+        // An image region is never leased: its word is its state.
+        let open = u64::from(OPEN);
+        if region >= self.images || held.state.load(Ordering::Acquire) != open {
             return;
         }
         // Relaxed: published by the release of the exchange below; no one else writes them
         // while the region is open.
         held.after.store(value, Ordering::Relaxed);
         held.queue.store(ON_MAIN, Ordering::Relaxed);
-        let _ = held
-            .state
-            .compare_exchange(OPEN, SEALED, Ordering::AcqRel, Ordering::Acquire);
+        let _ = held.state.compare_exchange(
+            open,
+            u64::from(SEALED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     /// Whether `bytes` at `offset` of the ring's buffer may be written again before the
@@ -519,7 +579,7 @@ impl UploadRing {
     pub fn check_rewrite(&self, region: u32, offset: u64, bytes: u64) -> Result<(), GpuError> {
         let held = self.region(region)?;
         // Acquire: a seal read shows everything done before it (release).
-        if held.state.load(Ordering::Acquire) != OPEN {
+        if state_of(held.state.load(Ordering::Acquire)) != OPEN {
             return Err(GpuError::RegionSubmitted);
         }
         let region_bytes = self.region_bytes();
@@ -561,7 +621,7 @@ impl GpuDevice {
         }
         // Acquire: a seal read shows the value written before it (release).
         let backend = self.backend_ref();
-        let after = match held.state.load(Ordering::Acquire) {
+        let after = match state_of(held.state.load(Ordering::Acquire)) {
             // Open for this image already: its position and its slices stay.
             OPEN => return Ok(RegionOutcome::Opened),
             SEALED => {
@@ -576,8 +636,8 @@ impl GpuDevice {
         if outcome == RegionOutcome::Opened {
             held.forget_refusals();
             // Release: a slice that reads the region open (acquire) finds it open in the
-            // realization too.
-            held.state.store(OPEN, Ordering::Release);
+            // realization too. An image region is never leased: its word is its state.
+            held.state.store(u64::from(OPEN), Ordering::Release);
         }
         Ok(outcome)
     }
@@ -598,12 +658,14 @@ impl GpuDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
-        self.take_upload_slice(region, OPEN, bytes, bytes, write)
+        self.take_upload_slice(region, u64::from(OPEN), bytes, bytes, write)
     }
 
-    /// The taking common to every pass: exactly `bytes` from `region`, once its state is
-    /// `expected`, the state the header of the pass says (an image region open, a background
-    /// region leased); the same load and the same comparison for every kind of region. A pass
+    /// The taking common to every pass: exactly `bytes` from `region`, once its word is
+    /// `expected`, the word the header of the pass says (an image region open, a background
+    /// region leased under the number of its lease, so that a lease spent takes nothing from
+    /// the lease after it); the same load and the same comparison for every kind of region. A
+    /// pass
     /// without a region names an index outside the ring: the bounds check refuses it, and the
     /// refusal says so, on the path of the refusal only. A refusal for want of room counts
     /// `counted` bytes refused to the region: `bytes`, unless the caller counts its refusals
@@ -616,7 +678,7 @@ impl GpuDevice {
     pub(crate) fn take_upload_slice(
         &self,
         region: u32,
-        expected: u8,
+        expected: u64,
         bytes: u64,
         counted: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
@@ -624,7 +686,7 @@ impl GpuDevice {
         let ring = &self.objects.upload;
         let held = ring
             .region(region)
-            .map_err(|error| match (expected, region) {
+            .map_err(|error| match (state_of(expected), region) {
                 (NO_REGION, IMAGE_OFF_MAIN) => GpuError::UsageMismatch {
                     what: "an upload of an image on a queue other than the main one",
                 },
@@ -637,7 +699,11 @@ impl GpuDevice {
         // stored with release after the realization opened it).
         if held.state.load(Ordering::Acquire) != expected {
             return Err(GpuError::UsageMismatch {
-                what: "a chunk of a region not open",
+                what: if state_of(expected) == LEASED {
+                    "an upload into a lease spent"
+                } else {
+                    "a chunk of a region not open"
+                },
             });
         }
         match self.backend_ref().upload_write(region, bytes, write) {
@@ -817,8 +883,10 @@ impl GpuDevice {
             held.forget_refusals();
             held.after.store(0, Ordering::Relaxed);
             held.queue.store(ON_MAIN, Ordering::Relaxed);
-            // Release: published after the size and the buffer above.
-            held.state.store(IDLE, Ordering::Release);
+            // Release: published after the size and the buffer above. The number of its last
+            // lease kept: no number ever comes back.
+            let word = held.state.load(Ordering::Acquire);
+            held.state.store(with_state(word, IDLE), Ordering::Release);
         }
         // The size wanted is consumed by the change: the refusals of the new buffer raise it.
         ring.wanted.store(0, Ordering::Relaxed);
@@ -835,98 +903,118 @@ impl GpuDevice {
 /// an image: its passes upload into it, and the submission that receives it seals it on its
 /// queue. Dropped without a submission, its region is sealed at its seal before, reached
 /// already, and opens again at the next service point, its position back at zero, no batch
-/// having read it. Neither `Copy` nor `Clone`.
+/// having read it. Neither `Copy` nor `Clone`. It holds the number of its lease: spent, by its
+/// submission or by its drop, it touches the region no more, whoever leases it next.
 pub struct BackgroundRegion<'d> {
     device: &'d GpuDevice,
-    region: u32,
+    lease: Lease,
 }
 
 impl BackgroundRegion<'_> {
-    /// The region of the passes of this lease, expected leased: once the submission sealed
-    /// it, an upload into it is refused (`gpu.usage_mismatch`).
+    /// The region of the passes of this lease, expected leased under its number: once the
+    /// submission sealed it, an upload into it is refused (`gpu.usage_mismatch`), even through
+    /// a copy of this value once the region is leased again.
     pub fn pass_region(&self) -> PassRegion {
-        PassRegion::leased(self.region)
+        PassRegion::leased(self.lease.region, self.lease.word(LEASED))
     }
 
-    /// The index of its region in the ring.
-    pub(crate) fn index(&self) -> u32 {
-        self.region
+    /// Its lease: the index of its region in the ring, and its number.
+    pub(crate) fn lease(&self) -> Lease {
+        self.lease
     }
 }
 
 impl UploadRing {
-    /// Whether the background region `region` is leased now: a lease neither given to a
-    /// submission nor dropped.
-    pub(crate) fn is_leased(&self, region: u32) -> bool {
-        self.region(region)
-            .is_ok_and(|held| held.state.load(Ordering::Acquire) == LEASED)
+    /// Whether `lease` holds its region now: neither given to a submission nor dropped, and no
+    /// lease after it.
+    pub(crate) fn is_live(&self, lease: Lease) -> bool {
+        self.region(lease.region)
+            .is_ok_and(|held| held.state.load(Ordering::Acquire) == lease.word(LEASED))
     }
 
-    /// Gives the lease of `region` to a submission: from now on no upload takes from it and
-    /// no drop of the lease touches it. `false` when it is not leased.
-    pub(crate) fn give_lease(&self, region: u32) -> bool {
-        self.region(region).is_ok_and(|held| {
+    /// Gives `lease` to a submission: from now on no upload takes from it and no drop of the
+    /// lease touches it. `false` when it does not hold its region.
+    pub(crate) fn give_lease(&self, lease: Lease) -> bool {
+        self.region(lease.region).is_ok_and(|held| {
             held.state
-                .compare_exchange(LEASED, GIVEN, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(
+                    lease.word(LEASED),
+                    lease.word(GIVEN),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
                 .is_ok()
         })
     }
 
-    /// Takes a lease given back to its holder: its submission was refused before anything was
-    /// deposited, and the lease stays leased.
-    pub(crate) fn take_lease_back(&self, region: u32) {
-        if let Ok(held) = self.region(region) {
-            // A lease given and not deposited: no one else changes its state.
-            let _ = held
-                .state
-                .compare_exchange(GIVEN, LEASED, Ordering::AcqRel, Ordering::Acquire);
+    /// Takes `lease`, given, back to its holder: its submission was refused before anything
+    /// was deposited, and the lease stays leased.
+    pub(crate) fn take_lease_back(&self, lease: Lease) {
+        if let Ok(held) = self.region(lease.region) {
+            // A lease given and not deposited: no one else changes its word.
+            let _ = held.state.compare_exchange(
+                lease.word(GIVEN),
+                lease.word(LEASED),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
         }
     }
 
-    /// Seals the background region `region` given to a submission: at `value` of `queue`
-    /// (`main` is the main queue) once submitted, so that it opens again once the card reached
-    /// it; at its seal before, reached already, when `value` is `None` (the submission refused,
-    /// its batch discarded, nothing read it). By the thread that submits the deposit.
+    /// Seals the region of `lease`, given to a submission: at `value` of `queue` (`main` is the
+    /// main queue) once submitted, so that it opens again once the card reached it; at its seal
+    /// before, reached already, when `value` is `None` (the submission refused, its batch
+    /// discarded, nothing read it). By the thread that submits the deposit, which alone holds
+    /// the region given.
     pub(crate) fn seal_given(
         &self,
-        region: u32,
+        lease: Lease,
         sealed: Option<(NativeQueue, u64)>,
         main: NativeQueue,
     ) {
-        let Ok(held) = self.region(region) else {
+        let Ok(held) = self.region(lease.region) else {
             return;
         };
+        if held.state.load(Ordering::Acquire) != lease.word(GIVEN) {
+            return;
+        }
         if let Some((queue, value)) = sealed {
-            // Relaxed: published by the release store of the state below.
+            // Relaxed: published by the release of the exchange below.
             held.after.store(value, Ordering::Relaxed);
             let queue = if queue == main { ON_MAIN } else { queue.0 };
             held.queue.store(queue, Ordering::Relaxed);
         }
         // Release: an opening that reads the seal (acquire) reads the value and the queue.
-        let _ = held
-            .state
-            .compare_exchange(GIVEN, SEALED, Ordering::AcqRel, Ordering::Acquire);
+        let _ = held.state.compare_exchange(
+            lease.word(GIVEN),
+            lease.word(SEALED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 }
 
 impl core::fmt::Debug for BackgroundRegion<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("BackgroundRegion")
-            .field("region", &self.region)
+            .field("lease", &self.lease)
             .finish_non_exhaustive()
     }
 }
 
 impl Drop for BackgroundRegion<'_> {
     fn drop(&mut self) {
-        let Ok(held) = self.device.objects.upload.region(self.region) else {
+        let Ok(held) = self.device.objects.upload.region(self.lease.region) else {
             return;
         };
-        // Still leased: no submission sealed it. Its seal before stays, reached already: the
-        // next service point opens it again.
-        let unsealed =
-            held.state
-                .compare_exchange(LEASED, SEALED, Ordering::AcqRel, Ordering::Acquire);
+        // Still leased by this lease: no submission sealed it. Its seal before stays, reached
+        // already: the next service point opens it again. A lease spent touches nothing.
+        let unsealed = held.state.compare_exchange(
+            self.lease.word(LEASED),
+            self.lease.word(SEALED),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         if unsealed.is_ok() {
             self.device.objects.ask_service();
         }
@@ -964,10 +1052,16 @@ impl GpuDevice {
         let held = ring.region(region)?;
         // Release: an upload that reads it leased (acquire) finds it open in the realization,
         // as the opening that made it ready stored.
-        held.state.store(LEASED, Ordering::Release);
+        // A number never used on the region: one past its last lease. The ready queue gives the
+        // region to one thread at a time.
+        let lease = Lease {
+            region,
+            number: number_of(held.state.load(Ordering::Acquire)).wrapping_add(1),
+        };
+        held.state.store(lease.word(LEASED), Ordering::Release);
         Ok(BackgroundRegion {
             device: self,
-            region,
+            lease,
         })
     }
 }
@@ -997,8 +1091,14 @@ mod tests {
 
     /// Takes 16 bytes from the region of `lease`, as a pass of the lease does.
     fn upload_into(device: &GpuDevice, lease: &BackgroundRegion<'_>) -> Result<(), GpuError> {
+        upload_by(device, lease.pass_region(), 16)
+    }
+
+    /// Takes `bytes` from the region `region` names, as a pass with that region does.
+    fn upload_by(device: &GpuDevice, region: PassRegion, bytes: u64) -> Result<(), GpuError> {
+        let (index, expected) = region.parts();
         device
-            .take_upload_slice(lease.region, LEASED, 16, 16, &mut write_nothing)
+            .take_upload_slice(index, expected, bytes, bytes, &mut write_nothing)
             .map(|_| ())
     }
 
@@ -1022,12 +1122,12 @@ mod tests {
         // Leased: a second lease is refused, counted.
         assert!(busy(&device));
         assert_eq!(device.upload_ring().background_refused(), 2);
-        let region = lease.region;
+        let region = lease.pass_region();
         drop(lease);
         // Dropped without a submission: nothing uploads into it any more, and the next service
         // point opens it again.
         assert!(matches!(
-            device.take_upload_slice(region, LEASED, 16, 16, &mut write_nothing),
+            upload_by(&device, region, 16),
             Err(GpuError::UsageMismatch { .. })
         ));
         device.serve_upload_ring(false);
@@ -1051,6 +1151,87 @@ mod tests {
         ));
     }
 
+    /// A tape of the main queue on `region` that uploads 16 bytes and copies them into `to`.
+    fn tape_by(
+        device: &GpuDevice,
+        region: PassRegion,
+        to: crate::model::handles::BufferId,
+    ) -> crate::tape::recorder::CommandTape {
+        use crate::tape::format::BufferCopy;
+        use crate::tape::recorder::PassHeader;
+
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region,
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let from = pass
+            .upload(16, &mut |_| {})
+            .unwrap_or_else(|error| panic!("an upload of the lease: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to,
+            to_offset: 0,
+        });
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"))
+    }
+
+    #[test]
+    fn a_spent_lease_never_touches_the_next_one() {
+        use crate::retire::tests::buffer_desc;
+        use crate::submit::BackgroundSubmit;
+
+        let device = device(&DeviceOptions::default());
+        let to = device
+            .create_buffer(&buffer_desc(64), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        device.serve_upload_ring(false);
+        // A submitted with its tape, and kept by its holder.
+        let Ok(mut a) = device.begin_background_region() else {
+            panic!("a lease A");
+        };
+        let a_region = a.pass_region();
+        let tape = tape_by(&device, a_region, to);
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut a)),
+            Ok(BackgroundSubmit::Submitted(_))
+        ));
+        // The card reached it: the next service point opens the region again, and B leases it.
+        device.serve_upload_ring(false);
+        let Ok(mut b) = device.begin_background_region() else {
+            panic!("a lease B of the same region");
+        };
+        // A given again: refused before anything is encoded.
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[], &[], Some(&mut a)),
+            Err(GpuError::UsageMismatch {
+                what: "a lease spent"
+            })
+        ));
+        // A drops: B's region untouched, its upload passes; an upload by a copy of A's region
+        // is refused.
+        drop(a);
+        assert_eq!(upload_into(&device, &b), Ok(()));
+        assert!(matches!(
+            upload_by(&device, a_region, 16),
+            Err(GpuError::UsageMismatch {
+                what: "an upload into a lease spent"
+            })
+        ));
+        let tape = tape_by(&device, b.pass_region(), to);
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[&tape], &[], Some(&mut b)),
+            Ok(BackgroundSubmit::Submitted(_))
+        ));
+        // B's submission sealed it: B spent too.
+        assert!(upload_into(&device, &b).is_err());
+    }
+
     #[test]
     fn a_background_region_that_refused_grows_the_ring() {
         let device = device(&DeviceOptions::default());
@@ -1062,7 +1243,7 @@ mod tests {
         };
         let past = set.saturating_mul(2);
         assert!(matches!(
-            device.take_upload_slice(lease.region, LEASED, past, past, &mut write_nothing),
+            upload_by(&device, lease.pass_region(), past),
             Err(GpuError::UploadFull { .. })
         ));
         // Sealed by its drop at a value reached already: the next service point opens it

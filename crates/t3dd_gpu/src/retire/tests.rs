@@ -1907,7 +1907,6 @@ const SWITCH_REFUSAL_SAID: &str = "the upload ring did not change to regions of"
 #[test]
 fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     use crate::commands::memory::memory_status_of;
-    use crate::memory::upload_ring::LEASED;
     use crate::module::GPU_CHANNEL;
     use crate::module::tests::journal_lines_after;
 
@@ -1925,8 +1924,9 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a background region leased: {error}"));
     let past = ring.region_bytes().saturating_mul(2);
+    let (index, expected) = lease.pass_region().parts();
     assert!(matches!(
-        device.take_upload_slice(lease.index(), LEASED, past, past, &mut no_write),
+        device.take_upload_slice(index, expected, past, past, &mut no_write),
         Err(GpuError::UploadFull { .. })
     ));
     drop(lease);

@@ -47,7 +47,7 @@ use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch};
 use crate::device::GpuDevice;
 use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
-use crate::memory::upload_ring::BackgroundRegion;
+use crate::memory::upload_ring::{BackgroundRegion, Lease};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
@@ -134,7 +134,7 @@ struct BackgroundDeposit {
     batch: NativeBatch,
     waits: [NativeWait; QueueRole::COUNT],
     count: usize,
-    region: Option<u32>,
+    region: Option<Lease>,
     case: u32,
 }
 
@@ -1121,7 +1121,7 @@ impl GpuDevice {
         if let Some(thread) = image_thread() {
             return Err(GpuError::BackgroundInFrame { thread });
         }
-        let lease = region.as_deref().map(BackgroundRegion::index);
+        let lease = region.as_deref().map(BackgroundRegion::lease);
         let ring = self.upload_ring();
         for tape in tapes {
             if !tape.is_of(self) {
@@ -1140,9 +1140,9 @@ impl GpuDevice {
                 });
             }
         }
-        if lease.is_some_and(|lease| !ring.is_leased(lease)) {
+        if lease.is_some_and(|lease| !ring.is_live(lease)) {
             return Err(GpuError::UsageMismatch {
-                what: "a lease spent by a submission",
+                what: "a lease spent",
             });
         }
         let queue = self.queues().native(role);
