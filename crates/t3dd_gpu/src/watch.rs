@@ -249,22 +249,22 @@ impl WatchShared {
         (room.0 && !self.wakes.is_empty()) || (room.1 && !self.tools.values.is_empty())
     }
 
-    /// Whether a value was submitted, or armed for the service, on a native queue `armed` does
-    /// not name, and the card has not reached it: armed after the watcher looked, by a thread
-    /// that may have read what was published before. Read after the publication.
-    fn armed_unawaited(&self, backend: &dyn DeviceBackend, armed: &[NativeWait]) -> bool {
+    /// Whether, on a native queue `armed` does not name, a value was armed for the service, or a
+    /// value was submitted past `completed` (the values the watcher read as it looked): armed
+    /// after the watcher looked, by a thread that may have read what was published before. Read
+    /// after the publication, without a call of the realization. A value armed for the service
+    /// counts even once reached: its request is made at the next look, which takes it.
+    fn armed_unawaited(&self, armed: &[NativeWait], completed: &[u64]) -> bool {
         self.submitted
             .iter()
             .zip(&self.service)
+            .zip(completed)
             .enumerate()
-            .any(|(queue, (submitted, service))| {
+            .any(|(queue, ((submitted, service), completed))| {
                 let queue = queue_at(queue);
-                // The realization asked only for a queue the watcher does not await.
                 !armed.iter().any(|wait| wait.queue == queue)
-                    && submitted
-                        .load(Ordering::SeqCst)
-                        .max(service.load(Ordering::SeqCst))
-                        > backend.completed(queue)
+                    && (service.load(Ordering::SeqCst) != 0
+                        || submitted.load(Ordering::SeqCst) > *completed)
             })
     }
 
@@ -997,6 +997,8 @@ fn watch(
     let mut wakes: Vec<WakeArm> = Vec::with_capacity(shared.wakes.capacity());
     let mut tools: Vec<ValueWaiter> = Vec::with_capacity(widen(shared.tools.places));
     let mut armed: Vec<NativeWait> = Vec::with_capacity(shared.submitted.len());
+    // Per native queue, the value the card reached as the watcher last looked.
+    let mut completed: Vec<u64> = vec![0; shared.submitted.len()];
     // The deadline of a hang: set at the first wait for a value, set again once a value is
     // reached or once it passed; never moved by a wake nor by the nearer deadline of a tool.
     let mut hang_at: Option<Instant> = None;
@@ -1010,8 +1012,13 @@ fn watch(
             !reached
         });
         let nearest = serve_tools(shared, backend, &mut tools);
-        if collect(shared, backend, (&wakes, &tools), &mut armed)
-            && let Some(requester) = requester
+        if collect(
+            shared,
+            backend,
+            (&wakes, &tools),
+            &mut armed,
+            &mut completed,
+        ) && let Some(requester) = requester
         {
             requester.request();
         }
@@ -1052,7 +1059,7 @@ fn watch(
             wakes.len() < wakes.capacity(),
             tools.len() < tools.capacity(),
         );
-        if shared.boxes_hold_a_wait(room) || shared.armed_unawaited(backend, &armed) {
+        if shared.boxes_hold_a_wait(room) || shared.armed_unawaited(&armed, &completed) {
             continue;
         }
         let timeout = NanoDuration(nanos_of(until.saturating_duration_since(now)));
@@ -1130,18 +1137,22 @@ fn serve_tools(
 
 /// Asks the service once for each value armed by a service point that is reached, and writes
 /// into `armed`, per native queue, the lowest value still awaited: by a service point, by a
-/// handle, by a tool, or submitted. Whether the service is to be asked.
+/// handle, by a tool, or submitted; into `completed`, per native queue, the value the card
+/// reached, read once. Whether the service is to be asked.
 fn collect(
     shared: &WatchShared,
     backend: &dyn DeviceBackend,
     (wakes, tools): (&[WakeArm], &[ValueWaiter]),
     armed: &mut Vec<NativeWait>,
+    completed: &mut [u64],
 ) -> bool {
     armed.clear();
     let mut ask = false;
-    for (queue, (submitted, service)) in shared.submitted.iter().zip(&shared.service).enumerate() {
+    let queues = shared.submitted.iter().zip(&shared.service).zip(completed);
+    for (queue, ((submitted, service), read)) in queues.enumerate() {
         let queue = queue_at(queue);
         let completed = backend.completed(queue);
+        *read = completed;
         let mut value = service.load(Ordering::SeqCst);
         // A higher value armed meanwhile fails the exchange: it is armed at this turn.
         if value != 0 && completed >= value {
@@ -2000,28 +2011,63 @@ pub(crate) mod tests {
             device.queues().native(QueueRole::Copy),
         );
         let held = submitted(&device);
-        let awaited = [NativeWait {
-            queue: main,
-            value: held.value,
-        }];
-        assert!(!shared.armed_unawaited(backend, &awaited), "nothing else");
+        let mut armed = Vec::with_capacity(shared.submitted.len());
+        let mut completed = vec![0; shared.submitted.len()];
+        // A look of the watcher: what it awaits, and what the card reached.
+        let look = |armed: &mut Vec<NativeWait>, completed: &mut [u64]| {
+            collect(shared, backend, (&[], &[]), armed, completed)
+        };
+        look(&mut armed, &mut completed);
+        assert_eq!(
+            armed,
+            [NativeWait {
+                queue: main,
+                value: held.value
+            }]
+        );
+        assert!(!shared.armed_unawaited(&armed, &completed), "nothing else");
         // A submission on the queue of copies, armed after the watcher looked.
         let value = reference(&device).simulate_submission(copy);
         device.arm_submitted(copy, value);
-        assert!(shared.armed_unawaited(backend, &awaited));
-        let both = [awaited[0], NativeWait { queue: copy, value }];
-        assert!(!shared.armed_unawaited(backend, &both), "awaited already");
+        assert!(shared.armed_unawaited(&armed, &completed));
+        look(&mut armed, &mut completed);
+        assert!(
+            !shared.armed_unawaited(&armed, &completed),
+            "awaited already"
+        );
         // Reached, it is nothing to take.
         reference(&device).simulate_progress(copy, value);
-        assert!(!shared.armed_unawaited(backend, &awaited));
-        // A value armed for the service alone, not reached.
+        look(&mut armed, &mut completed);
+        assert!(!shared.armed_unawaited(&armed, &completed));
+        // A value armed for the service after the look, reached before the publication: its
+        // request is still to make.
         let value = reference(&device).simulate_submission(copy);
-        shared
+        device.arm_submitted(copy, value);
+        let service = shared
             .service
             .get(widen(copy.0))
-            .ok_or("a queue of copies")?
-            .store(value, Ordering::SeqCst);
-        assert!(shared.armed_unawaited(backend, &awaited));
+            .ok_or("a queue of copies")?;
+        service.store(value, Ordering::SeqCst);
+        reference(&device).simulate_progress(copy, value);
+        assert!(
+            shared.armed_unawaited(&armed, &completed),
+            "a service armed and reached since the look"
+        );
+        // The next look asks it, once.
+        assert!(look(&mut armed, &mut completed), "the service asked");
+        assert!(!shared.armed_unawaited(&armed, &completed));
+        // A value submitted and reached before the look, armed for the service after it by a
+        // service point that read the card before: its request is still to make.
+        let value = reference(&device).simulate_submission(copy);
+        device.arm_submitted(copy, value);
+        reference(&device).simulate_progress(copy, value);
+        look(&mut armed, &mut completed);
+        service.store(value, Ordering::SeqCst);
+        assert!(
+            shared.armed_unawaited(&armed, &completed),
+            "a service armed since the look on a value reached before it"
+        );
+        assert!(look(&mut armed, &mut completed), "the service asked");
         Ok(())
     }
 
