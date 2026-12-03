@@ -320,15 +320,15 @@ impl GpuDevice {
         // Made before the buffer: refused, nothing is left on the card. The error of the system
         // cannot travel in a refusal of the layer: the journal says it.
         let kept = DirectBuffer::new(desc.account, bytes).map_err(|error| {
-            // On the path of a refusal only: its text is written once.
-            let error = error.to_string();
+            // The text of the error is written only when the channel keeps the line: the
+            // journal reads its values behind its gate.
             journal!(
                 warn,
                 GPU_CHANNEL,
                 "the copy of a buffer of ranges kept on the processor, {} bytes, was refused by the system ({}): {}",
                 desc.bytes,
                 DIRECT_BUFFER_FAILED,
-                error.as_str()
+                error.to_string().as_str()
             );
             GpuError::ProcessorMemoryRefused {
                 what: "the copy of a buffer of ranges kept on the processor",
