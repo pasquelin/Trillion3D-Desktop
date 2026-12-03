@@ -159,7 +159,11 @@ impl<'w> DeferredWriter<'w> {
         let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let queue = match &mut *queue {
             Some(queue) => queue,
-            empty => empty.insert((types.decl(key)?.ops().queue)()),
+            empty => {
+                let made = empty.insert((types.decl(key)?.ops().queue)());
+                log.made_value_queues(1);
+                made
+            }
         };
         let index = f(&mut **queue)?;
         log.filled_value(key, index);
@@ -446,6 +450,7 @@ impl<'w> DeferredWriter<'w> {
             self.refuse();
             return;
         };
+        let log = &mut *self.log;
         let pushed = self
             .lane
             .events
@@ -453,7 +458,14 @@ impl<'w> DeferredWriter<'w> {
             .ok_or(EcsError::UnknownType)
             .and_then(|cell| cell.try_borrow_mut().map_err(|_| EcsError::Busy))
             .and_then(|mut queue| {
-                let queue = queue.get_or_insert_with(EventQueue::<E>::boxed);
+                let queue = match &mut *queue {
+                    Some(queue) => queue,
+                    empty => {
+                        let made = empty.insert(EventQueue::<E>::boxed());
+                        log.made_event_queue();
+                        made
+                    }
+                };
                 (&mut **queue as &mut dyn Any)
                     .downcast_mut::<EventQueue<E>>()
                     .ok_or(EcsError::WrongType)?

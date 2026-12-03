@@ -235,6 +235,19 @@ impl LaneLog {
         }
     }
 
+    /// Notes `made` queues of values just made in the lane: its list of the queues filled
+    /// takes a place for each, where the queue itself allocates. A list names a queue made
+    /// once at most, so its room, never less than the queues made, is never short: naming a
+    /// queue filled never allocates in the task of a system.
+    pub(crate) fn made_value_queues(&mut self, made: usize) {
+        room_for_more(&mut self.filled_values, made);
+    }
+
+    /// The same, for a queue of events just made.
+    pub(crate) fn made_event_queue(&mut self) {
+        room_for_more(&mut self.filled_events, 1);
+    }
+
     /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
     /// capacities kept.
     pub(crate) fn clear(&mut self) {
@@ -288,8 +301,18 @@ impl LaneLog {
         for queue in &mut self.commands {
             queue.trim();
         }
-        // The lists of the queues filled keep their place per type (`Lane::new`).
+        // The lists of the queues filled keep a place per queue made, as the cells keep the
+        // queues made (`DeferredCells::trim`).
         before.saturating_sub(self.held())
+    }
+}
+
+/// Makes the room of `list` `more` places larger than it is, exactly: kept, it stays at least
+/// the count of the queues made.
+fn room_for_more<T>(list: &mut Vec<T>, more: usize) {
+    if more > 0 {
+        let spare = list.capacity().saturating_sub(list.len());
+        list.reserve_exact(spare.saturating_add(more));
     }
 }
 
@@ -311,14 +334,11 @@ pub(crate) struct Lane {
 
 impl Lane {
     /// An empty lane for `types` types of components and `events` types of events. Its lists
-    /// of the queues filled hold a place per type now: a list names a type once, so a task of
-    /// a system that fills a queue never allocates to say so (two bytes per type).
+    /// of the queues filled take a place as each queue is made (`LaneLog::made_value_queues`):
+    /// two bytes per queue made, none per type left unused.
     fn new(types: usize, events: usize) -> Self {
-        let mut log = LaneLog::default();
-        log.filled_values.reserve_exact(types);
-        log.filled_events.reserve_exact(events);
         Self {
-            log: AtomicRefCell::new(log),
+            log: AtomicRefCell::new(LaneLog::default()),
             values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
             events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
             pending: AtomicRefCell::new(Vec::new()),
@@ -719,22 +739,26 @@ impl DeferredCells {
         for (lane, made) in old_lanes.zip(lanes) {
             map.take_components(&mut lane.values, made.values);
             map.take_events(&mut lane.events, made.events);
-            // The lists of the queues filled take the room made for the new types, the queues
-            // they still name at their new keys: within that room, nothing allocated.
+            // The lists of the queues filled name the queues they still name at their new keys,
+            // in place. Their room stays: a rekey keeps or forgets the queues made, never
+            // makes one, so it stays at least their count.
             let log = lane.log.get_mut();
-            let mut made_log = made.log.into_inner();
-            made_log.filled_values.extend(
-                log.filled_values
-                    .iter()
-                    .filter_map(|&key| map.component(key)),
-            );
-            made_log.filled_events.extend(
-                log.filled_events
-                    .iter()
-                    .filter_map(|&event| map.event(event)),
-            );
-            core::mem::swap(&mut log.filled_values, &mut made_log.filled_values);
-            core::mem::swap(&mut log.filled_events, &mut made_log.filled_events);
+            log.filled_values
+                .retain_mut(|key| match map.component(*key) {
+                    Some(new) => {
+                        *key = new;
+                        true
+                    }
+                    None => false,
+                });
+            log.filled_events
+                .retain_mut(|event| match map.event(*event) {
+                    Some(new) => {
+                        *event = new;
+                        true
+                    }
+                    None => false,
+                });
         }
     }
 

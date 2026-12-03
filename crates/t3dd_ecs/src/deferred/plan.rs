@@ -164,6 +164,27 @@ pub(crate) struct ApplyCounters {
     pub(crate) identities_refused: u64,
 }
 
+/// The queues of companions the plan filled in the lane of a block, and the count of those it
+/// made there.
+#[derive(Default)]
+pub(crate) struct CompanionsFilled {
+    /// The types whose queue took its first value from the plan.
+    keys: Vec<ComponentKey>,
+    /// The queues the plan made in the lane.
+    made: usize,
+}
+
+impl CompanionsFilled {
+    /// Names them in the log of the lane, `filled_values`, and gives the list a place for
+    /// each queue made: they are emptied with the others; then empty, ready for the next
+    /// block.
+    fn name_in_lane(&mut self, log: &mut LaneLog) {
+        log.made_value_queues(self.made);
+        self.made = 0;
+        log.filled_values.append(&mut self.keys);
+    }
+}
+
 /// What the world keeps of its applications between two, with its room.
 #[derive(Default)]
 pub(crate) struct ApplyState {
@@ -196,10 +217,10 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
-    /// The types whose queue, in the lane of the block being planned, took its first value
-    /// from the plan (a companion's): named in the lane at the end of the block, for the
-    /// application to empty them.
-    filled: Vec<ComponentKey>,
+    /// The queues of companions the plan filled in the lane of the block being planned, and
+    /// those it made there: named in the lane at the end of the block, for the application to
+    /// empty them.
+    filled: CompanionsFilled,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -291,7 +312,7 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.asking),
             bytes(&self.companions),
-            bytes(&self.filled),
+            bytes(&self.filled.keys),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
@@ -326,7 +347,7 @@ impl ApplyState {
         self.to_columns = Vec::new();
         self.asking = Vec::new();
         self.companions = Vec::new();
-        self.filled = Vec::new();
+        self.filled.keys = Vec::new();
         self.applied = Vec::new();
         held
     }
@@ -349,27 +370,33 @@ struct Staged {
 
 /// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
 /// `asking` declares, for its store to push: the queue made at its first use in the lane, its
-/// room kept from one application to the next; its first value since it was emptied noted in
-/// `filled`. Returns where the value is.
+/// room kept from one application to the next; its first value since it was emptied, and the
+/// queue when it is made, noted in `filled`. Returns where the value is.
 fn queue_companion(
     cx: &LaneCx<'_>,
     cells: &WorldCells,
     asking: &ComponentDecl,
     companion: ComponentKey,
-    filled: &mut Vec<ComponentKey>,
+    filled: &mut CompanionsFilled,
 ) -> Result<ValueAt, EcsError> {
     let value = asking.ops().companion_value.ok_or(EcsError::WrongType)?;
-    let made = cells.types.decl(companion)?.ops().queue;
+    let make = cells.types.decl(companion)?.ops().queue;
     let cell = cx
         .lane
         .values
         .get(companion.index())
         .ok_or(EcsError::UnknownType)?;
     let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-    let queue = queue.get_or_insert_with(made);
+    let queue = match &mut *queue {
+        Some(queue) => queue,
+        empty => {
+            filled.made = filled.made.saturating_add(1);
+            empty.insert(make())
+        }
+    };
     let index = value(&mut |given| queue.push_source(given))?;
     if index == 0 {
-        filled.push(companion);
+        filled.keys.push(companion);
     }
     Ok(ValueAt {
         writer: cx.writer,
@@ -579,7 +606,8 @@ impl World {
         // list with that room already is left as it is.
         apply
             .filled
-            .reserve_exact(types.saturating_sub(apply.filled.len()));
+            .keys
+            .reserve_exact(types.saturating_sub(apply.filled.keys.len()));
         apply.report = ApplyReport::default();
         let table = cells
             .deferred
@@ -1005,7 +1033,6 @@ impl Planner<'_> {
             items,
             paths,
             next_pending,
-            filled_values,
             ..
         } = &mut *log;
         let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
@@ -1056,7 +1083,7 @@ impl Planner<'_> {
         }
         // The queues of companions the plan filled first, emptied with the others, even when
         // the block stopped on its way: their values are in the lane.
-        filled_values.append(&mut self.st.filled);
+        self.st.filled.name_in_lane(&mut log);
         outcome
     }
 
@@ -3172,6 +3199,39 @@ mod tests {
         Ok(())
     }
 
+    /// The lists of the queues filled hold a place per queue made in the lane, not per type
+    /// of the world: the queue of `Spot` made by the system, that of `Mark` by the plan. A
+    /// trim keeps them, as it keeps the queues made.
+    #[test]
+    fn the_lists_of_the_queues_filled_hold_a_place_per_queue_made() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        let cells = Arc::clone(&world.cells);
+        let room = |cells: &WorldCells| -> Result<(usize, usize), EcsError> {
+            let table = cells
+                .deferred
+                .writers
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            let lane = table
+                .live(writers[0])?
+                .lanes
+                .first()
+                .ok_or(EcsError::NoSuchRow)?;
+            let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+            Ok((log.filled_values.capacity(), log.filled_events.capacity()))
+        };
+        assert_eq!(room(&cells)?, (0, 0));
+        for _ in 0..2 {
+            create_one(&mut world, writers[0])?;
+            assert_eq!(world.write_queued_now()?.created, 1);
+            assert_eq!(room(&cells)?, (2, 0));
+        }
+        assert!(cells.types.len() > 2);
+        cells.deferred.trim();
+        assert_eq!(room(&cells)?, (2, 0));
+        Ok(())
+    }
+
     /// A step abandoned leaves nothing waiting: the next point is quiet, and borrows not even
     /// the table of the writers, held here elsewhere. The round of one writer dropped alone
     /// leaves the mark raised: the other writer still waits, and the next point applies it.
@@ -3209,7 +3269,7 @@ mod tests {
         state.to_columns.reserve(N);
         state.asking.reserve(N);
         state.companions.reserve(N);
-        state.filled.reserve(N);
+        state.filled.keys.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
