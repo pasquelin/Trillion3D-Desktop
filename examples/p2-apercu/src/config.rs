@@ -3746,8 +3746,11 @@ mod tests {
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let name = config.rows[index].name.to_string();
         for by_the_self_test in [false, true] {
-            // A text waits: typed, or staged as the self-test does.
+            // A text waits: typed, or staged as the self-test does, from nothing waiting (the
+            // room it is written in made by the staging).
             if by_the_self_test {
+                config.cancel(&session);
+                assert_eq!(config.rows[index].staged, None);
                 assert!(config.stage(&name, "w"));
             } else {
                 let _ = click(&mut config, Rect::middle(field), setup, &session);
