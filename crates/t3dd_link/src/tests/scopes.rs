@@ -272,11 +272,12 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let destroy = ClientCall::new("probe.text.remove", r#"{"bytes":1}"#);
     let removed = said(&next.call(&destroy)?)?;
     assert_eq!(code(&removed), "command.needs_confirmation", "{removed}");
-    // A person at a terminal approves the write that empties `link.confirm_classes`: the agent's
-    // call goes on to node S2, which writes it; the module is told, and the next connection
-    // greets with it: `destroy`, neither granted nor confirmed, is refused.
+    // A person at a terminal approves the write of `link.grants`: the agent's call goes on to
+    // node S2, which writes it; the module is told, and the next connection greets with the
+    // value written: `destroy` granted, its call applied without a person, and `admin` held, a
+    // marked write applied without a token.
     let mut person = attach(&hosted, true)?;
-    let approve = json!({ "token": tokens[1] }).to_string();
+    let approve = json!({ "token": tokens[0] }).to_string();
     let approved = said(&person.call(&ClientCall::new("confirmation.approve", &approve))?)?;
     assert_eq!(approved["status"], "done", "{approved}");
     assert!(
@@ -284,21 +285,25 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
         "the module was not told"
     );
     let mut after = attach(&hosted, false)?;
-    let refused = said(&after.call(&destroy)?)?;
-    assert_eq!(code(&refused), "command.permission_denied", "{refused}");
+    let (granted, _) = applied_in_a_lot(&mut after, destroy, &mut hosted, &mut lot)?;
+    assert_eq!(granted["status"], "done", "{granted}");
+    let args = write_args("link.confirm_classes", "[]");
+    let marked = ClientCall::new("setting.set", &args);
+    let (written, _) = applied_in_a_lot(&mut after, marked, &mut hosted, &mut lot)?;
+    assert_eq!(written["status"], "done", "{written}");
     drop((agent, next, person, after));
     hosted.end()
 }
 
-/// A person at a terminal, who holds `admin`, takes `edit` out of `link.grants` by `setting.set`,
-/// the list emptied: written at node S2 and told to the module, the connection open keeps its
-/// scopes, and a new one greets without `edit`.
+/// A person at a terminal, who holds `admin`, takes `edit` out of `link.grants` by `setting.set`:
+/// written at node S2 and told to the module, the connection open keeps its scopes, and a new
+/// one greets without `edit`.
 #[test]
 fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     let (mut hosted, mut lot) = scoped_host()?;
     let mut open = attach(&hosted, false)?;
     let mut person = attach(&hosted, true)?;
-    let args = write_args("link.grants", "[]");
+    let args = write_args("link.grants", r#"["observe","control","persist"]"#);
     let write = ClientCall::new("setting.set", &args);
     let (written, told) = applied_in_a_lot(&mut person, write, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");
@@ -310,6 +315,14 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     assert_ne!(code(&kept), "command.permission_denied", "{kept}");
     let narrowed = said(&next.call(&edit)?)?;
     assert_eq!(code(&narrowed), "command.permission_denied", "{narrowed}");
+    // The scopes the list keeps reach the new connection: a call of the class `control`.
+    let control = ClientCall::new("event.unsubscribe", r#"{"subscription":1}"#);
+    let controlled = said(&next.call(&control)?)?;
+    assert_ne!(
+        code(&controlled),
+        "command.permission_denied",
+        "{controlled}"
+    );
     drop((open, person, next));
     hosted.end()
 }
