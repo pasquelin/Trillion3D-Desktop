@@ -500,12 +500,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             {
                 continue;
             }
+            // The rank of the first chunk of the range in the archetype: the walks of its
+            // chunks start there, those before it are not read.
+            let skip = blocks.start.saturating_sub(start);
             let mut failed = None;
             let mut each = |rank: u32, block: BlockIndex, rows: u32| -> bool {
                 let at = start.saturating_add(rank);
-                if at < blocks.start {
-                    return true;
-                }
                 if at >= blocks.end {
                     return false;
                 }
@@ -523,9 +523,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 }
             };
             match walk.group {
-                Some(key) => layouts.group_chunks(archetype, key, &mut each)?,
+                Some(key) => layouts.group_chunks(archetype, key, skip, &mut each)?,
                 None => {
-                    let skip = blocks.start.saturating_sub(start);
                     let mut rank = skip;
                     layouts.chunks_from(archetype, skip, &mut |block, rows| {
                         let kept = each(rank, block, rows);

@@ -1278,16 +1278,20 @@ impl LayoutsGuard<'_> {
         Ok(())
     }
 
-    /// The chunks of the group of key `key` of `archetype`, each with its rank in the order of
-    /// the rows of the archetype and its count of rows, until `f` says to stop.
+    /// The chunks of the group of key `key` of `archetype` from the chunk of rank `first` in
+    /// the order of the rows of the archetype, each with its rank in that order and its count
+    /// of rows, until `f` says to stop.
     pub(crate) fn group_chunks(
         &self,
         archetype: ArchetypeId,
         key: u128,
+        first: u32,
         f: &mut dyn FnMut(u32, BlockIndex, u32) -> bool,
     ) -> Result<(), EcsError> {
         self.layout(archetype)?
-            .group_chunks(key, &mut |rank, slot, rows| f(rank, BlockIndex(slot), rows));
+            .group_chunks(key, first, &mut |rank, slot, rows| {
+                f(rank, BlockIndex(slot), rows)
+            });
         Ok(())
     }
 
