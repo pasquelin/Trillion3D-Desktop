@@ -187,6 +187,10 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The types whose queue, in the lane of the block being planned, took its first value
+    /// from the plan (a companion's): named in the lane at the end of the block, for the
+    /// application to empty them.
+    filled: Vec<ComponentKey>,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -278,6 +282,7 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.asking),
             bytes(&self.companions),
+            bytes(&self.filled),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
@@ -312,6 +317,7 @@ impl ApplyState {
         self.to_columns = Vec::new();
         self.asking = Vec::new();
         self.companions = Vec::new();
+        self.filled = Vec::new();
         self.applied = Vec::new();
         held
     }
@@ -334,12 +340,14 @@ struct Staged {
 
 /// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
 /// `asking` declares, for its store to push: the queue made at its first use in the lane, its
-/// room kept from one application to the next. Returns where the value is.
+/// room kept from one application to the next; its first value since it was emptied noted in
+/// `filled`. Returns where the value is.
 fn queue_companion(
     cx: &LaneCx<'_>,
     cells: &WorldCells,
     asking: &ComponentDecl,
     companion: ComponentKey,
+    filled: &mut Vec<ComponentKey>,
 ) -> Result<ValueAt, EcsError> {
     let value = asking.ops().companion_value.ok_or(EcsError::WrongType)?;
     let made = cells.types.decl(companion)?.ops().queue;
@@ -351,6 +359,9 @@ fn queue_companion(
     let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
     let queue = queue.get_or_insert_with(made);
     let index = value(&mut |given| queue.push_source(given))?;
+    if index == 0 {
+        filled.push(companion);
+    }
     Ok(ValueAt {
         writer: cx.writer,
         lane: cx.lane_rank,
@@ -658,9 +669,11 @@ impl World {
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
                 for lane in &writer.lanes {
-                    lane.clear_values();
-                    if !sent && let Ok(mut log) = lane.log.try_borrow_mut() {
-                        log.clear();
+                    if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        lane.clear_filled(&mut log);
+                        if !sent {
+                            log.clear();
+                        }
                     }
                 }
                 if !sent {
@@ -963,6 +976,7 @@ impl Planner<'_> {
             items,
             paths,
             next_pending,
+            filled_values,
             ..
         } = &mut *log;
         let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
@@ -1003,11 +1017,18 @@ impl Planner<'_> {
         if self.cells.deferred.any_references {
             self.resolve_values(&cx, records)?;
         }
+        let mut outcome = Ok(());
         for record in records.iter() {
-            self.plan_record(&cx, record.op)?;
+            outcome = self.plan_record(&cx, record.op);
+            if outcome.is_err() {
+                break;
+            }
             *planned += 1;
         }
-        Ok(())
+        // The queues of companions the plan filled first, emptied with the others, even when
+        // the block stopped on its way: their values are in the lane.
+        filled_values.append(&mut self.st.filled);
+        outcome
     }
 
     /// Replaces, once for the block, the pending entities held by the values its records name,
@@ -1600,7 +1621,7 @@ impl Planner<'_> {
                 break;
             };
             if cells.stores.has_store(companion) {
-                let value = queue_companion(cx, cells, asking, companion)?;
+                let value = queue_companion(cx, cells, asking, companion, &mut self.st.filled)?;
                 self.op(
                     cx,
                     companion,
@@ -1838,7 +1859,8 @@ impl Planner<'_> {
                 true,
             )?;
             if cells.stores.has_store(companion) {
-                companion_value = Some((companion, queue_companion(cx, cells, decl, companion)?));
+                let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
+                companion_value = Some((companion, value));
             }
         }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
@@ -2806,18 +2828,28 @@ mod tests {
     use crate::deferred::lanes::WriterId;
     use crate::{Component, ComponentSet, EcsFacts, ReflectedValues, TypeRegistry};
 
-    /// A position: the one type of the worlds of these tests.
+    /// A position, which brings its companion `Mark`.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "plan.spot")]
     struct Spot(f32);
 
     impl Component for Spot {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Spot>().with_companion::<Mark>();
+    }
+
+    /// The companion of `Spot`: its starting value queued by the plan.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "plan.mark")]
+    struct Mark(u32);
+
+    impl Component for Mark {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Mark>();
     }
 
     static PLAN_TYPES: ComponentSet = ComponentSet {
         module: "plan",
-        components: &[Spot::DECL],
+        components: &[Spot::DECL, Mark::DECL],
     };
 
     /// A world of the module `plan`, one lane, and `writers` writers in the order of their
@@ -2885,6 +2917,85 @@ mod tests {
         Ok(())
     }
 
+    /// Whether the queue of `key` in the lane `lane` of `writer` holds a slot (a value, or the
+    /// place of one a replay took), and whether the lane names queues to empty.
+    fn lane_holds(
+        cells: &WorldCells,
+        writer: WriterId,
+        lane: usize,
+        key: ComponentKey,
+    ) -> Result<(bool, bool), EcsError> {
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let lane = table
+            .live(writer)?
+            .lanes
+            .get(lane)
+            .ok_or(EcsError::NoSuchRow)?;
+        let mut queue = lane
+            .values
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok((
+            queue
+                .as_deref_mut()
+                .is_some_and(|queue| queue.slot_mut(0).is_some()),
+            !log.filled_values.is_empty() || !log.filled_events.is_empty(),
+        ))
+    }
+
+    /// An application empties the queues a lane filled, that of the companion the plan
+    /// filled included, and no other: a value in a queue of a lane that wrote nothing stays
+    /// (put there by hand, as no writer can: a lane that wrote nothing is not touched).
+    /// Nothing stays named from one application to the next.
+    #[test]
+    fn an_application_empties_only_the_queues_filled() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        world.set_lanes(2)?;
+        let writer = writers[0];
+        let cells = Arc::clone(&world.cells);
+        let spot = cells.types.key_of::<Spot>().ok_or(EcsError::UnknownType)?;
+        let mark = cells.types.key_of::<Mark>().ok_or(EcsError::UnknownType)?;
+        {
+            let table = cells
+                .deferred
+                .writers
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            let lane = table
+                .live(writer)?
+                .lanes
+                .get(1)
+                .ok_or(EcsError::NoSuchRow)?;
+            let mut queue = lane
+                .values
+                .get(spot.index())
+                .ok_or(EcsError::UnknownType)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            let queue = queue.get_or_insert_with(crate::deferred::values::value_queue_for::<Spot>);
+            (&mut **queue as &mut dyn Any)
+                .downcast_mut::<crate::deferred::values::Values<Spot>>()
+                .ok_or(EcsError::WrongType)?
+                .push(Spot(9.0))?;
+        }
+        for _ in 0..2 {
+            create_one(&mut world, writer)?;
+            assert_eq!(lane_holds(&cells, writer, 0, spot)?, (true, true));
+            assert_eq!(world.write_queued_now()?.created, 1);
+            assert_eq!(lane_holds(&cells, writer, 0, spot)?, (false, false));
+            assert_eq!(lane_holds(&cells, writer, 0, mark)?, (false, false));
+            assert_eq!(lane_holds(&cells, writer, 1, spot)?, (true, false));
+        }
+        Ok(())
+    }
+
     /// A plan stopped on its way leaves the writers it did not reach waiting: the next point
     /// applies them.
     #[test]
@@ -2935,6 +3046,7 @@ mod tests {
         state.to_columns.reserve(N);
         state.asking.reserve(N);
         state.companions.reserve(N);
+        state.filled.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
@@ -2951,6 +3063,7 @@ mod tests {
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
+                + key
                 + size_of::<u32>()
                 + 2);
         let held = state.held();

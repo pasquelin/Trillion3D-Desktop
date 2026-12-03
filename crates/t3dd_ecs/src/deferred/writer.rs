@@ -145,26 +145,31 @@ impl<'w> DeferredWriter<'w> {
         pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending
     }
 
-    /// The queue of the values of `key` in the lane, made at its first use.
-    fn with_queue<R>(
+    /// The queue of the values of `key` in the lane, made at its first use, given to `f`,
+    /// which pushes a value and returns its rank; a first value is noted in `log`, whose
+    /// queues the application empties.
+    fn with_queue(
         lane: &Lane,
+        log: &mut LaneLog,
         types: &FrozenTypes,
         key: ComponentKey,
-        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<R, EcsError>,
-    ) -> Result<R, EcsError> {
+        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<u32, EcsError>,
+    ) -> Result<u32, EcsError> {
         let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
         let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let queue = match &mut *queue {
             Some(queue) => queue,
             empty => empty.insert((types.decl(key)?.ops().queue)()),
         };
-        f(&mut **queue)
+        let index = f(&mut **queue)?;
+        log.filled_value(key, index);
+        Ok(index)
     }
 
     /// Pushes `value` in the queue of `T`; returns its key and its rank.
     fn push_value<T: Component>(&mut self, value: T) -> Result<(ComponentKey, u32), EcsError> {
         let key = self.types.key_of::<T>().ok_or(EcsError::UnknownType)?;
-        let index = Self::with_queue(self.lane, self.types, key, |queue| {
+        let index = Self::with_queue(self.lane, self.log, self.types, key, |queue| {
             (queue as &mut dyn Any)
                 .downcast_mut::<Values<T>>()
                 .ok_or(EcsError::WrongType)?
@@ -229,7 +234,7 @@ impl<'w> DeferredWriter<'w> {
         let mut stage = Stage {
             lane: self.lane,
             types: self.types,
-            items: &mut self.log.items,
+            log: self.log,
             copied,
             valid: true,
         };
@@ -330,7 +335,7 @@ impl<'w> DeferredWriter<'w> {
             self.refuse();
             return;
         };
-        let pushed = Self::with_queue(self.lane, self.types, key, |queue| {
+        let pushed = Self::with_queue(self.lane, self.log, self.types, key, |queue| {
             let values = (queue as &mut dyn Any)
                 .downcast_mut::<Values<T>>()
                 .ok_or(EcsError::WrongType)?;
@@ -455,7 +460,13 @@ impl<'w> DeferredWriter<'w> {
                     .push(value)
             });
         match pushed {
-            Ok(index) => self.push(Op::Emit { event, index }),
+            Ok(index) => {
+                // Its first event since the queue was emptied: the application empties it.
+                if index == 0 {
+                    self.log.filled_events.push(event);
+                }
+                self.push(Op::Emit { event, index });
+            }
             Err(_) => self.refuse(),
         }
     }
@@ -470,7 +481,8 @@ fn copy_of<T: Copy>(value: &T) -> T {
 struct Stage<'a> {
     lane: &'a Lane,
     types: &'a FrozenTypes,
-    items: &'a mut Vec<Item>,
+    /// The log of the lane: the items of the creation, and the queues filled.
+    log: &'a mut LaneLog,
     /// Whether each value is copied at the application: a creation of many.
     copied: bool,
     valid: bool,
@@ -486,14 +498,14 @@ impl BundleVisitor for Stage<'_> {
             return;
         };
         let copied = self.copied;
-        let pushed = DeferredWriter::with_queue(self.lane, self.types, key, |queue| {
+        let pushed = DeferredWriter::with_queue(self.lane, self.log, self.types, key, |queue| {
             if copied && !queue.copies() {
                 return Err(EcsError::NotCopyable);
             }
             queue.push_source(value)
         });
         match pushed {
-            Ok(index) => self.items.push(Item { key, index }),
+            Ok(index) => self.log.items.push(Item { key, index }),
             Err(_) => self.valid = false,
         }
     }

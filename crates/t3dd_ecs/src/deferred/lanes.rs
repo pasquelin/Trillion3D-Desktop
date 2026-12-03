@@ -212,10 +212,24 @@ pub(crate) struct LaneLog {
     pub(crate) refused: u32,
     /// The queue of the last command sent: tried first by the next.
     pub(crate) last_command: usize,
+    /// The types whose queue of values in the lane took its first value since the lane's
+    /// queues were last emptied (`Lane::clear_filled`): the queues to empty, and only they.
+    pub(crate) filled_values: Vec<ComponentKey>,
+    /// The same, for the queues of events.
+    pub(crate) filled_events: Vec<EventKey>,
 }
 
 impl LaneLog {
-    /// Empties the lane, its capacities kept.
+    /// Notes that the queue of values of `key` took the value of rank `index`: its first,
+    /// since the queue was emptied, when the rank is zero.
+    pub(crate) fn filled_value(&mut self, key: ComponentKey, index: u32) {
+        if index == 0 {
+            self.filled_values.push(key);
+        }
+    }
+
+    /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
+    /// capacities kept.
     pub(crate) fn clear(&mut self) {
         self.records.clear();
         self.items.clear();
@@ -239,6 +253,16 @@ impl LaneLog {
                 self.commands
                     .capacity()
                     .saturating_mul(size_of::<SentQueue>()),
+            )
+            .saturating_add(
+                self.filled_values
+                    .capacity()
+                    .saturating_mul(size_of::<ComponentKey>()),
+            )
+            .saturating_add(
+                self.filled_events
+                    .capacity()
+                    .saturating_mul(size_of::<EventKey>()),
             );
         self.commands.iter().map(SentQueue::held).fold(
             u64::try_from(bytes).unwrap_or(u64::MAX),
@@ -256,6 +280,13 @@ impl LaneLog {
         self.paths = Vec::new();
         for queue in &mut self.commands {
             queue.trim();
+        }
+        // A list that still names a queue keeps it: that queue is still to empty.
+        if self.filled_values.is_empty() {
+            self.filled_values = Vec::new();
+        }
+        if self.filled_events.is_empty() {
+            self.filled_events = Vec::new();
         }
         before.saturating_sub(self.held())
     }
@@ -288,23 +319,36 @@ impl Lane {
         }
     }
 
-    /// Empties the queues of values and of events, their capacities kept: what the
-    /// application took is gone.
-    pub(crate) fn clear_values(&self) {
-        for cell in self.values.iter() {
-            if let Ok(mut queue) = cell.try_borrow_mut()
-                && let Some(queue) = queue.as_mut()
-            {
+    /// Empties the queues of values and of events that took a value since they were last
+    /// emptied, those `log` names, their capacities kept: what the application took is gone.
+    /// The queues of the other types are not borrowed: a lane that wrote nothing costs the
+    /// test of two empty lists. A queue borrowed elsewhere, which an exclusive node never
+    /// meets, stays named, for the next call.
+    pub(crate) fn clear_filled(&self, log: &mut LaneLog) {
+        log.filled_values.retain(|key| {
+            let Some(cell) = self.values.get(key.index()) else {
+                return false;
+            };
+            let Ok(mut queue) = cell.try_borrow_mut() else {
+                return true;
+            };
+            if let Some(queue) = queue.as_mut() {
                 queue.clear();
             }
-        }
-        for cell in self.events.iter() {
-            if let Ok(mut queue) = cell.try_borrow_mut()
-                && let Some(queue) = queue.as_mut()
-            {
+            false
+        });
+        log.filled_events.retain(|event| {
+            let Some(cell) = self.events.get(event.index()) else {
+                return false;
+            };
+            let Ok(mut queue) = cell.try_borrow_mut() else {
+                return true;
+            };
+            if let Some(queue) = queue.as_mut() {
                 queue.clear();
             }
-        }
+            false
+        });
     }
 
     /// The bytes the lane holds.
@@ -690,11 +734,9 @@ impl DeferredCells {
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
         let writer = table.live(writer)?;
         for lane in &writer.lanes {
-            lane.log
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .clear();
-            lane.clear_values();
+            let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            log.clear();
+            lane.clear_filled(&mut log);
         }
         writer.sent.store(false, Ordering::Release);
         writer.state.store(round::IDLE, Ordering::Release);
@@ -873,8 +915,8 @@ impl World {
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
                         log.clear();
+                        lane.clear_filled(&mut log);
                     }
-                    lane.clear_values();
                 }
                 writer.state.store(round::IDLE, Ordering::Release);
                 writer.sent.store(false, Ordering::Release);
