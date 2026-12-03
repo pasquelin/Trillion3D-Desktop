@@ -104,6 +104,9 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// (`Stores::layout_changes`): `ends` holds for a walk while the count is the same.
     /// `None` before a plan, or after one that failed.
     planned_layouts: Option<u64>,
+    /// The chunks and rows of the last plan: given again, without a walk of the archetypes,
+    /// while neither the world, the archetypes matched nor the layouts changed.
+    planned_work: WorkPlan,
     /// The switch `Predicted` and where the query holds its store, for a query that keeps the
     /// rows of the entities predicted only (`predicted_only`, a query that writes): what a
     /// write by handle reads, without a second borrow.
@@ -283,6 +286,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             checked: 0,
             ends: Vec::new(),
             planned_layouts: None,
+            planned_work: WorkPlan::default(),
             predicted_switch,
             types: PhantomData,
         })
@@ -389,17 +393,20 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
 
     /// Brings the archetypes that match up to date with the world of `cells`: only those made
     /// since the last time are tested. Allocates only when an archetype made since matches.
-    pub(crate) fn update(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
+    /// Whether the archetypes matched changed: another world, or an archetype added.
+    pub(crate) fn update(&mut self, cells: &WorldCells) -> Result<bool, EcsError> {
         // Built for the types of another freeze, such as those of the world before they were
         // given new keys (`World::rekey`).
         if cells.types.stamp() != self.stamp {
             return Err(EcsError::TypesChanged);
         }
-        if self.world != Some(cells.id) {
+        let other_world = self.world != Some(cells.id);
+        if other_world {
             self.world = Some(cells.id);
             self.matched.clear();
             self.checked = 0;
         }
+        let before = self.matched.len();
         let archetypes = cells.archetypes.shared()?;
         for (id, archetype) in archetypes.iter_from(self.checked) {
             if self.matches(archetype) {
@@ -410,7 +417,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             }
         }
         self.checked = archetypes.len();
-        Ok(())
+        Ok(other_world || self.matched.len() != before)
     }
 
     /// Checks that the archetypes are those of the world of `cells`.
@@ -440,9 +447,17 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
 
     /// The plan on the world of `cells`.
     fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
-        self.planned_layouts = None;
-        self.update(cells)?;
+        // Taken first: a plan that fails leaves nothing kept.
+        let kept = self.planned_layouts.take();
+        let matched_changed = self.update(cells)?;
         let layouts = cells.stores.read_layouts()?;
+        // Read while the layouts are borrowed: no change comes between it and the sums.
+        let layout_changes = cells.stores.layout_changes();
+        if !matched_changed && kept == Some(layout_changes) {
+            // The same archetypes, in the same layouts: the sums of the last plan.
+            self.planned_layouts = kept;
+            return Ok(self.planned_work);
+        }
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
         self.ends.clear();
@@ -451,11 +466,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
             self.ends.push(blocks);
         }
-        self.planned_layouts = Some(cells.stores.layout_changes());
-        Ok(WorkPlan {
+        self.planned_work = WorkPlan {
             blocks,
             rows: Some(rows),
-        })
+        };
+        self.planned_layouts = Some(layout_changes);
+        Ok(self.planned_work)
     }
 
     /// Where the walk of the chunks from the rank `first` in the order of the query starts:
@@ -498,8 +514,10 @@ mod tests {
 
     use super::*;
     use crate::query::{RowsChanged, With};
+    use crate::registry::archetype::EMPTY_ARCHETYPE;
     use crate::registry::decl::ComponentSet;
     use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::{EcsFacts, EcsRules};
 
     /// Marks of the tests, nine of them, each its own type.
     macro_rules! gauges {
@@ -605,6 +623,67 @@ mod tests {
         assert!(read.predicted_switch.is_none());
         let predicted = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
         assert!(!read.required.contains(&predicted) && !read.own.contains(&predicted));
+        Ok(())
+    }
+
+    /// The rules of a machine of a cache of 128 KiB and pages of 4 KiB.
+    fn rules() -> EcsRules {
+        EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        })
+    }
+
+    #[test]
+    fn a_plan_gives_the_sums_of_the_last_while_nothing_changed() -> Result<(), EcsError> {
+        let types = types()?;
+        let world = World::new(&types, &rules())?;
+        let mut state = QueryState::<&Gauge0>::new(&types)?;
+        let first = state.plan_world(&world)?;
+        // Sums no walk of this world gives, kept as those of the last plan.
+        let kept = WorkPlan {
+            blocks: 77,
+            rows: Some(5),
+        };
+        // Nothing changed: the sums kept, without a walk.
+        state.planned_work = kept;
+        assert_eq!(state.plan_world(&world)?, kept);
+        // A plan that failed (built for other types): the next one sums again.
+        let other_types = World::new(&self::types()?, &rules())?;
+        assert_eq!(
+            state.plan_world(&other_types).err(),
+            Some(EcsError::TypesChanged)
+        );
+        assert_eq!(state.plan_world(&world)?, first);
+        // Another world, whose layouts changed as many times: its own sums.
+        let other = World::new(&types, &rules())?;
+        assert_eq!(
+            other.cells.stores.layout_changes(),
+            world.cells.stores.layout_changes()
+        );
+        state.planned_work = kept;
+        assert_eq!(state.plan_world(&other)?, first);
+        // An archetype matched made without a change of the layouts (none holds it yet): the
+        // plan sums again, and finds no layout for it.
+        state.planned_work = kept;
+        let gauge = types.key_of::<Gauge0>().ok_or(EcsError::UnknownType)?;
+        other.cells.archetypes_mut()?.step(
+            EMPTY_ARCHETYPE,
+            gauge,
+            true,
+            &types,
+            &rules(),
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(
+            state.plan_world(&other).err(),
+            Some(EcsError::UnknownArchetype)
+        );
         Ok(())
     }
 }

@@ -11,6 +11,7 @@ use t3dd_ecs::query::{
     With, Without,
 };
 use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, StorageShare, World};
+use t3dd_tasks::WorkPlan;
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
@@ -79,6 +80,47 @@ fn matching_follows_the_new_archetypes() -> Outcome {
     // A plan with no archetype made since keeps them as they are.
     assert_eq!(still.plan_world(&world)?.blocks, 2);
     assert_eq!(still.matched_archetypes().count(), 2);
+    Ok(())
+}
+
+/// The plan of `state` on `world` after a change of its rows: what a query that never planned
+/// before plans, and not `last`, the plan before the change.
+fn plan_follows(
+    state: &mut QueryState<&'static Position>,
+    world: &World,
+    last: WorkPlan,
+) -> Result<WorkPlan, Box<dyn std::error::Error>> {
+    let plan = state.plan_world(world)?;
+    assert_eq!(
+        plan,
+        QueryState::<&Position>::new(world.types())?.plan_world(world)?
+    );
+    assert_ne!(plan, last);
+    Ok(plan)
+}
+
+#[test]
+fn a_plan_follows_each_change_of_the_rows() -> Outcome {
+    let mut world = world(4096)?;
+    let mut state = QueryState::<&Position>::new(world.types())?;
+    let mut bodies = Vec::new();
+    for rank in 0..300_u16 {
+        bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+    }
+    let mut last = state.plan_world(&world)?;
+    assert!(last.blocks > 1, "{last:?}");
+    // A row made, a row gone, then a chunk freed, then an archetype matched made.
+    bodies.push(world.create_now(&mut Bundle::at(1.0))?);
+    last = plan_follows(&mut state, &world, last)?;
+    world.destroy_now(bodies.pop().ok_or("a body")?)?;
+    last = plan_follows(&mut state, &world, last)?;
+    let blocks = last.blocks;
+    while last.blocks == blocks {
+        world.destroy_now(bodies.pop().ok_or("a body")?)?;
+        last = plan_follows(&mut state, &world, last)?;
+    }
+    world.create_now(&mut Bundle::at(1.0).velocity(1.0))?;
+    plan_follows(&mut state, &world, last)?;
     Ok(())
 }
 
@@ -818,11 +860,18 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
         allocation_counter::measure(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))))
             .count_total;
     assert_eq!(witness, 1);
-    let mut outcome = Ok(0);
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    // The frame after it, whose plans sum the chunks again, then the next, whose plans give the
+    // sums they kept.
+    let (mut outcome, mut next) = (Ok(0), Ok(0));
+    let allocations = allocation_counter::measure(|| {
+        outcome = frame(&mut world, base);
+        next = frame(&mut world, base + STRIDE);
+    })
+    .count_total;
     // The rows changed, three times (by the filter, by their marks, by the walk of changes),
     // the rows read by handle, the rows of the groups, then those of the cell 1.
     assert_eq!(outcome?, 3 * rows + 100 + 300 + 100);
+    assert_eq!(next?, 3 * rows + 100 + 300 + 100);
     assert_eq!(allocations, 0);
     Ok(())
 }
