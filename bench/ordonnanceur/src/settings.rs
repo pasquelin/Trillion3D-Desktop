@@ -4,7 +4,7 @@
 
 use bench_runner::{
     MachineSettings, ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes,
-    clock_step_ns, git, given_folder, hide_personal, setting_text, utc_now, whole_setting,
+    clock_step_ns, git, given_folder, hide_personal, setting_text, text, utc_now, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -108,6 +108,12 @@ pub const DEFAULT_PUMP_BUDGET_NS: u64 = 1_000_000_000;
 /// highest frequency gives the shortest cycle, the strictest check. Another machine is given
 /// its own.
 pub const DEFAULT_CYCLE_MHZ: u64 = 3696;
+/// Fixed (provenance): the chip `DEFAULT_CYCLE_MHZ` was read on, as the system names it
+/// (`sysctl -n machdep.cpu.brand_string`): on another, or where it is not read, the default is
+/// a trait of another machine, which the result and a warning say.
+const DEFAULT_CYCLE_CHIP: &str = "Apple M2 Max";
+/// The system's name of the chip, where it gives one.
+const CHIP_NAME_KEY: &str = "machdep.cpu.brand_string";
 
 /// Fixed (math): the nanoseconds of a microsecond, to read a cycle from a frequency in MHz.
 const NS_PER_US: f64 = 1000.0;
@@ -284,6 +290,14 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     enough_for_a_tail(lots, executions, trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
+    let cycle = cycle_provenance(
+        setting_text(CYCLE_MHZ)?.is_some(),
+        cycle_mhz,
+        &text("sysctl", &["-n", CHIP_NAME_KEY]),
+    );
+    if let Some(warning) = cycle["warning"].as_str() {
+        eprintln!("ordonnanceur: warning: {warning}");
+    }
     let control_named = setting_text(CONTROL)?;
 
     // The step of the clock the measured program will read, read here once for the check of N:
@@ -379,6 +393,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         "executions_per_build": executions,
         "fire": fire,
         "cycle_mhz": cycle_mhz,
+        "cycle": cycle,
         "resolution_at_the_start": resolutions,
         "defaults": {
             "mainline": DEFAULT_MAINLINE,
@@ -404,6 +419,36 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         control,
         variant,
         written,
+    })
+}
+
+/// Where the frequency of one cycle comes from: `given` (the variable set) or the default,
+/// read on `DEFAULT_CYCLE_CHIP`; `chip_here` the chip of this machine as the system names it,
+/// or why it is not read. The default taken on another chip, or on a chip not read, is a trait
+/// of another machine taken here: `warning` says it, and to give the variable.
+pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, String>) -> Value {
+    let warning = match (given, chip_here) {
+        (true, _) => None,
+        (false, Ok(chip)) if chip == DEFAULT_CYCLE_CHIP => None,
+        (false, chip) => Some(format!(
+            "{CYCLE_MHZ} unset: the default {cycle_mhz} MHz was read on an {DEFAULT_CYCLE_CHIP}, \
+             and this chip is {}: the check of N is made at another machine's cycle; give \
+             {CYCLE_MHZ}",
+            match chip {
+                Ok(chip) => chip.clone(),
+                Err(why) => format!("not read ({why})"),
+            }
+        )),
+    };
+    json!({
+        "cycle_mhz": cycle_mhz,
+        "given": given,
+        "default_read_on": DEFAULT_CYCLE_CHIP,
+        "chip_here": match chip_here {
+            Ok(chip) => json!(chip),
+            Err(why) => json!({ "not_read": why }),
+        },
+        "warning": warning,
     })
 }
 
@@ -550,6 +595,23 @@ mod tests {
         // Over 8 fires, 7.8 ns: far over one cycle.
         let few = resolution(ONE_SHOT, 8, 16, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
+    }
+
+    /// The default frequency taken on another chip, or on a chip not read, is said, in the
+    /// result and by a warning; given, or on the chip it was read on, it is not.
+    #[test]
+    fn a_default_cycle_of_another_machine_is_said() {
+        let warned = |given, chip: Result<&str, &str>| {
+            let chip = chip.map(str::to_owned).map_err(str::to_owned);
+            cycle_provenance(given, DEFAULT_CYCLE_MHZ, &chip)["warning"].is_string()
+        };
+        assert!(!warned(false, Ok("Apple M2 Max")));
+        assert!(warned(false, Ok("Apple M4 Pro")));
+        assert!(warned(false, Err("sysctl: unknown oid")));
+        assert!(!warned(true, Ok("Apple M4 Pro")));
+        let written = cycle_provenance(false, DEFAULT_CYCLE_MHZ, &Ok("Apple M4 Pro".to_owned()));
+        assert_eq!(written["default_read_on"], json!("Apple M2 Max"));
+        assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
     }
 
     /// A commit in the measured tree between the settings and the lock stops the bench.

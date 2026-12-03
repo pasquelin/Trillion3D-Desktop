@@ -296,9 +296,19 @@ cœurs que la machine publie dans son registre d'appareils, lisible sans droit d
 puis tension, la dernière à 3 696 000 000), lue sur la machine de mesure le 2026-12-02 ; et la
 fiche du M2 Max de Notebookcheck (« Clock Rate 2424 - 3696 MHz »,
 https://www.notebookcheck.net/Apple-M2-Max-Processor-Benchmarks-and-Specs.682771.0.html). Les
-3,49 GHz souvent cités sont ceux du M2 simple, pas du M2 Max. Elle n'est jamais supposée ailleurs :
-sur une autre machine, `T3DD_ORDONNANCEUR_CYCLE_MHZ` se donne. Un cycle y vaut 0,271 ns. Le banc lit le pas de
-l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin ne tient pas la
+3,49 GHz souvent cités sont ceux du M2 simple, pas du M2 Max. Un cycle y vaut 0,271 ns.
+
+**D'où vient la fréquence, et ailleurs.** Le défaut vient d'une seule machine : le MacBook Pro
+M2 Max de la mesure du moment (`Mac14,6`, puce « Apple M2 Max » pour le système). Ce n'est pas
+une machine de référence (DEC-148) : sur une autre machine, `T3DD_ORDONNANCEUR_CYCLE_MHZ` se
+donne, avec sa source. Si on ne la donne pas, le banc prend quand même le défaut, mais il le
+dit : il lit au départ le nom de la puce que donne le système (`sysctl -n
+machdep.cpu.brand_string`) ; s'il n'est pas « Apple M2 Max », ou ne se lit pas (Linux,
+Windows), une ligne d'avertissement le dit sur la sortie d'erreur, et le résultat l'écrit
+(`bench_settings.cycle` : la fréquence, si elle a été donnée, la puce d'où vient le défaut, la
+puce lue ici, et `warning`). La mesure n'est pas refusée pour autant : sur une puce plus
+rapide, le contrôle de N se fait alors sur un cycle trop long, donc plus lâche, ce que le
+résultat dit. Le banc lit le pas de l'horloge à son départ et **refuse une mesure** (sortie 2) dont un chemin ne tient pas la
 condition ; un essai l'écrit seulement (`resolution_at_the_start`). Aux défauts, avec le pas de
 41,67 ns de l'horloge de 24 MHz de la machine du moment :
 
