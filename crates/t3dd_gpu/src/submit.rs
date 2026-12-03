@@ -154,8 +154,27 @@ struct TicketCase {
     word: AtomicU64,
     /// Raised each time the case is taken again.
     generation: AtomicU32,
-    /// The code of its refusal, written before the word says `REFUSED`.
-    refusal: AtomicRefCell<ErrorCode>,
+    /// The code of its refusal, its rank in `codes::ALL`, written before the word says
+    /// `REFUSED`: one atomic word, which no reader can hold against a later writer.
+    refusal: AtomicU32,
+}
+
+/// The rank of `code` in `codes::ALL`, to keep in one atomic word; past the list for a code
+/// it does not hold.
+fn code_rank(code: ErrorCode) -> u32 {
+    codes::ALL
+        .iter()
+        .position(|listed| **listed == code)
+        .and_then(|rank| u32::try_from(rank).ok())
+        .unwrap_or(u32::MAX)
+}
+
+/// The code of rank `rank` in `codes::ALL`; a rank past it, written by no refusal, reads as
+/// a refusal of the API.
+fn code_of_rank(rank: u32) -> ErrorCode {
+    codes::ALL
+        .get(widen(rank))
+        .map_or(codes::NATIVE_REFUSED, |code| **code)
 }
 
 /// What became of the list of one native queue for an image.
@@ -273,7 +292,7 @@ impl BackgroundWork {
         let ticket = |_| TicketCase {
             word: AtomicU64::new(0),
             generation: AtomicU32::new(0),
-            refusal: AtomicRefCell::new(codes::QUEUE_BUSY),
+            refusal: AtomicU32::new(code_rank(codes::QUEUE_BUSY)),
         };
         let case = || ImageCase {
             load: AtomicRefCell::new(CaseLoad {
@@ -1024,9 +1043,10 @@ impl GpuDevice {
                 if let Some(region) = deposit.region {
                     ring.seal_given(region, None, main);
                 }
-                if let Ok(mut refusal) = ticket.refusal.try_borrow_mut() {
-                    *refusal = error.code();
-                }
+                // Relaxed: published by the release store of the word below.
+                ticket
+                    .refusal
+                    .store(code_rank(error.code()), Ordering::Relaxed);
                 journal!(
                     warn,
                     GPU_CHANNEL,
@@ -1251,11 +1271,9 @@ impl GpuDevice {
         // Acquire: the word is written last, after the refusal and the generation.
         let state = match case.word.load(Ordering::Acquire) {
             PENDING => BackgroundState::Pending,
-            REFUSED => match case.refusal.try_borrow() {
-                Ok(code) => BackgroundState::Refused(*code),
-                // Written by a new deposit: the case was taken again.
-                Err(_) => return Err(stale),
-            },
+            // Relaxed: ordered after the acquire load of the word; a case taken again meanwhile
+            // is told by its generation, read again below.
+            REFUSED => BackgroundState::Refused(code_of_rank(case.refusal.load(Ordering::Relaxed))),
             value => BackgroundState::Submitted(TimelinePoint {
                 role: ticket.role,
                 value,
@@ -2267,6 +2285,13 @@ pub(crate) mod tests {
         );
         assert_eq!(words(&device, to), [0, 0], "its batch discarded");
         assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    #[test]
+    fn every_code_of_a_refusal_is_kept_in_one_word() {
+        for code in codes::ALL {
+            assert_eq!(code_of_rank(code_rank(**code)), **code);
+        }
     }
 
     /// A background batch in flight on another queue than that of the images is held by no
