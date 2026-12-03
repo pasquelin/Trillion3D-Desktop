@@ -23,6 +23,23 @@ struct GroupRows {
     len: u32,
 }
 
+impl GroupRows {
+    /// The chunks of the group from its chunk `skip`, each with its count of rows (chunks of
+    /// `chunk_rows` rows, the last one partial), until `f` says to stop; whether `f` never
+    /// did. The chunks before `skip` are not read.
+    fn chunks_from(&self, skip: u32, chunk_rows: u32, mut f: impl FnMut(u32, u32) -> bool) -> bool {
+        let mut left = self.len.saturating_sub(skip.saturating_mul(chunk_rows));
+        for &slot in self.chunks.get(as_index(skip)..).unwrap_or(&[]) {
+            let rows = left.min(chunk_rows);
+            if !f(slot, rows) {
+                return false;
+            }
+            left -= rows;
+        }
+        true
+    }
+}
+
 /// What a slot holds.
 #[derive(Clone, Copy, Debug)]
 enum SlotState {
@@ -537,19 +554,10 @@ impl ArchetypeLayout {
     pub(super) fn chunks_from(&self, first: u32, f: &mut dyn FnMut(u32, u32) -> bool) {
         let chunk_rows = self.chunk_rows();
         let (rank, before) = self.chunk_sums.find(first);
-        let mut skip = as_index(first.saturating_sub(before));
+        let mut skip = first.saturating_sub(before);
         for group in self.groups.get(rank..).unwrap_or(&[]) {
-            let mut left = group.len.saturating_sub(
-                u32::try_from(skip)
-                    .unwrap_or(u32::MAX)
-                    .saturating_mul(chunk_rows),
-            );
-            for &slot in group.chunks.get(skip..).unwrap_or(&[]) {
-                let rows = left.min(chunk_rows);
-                if !f(slot, rows) {
-                    return;
-                }
-                left -= rows;
+            if !group.chunks_from(skip, chunk_rows, &mut *f) {
+                return;
             }
             skip = 0;
         }
@@ -574,16 +582,12 @@ impl ArchetypeLayout {
         let chunk_rows = self.chunk_rows();
         let before = self.chunk_sums.before(rank);
         let skip = first.saturating_sub(before);
-        let mut left = group.len.saturating_sub(skip.saturating_mul(chunk_rows));
         let mut at = before.saturating_add(skip);
-        for &slot in group.chunks.get(as_index(skip)..).unwrap_or(&[]) {
-            let rows = left.min(chunk_rows);
-            if !f(at, slot, rows) {
-                return;
-            }
-            left -= rows;
+        group.chunks_from(skip, chunk_rows, |slot, rows| {
+            let kept = f(at, slot, rows);
             at = at.saturating_add(1);
-        }
+            kept
+        });
     }
 
     /// The first group of a key greater than `after` (any key when `None`), and its count of
