@@ -1382,3 +1382,41 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
     let near_corner = (cross.x + 2, cross.y + 3);
     assert_eq!(lit.pixel(near_corner.0, near_corner.1), Some(look.elevated));
 }
+
+#[test]
+fn a_tab_and_its_cross_go_dark_when_the_pointer_leaves_the_window() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let tab = |label| Tab {
+        label,
+        icon: None,
+        unsaved: false,
+        closable: true,
+    };
+    let tabs = [tab("Main"), tab("Second")];
+    let band = Rect::new(0, 0, 400, look.tab_band);
+    let kind = TabKind::Documents { focused: true };
+    let Some((_, Some(cross))) = TabStrip::tab_rect((&text, &look), band, (&tabs, 0), 1) else {
+        panic!("the second tab and its cross");
+    };
+    let drawn = |strip: &TabStrip| {
+        let mut drawn = canvas(400, look.tab_band as u32);
+        strip.draw(&mut drawn, &text, &look, (band, kind), (&tabs, 0));
+        drawn.bytes().to_vec()
+    };
+    let at_rest = drawn(&TabStrip::default());
+    let mut strip = TabStrip::default();
+    let to_strip =
+        |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&tabs, 0));
+    to_strip(&mut strip, Event::Move(center(cross), NONE));
+    assert_ne!(
+        drawn(&strip),
+        at_rest,
+        "the tab and its cross lit under the pointer"
+    );
+    to_strip(&mut strip, Event::FocusLost);
+    assert_eq!(
+        drawn(&strip),
+        at_rest,
+        "nothing stays lit once the pointer is gone"
+    );
+}
