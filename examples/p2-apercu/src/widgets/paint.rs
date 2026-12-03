@@ -197,13 +197,23 @@ pub(crate) fn field_frame(
 /// those of a menu, what lies outside them clear ([`super::Floating`]). One drawing for every
 /// surface.
 pub(crate) fn surface_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
-    floating_frame(canvas, look, rect, look.radius_large);
+    floating_frame(canvas, look, rect, corners(look, false));
 }
 
 /// The frame of a bubble of help in its window of the system at `rect`: as [`surface_frame`], its
 /// corners those of a bubble.
 pub(crate) fn bubble_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
-    floating_frame(canvas, look, rect, look.radius_middle);
+    floating_frame(canvas, look, rect, corners(look, true));
+}
+
+/// The radius of the corners of what floats: a bubble of help's when `bubble`, every other
+/// surface's otherwise; its frame and its shadow share it.
+pub(crate) const fn corners(look: &Look, bubble: bool) -> i64 {
+    if bubble {
+        look.radius_middle
+    } else {
+        look.radius_large
+    }
 }
 
 /// The frame of what floats, its corners of `radius`.
@@ -226,14 +236,15 @@ const BLUR_REACH: i64 = 2;
 /// `content`, cleared first, its corners left clear; then the window is cleared, the shadow of the
 /// surface laid in the margins of [`super::Floating::margins`], and the surface laid over it, its
 /// clear pixels showing what lies under; every pixel premultiplied by its alpha, as the window,
-/// whose layer is not opaque, presents it.
+/// whose layer is not opaque, presents it. The shadow takes the corners of the surface: those of a
+/// bubble of help when `bubble`, of every other surface otherwise ([`corners`]).
 ///
 /// Cost: two clearings and one laying, the shadow over the window. No allocation once `content`
 /// holds the largest surface.
 pub(crate) fn floating(
     canvas: &mut Canvas,
     content: &mut Canvas,
-    look: &Look,
+    (look, bubble): (&Look, bool),
     draw: impl FnOnce(&mut Canvas, (i64, i64)),
 ) -> (i64, i64) {
     let whole = (i64::from(canvas.width()), i64::from(canvas.height()));
@@ -254,7 +265,7 @@ pub(crate) fn floating(
     shadow(
         canvas,
         surface,
-        look.radius_large,
+        corners(look, bubble),
         blur * BLUR_REACH,
         drop,
         color,
@@ -496,7 +507,7 @@ mod tests {
             u32::try_from(size.1 + top + bottom).unwrap_or(1),
         );
         let mut content = canvas(1, 1);
-        let drawn = floating(&mut window, &mut content, &look, |canvas, size| {
+        let drawn = floating(&mut window, &mut content, (&look, false), |canvas, size| {
             surface_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
         });
         assert_eq!(drawn, size, "the surface inside the margins of its shadow");
@@ -532,5 +543,40 @@ mod tests {
             runs_of(&window, middle, left + size.0 / 2, look.border),
             vec![look.edge]
         );
+    }
+
+    #[test]
+    fn a_bubble_of_help_casts_the_shadow_of_its_own_corners() {
+        let look = Look::chart(2.0);
+        let (left, top, right, bottom) = look.floating.margins();
+        let size = (200, 60);
+        let whole = (size.0 + left + right, size.1 + top + bottom);
+        let sized = || {
+            canvas(
+                u32::try_from(whole.0).unwrap_or(1),
+                u32::try_from(whole.1).unwrap_or(1),
+            )
+        };
+        let mut window = sized();
+        let mut content = canvas(1, 1);
+        floating(&mut window, &mut content, (&look, true), |canvas, size| {
+            bubble_frame(canvas, &look, Rect::new(0, 0, size.0, size.1));
+        });
+        // The same bubble laid by hand over the shadow of a box of the corners of a bubble.
+        let mut expected = sized();
+        expected.fill(0, 0, whole.0, whole.1, CLEAR);
+        let (color, blur, drop) = look.floating.shadow;
+        let surface = Rect::new(left, top, size.0, size.1);
+        let reach = blur * BLUR_REACH;
+        shadow(
+            &mut expected,
+            surface,
+            look.radius_middle,
+            reach,
+            drop,
+            color,
+        );
+        expected.lay_over(&content, (left, top));
+        assert!(window.bytes() == expected.bytes());
     }
 }

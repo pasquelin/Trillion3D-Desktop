@@ -393,17 +393,20 @@ impl SurfaceHost {
         (gpu, main, look): (&mut Gpu, MainThreadMarker, &widgets::Look),
         draw: impl FnOnce(&mut Canvas, (i64, i64)),
     ) -> Result<(), String> {
-        let Some((pane, _)) = self.pane.as_mut().filter(|_| self.shown.is_some()) else {
+        let Some(shown) = self.shown else {
+            return Ok(());
+        };
+        let Some((pane, _)) = self.pane.as_mut() else {
             return Ok(());
         };
         pane.begin(gpu, main)?;
         // At the size of the canvas, the window's, less the margins of its shadow: the content
         // fills it whole, never a band of it left undrawn when the system rounded the window to
-        // its points.
+        // its points. A bubble of help casts the shadow of its own corners.
         self.drawn = Some(widgets::floating(
             &mut pane.canvas,
             &mut self.content,
-            look,
+            (look, shown.owner == Owner::Tip),
             draw,
         ));
         pane.present(gpu)
