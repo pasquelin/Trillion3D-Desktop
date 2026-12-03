@@ -1970,18 +1970,29 @@ mod apple {
     }
 
     /// The real plan of the head, whose read back never holds: what it wrote must be undone.
-    struct NeverHolds(RealHead);
+    /// It keeps what the real plan gave to put above, and the read back it was given: what proves
+    /// the buttons were put above before being put back.
+    struct NeverHolds {
+        plan: RealHead,
+        raise: Option<[bool; 3]>,
+        back: Option<HeadBack>,
+    }
 
     impl HeadPlan for NeverHolds {
         fn judge_alone(&mut self) -> bool {
-            self.0.judge_alone()
+            self.plan.judge_alone()
         }
 
         fn first(&mut self, read: &HeadRead) -> HeadStep {
-            self.0.first(read)
+            let step = self.plan.first(read);
+            if let HeadStep::Write(write) = step {
+                self.raise = Some(write.raise);
+            }
+            step
         }
 
-        fn holds(&mut self, _back: &HeadBack) -> bool {
+        fn holds(&mut self, back: &HeadBack) -> bool {
+            self.back = Some(*back);
             false
         }
     }
@@ -1998,8 +2009,9 @@ mod apple {
 
     /// presentation.md 16.16 (b) and (f): a view put above the buttons of a head held (as the
     /// surface recreated is); the real plan puts them above again, then the read back does not
-    /// hold: the call answers `Unheld { OffTarget }`, and the order of the children of the content
-    /// view, read again, is the one of before the call. Red if the rank is not undone.
+    /// hold: the call answers `Unheld { OffTarget }`, the three buttons were above the cover at the
+    /// read back, and the order of the children of the content view, read again, is the one of
+    /// before the call. Red if the rank is not undone, or if the buttons were never put above.
     fn full_screen_head_raise_undone(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2011,14 +2023,14 @@ mod apple {
             let cover = NSView::initWithFrame(NSView::alloc(session.main), content.bounds());
             content.addSubview(&cover);
             let before = children_of(&made.appkit)?;
+            let mut plan = NeverHolds {
+                plan: RealHead::on_row(),
+                raise: None,
+                back: None,
+            };
             let answer = handle_of(&made.window).and_then(|handle| {
-                hold_full_screen_head(
-                    &handle,
-                    session.main,
-                    &mut NeverHolds(RealHead::on_row()),
-                    head,
-                )
-                .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+                hold_full_screen_head(&handle, session.main, &mut plan, head)
+                    .map_err(|error| format!("hold_full_screen_head refused: {error}"))
             });
             let after = children_of(&made.appkit);
             // Taken out before any early return: the views after this test see no cover.
@@ -2027,6 +2039,15 @@ mod apple {
             let why = UnheldWhy::OffTarget;
             check(answer == HeadAnswer::Unheld { why }, || {
                 format!("{answer:?} where Unheld {{ OffTarget }} was due")
+            })?;
+            // The three buttons were put above the cover before being put back: the plan gave
+            // them to put above, and each took the hit test at the read back.
+            check(plan.raise == Some([true; 3]), || {
+                format!("the plan did not put the three above: {:?}", plan.raise)
+            })?;
+            let covered = plan.back.map(|back| back.covered);
+            check(covered == Some([false; 3]), || {
+                format!("the buttons were not above the cover at the read back: {covered:?}")
             })?;
             check(after == before, || {
                 format!("the order of the children changed: {before:?}, then {after:?}")
