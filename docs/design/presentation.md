@@ -6290,7 +6290,8 @@ l'amendement accordé en place le même jour ; repris le même jour après sa co
 (`.claude/worktrees/comptes-rendus/conformite/presentation-amendement-17-langue-conformite-2026-12-03.md` : 1 grave,
 9 moyens, 12 mineurs), puis après sa seconde conformité
 (`…/presentation-amendement-17-langue-conformite-2-2026-12-03.md` : 1 grave, 6 moyens, 8 mineurs), puis après sa
-troisième (`…-3-2026-12-03.md` : 5 moyens, 9 mineurs), chacun repris écart par écart en 17.17 ; question 21
+troisième (`…-3-2026-12-03.md` : 5 moyens, 9 mineurs) et sa quatrième (`…-4-2026-12-03.md` : 3 moyens, 1 mineur),
+chacun repris écart par écart en 17.17 ; question 21
 répondue le 2026-12-03, « La variante proche » (option 1), le téléchargement de `sys-locale` autorisé, et la
 question 23 répondue, « Une phrase, sans bouton » (option 1), le même jour))** : le constat du
 mainteneur du 2026-12-03, ses mots : « attention au multi langue ». Sur la même machine, réglée en français,
@@ -6405,7 +6406,7 @@ ne l'offre pas, LS11, LS12) ; l'écart est **dit** par `preview.language.status`
 diffère, jamais caché. (4) **Une seule liste** : la table des langues de l'éditeur (`languages.rs`, 17.10 : le
 code, **le ou les identifiants pour le système** (17.4), chacun sous ses trois formes (celle d'Apple, `zh-Hant` ;
 celle de Windows, `zh-TW` ; celle de gettext, `zh_TW` : 17.6), et le nom de chaque langue dans sa propre langue ;
-dans le moteur, la même table est un contrat de `t3dd_platform`, `LanguageTable`, que l'hôte offre : l'éditeur la
+dans le moteur, la même table est un contrat de `t3dd_languages`, `LanguageTable`, que l'hôte offre : l'éditeur la
 tire de `languages.rs`, un jeu de son projet, 17.5) ; la déclaration, la lecture,
 la demande, la liste de la fenêtre Réglages (`sample_data.rs` l. 125 à 141 la prend de là, au lieu de sa copie) et
 les noms de la phrase de 17.7 en sont tirés, rien n'est écrit deux fois.
@@ -6438,14 +6439,14 @@ essai 1) ; ailleurs il n'écrit rien et ne passe rien ; `cargo::rerun-if-changed
 `src/languages.rs` seuls ; **aucun `unsafe`** (un `link_section` en demanderait un, LS8 ; 17.13 (3)). Le manifeste
 de l'éditeur porte la clé `build-script = "docs/design/presentation.md#15. Amendements"` dans `[package.metadata.t3dd]`
 (DEC-094 : le titre de la section qui porte cet amendement, celui que lit `dev.crate_graph.check`). **La fonction
-qui écrit la liste** est une fonction pure, dans `t3dd_platform` (`src/app_facts.rs`, neuf ; la crate n'a aujourd'hui
-aucune dépendance ; l'éditeur la prend déjà sur sa branche, pour `button_plan.rs` et `menu_band.rs`, 16.16, pas encore sur
-`develop`, où elle est vide) : nom, identifiant, version, identifiants des langues, langue de développement, paquet
-ou programme ; l'éditeur l'appelle de `bundle.rs` et de son script de construction (dépendance de construction, **sans le module
-`window`** : `default-features = false` ; le résolveur d'options de version 2 ne partage pas les options d'une
-dépendance de construction avec celles des dépendances ordinaires, LS23 : le script ne tire ni winit, ni
-`sys-locale`, ni `objc2-foundation`, même quand `fenetre-langue-lecture` les donne à `t3dd_platform` ; C-1 est
-remesuré à ce lot) ;
+qui écrit la liste** est une fonction pure, dans **une petite crate neuve, sans aucune dépendance,
+`t3dd_languages`** (couche 0 ; M2 de la quatrième conformité, et 17.13 (20) pour la voie écartée) : elle tient le
+contrat de la table (`src/language_table.rs`), la liste de propriétés (`src/app_facts.rs`) et le rapport d'un
+identifiant à la table avec la règle des variantes (`src/system_language.rs`) ; nom, identifiant, version,
+identifiants des langues, langue de développement, paquet ou programme ; l'éditeur l'appelle de `bundle.rs` et de
+son script de construction (dépendance ordinaire et dépendance de construction) ; le script ne tire donc rien
+d'autre que cette crate, quoi que gagne `t3dd_platform` (winit, `sys-locale`, `objc2-foundation`) ; `t3dd_platform`
+et `t3dd_system_ui` la prennent aussi ;
 demain le paquet d'un jeu livré la prend avec les langues de son projet (17.14). Effets attendus, chacun vu par
 l'essai : le menu du bouton vert, les boîtes et les entrées d'AppKit suivent ; la liste « Applications » de Langue
 et région peut proposer l'éditeur avec ses quinze langues (LS5) `[à vérifier au lot]` : **c'est la voie** par
@@ -6466,23 +6467,36 @@ des messages (`LC_ALL`, sinon `LC_MESSAGES`, sinon `LANG`) est `C` ou `POSIX`, o
 sans lire `LANGUAGE`** (gettext l'ignore alors : nos mots et ceux d'un programme que nous lançons restent
 d'accord, mineur 4) ; sinon `LANGUAGE` (sa liste, séparée par des deux-points, la première qui est dans la table),
 puis `LC_ALL`, `LC_MESSAGES`, `LANG` (aujourd'hui `LANGUAGE` n'est pas lue). Le rapport d'un identifiant à la table
-est une fonction pure de `t3dd_platform` (`src/system_language.rs`), la même pour les trois, essayée par l'essai 9.
+est une fonction pure de `t3dd_languages` (`src/system_language.rs`), la même pour les trois, essayée par l'essai 9.
 **Où vit la lecture** (M3 de la seconde conformité) : dans l'éditeur (`editeur-langues-systeme`) tant qu'il n'a pas
 pris le service du moteur ; dans le moteur, **le module `window` de `t3dd_platform`**, présent dans tout hôte
-fenêtré, jeu compris, la fait une fois à l'ouverture et la publie comme le fait `platform.language.system`
+fenêtré, jeu compris, la fait une fois à l'ouverture (`src/language.rs`) et la publie comme le fait
+`platform.language.system`
 (`fenetre-langue-lecture`, 17.10 ; sous macOS par `objc2-foundation`, sûre, sous Windows par `sys-locale`, sous
 Linux par les variables) ; `ui.locale` (17.14) et le service de `system_ui` la lisent là, jamais ailleurs. **La
-table, dans le moteur** (M3 de la troisième conformité) : `t3dd_platform` déclare le contrat `LanguageTable`
-(esquisse ci-dessous) ; **l'hôte l'offre** à son départ (`offers("language_table")`, le mécanisme d'offre de
-`core.md` amendement 25, comme `main_thread_hooks` en 14.1) : l'éditeur la tire de `languages.rs`, un jeu de son
-projet (17.14) ; le module `window` la prend à sa préparation, et `ui.locale` et le service de `system_ui` lisent
-la même offre, jamais une copie ; aucune table n'est écrite dans `t3dd_platform`. **Le fait**
-`platform.language.system` : le code d'une entrée de la table, lu une fois à l'ouverture ; absent, avec sa raison
-(« aucune table offerte », « lecture impossible »), comme les faits `platform.a11y.*` (§3.18), dans la famille des
-faits de la plateforme de `reglages.md` (demande en 17.14).
+table, dans le moteur** (M3 de la troisième conformité, M1 de la quatrième) : `t3dd_languages` déclare le contrat
+`LanguageTable` (esquisse ci-dessous). **L'hôte la donne au lancement** par le mécanisme du point 177 de `core.md`
+(amendement 25) : le programme de l'hôte la met dans `HostLaunch.host_offers` sous le nom `language_table`
+(l'éditeur la tire de `languages.rs`, un jeu des données de son projet, 17.14) ; **un seul preneur, le module
+`window`**, qui la déclare par `takes_from_host("language_table")` et la prend dans sa préparation par
+`take_host_offer("language_table")` ; il la tient sous ce bail, qui revient à l'arrêt du module et qu'un rallumage
+reprend ; une offre absente rend `module.offer_absent` sans faire échouer `window`, et les faits sont alors absents
+avec la raison « aucune table offerte ». **Ce que lisent les autres, sans copie de la table et sans seconde prise**
+(le point 131 refuse deux preneurs, `module.offer_taken_twice`) : **`ui`** ne lit que des faits, que `window`
+publie une fois à l'ouverture : `platform.language.system` (le code choisi), `platform.language.codes` (la liste des
+codes de la table, dans son ordre : « les langues livrées » de `ui.locale`) et `platform.language.fallback` (le code
+de repli) ; **`system_ui`**, qui a besoin des formes des identifiants (la règle des variantes, 17.6), prend une
+**vue en lecture** de la table que `window` tient, par une offre de module (`offers("language_table_view")` chez
+`window`, `takes("language_table_view")` chez `system_ui`, points 131 et 132, comme `main_thread_hooks` en 14.1) :
+un seul preneur, aucune copie, une vue qui vit sous le bail de `system_ui`, qui requiert `window`
+`[à vérifier au lot : la forme d'une vue sous le bail d'une offre de module]`. Aucune table n'est écrite dans
+`t3dd_platform` ni dans `t3dd_languages`. **Les trois faits** : des valeurs des types admis (un texte borné, une
+liste de textes bornés, `reglages.md` §3.3), lues une fois à l'ouverture ; absents, avec leur raison (« aucune table
+offerte », « lecture impossible »), comme les faits `platform.a11y.*` (§3.18), dans la famille des faits de la
+plateforme de `reglages.md` (demande en 17.14).
 
 ```text
-// t3dd_platform — contract offered by the host, sketch only
+// t3dd_languages — contract given by the host (HostLaunch.host_offers, "language_table"), sketch only
 pub struct LanguageTable { pub entries: Box<[LanguageEntry]>, pub fallback: u16 } // fallback: index in entries
 pub struct LanguageEntry { pub code: Box<str>, pub native_name: Box<str>, pub system_ids: Box<[SystemId]> } // one id or more
 pub struct SystemId { pub apple: Box<str>, pub windows: Box<str>, pub gettext: Box<str> } // zh-Hant, zh-TW, zh_TW
@@ -6542,7 +6556,7 @@ aujourd'hui (`follow_language`, `app.rs` l. 3549). **Les textes du système** :
   fenêtres et le service de notifications parlent la langue de la session : dit (17.3 (3)).
 
 **La règle des variantes, sous Windows et Linux** (M2 de la troisième conformité ; elle tient la réponse à la
-question 21 sur toutes les plateformes ; une fonction pure de `t3dd_platform`, `system_language.rs`, essai 9) :
+question 21 sur toutes les plateformes ; une fonction pure de `t3dd_languages`, `system_language.rs`, essai 9) :
 pour la langue de l'éditeur, **la variante de la personne** si sa liste porte une entrée de cette langue (reconnue
 à sa langue seule : `zh-TW`, `zh_HK.UTF-8`), donnée telle quelle, dans la forme que son système lui a déjà donnée
 (sous Linux sans son codage : `zh_HK`) ; sinon **le premier identifiant de la table** pour cette langue, dans la
@@ -6646,18 +6660,18 @@ au choix du système, comme aujourd'hui : accepté, pour ne jamais avoir deux no
 
 | Lot | Contenu | Fichiers possédés | Attend | Critère de fin | Essais nommés |
 |-----|---------|-------------------|--------|----------------|---------------|
-| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2) et (4), 17.4, 17.5 (sa lecture à lui, en attendant le service), 17.6 (macOS : le Mac décide ; la phrase propre au programme nu, réponse à la question 23), 17.7, les deux commandes, l'événement, les quatre lignes d'exemple | `crates/t3dd_platform/src/app_facts.rs` et `crates/t3dd_platform/src/system_language.rs` (neufs : la liste de propriétés et le choix de l'argument de l'éditeur de liens ; le rapport d'un identifiant à une table, la lecture des variables de Linux et la règle des variantes de 17.6 ; fonctions pures, toutes les cibles, avec les essais 1 et 9), et **deux lignes `pub mod`** dans `crates/t3dd_platform/src/lib.rs` (règle de partage du §14 ; aucune ligne `pub use`) ; dans l'éditeur : `build.rs` (neuf), `tests/system_texts_language.rs` (neuf : le lanceur des essais 3 et 4 (a)), `src/languages.rs` (neuf : la table des quinze langues, leurs codes, leurs identifiants pour le système, un ou plusieurs, chacun sous ses trois formes, leurs noms dans leur propre langue, la langue de repli ; sans dépendance, lue aussi par `build.rs`), une ligne `mod languages;` dans `src/main.rs` (règle de partage), `src/labels.rs` (la table prise de `languages.rs` ; 17.5 ; les étiquettes des deux phrases ; essai 6), `src/bundle.rs` (essai 2), `src/args.rs` (`--print-languages` ; `-AppleLanguages` et sa valeur acceptés et laissés au système), `src/command.rs` (les deux commandes, l'événement ; essai 11), `src/asks.rs` (la seule fonction des boutons d'alerte ; essai 5 (b)), `src/sysmenu.rs` (essai 5 (a)), `src/sample_data.rs` (la liste des langues prise de la table ; l'aide de `general.language` ; les quatre lignes d'exemple), `src/app.rs` (les deux phrases, le bouton, la demande en cours, son échéance de réveil et sa fin), `src/selftest.rs` (essai 4 (b)), `Cargo.toml` (options `NSBundle` et `NSArray` de `objc2-foundation` ; `t3dd_platform` en dépendance de construction, `default-features = false` ; la clé `build-script`) | la validation de cet amendement ; la fusion de la branche de l'éditeur qui porte `t3dd_platform` (`metal-pont-plein-ecran`) ; sa place dans la file unique d'`editeur.md` | les essais 1, 2, 3, 4, 5 (a) et (b), 6, 9 et 11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; C-1 mesuré avec le script de construction (le temps du build incrémental de l'éditeur, une ligne changée dans une crate feuille), versé au compte rendu ; le temps de réponse d'`open` relevé (17.8) ; `cargo check` de l'éditeur pour une cible Linux sans l'argument d'Apple (règle de 14.12) ; les passes à la main de 17.15 ; `tools/check.sh` | 1, 2, 3, 4, 5 (a), 5 (b), 6, 9, 11 |
+| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2) et (4), 17.4, 17.5 (sa lecture à lui, en attendant le service), 17.6 (macOS : le Mac décide ; la phrase propre au programme nu, réponse à la question 23), 17.7, les deux commandes, l'événement, les quatre lignes d'exemple ; la crate `t3dd_languages` | **la crate neuve `crates/t3dd_languages/**`** : `Cargo.toml` (aucune dépendance), `src/lib.rs`, `src/language_table.rs` (le contrat), `src/app_facts.rs` (la liste de propriétés et le choix de l'argument de l'éditeur de liens ; essai 1), `src/system_language.rs` (le rapport d'un identifiant à une table, la lecture des variables de Linux, la règle des variantes ; essai 9) : fonctions pures, toutes les cibles ; sa ligne dans `tools/crates.tsv` (nom, P2, couche 0, ce design, `lib`, « Language tables and the language the system picks: pure functions, no dependency. ») et `docs/architecture/crates.md` regénéré par `dev.crate_map.generate` (une ligne chacun : règle de partage du §14) ; dans l'éditeur : `build.rs` (neuf), `tests/system_texts_language.rs` (neuf : le lanceur des essais 3 et 4 (a)), `src/languages.rs` (neuf : la table des quinze langues, sous la forme de `LanguageTable`, leurs noms dans leur propre langue, la langue de repli ; lue aussi par `build.rs`), une ligne `mod languages;` dans `src/main.rs` (règle de partage), `src/labels.rs` (la table prise de `languages.rs` ; 17.5 ; les étiquettes des deux phrases ; essai 6), `src/bundle.rs` (essai 2), `src/args.rs` (`--print-languages` ; `-AppleLanguages` et sa valeur acceptés et laissés au système), `src/command.rs` (les deux commandes, l'événement ; essai 11), `src/asks.rs` (la seule fonction des boutons d'alerte ; essai 5 (b)), `src/sysmenu.rs` (essai 5 (a)), `src/sample_data.rs` (la liste des langues prise de la table ; l'aide de `general.language` ; les quatre lignes d'exemple), `src/app.rs` (les deux phrases, le bouton, la demande en cours, son échéance de réveil et sa fin), `src/selftest.rs` (essai 4 (b)), `Cargo.toml` (options `NSBundle` et `NSArray` de `objc2-foundation` ; `t3dd_languages` en dépendance ordinaire et de construction ; la clé `build-script`) | la validation de cet amendement ; sa place dans la file unique d'`editeur.md` | les essais 1, 2, 3, 4, 5 (a) et (b), 6, 9 et 11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; C-1 mesuré avec le script de construction (le temps du build incrémental de l'éditeur, une ligne changée dans une crate feuille), versé au compte rendu ; le temps de réponse d'`open` relevé (17.8) ; `cargo check` de l'éditeur pour une cible Linux sans l'argument d'Apple (règle de 14.12) ; `dev.crate_graph.check` passé avec la crate neuve ; les passes à la main de 17.15 ; `tools/check.sh` | 1, 2, 3, 4, 5 (a), 5 (b), 6, 9, 11 |
 | `win32-pont-langue` | FW17 et ses marques PW | `crates/t3dd_win32_bridge/src/shell/language.rs` (neuf, avec l'essai 7) ; une ligne `mod language;` dans `crates/t3dd_win32_bridge/src/shell/mod.rs` et l'option `Win32_Globalization` dans la liste des options de `windows` de `crates/t3dd_win32_bridge/Cargo.toml` (règle de partage du §14 : une ligne de rangement, une ligne d'option ajoutée par le premier lot qui l'emploie) | `win32-pont-L1` ; la validation de l'amendement 14 ; l'inscription de la crate par l'agent qui conduit (DEC-086) | audit de chaque appel ; compilé sur le Mac pour les deux cibles Windows ; essais à la porte | 7 |
-| `fenetre-langue-lecture` | **pour tout hôte fenêtré, jeu compris** : le contrat `LanguageTable` et son offre par l'hôte (17.5) ; la lecture de « la langue du système » sur les trois plateformes par le module `window` de `t3dd_platform`, publiée comme le fait `platform.language.system` ; aucune commande | `crates/t3dd_platform/src/language_table.rs` (neuf : le contrat) ; `crates/t3dd_platform/src/window/language.rs` (neuf : la lecture et le fait, avec l'essai 12) ; une ligne `pub mod` dans `crates/t3dd_platform/src/lib.rs` et une ligne `mod language;` dans `crates/t3dd_platform/src/window/mod.rs` (règle de partage du §14) ; dans `crates/t3dd_platform/Cargo.toml`, la ligne de `sys-locale` (table des dépendances propres à Windows) et celle d'`objc2-foundation` avec `NSBundle` et `NSArray` (table propre à macOS), toutes deux `workspace = true`, et, si `fenetre-L1` ne l'a pas déjà fait, l'option `window` (par défaut) qui porte le module `window` et ses dépendances `[à vérifier au départ du lot : la forme que fenetre-L1 donne au module]` ; dans le `Cargo.toml` racine, la ligne `sys-locale = "=0.3.2"` de `[workspace.dependencies]` (règle 04, point 3 ; un fichier commun du dépôt : une ligne, ajoutée par le premier lot qui l'emploie, règle de partage du §14) | `fenetre-L1` (le module `window`) ; `editeur-langues-systeme` (`system_language.rs`) | l'essai 12 vert ; C-1 remesuré pour l'éditeur (sa dépendance de construction, sans le module `window`, ne tire ni winit, ni `sys-locale`, ni `objc2-foundation` : relu par `cargo tree`) ; Windows et Linux selon la règle de 14.12 ; il fusionne seul | 12 |
-| `fenetre-langue-systeme` | le service de `system_ui` : sous macOS la phrase, l'état et l'ouverture de Réglages Système (`/usr/bin/open`, son échéance et son délai), sous Windows la pose par FW17 (la règle des variantes, la coupe à cinq), sous Linux l'environnement d'un programme que notre code lance ; l'état, l'événement, les commandes et réglages `system_ui.language.*` | `crates/t3dd_system_ui/src/shell/language/**` (neuf : le service, ses commandes, ses réglages, `tests.rs` avec les essais 8, 10, 14 et 15) ; une ligne `mod language;` dans `crates/t3dd_system_ui/src/shell/mod.rs`, une ligne d'enregistrement dans `crates/t3dd_system_ui/src/module.rs` (règle de partage du §14) | `fenetre-systeme` (et l'exclusion de `src/shell/language/**` de ses fichiers, demandée en 17.14), `win32-pont-langue`, `fenetre-langue-lecture` ; la validation de l'amendement 14 | essais de la machine de mesure ; Windows et Linux selon la règle de 14.12 ; il fusionne **avec** `editeur-langues-passage`, par une seule fusion (17.8) | 8, 10, 14, 15 |
-| `editeur-langues-passage` | l'éditeur passe au service du moteur : il offre sa table (`languages.rs`) à l'hôte, retire sa lecture de la langue du système, ses deux commandes, son événement et ses quatre lignes d'exemple, et lit le fait `platform.language.system` et le service de `system_ui` | dans l'éditeur : `src/languages.rs` (l'offre de la table), `src/command.rs` (essai 13), `src/labels.rs`, `src/app.rs`, `src/sample_data.rs`, `Cargo.toml` (exception de la file unique, plus haut) | **il ne part pas avant que l'éditeur publie la langue** : le pas 3 d'`editeur.md` (`editeur-lien` : le registre de l'hôte, où vont ses commandes), le pas 8 (`editeur-fenetre` : la boucle et les fenêtres par le module `window`, sans quoi personne ne publie le fait dans l'éditeur), le pas 8a (`editeur-boutons-systeme` : l'éditeur prend le module `system_ui`) ; `fenetre-langue-lecture` fusionné ; `fenetre-langue-systeme` (il part de sa branche) ; sa place dans la file unique | l'essai 13 et ceux de l'éditeur verts ; nos mots dans la même langue avant et après le passage (l'essai 3 repassé) ; `tools/check.sh` ; **une seule fusion avec `fenetre-langue-systeme`** | 13 |
+| `fenetre-langue-lecture` | **pour tout hôte fenêtré, jeu compris** : la prise de la table donnée par l'hôte (17.5), la lecture de « la langue du système » sur les trois plateformes par le module `window` de `t3dd_platform`, les trois faits `platform.language.*`, l'offre de module `language_table_view` ; aucune commande | `crates/t3dd_platform/src/language.rs` (neuf : la prise, la lecture, les faits, l'offre de la vue ; avec l'essai 12) ; une ligne `mod language;` dans `crates/t3dd_platform/src/lib.rs` et **une ligne d'enregistrement** dans `crates/t3dd_platform/src/module.rs` (`language::register`, qui déclare `takes_from_host("language_table")`, `offers("language_table_view")` et les trois faits) (règle de partage du §14 ; ces deux fichiers sont à `fenetre-L1`) ; dans `crates/t3dd_platform/Cargo.toml`, la ligne de `t3dd_languages`, celle de `sys-locale` (table des dépendances propres à Windows) et celle d'`objc2-foundation` avec `NSBundle` et `NSArray` (table propre à macOS), toutes `workspace = true` (les lignes qu'un lot emploie, règle de partage) ; dans le `Cargo.toml` racine, la ligne `sys-locale = "=0.3.2"` de `[workspace.dependencies]` (règle 04, point 3 ; un fichier commun du dépôt : une ligne, ajoutée par le premier lot qui l'emploie) | `fenetre-L1` (le module `window`) ; **`core-L6b`** (l'hôte et le contrat de l'offre de l'hôte) et **`core-L7b`** (`HostLaunch.host_offers`), point 177 de `core.md` ; `editeur-langues-systeme` (la crate `t3dd_languages`) | l'essai 12 vert ; Windows et Linux selon la règle de 14.12 ; il fusionne seul | 12 |
+| `fenetre-langue-systeme` | le service de `system_ui` : sous macOS la phrase, l'état et l'ouverture de Réglages Système (`/usr/bin/open`, son échéance et son délai), sous Windows la pose par FW17 (la règle des variantes, la coupe à cinq), sous Linux l'environnement d'un programme que notre code lance ; l'état, l'événement, les commandes et réglages `system_ui.language.*` | `crates/t3dd_system_ui/src/shell/language/**` (neuf : le service, ses commandes, ses réglages, la prise de la vue `language_table_view`, `tests.rs` avec les essais 8, 10, 14 et 15) ; une ligne `mod language;` dans `crates/t3dd_system_ui/src/shell/mod.rs`, une ligne d'enregistrement dans `crates/t3dd_system_ui/src/module.rs` (ses commandes, ses réglages et `takes("language_table_view")`), la ligne de `t3dd_languages` dans `crates/t3dd_system_ui/Cargo.toml` (règle de partage du §14) | `fenetre-systeme` (et l'exclusion de `src/shell/language/**` de ses fichiers, demandée en 17.14), `win32-pont-langue`, `fenetre-langue-lecture` ; la validation de l'amendement 14 | essais de la machine de mesure ; Windows et Linux selon la règle de 14.12 ; il fusionne **avec** `editeur-langues-passage`, par une seule fusion (17.8) | 8, 10, 14, 15 |
+| `editeur-langues-passage` | l'éditeur passe au service du moteur : son programme met sa table (`languages.rs`) dans `HostLaunch.host_offers` (`language_table`, 17.5), retire sa lecture de la langue du système, ses deux commandes, son événement et ses quatre lignes d'exemple, et lit le fait `platform.language.system` et le service de `system_ui` | dans l'éditeur : `src/languages.rs` et `src/main.rs` (la table donnée au lancement), `src/command.rs` (essai 13), `src/labels.rs`, `src/app.rs`, `src/sample_data.rs`, `Cargo.toml` (exception de la file unique, plus haut) | **il ne part pas avant que l'éditeur publie la langue** : le pas 3 d'`editeur.md` (`editeur-lien` : le registre de l'hôte, où vont ses commandes), le pas 8 (`editeur-fenetre` : la boucle et les fenêtres par le module `window`, sans quoi personne ne publie le fait dans l'éditeur), le pas 8a (`editeur-boutons-systeme` : l'éditeur prend le module `system_ui`) ; `fenetre-langue-lecture` fusionné ; `fenetre-langue-systeme` (il part de sa branche) ; sa place dans la file unique ; `src/main.rs` est aussi à la file unique | l'essai 13 et ceux de l'éditeur verts ; nos mots dans la même langue avant et après le passage (l'essai 3 repassé) ; `tools/check.sh` ; **une seule fusion avec `fenetre-langue-systeme`** | 13 |
 
 **Ce qu'aucun de ces lots ne touche** : les fichiers de `fenetre-boites-fichiers` (14.12, non parti), qui prend
 l'environnement de `zenity` d'une fonction de `src/shell/language/` dans ses propres fichiers, s'il lance `zenity`
 lui-même.
 
 **17.11 Les essais**, chacun vu rouge sur sa faute posée avant d'être vu vert, la faute consignée au compte rendu.
-(1) `app_facts_declare_each_language_once` (`crates/t3dd_platform/src/app_facts.rs`, toutes les cibles) : la liste porte les identifiants
+(1) `app_facts_declare_each_language_once` (`crates/t3dd_languages/src/app_facts.rs`, toutes les cibles) : la liste porte les identifiants
 donnés, dans l'ordre, chacun une fois, la langue de développement donnée ; le paquet porte ses clés, le programme nu
 **seulement les deux clés de langue, sans identifiant** ; l'argument de l'éditeur de liens n'est rendu que pour
 macOS (fautes : une langue sautée ; une langue en double ; un des deux identifiants du portugais ou du chinois
@@ -6708,7 +6722,7 @@ seule fin nulle ; `clear` qui pose une liste vide au lieu du tampon nul ; six la
 commande préparée porte `LANGUAGE` de l'éditeur dans la forme de gettext (`zh_TW`, `pt_PT`), et l'environnement de
 notre processus est inchangé ; une langue
 choisie avec une session en `C` : l'état dit `session` et sa raison, jamais `follows` (fautes : `LANGUAGE` absent ;
-l'environnement du processus modifié ; `follows` sous `C` ; `LANGUAGE=zh-Hant`, la forme d'Apple). (9) `system_language_maps_each_platform` (`crates/t3dd_platform/src/system_language.rs`, toutes les cibles,
+l'environnement du processus modifié ; `follows` sous `C` ; `LANGUAGE=zh-Hant`, la forme d'Apple). (9) `system_language_maps_each_platform` (`crates/t3dd_languages/src/system_language.rs`, toutes les cibles,
 fonctions pures) : macOS, les identifiants choisis `pt` et `pt-PT` → portugais, `zh-Hans` et `zh-Hant` → chinois,
 `es` → espagnol, `nl` → repli ; Windows, `["de-CH", "fr-FR"]` → `de` (par la langue seule), `["zh-TW"]` et
 `["zh-HK"]` → chinois, `["pt-PT"]` → portugais, `["nl-NL", "fr-FR"]` → `fr`, liste vide → repli ; Linux,
@@ -6732,12 +6746,17 @@ la commande préparée est `/usr/bin/open` avec l'adresse lue dans le réglage ;
 en cours pose une échéance de réveil, retirée à la fin d'`open` ou au délai (fautes : l'adresse écrite en dur ;
 `-a Terminal` ou `file:///` acceptés ; une réponse `ok` hors de macOS ; une écriture sans effet acceptée en
 silence ; aucune échéance pendant `pending`). (12) `the_system_language_fact_is_read_once`
-(`crates/t3dd_platform/src/window/language.rs`, toutes les cibles, chaque plateforme par sa lecture) : le fait
+(`crates/t3dd_platform/src/language.rs`, toutes les cibles, chaque plateforme par sa lecture, la table donnée par
+`HostLaunch.host_offers`) : le fait
 `platform.language.system` vaut, sous macOS, la première des `preferredLocalizations` de l'application rapportée à
 la table **offerte par l'essai** (une table de trois langues donnée au module), sous Windows la liste de
 `sys-locale` rapportée, sous Linux les variables ; sans table offerte, absent avec sa raison ; il est lu une fois, à
-l'ouverture (fautes : `LANG` lue sous macOS ; une seconde lecture pendant la séance ; une table écrite dans
-`t3dd_platform` ; un fait publié sans table offerte). (13)
+l'ouverture ; `platform.language.codes` et `platform.language.fallback` valent les codes et le repli de la table
+donnée ; un hôte où un second module déclare `takes_from_host("language_table")` est refusé au lancement
+(`module.offer_taken_twice`), et dans l'hôte de l'essai seul `window` la prend ; la vue `language_table_view` n'a
+qu'un preneur (fautes : `LANG` lue sous macOS ; une seconde lecture pendant la séance ; une table écrite dans
+`t3dd_platform` ; un fait publié sans table offerte ; **deux modules qui prennent l'offre de l'hôte** ; la vue
+prise par deux modules). (13)
 `the_language_has_one_name_at_a_time` (`src/command.rs` de l'éditeur, lot `editeur-langues-passage`) : le
 registre de l'hôte éditeur a `system_ui.language.status` et `system_ui.language.open_system_settings`, aucune
 commande `preview.language.*` ni `editor.language.*`, aucune ligne d'exemple `general.language_*`, aucun réglage
@@ -6776,7 +6795,7 @@ l'éditeur hors de la tête ; deux listes pour la même valeur ; la liste vidée
 | D11 | sans objet | le mode Play n'est pas touché ; un jeu lancé par l'éditeur lit sa propre langue (17.14) | — |
 | D12 | sans objet | aucun monde ni réseau | — |
 | D13 | oui | l'ouverture n'attend plus un programme pour lire la langue (17.1 (1)) ; le clic n'attend pas `open` | essais 6 et 4 (b) |
-| D14 | oui, à mesurer | un script de construction relancé seulement quand `build.rs` ou `languages.rs` change ; `t3dd_platform` sans son module `window` (dépendance de construction, `default-features = false`, LS23), compilé une fois de plus pour l'hôte ; aucune crate neuve dans l'éditeur | C-1 mesuré aux lots `editeur-langues-systeme` et `fenetre-langue-lecture` (17.10) |
+| D14 | oui, à mesurer | un script de construction relancé seulement quand `build.rs` ou `languages.rs` change ; sa dépendance de construction est `t3dd_languages`, une crate sans aucune dépendance, quoi que gagne `t3dd_platform` | C-1 mesuré au lot `editeur-langues-systeme` (17.10) |
 | D15 | oui | aucune latence ajoutée à une image ; à l'ouverture, une lecture (`preferredLocalizations`) et rien d'autre : aucune réouverture | essai 4, essai 6 |
 | D16 | oui | la langue est lue une fois et l'état calculé au changement seulement | relecture ; essai 4 |
 
@@ -6839,6 +6858,13 @@ l'éditeur lui-même. (18) **Pour le seul programme nu, se relancer à l'ouvertu
 elle part toute relance de l'éditeur par lui-même. (19) **Un seul lot du moteur, fusionné avec le passage de
 l'éditeur** (le texte de la seconde lecture) : la lecture de la langue des jeux aurait attendu les pas 3, 8 et 8a
 de l'éditeur sans raison, puisqu'elle n'a aucun nom en double ; elle part dans `fenetre-langue-lecture` (17.10).
+(20) **Garder les fonctions pures dans `t3dd_platform` et y mettre une option `window`** (active par défaut, qui
+porterait winit, le module et ses dépendances ; le texte de la troisième reprise, LS23) : il aurait fallu demander
+à `fenetre-L1` de réécrire ses lignes de `Cargo.toml` et de `src/lib.rs` pour les mettre sous l'option, rendre
+facultatives `sys-locale` et `objc2-foundation`, mesurer C-1 à deux lots, et l'éditeur aurait tiré winit entre la
+fusion de `fenetre-L1` et celle de `fenetre-langue-lecture` ; **une petite crate sans dépendance est plus simple** :
+aucun fichier d'un autre lot, aucune option, une mesure, et la dépendance de construction reste légère par
+construction, pas par une option qu'il faut garder juste.
 
 **17.14 Ce que cet amendement demande aux autres designs** (texte à reprendre tel quel). **`editeur.md`** : §3.8,
 « la langue par `--language` ou celle du système » est complété par « celle du système étant lue comme
@@ -6855,8 +6881,7 @@ system chose for the application and the one the system's own texts use, then ex
 essais emploient ; la langue se choisit par `editor.language` ou par Réglages Système. **`presentation.md`
 amendement 14, à sa validation** : 14.12, la ligne de `fenetre-systeme`, « sauf `src/shell/{header,popup,menu,dialog,notify,drag,tips}/**` »
 devient « sauf `src/shell/{header,popup,menu,dialog,notify,drag,tips,language}/**` » ; la règle de partage du §14
-compte `src/shell/mod.rs` parmi les fichiers de rangement de `t3dd_system_ui` et de `t3dd_win32_bridge`, et
-`src/window/mod.rs` parmi ceux de `t3dd_platform` ; 14.11, la liste unique des dépendances neuves des deux designs,
+compte `src/shell/mod.rs` parmi les fichiers de rangement de `t3dd_system_ui` et de `t3dd_win32_bridge` ; 14.11, la liste unique des dépendances neuves des deux designs,
 gagne `sys-locale` 0.3.2 (crates.io, MIT OR Apache-2.0, 15 072 octets, aucune dépendance sous Windows ; la cible
 Windows de `t3dd_platform` ; autorisée par le mainteneur le 2026-12-03 ; lot `fenetre-langue-lecture`) ; 14.8, la
 surface de `system_ui`, gagne les commandes, l'événement et les réglages `system_ui.language.*` de 17.8, avec
@@ -6870,24 +6895,35 @@ devient `ui.locale` ; (b) la règle de `ui.locale`, « la langue du système »,
 `platform.language.system` (`presentation.md` 17.5), jamais par une lecture à elle ; (c) son repli, « sinon `fr`
 (référence de la charte) », devient « sinon la langue de repli du projet, celle que son paquet déclare au système
 comme langue de développement (`presentation.md` 17.4) » : pour l'éditeur, l'anglais (`labels.rs` l. 69) ; pour un
-jeu, celle de son projet, le réglage `project.languages.fallback` (17.14, l'export) ; sans cela, pour une langue hors de la table, nos mots et ceux du système se sépareraient ;
+jeu, celle de son projet, le réglage `project.languages.fallback` (17.14, `application-native.md`) ; sans cela, pour une langue hors de la table, nos mots et ceux du système se sépareraient ;
 la charte garde le français comme langue de référence de ses maquettes ; (d) la ligne « alerte » de son tableau des
 surfaces, « sous Windows, les libellés du système (Oui, Non, Annuler, dans la langue du système) », devient « sous
 Windows, les libellés du système (Oui, Non, Annuler), dans les langues du processus (`presentation.md` amendement 17,
-17.6) » ; (e) « les langues livrées » de `ui.locale` sont les entrées de la table offerte par l'hôte
-(`LanguageTable`, `presentation.md` 17.5), jamais une autre liste. **Ce que le mainteneur valide avec
+17.6) » ; (e) « les langues livrées » de `ui.locale` sont le fait `platform.language.codes`, et son repli le fait
+`platform.language.fallback`, que publie le module `window` depuis la table donnée par l'hôte (`LanguageTable`,
+`presentation.md` 17.5) : jamais une autre liste, et `ui` ne prend pas lui-même l'offre de l'hôte (un seul
+preneur, `window`). **Ce que le mainteneur valide avec
 `interface-de-jeu.md`** (la réserve de la troisième conformité) : l'agent qui conduit inscrit dans son §13.11 que
 le repli de `ui.locale` passe du français à la langue de repli du projet : pour l'éditeur et pour un jeu dont le
 projet garde l'anglais, une personne dont la langue n'est pas dans la table voit l'anglais au lieu du français.
-**`reglages.md`** : le fait `platform.language.system` (17.5) entre dans la famille des faits de la plateforme
-(§3.4), comme `platform.a11y.*`.
+**`reglages.md`** : les faits `platform.language.system`, `platform.language.codes` et `platform.language.fallback`
+(17.5) entrent dans la famille des faits de la plateforme (§3.4), comme `platform.a11y.*`. **`core.md`, amendement
+25 point 177** : « Aucun lot de la fenêtre n'en dépend » devient « `fenetre-langue-lecture` en dépend : la table des
+langues donnée par l'hôte (`language_table`), prise par le seul module `window` (`presentation.md` 17.5) ».
 **`docs/specs/editeur.md` §17** (demande au lecteur de specs) : ce que fait l'éditeur étudié pour les textes du
 système et sa langue (LS15 : il ne déclare que l'anglais, ses mots changent à chaud), relu dans son source et reporté
-en mots propres. **Le design qui fera le paquet d'un jeu livré** (l'export, P8b) et **les hôtes d'iOS, d'iPadOS,
-d'Android et des consoles** : le paquet déclare les langues du projet par `t3dd_platform::app_facts` (iOS, iPadOS ;
-`localeConfig` sous Android) ; **le design de l'export déclare les réglages du projet `project.languages` (la table
-des langues du projet, sous la forme de `LanguageTable`) et `project.languages.fallback` (sa langue de repli,
-défaut l'anglais, celle de l'éditeur)**, et l'hôte d'un jeu offre cette table au module `window` (17.5) ; un jeu dont la langue choisie diffère de celle du système suit 17.6 et « Les autres
+en mots propres. **`application-native.md`** (P7, crate `t3dd_bundle` : ce qu'est un jeu livré, son paquet et ses
+réglages ; à son écriture ; M3 de la quatrième conformité) et **les hôtes d'iOS, d'iPadOS, d'Android et des
+consoles** : le paquet déclare les langues du projet par `t3dd_languages::app_facts` (iOS, iPadOS ; `localeConfig`
+sous Android) ; **la table des langues d'un jeu est une donnée du projet**, pas un réglage : un fichier du projet,
+à côté de ses traductions, sous la forme de `LanguageTable` (sa forme imbriquée, des entrées qui portent chacune
+plusieurs identifiants sous trois formes, n'est pas un type admis d'un réglage, `reglages.md` §3.3) ; le programme
+de l'hôte du jeu la lit au lancement et la met dans `HostLaunch.host_offers` (`language_table`, 17.5) ; **sa langue
+de repli est un réglage**, `project.languages.fallback`, déclaré par `application-native.md` : un texte borné
+(`SettingText`) qui doit être un des codes de la table (vérifié au gel du registre, refusé sinon avec la liste des
+codes), défaut le code de repli que la table du projet porte, l'anglais dans le gabarit d'un projet neuf (celui de
+l'éditeur) ; **l'export web** (P8b) ne reçoit que ce que le navigateur lit : la langue de la page, ce que le web
+fait déjà (17.12) ; un jeu dont la langue choisie diffère de celle du système suit 17.6 et « Les autres
 plateformes » de 17.2.
 
 **17.15 Ce qui n'a pas pu être vérifié.** *À vérifier au lot* (chacun tranché par l'essai ou la passe nommés ; si
@@ -6964,6 +7000,17 @@ dépendance de construction sans le module `window`, C-1 remesuré (17.4, 17.12,
 Windows pour le « système » (17.6, essai 15) ; (8) les deux délais « à mesurer au lot » (17.8) ; (9)
 `project.languages.fallback` demandé à l'export (17.14). **La réserve sur le repli de `ui.locale`** : inscrite dans
 ce que le mainteneur valide avec `interface-de-jeu.md` (17.14).
+
+**Après la quatrième conformité.** **M1** : la table passe par le point 177 de `core.md` (`HostLaunch.host_offers`,
+`takes_from_host`, `take_host_offer`), un seul preneur, `window` ; `ui` lit trois faits, `system_ui` une vue offerte
+par `window` à un seul preneur ; `core-L6b` et `core-L7b` dans « Attend » ; la ligne d'enregistrement de
+`src/module.rs` nommée ; la demande à `core.md` ; la faute « deux preneurs » à l'essai 12 (17.5, 17.10, 17.11,
+17.14). **M2** : la voie la plus simple, une petite crate sans dépendance, `t3dd_languages`, qui porte les fonctions
+pures et le contrat ; l'option `window` écartée (17.4, 17.10, 17.12, 17.13 (20)). **M3** : la table et le repli d'un
+jeu demandés à `application-native.md` (P7) ; la table, une donnée du projet ; le repli, un réglage `SettingText`
+borné aux codes de la table ; l'export web seulement pour la langue de la page (17.14). **Mineur** : plus de
+`src/window/mod.rs` : la lecture vit dans `crates/t3dd_platform/src/language.rs`, rangée par une ligne de
+`src/lib.rs` (17.10, 17.11, 17.14).
 
 **Question 20 (amendement 17 ; répondue le 2026-12-03 : option 3, la réponse sous les options ; le texte de la
 question est gardé tel qu'il a été posé) : sous macOS, quand la langue choisie dans l'éditeur diffère de celle du système, comment
