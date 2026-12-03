@@ -258,6 +258,13 @@ impl ReferenceReadback {
         ))
     }
 
+    /// Counts a case of `ring` that passed to abandoned once submitted: on its ring and on what
+    /// the service point has to do.
+    fn note_dropped(&self, ring: &ReadRing) {
+        ring.dropped.fetch_add(1, Ordering::Relaxed);
+        self.pending.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Frees the case `case` of `ring` when it is abandoned and its writer is done: the value
     /// noted read on the counter of its queue, then abandoned to free. Whether it is free.
     fn free_dropped(&self, objects: &ReferenceObjects, ring: &ReadRing, case: &Case) -> bool {
@@ -436,8 +443,7 @@ impl ReferenceReadback {
                 ) {
                     Ok(_) => {
                         if after == DROPPED {
-                            ring.dropped.fetch_add(1, Ordering::Relaxed);
-                            self.pending.fetch_add(1, Ordering::Relaxed);
+                            self.note_dropped(&ring);
                         }
                         break;
                     }
@@ -514,8 +520,7 @@ impl ReferenceReadback {
             ) {
                 Ok(_) => {
                     if after == DROPPED {
-                        ring.dropped.fetch_add(1, Ordering::Relaxed);
-                        self.pending.fetch_add(1, Ordering::Relaxed);
+                        self.note_dropped(&ring);
                     }
                     return Ok(());
                 }
@@ -796,9 +801,7 @@ mod tests {
             ring.put_back(slot);
             let (writer, _) = read_tape(&device, &ring, buffer);
             let (batch, report) = encoded(&device, &[&writer]);
-            let mut list = BatchList::with_capacity(1);
-            assert!(list.push(batch).is_ok());
-            assert!(reference(&device).discard(&mut list).is_ok());
+            discarded(&device, batch);
             during = Some(report);
         });
         assert_eq!(outcome, Ok(ReadOutcome::Ready));
@@ -837,9 +840,7 @@ mod tests {
         let (two, two_ticket) = read_tape(&device, &second, buffer);
         let (batch, report) = encoded(&device, &[&one, &two]);
         assert_eq!(report.commands, 2);
-        let mut list = BatchList::with_capacity(1);
-        assert!(list.push(batch).is_ok());
-        assert!(reference(&device).discard(&mut list).is_ok());
+        discarded(&device, batch);
         for (ring, ticket) in [(&first, one_ticket), (&second, two_ticket)] {
             assert_eq!(
                 ring.try_take(&device, ticket, &mut |_| ()),
@@ -894,9 +895,7 @@ mod tests {
         // The case of a batch discarded, given back by its abandon.
         let (batch, report) = encoded(&device, &[&again]);
         assert_eq!(report.commands, 1);
-        let mut list = BatchList::with_capacity(1);
-        assert!(list.push(batch).is_ok());
-        assert!(reference(&device).discard(&mut list).is_ok());
+        discarded(&device, batch);
         let taken = taken.unwrap_or_else(|error| panic!("{error}"));
         assert!(ring.abandon(&device, taken).is_ok());
         assert!(try_read(&device, &ring, buffer).1.is_ok());

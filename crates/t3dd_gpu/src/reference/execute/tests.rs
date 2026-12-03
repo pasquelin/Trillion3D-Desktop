@@ -61,12 +61,33 @@ fn slot_of(device: &GpuDevice, word: HandleWord) -> NativeSlot {
     }
 }
 
-/// The content of `buffer` on `device`.
-fn content(device: &GpuDevice, buffer: BufferId) -> Vec<u8> {
-    let slot = slot_of(device, HandleWord::of(HandleKind::Buffer, buffer.raw()));
+/// The content of the object `word` names on `device`.
+fn content_of(device: &GpuDevice, word: HandleWord) -> Vec<u8> {
+    let slot = slot_of(device, word);
     let mut read = Vec::new();
     assert!(reference(device).read_content(slot, &mut |bytes| read = bytes.to_vec()));
     read
+}
+
+/// The content of `buffer` on `device`.
+fn content(device: &GpuDevice, buffer: BufferId) -> Vec<u8> {
+    content_of(device, HandleWord::of(HandleKind::Buffer, buffer.raw()))
+}
+
+/// The content of `texture` on `device`.
+fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
+    content_of(device, HandleWord::of(HandleKind::Texture, texture.raw()))
+}
+
+/// The texel at the corner of the first level of the first layer of `texture`.
+fn origin(texture: TextureId) -> TextureRegion {
+    TextureRegion {
+        texture,
+        mip: 0,
+        layer: 0,
+        x: 0,
+        y: 0,
+    }
 }
 
 /// The whole of `buffer`, `bytes` long.
@@ -290,13 +311,7 @@ fn a_texture_copy_follows_the_shape_its_creation_gave() {
     // Rows of 16 bytes in the buffer read back, 12 of texels each.
     let target = buffer(&device, 32);
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
-    let at_origin = TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    };
+    let at_origin = origin(texture);
     let copy = tape(&device, |pass| {
         let from = pass
             .upload(texels.len(), &mut |bytes| {
@@ -338,13 +353,7 @@ fn a_transient_target_lives_through_its_pass() {
     let texture = device
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a transient texture: {error}"));
-    let target = TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    };
+    let target = origin(texture);
     let pass = |load, store| {
         let colors = [ColorAttachment {
             target,
@@ -374,10 +383,10 @@ fn a_transient_target_lives_through_its_pass() {
     let report = run(&device, &[&lives]);
     assert_eq!(report.commands, 1);
     assert_eq!(report.first_skip, None);
-    let slot = slot_of(&device, HandleWord::of(HandleKind::Texture, texture.raw()));
-    let mut cleared = Vec::new();
-    assert!(reference(&device).read_content(slot, &mut |bytes| cleared = bytes.to_vec()));
-    assert!(every_word_is(&cleared, [255, 0, 0, 255]));
+    assert!(every_word_is(
+        &texture_content(&device, texture),
+        [255, 0, 0, 255]
+    ));
 }
 
 #[test]
@@ -396,13 +405,7 @@ fn indirect_batch_count_from_gpu() {
         )
         .unwrap_or_else(|error| panic!("a target: {error}"));
     let colors = [ColorAttachment {
-        target: TextureRegion {
-            texture,
-            mip: 0,
-            layer: 0,
-            x: 0,
-            y: 0,
-        },
+        target: origin(texture),
         load: LoadAction::DontCare,
         store: StoreAction::DontCare,
     }];
@@ -588,14 +591,6 @@ fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
         .unwrap_or_else(|error| panic!("a texture: {error}"))
 }
 
-/// The content of `texture` on `device`.
-fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
-    let slot = slot_of(device, HandleWord::of(HandleKind::Texture, texture.raw()));
-    let mut read = Vec::new();
-    assert!(reference(device).read_content(slot, &mut |bytes| read = bytes.to_vec()));
-    read
-}
-
 #[test]
 fn a_copy_without_its_usages_is_skipped_and_counted() {
     let device = device(&DeviceOptions::default());
@@ -626,13 +621,6 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
     let ring = device
         .create_readback_ring(1, 16)
         .unwrap_or_else(|error| panic!("a ring: {error}"));
-    let at_origin = |texture| TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    };
     let mut ticket = None;
     let copies = [
         tape(&device, |pass| {
@@ -658,13 +646,13 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
                     range: from,
                     row_bytes: 16,
                 },
-                to: at_origin(sealed),
+                to: origin(sealed),
                 extent: [4, 1],
             });
         }),
         tape(&device, |pass| {
             pass.copy_texture(&TextureCopy::TextureToBuffer {
-                from: at_origin(unreadable),
+                from: origin(unreadable),
                 to: BufferTexels {
                     range: whole(target, 16),
                     row_bytes: 16,
@@ -719,13 +707,7 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
-    let from = TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    };
+    let from = origin(texture);
     let align = u64::from(device.capabilities().profile().limits.upload_align_bytes).max(1);
     let row = 12_u64.next_multiple_of(align);
     // A case holds the rows of the wider format too: the read declared wrong is recorded.
@@ -1618,13 +1600,7 @@ fn usage_mismatch_is_refused() {
     let attached = |usage| {
         let texture = texture(&device, usage);
         let colors = [ColorAttachment {
-            target: TextureRegion {
-                texture,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            target: origin(texture),
             load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
             store: StoreAction::Store,
         }];
@@ -1715,13 +1691,7 @@ fn usage_mismatch_is_refused() {
 fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
     let target = texture(device, TextureUsage::RENDER_TARGET);
     let colors = [ColorAttachment {
-        target: TextureRegion {
-            texture: target,
-            mip: 0,
-            layer: 0,
-            x: 0,
-            y: 0,
-        },
+        target: origin(target),
         load: LoadAction::DontCare,
         store: StoreAction::DontCare,
     }];

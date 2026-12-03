@@ -37,7 +37,8 @@
 //! deadline passed: the thread that waits is kept in a box of one place, and a value reached
 //! wakes it.
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroUsize};
+use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
@@ -153,6 +154,15 @@ impl Shape {
         u64::from(layer) * layer_bytes
             + before
             + (u64::from(y) * u64::from(width) + u64::from(x)) * self.texel()
+    }
+
+    /// The offsets of `rows` rows from the texel `[mip, layer, x, y]`, one after the other:
+    /// the first offset computed once, each next one a row of its level further.
+    fn rows_from(self, place: [u32; PLACE_FIELDS], rows: u32) -> impl Iterator<Item = u64> + Clone {
+        let [mip, layer, x, y] = place;
+        let first = self.texel_at(mip, layer, x, y);
+        let pitch = u64::from(self.level(mip).0) * self.texel();
+        (0..u64::from(rows)).map(move |row| first + row * pitch)
     }
 
     /// Whether a copy may read it: `COPY_SOURCE` in the usage of its sort.
@@ -319,6 +329,31 @@ enum TexelCopy {
     BufferToTexture(Rows, Place),
     TextureToBuffer(Place, Rows),
     TextureToTexture(Place, Place),
+}
+
+/// The attachments a render pass names: its colours in the low half of `counts`, its depth in
+/// the high half.
+fn attachment_count(counts: u32) -> u32 {
+    (counts & u32::from(u16::MAX)) + (counts >> u16::BITS)
+}
+
+/// The span `offset..offset + bytes` as indices; `None` past what an index holds.
+fn byte_span(offset: u64, bytes: u64) -> Option<Range<usize>> {
+    Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
+}
+
+/// The first and the end of the source bytes of `rows`, each (source offset, target offset,
+/// bytes), in one pass: the part of the upload ring a copy reads. `None` for no row, or an end
+/// past the integers.
+fn source_bounds(rows: impl Iterator<Item = (u64, u64, u64)>) -> Option<(u64, u64)> {
+    let mut bounds: Option<(u64, u64)> = None;
+    for (source, _, bytes) in rows {
+        let end = source.checked_add(bytes)?;
+        bounds = Some(bounds.map_or((source, end), |(first, last)| {
+            (first.min(source), last.max(end))
+        }));
+    }
+    bounds
 }
 
 /// Reads a place in a texture.
@@ -556,10 +591,8 @@ impl ReferenceExecution {
                 ]
             })
             .map(|(first, count)| {
-                let free = BoundedQueue::new(
-                    core::num::NonZeroUsize::new(widen(count))
-                        .unwrap_or(core::num::NonZeroUsize::MIN),
-                );
+                let free =
+                    BoundedQueue::new(NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN));
                 for case in first..first + count {
                     // The queue holds `count` cases: none is refused.
                     let _ = free.push(case);
@@ -567,15 +600,14 @@ impl ReferenceExecution {
                 free
             })
             .collect();
-        let kept_free = BoundedQueue::new(
-            core::num::NonZeroUsize::new(widen(kept_tapes)).unwrap_or(core::num::NonZeroUsize::MIN),
-        );
+        let kept_free =
+            BoundedQueue::new(NonZeroUsize::new(widen(kept_tapes)).unwrap_or(NonZeroUsize::MIN));
         for case in 0..kept_tapes {
             // The queue holds `kept_tapes` cases: none is refused.
             let _ = kept_free.push(case);
         }
         Self {
-            waiter: BoundedQueue::new(core::num::NonZeroUsize::MIN),
+            waiter: BoundedQueue::new(NonZeroUsize::MIN),
             cut: AtomicBool::new(false),
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
             objects_device: AtomicU32::new(0),
@@ -734,6 +766,11 @@ impl ReferenceExecution {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         )
+    }
+
+    /// The case of the kept form `slot`, locked, when its rank is one of a kept form.
+    fn kept_form(&self, slot: NativeSlot) -> Option<MutexGuard<'_, KeptCase>> {
+        self.kept_case(self.kept_index(slot)?)
     }
 
     /// Marks the kept form `slot`, of the case `case`, retiring.
@@ -1281,7 +1318,7 @@ impl ReferenceDevice {
                         what: "a fill not aligned on its word",
                     }));
                 }
-                if shape.usage & BufferUsage::COPY_DESTINATION.bits() == 0 {
+                if !shape.copies_into() {
                     return Err(faulty(GpuError::UsageMismatch {
                         what: "a fill into a buffer without copy_destination",
                     }));
@@ -1458,7 +1495,7 @@ impl ReferenceDevice {
     ) -> Result<(), Skip> {
         let counts = words.word();
         let flags = words.word();
-        let attachments = (counts & u32::from(u16::MAX)) + (counts >> u16::BITS);
+        let attachments = attachment_count(counts);
         let start = out.len();
         let mut sink = Recorded(out);
         sink.word(header(Opcode::BeginRender, length));
@@ -1594,16 +1631,13 @@ impl ReferenceDevice {
                 // The format, compared at the encoding: the texel follows the shape.
                 let _format = words.word();
                 let row_bytes = words.wide();
-                let [mip, layer, x, y] = place.place;
                 self.copy_out(place.texture, &ring, slot, |shape| {
-                    let (shape, row) = (*shape, u64::from(width) * shape.texel());
-                    (0..height).map(move |at| {
-                        (
-                            shape.texel_at(mip, layer, x, y + at),
-                            u64::from(at) * row_bytes,
-                            row,
-                        )
-                    })
+                    let row = u64::from(width) * shape.texel();
+                    let cases = (0..).map(move |at: u64| at * row_bytes);
+                    shape
+                        .rows_from(place.place, height)
+                        .zip(cases)
+                        .map(move |(source, at)| (source, at, row))
                 })
             }
         }
@@ -1622,23 +1656,16 @@ impl ReferenceDevice {
     where
         I: Iterator<Item = (u64, u64, u64)> + Clone,
     {
-        let span = |offset: u64, bytes: u64| -> Option<core::ops::Range<usize>> {
-            Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
-        };
         let copy = |rows: I, source: &[u8], case: &mut [u8], base: u64| {
             for (at_source, at, bytes) in rows {
-                let source = source.get(span(at_source.checked_sub(base)?, bytes)?)?;
-                case.get_mut(span(at, bytes)?)?.copy_from_slice(source);
+                let source = source.get(byte_span(at_source.checked_sub(base)?, bytes)?)?;
+                case.get_mut(byte_span(at, bytes)?)?.copy_from_slice(source);
             }
             Some(())
         };
         if from.kind == HandleKind::Upload {
             let rows = rows(&self.live(from)?);
-            let first = rows.clone().map(|(source, ..)| source).min()?;
-            let end = rows
-                .clone()
-                .map(|(source, _, bytes)| source + bytes)
-                .max()?;
+            let (first, end) = source_bounds(rows.clone())?;
             let mut done = None;
             let read = self.ring.read(first, end - first, &mut |source| {
                 // The ring named again under the lock of its bytes.
@@ -1671,10 +1698,7 @@ impl ReferenceDevice {
         let stale = GpuError::StaleHandle {
             object: "kept form",
         };
-        let form = execution
-            .kept_index(slot)
-            .and_then(|case| execution.kept_case(case))
-            .ok_or(stale)?;
+        let form = execution.kept_form(slot).ok_or(stale)?;
         if form.generation != slot.generation() || form.state != KeptState::Live {
             return Err(stale);
         }
@@ -1689,11 +1713,7 @@ impl ReferenceDevice {
     /// Executes the words of the kept form `slot` and notes `value` on its case, the value of
     /// its last resubmission.
     fn run_kept(&self, slot: NativeSlot, value: u64) {
-        let execution = &self.execution;
-        let Some(mut form) = execution
-            .kept_index(slot)
-            .and_then(|case| execution.kept_case(case))
-        else {
+        let Some(mut form) = self.execution.kept_form(slot) else {
             return;
         };
         if form.generation != slot.generation() {
@@ -1743,19 +1763,18 @@ impl ReferenceDevice {
                 let value = words.word().to_le_bytes();
                 let (mut content, shape) = self.locked(to)?;
                 let target = content.of(to.generation, shape.bytes);
-                let span = usize::try_from(offset).ok()?..usize::try_from(offset + bytes).ok()?;
-                for word in target.get_mut(span)?.chunks_exact_mut(value.len()) {
+                for word in target
+                    .get_mut(byte_span(offset, bytes)?)?
+                    .chunks_exact_mut(value.len())
+                {
                     word.copy_from_slice(&value);
                 }
                 Some(())
             }
             Opcode::CopyTexture => {
                 let (copy, [width, height]) = read_texel_copy(&mut words)?;
-                let texel_rows = move |shape: &Shape, place: Place| {
-                    let [mip, layer, x, y] = place.place;
-                    let shape = *shape;
-                    (0..height).map(move |row| shape.texel_at(mip, layer, x, y + row))
-                };
+                let texel_rows =
+                    move |shape: &Shape, place: Place| shape.rows_from(place.place, height);
                 let buffer_rows = move |rows: Rows| {
                     (0..u64::from(height))
                         .map(move |row| rows.offset + row * u64::from(rows.row_bytes))
@@ -1788,8 +1807,7 @@ impl ReferenceDevice {
             Opcode::BeginRender => {
                 let counts = words.word();
                 let _flags = words.word();
-                let attachments = (counts & u32::from(u16::MAX)) + (counts >> u16::BITS);
-                for _ in 0..attachments {
+                for _ in 0..attachment_count(counts) {
                     let ((target, [mip, layer, _, _]), load, _) = words.attachment()?;
                     if let LoadAction::Clear(colour) = load {
                         self.clear(target, mip, layer, colour)?;
@@ -1854,18 +1872,11 @@ impl ReferenceDevice {
     where
         I: Iterator<Item = (u64, u64, u64)> + Clone,
     {
-        let span = |offset: u64, bytes: u64| -> Option<core::ops::Range<usize>> {
-            Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
-        };
         let execution = &self.execution;
         if from.kind == HandleKind::Upload {
             let (mut content, to_shape) = self.locked(to)?;
             let rows = rows(&self.live(from)?, &to_shape);
-            let first = rows.clone().map(|(source, ..)| source).min()?;
-            let end = rows
-                .clone()
-                .map(|(source, _, bytes)| source + bytes)
-                .max()?;
+            let (first, end) = source_bounds(rows.clone())?;
             let target = content.of(to.generation, to_shape.bytes);
             let mut done = Some(());
             let read = self.ring.read(first, end - first, &mut |ring| {
@@ -1875,9 +1886,9 @@ impl ReferenceDevice {
                     return;
                 }
                 for (source, at, bytes) in rows.clone() {
-                    let copied = span(source - first, bytes)
+                    let copied = byte_span(source - first, bytes)
                         .and_then(|source| ring.get(source))
-                        .zip(span(at, bytes).and_then(|at| target.get_mut(at)))
+                        .zip(byte_span(at, bytes).and_then(|at| target.get_mut(at)))
                         .map(|(source, target)| target.copy_from_slice(source));
                     done = done.and(copied);
                 }
@@ -1889,8 +1900,8 @@ impl ReferenceDevice {
             let rows = rows(&self.live(from)?, &to_shape);
             let bytes = content.of(to.generation, to_shape.bytes);
             for (source, at, len) in rows {
-                let source = span(source, len)?;
-                span(at, len).filter(|at| at.end <= bytes.len())?;
+                let source = byte_span(source, len)?;
+                byte_span(at, len).filter(|at| at.end <= bytes.len())?;
                 bytes.copy_within(source, usize::try_from(at).ok()?);
             }
             return Some(());
@@ -1907,8 +1918,8 @@ impl ReferenceDevice {
         let target = target_content.of(to.generation, to_shape.bytes);
         for (at_source, at, len) in rows(&from_shape, &to_shape) {
             target
-                .get_mut(span(at, len)?)?
-                .copy_from_slice(source.get(span(at_source, len)?)?);
+                .get_mut(byte_span(at, len)?)?
+                .copy_from_slice(source.get(byte_span(at_source, len)?)?);
         }
         Some(())
     }
@@ -2125,10 +2136,7 @@ impl SubmitBackend for ReferenceDevice {
         let stale = KeptStale::Refused(GpuError::StaleHandle {
             object: "kept form",
         });
-        let form = execution
-            .kept_index(slot)
-            .and_then(|case| execution.kept_case(case))
-            .ok_or(stale)?;
+        let form = execution.kept_form(slot).ok_or(stale)?;
         if form.generation != slot.generation() || form.state != KeptState::Live {
             return Err(stale);
         }
