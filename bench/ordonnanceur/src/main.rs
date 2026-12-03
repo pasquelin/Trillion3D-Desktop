@@ -186,6 +186,8 @@ impl Bench for Ordonnanceur {
             s.reference.clone(),
             s.bench_commit.clone(),
         );
+        // Read again under the machine's lock, which the envelope's commit is read under.
+        settings::still_the_bench_commit(&bench_commit, &settings::bench_commit(root)?)?;
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
         let (folder, removed) =

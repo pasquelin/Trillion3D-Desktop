@@ -264,8 +264,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         }
     };
     let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
-    let bench_commit = git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))?;
+    let bench_commit = bench_commit(root)?;
 
     let paths = paths(setting_text(FIRE_PATHS)?)?;
     let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
@@ -408,6 +407,25 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     })
 }
 
+/// The commit of the repository at `root` now: the bench's commit.
+pub fn bench_commit(root: &Path) -> Result<String, Stop> {
+    git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))
+}
+
+/// Stops the bench when its commit read again after the machine's lock, `now`, is not the one
+/// read with the settings, `at_start`: the copies are made of `at_start`, the result's envelope
+/// writes the commit of the lock, and a control is judged on it; the two must be one.
+pub fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
+    if at_start == now {
+        return Ok(());
+    }
+    Err(Stop::Failed(format!(
+        "the bench's commit changed between its settings ({at_start}) and the machine's lock \
+         ({now}): no commit in the measured tree during a session; run it again"
+    )))
+}
+
 /// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
 /// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
 /// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
@@ -532,6 +550,16 @@ mod tests {
         // Over 8 fires, 7.8 ns: far over one cycle.
         let few = resolution(ONE_SHOT, 8, 16, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
+    }
+
+    /// A commit in the measured tree between the settings and the lock stops the bench.
+    #[test]
+    fn a_bench_commit_that_moved_before_the_lock_stops_the_bench() {
+        assert!(still_the_bench_commit("a", "a").is_ok());
+        assert!(matches!(
+            still_the_bench_commit("a", "b"),
+            Err(Stop::Failed(_))
+        ));
     }
 
     /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the

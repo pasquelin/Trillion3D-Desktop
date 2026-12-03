@@ -76,7 +76,10 @@ Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où s
 `t3dd_tasks` change** (point 10 (2), point 30 (c)) :
 
 1. Le commit du banc est lu (`HEAD` de l'arbre qui lance la commande ; l'arbre doit être propre
-   pour une mesure).
+   pour une mesure) avec les réglages, puis relu sous le verrou de la machine, avant les
+   copies : s'il a changé entre-temps (un commit dans l'arbre mesuré), le banc s'arrête
+   (sortie 1). Le commit des copies est ainsi celui que l'enveloppe écrit, et celui sur lequel
+   un contrôle est jugé.
 2. Dans le dossier de travail (`T3DD_ORDONNANCEUR_WORK`, hors du dépôt), un dossier de
    lancement marqué ; deux copies y sont faites par `git archive` du commit du banc lu par
    `tar` : rien n'est écrit dans le dépôt, pas même son index.
