@@ -297,6 +297,7 @@ impl StepTemplate {
         }
         let mut layout = vec![FamilyNodes::default(); families.len()];
         let mut placed_by_pass: Vec<Vec<u32>> = vec![Vec::new(); families.len()];
+        let mut pass_lists = PassLists::default();
         // The last node placed of each system, by its place in `systems`, and the places of the
         // nodes that are not systems: what a constraint reads, never a walk of every node.
         let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
@@ -346,6 +347,7 @@ impl StepTemplate {
                 families: &families,
                 layout: &mut layout,
                 placed_by_pass: &mut placed_by_pass,
+                pass_lists: &mut pass_lists,
                 written_ranks: &mut written_ranks,
                 last_node: &mut last_node,
                 foreign: &foreign,
@@ -737,6 +739,14 @@ struct OrderUnit {
     passes: u32,
 }
 
+/// The nodes placed at the pass before and at this pass of a unit: two lists made once per
+/// assembly, emptied for each unit.
+#[derive(Default)]
+struct PassLists {
+    before: Vec<usize>,
+    this: Vec<usize>,
+}
+
 /// What the placing of the systems of a step holds: the graph, its systems, the target, the
 /// families, where their nodes are, and the ranks whose writes node 10 reads.
 struct Placing<'p, 't> {
@@ -751,6 +761,8 @@ struct Placing<'p, 't> {
     /// The count of the nodes of each family placed at each pass, by the place of the family:
     /// the rank of the next member of that pass.
     placed_by_pass: &'p mut [Vec<u32>],
+    /// The lists of the passes of a unit, lent to each unit in turn.
+    pass_lists: &'p mut PassLists,
     written_ranks: &'p mut Vec<u32>,
     /// The last node placed of each system, by its place.
     last_node: &'p mut [Option<usize>],
@@ -765,16 +777,23 @@ impl Placing<'_, '_> {
     /// Places a unit: a system at its rank, or a family of several passes pass by pass — every
     /// node of a pass before those of the next, each after every node of the pass before.
     fn unit(&mut self, unit: &OrderUnit) -> Result<(), FrameError> {
-        let mut before: Vec<usize> = Vec::new();
+        // The nodes of the pass before and of this pass, in the two lists of the assembly,
+        // exchanged at each pass; an assembly refused drops them with it.
+        let PassLists {
+            mut before,
+            mut this,
+        } = core::mem::take(self.pass_lists);
+        before.clear();
         for pass in 0..unit.passes {
-            let mut this = Vec::new();
+            this.clear();
             for &place in &unit.members {
                 if let Some(at) = self.system(place, pass, &before)? {
                     this.push(at);
                 }
             }
-            before = this;
+            core::mem::swap(&mut before, &mut this);
         }
+        *self.pass_lists = PassLists { before, this };
         Ok(())
     }
 
@@ -1354,6 +1373,7 @@ mod tests {
 
     use t3dd_base::NameKey;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
+    use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate, topological};
     use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
@@ -1475,11 +1495,12 @@ mod tests {
     /// Each node of a family takes the rank of the members of its pass placed before it: from
     /// 0 at each pass of a family of several passes, a member left out taking none, and the
     /// members of a family of one pass placed as units of their own, a system apart between
-    /// them, follow each other.
+    /// them, follow each other. Each node of a pass follows every node of the pass before.
     #[test]
     fn members_take_their_rank_in_their_pass() -> Outcome {
         let mut families = Families::new();
-        let passes = NonZeroU32::new(3).ok_or("three passes")?;
+        // Four passes: the lists of a pass, exchanged, serve again from the third pass on.
+        let passes = NonZeroU32::new(4).ok_or("four passes")?;
         declare(
             &mut families,
             "frame_test_passes",
@@ -1513,8 +1534,36 @@ mod tests {
             .iter()
             .map(|node| (node.pass, node.member))
             .collect();
-        assert_eq!(placed, vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
+        let expected: Vec<(u32, u32)> = (0..4).flat_map(|pass| [(pass, 0), (pass, 1)]).collect();
+        assert_eq!(placed, expected);
         assert_eq!(of_passes.members, 2);
+        // Each node of a pass after every node of the pass before, and after no other.
+        let place_of = |rank: u32| usize::try_from(rank).unwrap_or(usize::MAX);
+        for node in &of_passes.nodes {
+            let spec = graph
+                .spec()
+                .nodes
+                .get(place_of(node.rank))
+                .ok_or("the node of the member")?;
+            let mut after: Vec<usize> = spec
+                .order
+                .iter()
+                .filter_map(|edge| match *edge {
+                    OrderConstraint::After(at) => Some(at),
+                    OrderConstraint::Before(_) => None,
+                })
+                .collect();
+            assert_eq!(after.len(), spec.order.len(), "only edges after");
+            after.sort_unstable();
+            let mut expected: Vec<usize> = of_passes
+                .nodes
+                .iter()
+                .filter(|before| node.pass.checked_sub(1) == Some(before.pass))
+                .map(|before| place_of(before.rank))
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(after, expected, "pass {} member {}", node.pass, node.member);
+        }
         let of_once = layout.get(1).ok_or("the family of one pass")?;
         let placed: Vec<(u32, u32)> = of_once
             .nodes
