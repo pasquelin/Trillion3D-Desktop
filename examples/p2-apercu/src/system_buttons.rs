@@ -1355,7 +1355,7 @@ mod tests {
         assert_eq!(off.band(), None);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(row(2.0, off.left_pt).top_pt)
+            Some(row(2.0, off.left_pt).top_pt + theme::SYSTEM_BUTTONS_INSET)
         );
     }
 
@@ -1748,7 +1748,7 @@ mod tests {
         let line = row(2.0, follow.left_pt);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(line.top_pt + 37.0)
+            Some(line.top_pt + 37.0 + theme::SYSTEM_BUTTONS_INSET)
         );
         assert_eq!(
             follow.band().map(|band| band.source),
