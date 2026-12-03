@@ -1502,11 +1502,7 @@ mod apple {
 
         fn same(&self, other: &Seen) -> bool {
             both_or_neither(self.bar.as_ref(), other.bar.as_ref(), Frame::near)
-                && self
-                    .buttons
-                    .iter()
-                    .zip(other.buttons.iter())
-                    .all(|(mine, theirs)| mine.near(theirs))
+                && frames_near(&self.buttons, &other.buttons)
         }
 
         /// The rectangle that holds the three buttons.
@@ -1610,11 +1606,26 @@ mod apple {
         });
         Ok(Seen {
             bar,
-            buttons: buttons
-                .each_ref()
-                .map(|button| top_left(button.convertRect_toView(button.bounds(), None))),
+            buttons: frames_of(size.height, &buttons),
             window_width: size.width,
         })
+    }
+
+    /// The frames of three buttons of a window `window_height` high, from its top-left corner.
+    fn frames_of(window_height: f64, buttons: &[Retained<NSButton>; 3]) -> [Frame; 3] {
+        buttons.each_ref().map(|button| {
+            from_top_left(
+                window_height,
+                button.convertRect_toView(button.bounds(), None),
+            )
+        })
+    }
+
+    /// Whether each of three frames is within [`TOLERANCE`] of the same one of `theirs`.
+    fn frames_near(mine: &[Frame; 3], theirs: &[Frame; 3]) -> bool {
+        mine.iter()
+            .zip(theirs.iter())
+            .all(|(mine, theirs)| mine.near(theirs))
     }
 
     /// Where the three buttons of the system of a window are, read on the real window
@@ -1630,22 +1641,16 @@ mod apple {
     impl ButtonsPlace {
         /// Each frame within [`TOLERANCE`] of the one of `other`.
         fn near(&self, other: &ButtonsPlace) -> bool {
-            self.frames
-                .iter()
-                .zip(other.frames.iter())
-                .all(|(mine, theirs)| mine.near(theirs))
+            frames_near(&self.frames, &other.frames)
         }
     }
 
     /// The place of the three buttons of the system of `window` (`standardWindowButton`), brought
     /// to the window's coordinates, and whether each is in it (presentation.md 16.17 (f) 1 (g)).
     fn buttons_place(window: &NSWindow) -> Result<ButtonsPlace, String> {
-        let height = window.frame().size.height;
         let buttons = buttons_of(window)?;
         Ok(ButtonsPlace {
-            frames: buttons.each_ref().map(|button| {
-                from_top_left(height, button.convertRect_toView(button.bounds(), None))
-            }),
+            frames: frames_of(window.frame().size.height, &buttons),
             in_ours: buttons.iter().all(|button| {
                 button
                     .window()
