@@ -315,18 +315,12 @@ pub(crate) fn kept_by_bar(combination: Combination) -> Option<&'static Line> {
         .map(|(_, line)| *line)
 }
 
-/// Whether `combination` is one of the keys a field of text edits with ([`FIELD_KEYS`]).
-fn edits_fields(combination: Combination) -> bool {
-    FIELD_KEYS
-        .iter()
-        .any(|keys| table_combination(keys) == Some(combination))
-}
-
 /// The shortcut the bar of the system shows and plays for `line`, a row whose action the
 /// shortcuts of the session play: the first of its combinations held with Command, by the sign
-/// its key types, as a capture reads it, but one a field of text edits with ([`FIELD_KEYS`]),
-/// which a field that has the keyboard keeps; none when it holds none (any other stays the
-/// window's).
+/// its key types, as a capture reads it, but one another row of the bar keeps ([`kept_by_bar`]:
+/// its own keys, or those a field of text edits with), which a file of an earlier version may
+/// give it, so that no combination stands on two rows; none when it holds none (any other stays
+/// the window's).
 fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator> {
     let Row::Act(action) = line.row else {
         return None;
@@ -335,7 +329,7 @@ fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator
         .combinations(action)
         .into_iter()
         .flatten()
-        .find(|combination| combination.1.command && !edits_fields(*combination))?;
+        .find(|combination| combination.1.command && kept_by_bar(*combination).is_none())?;
     let mut held = Modifiers::META;
     held.set(Modifiers::SHIFT, mods.shift);
     held.set(Modifiers::ALT, mods.alt);
@@ -948,10 +942,11 @@ mod tests {
         assert_eq!(kept(Key::Letter('i'), Mods::NONE), None, "without Command");
     }
 
-    /// A key a field of text edits with, given to a row the session plays, stays the field's:
-    /// the bar holds the next combination of the row held with Command, or none.
+    /// A key a field of text edits with, or the keys of another row of the bar, given to a row the
+    /// session plays, stay theirs: no combination stands on two rows; the bar holds the next
+    /// combination of the row held with Command, or none.
     #[test]
-    fn a_row_of_the_bar_never_holds_a_key_a_field_of_text_edits_with() {
+    fn a_row_of_the_bar_never_holds_a_key_a_field_or_another_row_keeps() {
         use crate::command::{Action, Held};
         use crate::widgets::{Key, Mods};
         let Some(remove) = MENUS
@@ -963,16 +958,18 @@ mod tests {
         };
         let command = Mods::NONE.with_command(true);
         let mut shortcuts = Shortcuts::new();
-        for letter in ['x', 'c', 'v', 'a'] {
-            let field_key = (Key::Letter(letter), command);
-            assert!(edits_fields(field_key), "{letter}");
-            assert!(shortcuts.set(Action::Remove, 0, Held::Given(Some(field_key))));
+        // The keys a field of text edits with, and those of a row the session does not play
+        // (Command I imports), which a file of an earlier version may give it.
+        for letter in ['x', 'c', 'v', 'a', 'i', 'd'] {
+            let kept = (Key::Letter(letter), command);
+            assert!(kept_by_bar(kept).is_some(), "{letter}");
+            assert!(shortcuts.set(Action::Remove, 0, Held::Given(Some(kept))));
             assert_eq!(held_accelerator(remove, &shortcuts), None, "⌘{letter}");
         }
-        assert!(!edits_fields((Key::Letter('c'), command.with_shift(true))));
-        let command_d = (Key::Letter('d'), command);
-        assert!(shortcuts.set(Action::Remove, 1, Held::Given(Some(command_d))));
-        let character = muda::accelerator::Key::Character("d".into());
+        let command_k = (Key::Letter('k'), command);
+        assert_eq!(kept_by_bar(command_k), None);
+        assert!(shortcuts.set(Action::Remove, 1, Held::Given(Some(command_k))));
+        let character = muda::accelerator::Key::Character("k".into());
         assert_eq!(
             held_accelerator(remove, &shortcuts),
             Some(KeyAccelerator::new(Modifiers::META, character)),
