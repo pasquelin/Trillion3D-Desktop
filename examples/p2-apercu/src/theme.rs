@@ -241,9 +241,9 @@ pub(crate) const RAIL_ICON: f64 = 22.0;
 /// one pixel a point (`docs/design/presentation.md` 15.7).
 pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
 /// How much further the three buttons AppKit makes for the full screen (they alone, never the real
-/// buttons of the window) sit from the top and from the starting side than the line of the header,
-/// in points: the maintainer's choice of 2026-12-03, « c'est uniquement les faux qui doivent avoir
-/// -4 quand tu quitte le fullscreen ».
+/// buttons of the window) sit from the starting side than the line of the header, in points (their top stays on the line):
+/// the maintainer's choices of 2026-12-03, « c'est uniquement les faux qui doivent avoir -4 quand
+/// tu quitte le fullscreen », then « en full screen top +4 ».
 pub(crate) const SYSTEM_BUTTONS_INSET: f64 = -4.0;
 /// The band of the menu bar kept free at the top in the full screen of the system, painted black:
 /// as the band the system leaves on a screen with a housing of a camera
