@@ -558,7 +558,8 @@ fn rounds_left_empty(world: &mut World, writers: &[WriterId]) -> Result<(), EcsE
 }
 
 /// Once the world is warm, nothing allocates: a point of application of three writers on two
-/// lanes, a quiet point after rounds begun and left empty, and a quiet point without a round.
+/// lanes, a point of two of them whose round the third left empty, a quiet point after rounds
+/// begun and left empty, and a quiet point without a round.
 #[test]
 fn points_of_many_writers_allocate_nothing() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 3, 2)?;

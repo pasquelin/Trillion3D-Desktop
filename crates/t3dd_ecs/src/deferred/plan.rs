@@ -574,12 +574,11 @@ impl World {
         if apply.touched_set.capacity() < types {
             apply.touched_set = BitSet::with_capacity(types);
         }
-        // A place per type: the queues of companions a block fills name each type once.
-        if apply.filled.capacity() < types {
-            apply
-                .filled
-                .reserve_exact(types.saturating_sub(apply.filled.len()));
-        }
+        // A place per type: the queues of companions a block fills name each type once. A
+        // list with that room already is left as it is.
+        apply
+            .filled
+            .reserve_exact(types.saturating_sub(apply.filled.len()));
         apply.report = ApplyReport::default();
         let table = cells
             .deferred
@@ -847,7 +846,6 @@ impl Planner<'_> {
     /// order. A round left `OPEN` holds nothing (a record or a refusal writes it): it is not
     /// walked, and the point closes it by counting itself once every writer is reached.
     fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
-        let points = self.cells.deferred.points();
         for (at, &id) in table.order.iter().enumerate() {
             let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
                 continue;
@@ -911,6 +909,7 @@ impl Planner<'_> {
                 // refused; in a step abandoned, their systems are taken back and play them
                 // again (amendment 24 point 20). Those whose round is open count, read at the
                 // points passed before this one, which is not counted.
+                let points = self.cells.deferred.points();
                 self.first_not_reached = table
                     .order
                     .iter()
@@ -2924,6 +2923,47 @@ mod tests {
         })
     }
 
+    /// Begins a round of `writer` and writes its block with nothing: left open.
+    fn left_open(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})
+    }
+
+    /// A point of application with the table of the writers held elsewhere, that must have
+    /// nothing waiting: it borrows not even that table, and begins no application.
+    fn quiet_point_with_the_table_held(world: &mut World) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let _held = cells
+            .deferred
+            .writers
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        world.plan_application()?;
+        assert!(!world.apply.planned);
+        Ok(())
+    }
+
+    /// A point of application whose plan stops in the first lane of `writer`, its log read
+    /// elsewhere.
+    fn plan_stopped_in(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        let cells = Arc::clone(&world.cells);
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let _read = table
+            .live(writer)?
+            .lanes
+            .first()
+            .ok_or(EcsError::NoSuchRow)?
+            .log
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        Ok(())
+    }
+
     /// A point with nothing waiting has no plan: it borrows not even the table of the
     /// writers, held here elsewhere, without a round as with a round begun and left empty,
     /// and begins no application. A record makes the plan borrow it, and stop on it held:
@@ -2933,19 +2973,9 @@ mod tests {
         let (mut world, writers) = plan_world(1)?;
         let writer = writers[0];
         let cells = Arc::clone(&world.cells);
-        for left_empty in [false, true] {
-            if left_empty {
-                world.begin_writes(writer, 1)?;
-                world.write_deferred(writer, 0, 0, &mut |_| {})?;
-            }
-            let _held = cells
-                .deferred
-                .writers
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
-            world.plan_application()?;
-            assert!(!world.apply.planned);
-        }
+        quiet_point_with_the_table_held(&mut world)?;
+        left_open(&mut world, writer)?;
+        quiet_point_with_the_table_held(&mut world)?;
         create_one(&mut world, writer)?;
         {
             let _held = cells
@@ -3049,35 +3079,12 @@ mod tests {
         for &writer in &writers {
             create_one(&mut world, writer)?;
         }
-        let cells = Arc::clone(&world.cells);
-        {
-            // The lane of the first writer read elsewhere: the plan stops in it.
-            let table = cells
-                .deferred
-                .writers
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?;
-            let first = table.live(writers[0])?;
-            let _read = first
-                .lanes
-                .first()
-                .ok_or(EcsError::NoSuchRow)?
-                .log
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?;
-            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        }
+        plan_stopped_in(&mut world, writers[0])?;
         // The record of the first writer refused, that of the second applied next.
         assert_eq!(world.end_application(false)?.refused, 1);
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(world.status()?.entities, 1);
         Ok(())
-    }
-
-    /// Begins a round of `writer` and writes its block with nothing: left open.
-    fn left_open(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
-        world.begin_writes(writer, 1)?;
-        world.write_deferred(writer, 0, 0, &mut |_| {})
     }
 
     /// A point with something waiting applies the writers whose round is written, and closes
@@ -3110,24 +3117,7 @@ mod tests {
         create_one(&mut world, writers[1])?;
         left_open(&mut world, writers[2])?;
         create_one(&mut world, writers[3])?;
-        let cells = Arc::clone(&world.cells);
-        {
-            // The lane of the second writer read elsewhere: the plan stops in it.
-            let table = cells
-                .deferred
-                .writers
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?;
-            let _read = table
-                .live(writers[1])?
-                .lanes
-                .first()
-                .ok_or(EcsError::NoSuchRow)?
-                .log
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?;
-            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
-        }
+        plan_stopped_in(&mut world, writers[1])?;
         // The third writer's system, of rank 3: the first not reached.
         assert_eq!(world.apply.point_in_step, Some(start + 3));
         world.begin_writes(writers[0], 1)?;
@@ -3145,20 +3135,11 @@ mod tests {
             create_one(&mut world, writer)?;
         }
         world.drop_deferred();
-        let cells = Arc::clone(&world.cells);
-        {
-            let _held = cells
-                .deferred
-                .writers
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
-            world.plan_application()?;
-            assert!(!world.apply.planned);
-        }
+        quiet_point_with_the_table_held(&mut world)?;
         for &writer in &writers {
             create_one(&mut world, writer)?;
         }
-        cells.deferred.drop_round(writers[0])?;
+        world.cells.deferred.drop_round(writers[0])?;
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(world.status()?.entities, 1);
         Ok(())
