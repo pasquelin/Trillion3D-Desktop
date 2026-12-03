@@ -28,8 +28,8 @@
 //!
 //! Positions stay absolute, in `f64` ([`WorldPosition`]); transforms on the processor side
 //! are in double too ([`WorldAffine`]). The only way out to `f32` is relative to a camera:
-//! [`WorldPosition::relative_to`] for a point, [`camera_relative`] for a transform, and
-//! their series in [`lanes`].
+//! [`WorldPosition::relative_to`] for a point, with its series
+//! [`lanes::relative_to_camera`], and [`camera_relative`] for a transform.
 //!
 //! # Series
 //!
