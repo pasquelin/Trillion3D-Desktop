@@ -353,6 +353,22 @@ pub mod preview {
         CommandError::new(*code, what)
     }
 
+    /// The refusal of an entity named that is gone.
+    fn entity_gone() -> CommandError {
+        refuse(&codes::GONE, t3dd_base::message!("the entity is gone"))
+    }
+
+    /// Points the camera at `entity`: its middle, from the side it looked from, as near as its
+    /// whole box stays in view; refused for an entity gone.
+    fn frame_entity(session: &mut Session, entity: EntityHandle) -> Result<(), CommandError> {
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+        session
+            .editor
+            .camera
+            .frame(values.position.at, values.extent.half);
+        Ok(())
+    }
+
     /// The handle `args` names.
     fn handle(args: &EntityArgs) -> Result<EntityHandle, CommandError> {
         let generation = std::num::NonZeroU32::new(args.generation).ok_or_else(|| {
@@ -385,10 +401,7 @@ pub mod preview {
     ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
         not_making(session)?;
         let entity = handle(&args.entity)?;
-        let values = session
-            .swarm
-            .read(entity)
-            .ok_or_else(|| refuse(&codes::GONE, t3dd_base::message!("the entity is gone")))?;
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
         if !EntityKind::of(values.kind).has_shape() {
             return Err(refuse(
                 &codes::NO_SHAPE,
@@ -546,17 +559,7 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let entity = handle(args)?;
-        let session = session(ctx)?;
-        let Some(values) = session.swarm.read(entity) else {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
-        };
-        session
-            .editor
-            .camera
-            .frame(values.position.at, values.extent.half);
+        frame_entity(session(ctx)?, entity)?;
         Ok(NoResult::default())
     }
     #[plan]
@@ -579,16 +582,7 @@ pub mod preview {
             .editor
             .chosen
             .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
-        let Some(values) = session.swarm.read(entity) else {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
-        };
-        session
-            .editor
-            .camera
-            .frame(values.position.at, values.extent.half);
+        frame_entity(session, entity)?;
         Ok(NoResult::default())
     }
     #[plan]
@@ -690,7 +684,7 @@ pub mod preview {
             .remove(entity)
             .ok()
             .flatten()
-            .ok_or_else(|| refuse(&codes::GONE, t3dd_base::message!("the entity is gone")))?;
+            .ok_or_else(entity_gone)?;
         session.editor.history.record(Edit::Removed(values, entity));
         session.editor.chosen = None;
         Ok(NoResult::default())
@@ -778,10 +772,7 @@ pub mod preview {
         let entity = handle(args)?;
         let session = session(ctx)?;
         if session.swarm.read(entity).is_none() {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
+            return Err(entity_gone());
         }
         session.editor.chosen = Some(entity);
         Ok(NoResult::default())
@@ -815,10 +806,7 @@ pub mod preview {
             .swarm
             .place(entity, Vec3::new(args.x, args.y, args.z))
         {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
+            return Err(entity_gone());
         }
         Ok(NoResult::default())
     }
@@ -839,10 +827,7 @@ pub mod preview {
             .swarm
             .place(entity, Vec3::new(args.to_x, args.to_y, args.to_z))
         {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
+            return Err(entity_gone());
         }
         let to = session
             .swarm
@@ -863,10 +848,7 @@ pub mod preview {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
         if !session.swarm.show(entity, args.shown) {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
+            return Err(entity_gone());
         }
         session
             .editor
@@ -898,12 +880,11 @@ pub mod preview {
                 t3dd_base::message!("a name is needed"),
             ));
         }
-        let Some(from) = session.swarm.read(entity).map(|values| values.naming) else {
-            return Err(refuse(
-                &codes::GONE,
-                t3dd_base::message!("the entity is gone"),
-            ));
-        };
+        let from = session
+            .swarm
+            .read(entity)
+            .map(|values| values.naming)
+            .ok_or_else(entity_gone)?;
         let Some(to) = session.names.naming(words) else {
             return Err(refuse(
                 &codes::NO_NAME,
@@ -959,9 +940,11 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
+        let Some(panel) = PanelId::of(args.panel) else {
+            return Ok(NoResult::default());
+        };
         let size = (f64::from(args.width), f64::from(args.height));
-        if let Some(panel) = PanelId::of(args.panel)
-            && usize::try_from(args.zone).is_ok_and(|zone| zone == crate::session::ZONE_COUNT)
+        if usize::try_from(args.zone).is_ok_and(|zone| zone == crate::session::ZONE_COUNT)
             && size.0 > 0.0
             && size.1 > 0.0
         {
@@ -977,9 +960,7 @@ pub mod preview {
             }
             editor.layout.detach(panel, frame);
             editor.set_open(panel, true);
-        } else if let (Some(panel), Some(zone)) =
-            (PanelId::of(args.panel), PanelZone::of(args.zone))
-        {
+        } else if let Some(zone) = PanelZone::of(args.zone) {
             let open = editor.open(panel);
             editor.set_open(panel, false);
             let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
@@ -1555,10 +1536,15 @@ fn colour_args(entity: EntityHandle, [red, green, blue]: [u8; 3]) -> Box<dyn Ref
     })
 }
 
+/// The number an argument gives the place `place` (of a panel, a zone, a window).
+fn number(place: usize) -> u32 {
+    u32::try_from(place).unwrap_or_default()
+}
+
 /// The arguments of `panel` and of its switch `open`.
 fn panel_args(panel: PanelId, open: bool) -> Box<dyn Reflect> {
     Box::new(PanelArgs {
-        panel: u32::try_from(panel.index()).unwrap_or_default(),
+        panel: number(panel.index()),
         open,
     })
 }
@@ -1635,8 +1621,8 @@ impl Action {
             Self::PanelMove(panel, zone, rank) => (
                 "preview.panel.move",
                 Box::new(PanelMoveArgs {
-                    panel: u32::try_from(panel.index()).unwrap_or_default(),
-                    zone: u32::try_from(zone.index()).unwrap_or_default(),
+                    panel: number(panel.index()),
+                    zone: number(zone.index()),
                     rank,
                     ..PanelMoveArgs::default()
                 }),
@@ -1644,8 +1630,8 @@ impl Action {
             Self::PanelDetach(panel, frame) => (
                 "preview.panel.move",
                 Box::new(PanelMoveArgs {
-                    panel: u32::try_from(panel.index()).unwrap_or_default(),
-                    zone: u32::try_from(crate::session::ZONE_COUNT).unwrap_or_default(),
+                    panel: number(panel.index()),
+                    zone: number(crate::session::ZONE_COUNT),
                     rank: 0,
                     x: frame.x as f32,
                     y: frame.y as f32,
@@ -1673,7 +1659,7 @@ impl Action {
             Self::Window(kind, open) => (
                 "preview.window.set",
                 Box::new(WindowArgs {
-                    window: u32::try_from(kind.index()).unwrap_or_default(),
+                    window: number(kind.index()),
                     open,
                 }),
             ),
@@ -1898,9 +1884,7 @@ impl KeyMatch {
             Self::ShiftPlace(code) => vec!["⇧".to_owned(), place(code)],
         }
     }
-}
 
-impl KeyMatch {
     /// The combination of this key as a control reads it (a letter or a sign, a named key, the
     /// keys held), if it has one: what the capture of a shortcut shows.
     fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
@@ -2241,18 +2225,11 @@ pub(crate) struct LogLine {
 
 impl LogLine {
     /// Whether the log shows it when it keeps the levels `levels` and the subjects `topics` (a
-    /// bit each; none: all) and holds the words `searched` (none: all).
+    /// bit each; none: all) and holds the words `searched` (none: all). The bit of a level or a
+    /// subject is its rank of declaration, the order of its `ALL`.
     pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
-        let level = LogLevel::ALL
-            .iter()
-            .position(|known| *known == self.level)
-            .unwrap_or_default();
-        let topic = LogTopic::ALL
-            .iter()
-            .position(|known| *known == self.topic)
-            .unwrap_or_default();
-        kept(levels, level)
-            && kept(topics, topic)
+        kept(levels, self.level as usize)
+            && kept(topics, self.topic as usize)
             && crate::panels::holds(&self.text, searched.trim())
     }
 }
@@ -2300,47 +2277,55 @@ impl Log {
     /// Writes the answer `envelope` of the command `name`, in `language`.
     pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
         let source = self.sources.pop_front().unwrap_or(Source::Mouse);
-        let line = &mut self.lines[self.next];
-        line.text.clear();
         let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
-        line.level = if refused {
+        let level = if refused {
             LogLevel::Error
         } else {
             LogLevel::Info
         };
-        line.topic = LogTopic::of_command(name);
-        let _ = write!(line.text, "{name} · {} · ", source.label().text(language));
+        let text = self.start(level, LogTopic::of_command(name));
+        let _ = write!(text, "{name} · {} · ", source.label().text(language));
         match envelope.error_code() {
-            None => line.text.push_str(Label::Done.text(language)),
+            None => text.push_str(Label::Done.text(language)),
             Some(code) => {
                 let label = codes::ALL
                     .iter()
                     .position(|known| **known == code)
                     .map(|place| REFUSALS[place]);
                 match label {
-                    Some(label) => line.text.push_str(label.text(language)),
-                    None => line.text.push_str(code.as_str()),
+                    Some(label) => text.push_str(label.text(language)),
+                    None => text.push_str(code.as_str()),
                 }
             }
         }
-        self.next = (self.next + 1) % LOG_LINES;
-        self.count = (self.count + 1).min(LOG_LINES);
-        self.version += 1;
+        self.written();
     }
 
     /// Writes a line of `parts` parted by a dot, of `level`, about `topic`: what the editor did
     /// without a command (a box of the system answered).
     pub(crate) fn noted(&mut self, parts: [&str; 3], (level, topic): (LogLevel, LogTopic)) {
+        let text = self.start(level, topic);
+        for (rank, part) in parts.iter().enumerate() {
+            if rank > 0 {
+                text.push_str(" · ");
+            }
+            text.push_str(part);
+        }
+        self.written();
+    }
+
+    /// The words of the next line, emptied, the line made of `level` and about `topic`.
+    fn start(&mut self, level: LogLevel, topic: LogTopic) -> &mut String {
         let line = &mut self.lines[self.next];
         line.text.clear();
         line.level = level;
         line.topic = topic;
-        for (rank, part) in parts.iter().enumerate() {
-            if rank > 0 {
-                line.text.push_str(" · ");
-            }
-            line.text.push_str(part);
-        }
+        &mut line.text
+    }
+
+    /// The line begun by [`Self::start`] is written: the next one follows, and the panel paints
+    /// again.
+    fn written(&mut self) {
         self.next = (self.next + 1) % LOG_LINES;
         self.count = (self.count + 1).min(LOG_LINES);
         self.version += 1;
@@ -2382,6 +2367,18 @@ const REFUSALS: [Label; 9] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The registry and the session of the preview over the world of the opening.
+    fn opened() -> (crate::session::Host, crate::session::Session) {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        }
+    }
 
     #[test]
     fn keys_give_their_actions_and_escape_chooses_nothing() {
@@ -2576,18 +2573,18 @@ mod tests {
             "the search, trimmed, in any case"
         );
         assert!(!line.shown((0, 0), "folder"));
+        // The bit of a level or a subject is its place in its list.
+        for (place, level) in LogLevel::ALL.into_iter().enumerate() {
+            assert_eq!(level as usize, place, "{level:?}");
+        }
+        for (place, topic) in LogTopic::ALL.into_iter().enumerate() {
+            assert_eq!(topic as usize, place, "{topic:?}");
+        }
     }
 
     #[test]
     fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut play = |action: Action| {
             let (name, args) = action.request(false);
             if let Some(refused) = host.call(name, args) {
@@ -2610,14 +2607,7 @@ mod tests {
 
     #[test]
     fn a_part_of_the_scene_is_switched_by_its_command_which_refuses_a_section_with_no_switch() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         // The sun is off at the opening, the light of the sky on.
         let (sun, sky_light) = (1 << 3, 1 << 4);
         assert_eq!(session.editor.parts & (sun | sky_light), sky_light);
@@ -2641,14 +2631,7 @@ mod tests {
 
     #[test]
     fn the_filters_of_the_log_its_clearing_and_every_search_are_commands_of_the_registry() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut play = |name: &str, args: Box<dyn Reflect>| {
             if let Some(refused) = host.call(name, args) {
                 panic!("{name}, refused at once: {:?}", refused.status);
@@ -2679,14 +2662,7 @@ mod tests {
     #[test]
     fn a_panel_opened_takes_the_focus_for_its_part_and_the_last_closed_lets_it_go() {
         // `07-panneaux.md`: the button of a panel open whose part has the focus is in the accent.
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
             let (name, args) = action.request(false);
             host.call(name, args);
@@ -2711,14 +2687,7 @@ mod tests {
 
     #[test]
     fn a_panel_moved_lands_in_its_zone_open_if_it_was_and_the_layout_of_the_opening_comes_back() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
             let (name, args) = action.request(false);
             assert!(host.call(name, args).is_none(), "{name} taken");
@@ -2835,14 +2804,7 @@ mod tests {
 
     #[test]
     fn every_panel_of_the_main_window_hides_for_the_view_and_comes_back_as_it_was() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         // As the window plays it: a switch flips what the editor shows.
         let mut play = |action: Action, session: &mut crate::session::Session| {
             let (name, args) = action.now(&session.editor).request(false);
@@ -2897,14 +2859,7 @@ mod tests {
 
     #[test]
     fn the_camera_frames_an_entity_by_its_command_and_refuses_one_gone() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         // An entity away from where the camera looks at the start.
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
@@ -2934,14 +2889,7 @@ mod tests {
     /// view of the start.
     #[test]
     fn the_camera_put_back_keeps_its_lens_for_a_frame_asked_after() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.kind.has_shape() && first.is_none() {
@@ -2975,14 +2923,7 @@ mod tests {
 
     #[test]
     fn the_camera_frames_the_entity_chosen_by_its_command_and_refuses_with_none_chosen() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
             if seen.at != crate::space::Camera::START.target() && first.is_none() {
@@ -3011,14 +2952,7 @@ mod tests {
 
     #[test]
     fn an_entity_named_again_by_its_command_is_one_step_of_undo_and_an_empty_name_is_refused() {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let mut first = None;
         let walked = session.swarm.visit(|entity, seen| {
             first = first.or(Some((entity, seen.naming)));

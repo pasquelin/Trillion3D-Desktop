@@ -92,9 +92,8 @@ impl EngineSettings {
         let (registry, _) = builder
             .freeze()
             .map_err(|error| failed("the registry of settings", &error))?;
-        let sources = (0..registry.len())
-            .filter_map(|rank| u32::try_from(rank).ok())
-            .map(|rank| writable(&registry, SettingKey(rank)))
+        let sources = every_key(&registry)
+            .map(|key| writable(&registry, key))
             .collect();
         Ok(Self {
             registry,
@@ -119,9 +118,7 @@ impl EngineSettings {
 
     /// The names of every setting, in the order of the registry.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> + '_ {
-        (0..self.registry.len())
-            .filter_map(|rank| u32::try_from(rank).ok())
-            .map(|rank| self.registry.name(SettingKey(rank)))
+        every_key(&self.registry).map(|key| self.registry.name(key))
     }
 
     /// The key of `name`, if the registry declares it.
@@ -247,20 +244,25 @@ impl EngineSettings {
     }
 }
 
+/// Every key of `registry`, in its order.
+fn every_key(registry: &SettingsRegistry) -> impl Iterator<Item = SettingKey> + '_ {
+    (0..registry.len())
+        .filter_map(|rank| u32::try_from(rank).ok())
+        .map(SettingKey)
+}
+
 /// The source a write of `key` is taken in, tried without writing: the session, else the file
 /// of the user; none when the setting takes neither.
 fn writable(registry: &SettingsRegistry, key: SettingKey) -> Option<Source> {
-    let value = registry.effective(key, Address::Common)?.clone();
-    let name: Box<str> = Box::from(registry.name(key));
+    let mut request = WriteRequest {
+        target: SettingTarget::Name(Box::from(registry.name(key))),
+        value: EntryValue::Value(registry.effective(key, Address::Common)?.clone()),
+        source: Source::Session,
+        dry_run: true,
+    };
     [Source::Session, Source::User].into_iter().find(|source| {
-        registry
-            .try_write(&WriteRequest {
-                target: SettingTarget::Name(name.clone()),
-                value: EntryValue::Value(value.clone()),
-                source: *source,
-                dry_run: true,
-            })
-            .is_ok()
+        request.source = *source;
+        registry.try_write(&request).is_ok()
     })
 }
 
@@ -275,9 +277,8 @@ mod tests {
             Err(error) => panic!("the registry of settings opens: {error}"),
         };
         assert!(settings.len() >= 300, "{}", settings.len());
-        let set = (0..settings.len())
-            .filter_map(|rank| u32::try_from(rank).ok())
-            .filter(|rank| settings.source(SettingKey(*rank)).is_some())
+        let set = every_key(&settings.registry)
+            .filter(|key| settings.source(*key).is_some())
             .count();
         // The files of the project set the others; the session or the file of the user these.
         assert!(set > 100 && set < settings.len(), "{set}");

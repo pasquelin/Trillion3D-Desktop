@@ -132,12 +132,9 @@ impl PanelId {
         }
     }
 
-    /// Its place.
-    pub(crate) fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|panel| *panel == self)
-            .unwrap_or_default()
+    /// Its place: its rank of declaration, the order of [`Self::ALL`].
+    pub(crate) const fn index(self) -> usize {
+        self as usize
     }
 
     /// The panel of place `index`.
@@ -172,12 +169,9 @@ impl WindowKind {
         Self::About,
     ];
 
-    /// Its place.
-    pub(crate) fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|kind| *kind == self)
-            .unwrap_or_default()
+    /// Its place: its rank of declaration, the order of [`Self::ALL`].
+    pub(crate) const fn index(self) -> usize {
+        self as usize
     }
 
     /// The window of place `index`.
@@ -186,20 +180,21 @@ impl WindowKind {
     }
 }
 
-/// A zone of the frame the panels take in turn: a half of a column, or of the low band.
+/// A zone of the frame the panels take in turn: a half of a column, or of the low band. Declared
+/// in the order of [`Self::ALL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelZone {
     /// The top of the left column.
     Left,
     /// The bottom of the left column.
     LeftBottom,
-    RightTop,
-    RightBottom,
     /// The first half of the start of the low band (under the left column), nearest its left
     /// edge.
     LowStart,
     /// The second half of the start of the low band, to the right of its first.
     LowStartSecond,
+    RightTop,
+    RightBottom,
     /// The first half of the end of the low band (its right part), nearest its left edge.
     LowEnd,
     /// The second half of the end of the low band, to the right of its first.
@@ -292,12 +287,9 @@ impl PanelZone {
         }
     }
 
-    /// Its place in [`Self::ALL`].
-    pub(crate) fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|zone| *zone == self)
-            .unwrap_or_default()
+    /// Its place in [`Self::ALL`]: its rank of declaration.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
     }
 
     /// The zone of place `index`.
@@ -755,5 +747,24 @@ impl Host {
             .command
             .and_then(|id| self.registry.decl(id))
             .map_or("", |decl| decl.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PanelId, PanelZone, WindowKind};
+
+    /// A place is read from the rank of declaration: each list keeps that order.
+    #[test]
+    fn every_panel_zone_and_window_is_at_its_place_in_its_list() {
+        for (place, panel) in PanelId::ALL.into_iter().enumerate() {
+            assert_eq!(panel.index(), place, "{panel:?}");
+        }
+        for (place, zone) in PanelZone::ALL.into_iter().enumerate() {
+            assert_eq!(zone.index(), place, "{zone:?}");
+        }
+        for (place, kind) in WindowKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.index(), place, "{kind:?}");
+        }
     }
 }
