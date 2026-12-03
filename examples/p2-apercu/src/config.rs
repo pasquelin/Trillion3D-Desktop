@@ -1558,8 +1558,8 @@ impl Config {
 
     /// The calls that write every value waiting, which stop waiting.
     fn take_staged(&mut self) -> Vec<(String, Option<String>)> {
-        // What waited before an edit under way is written or forgotten with the rest.
-        self.typing = None;
+        // What waited before an edit or a picker under way is written with the rest.
+        self.forget_before();
         let mut calls = Vec::new();
         for row in &mut self.rows {
             if let Some(value) = row.staged.take()
@@ -1571,9 +1571,16 @@ impl Config {
         calls
     }
 
+    /// Forgets what the lines waited for before an edit or a picker under way: once what waits is
+    /// written or forgotten, giving either up never brings it back.
+    fn forget_before(&mut self) {
+        self.typing = None;
+        self.colour_before = None;
+    }
+
     /// Forgets every value waiting; the lines show their values in `session` again.
     fn cancel(&mut self, session: &Session) {
-        self.typing = None;
+        self.forget_before();
         for row in &mut self.rows {
             row.staged = None;
         }
@@ -3550,6 +3557,31 @@ mod tests {
         }
         assert!(config.surface(setup).is_none(), "the list closed");
         assert_eq!(config.rows[language].staged, None, "its line chosen again");
+    }
+
+    #[test]
+    fn a_colour_given_up_in_its_picker_never_brings_back_what_cancel_or_apply_ended() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Appearance);
+        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
+        let (index, _) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let (kept, dragged) = (crate::canvas::rgb(1, 2, 3), crate::canvas::rgb(4, 5, 6));
+        for ends_by_apply in [false, true] {
+            // A colour waits; the picker drags another; then Cancel, or Apply.
+            config.picked(index, ColorIntent::Committed(kept));
+            config.picked(index, ColorIntent::Changed(dragged));
+            if ends_by_apply {
+                let _ = config.take_staged();
+            } else {
+                config.cancel(&session);
+            }
+            // Given up in the picker: nothing waits again.
+            config.picked(index, ColorIntent::Cancelled(kept));
+            assert_eq!(config.rows[index].staged, None, "by Apply: {ends_by_apply}");
+        }
     }
 
     #[test]
