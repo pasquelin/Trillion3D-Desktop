@@ -60,7 +60,7 @@ mod apple {
         NSAlert, NSApplication, NSButton, NSControl, NSMenu, NSScreen, NSView, NSWindow,
         NSWindowButton, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSPoint, NSRect};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
     use t3dd_metal_bridge::{
         BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, FullScreenHead, HeadAnswer,
         HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep, HeadWrite, HeldBarRead,
@@ -173,7 +173,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 33] = [
+    const TESTS: [Test<Body>; 34] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -298,6 +298,13 @@ mod apple {
             name: "full_screen_head_one_set_of_buttons_after_the_full_screen",
             allocation: false,
             body: Body::WithSession(full_screen_head_one_set_of_buttons_after_the_full_screen),
+        },
+        Test {
+            name: "full_screen_head_one_set_of_buttons_after_leaving_by_the_green_button",
+            allocation: false,
+            body: Body::WithSession(
+                full_screen_head_one_set_of_buttons_after_leaving_by_the_green_button,
+            ),
         },
         Test {
             name: "window_closed_by_the_loop_destroyed_and_freed",
@@ -528,8 +535,20 @@ mod apple {
         /// runs the click of the green button inside its loop: a change of a window asked outside
         /// the loop gives its events while winit has no handler, and winit drops them (a resizing
         /// asked so, in hidden windows, gave no `Resized`; asked inside the loop, one), so that a
-        /// caller would never be asked for its buttons again.
-        to_toggle_full_screen: Option<Retained<NSWindow>>,
+        /// caller would never be asked for its buttons again. With the way it is asked.
+        to_change_full_screen: Option<(Retained<NSWindow>, FullScreenBy)>,
+    }
+
+    /// How a test asks a window into full screen or out of it.
+    #[derive(Debug, Clone, Copy)]
+    enum FullScreenBy {
+        /// `toggleFullScreen`, as the menu or the keys of the system do.
+        Toggle,
+        /// `performZoom`, the click on the window's green button that AppKit simulates (the
+        /// button lit a moment, then its work): with a head held in full screen, the window's
+        /// green found by its kind is the head's (presentation.md 16.16 (a)), the one a person
+        /// clicks to leave.
+        GreenButton,
     }
 
     impl ApplicationHandler for Windows {
@@ -554,8 +573,10 @@ mod apple {
 
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             self.to_close = None;
-            if let Some(window) = self.to_toggle_full_screen.take() {
-                window.toggleFullScreen(None);
+            match self.to_change_full_screen.take() {
+                Some((window, FullScreenBy::Toggle)) => window.toggleFullScreen(None),
+                Some((window, FullScreenBy::GreenButton)) => window.performZoom(None),
+                None => {}
             }
             if let Some(attributes) = self.asked.take() {
                 self.made = Some(
@@ -703,33 +724,38 @@ mod apple {
         }
 
         /// The window taken to full screen (`true`) or out of it by AppKit, as the green button
-        /// does, inside the loop of events ([`Windows::to_toggle_full_screen`]), its animation done.
-        /// A change AppKit gives up (another animation under way, such as the change of space of a
-        /// window just shown) is asked again; the delay bounds a fault.
+        /// does, inside the loop of events ([`Windows::to_change_full_screen`]), by
+        /// `toggleFullScreen`, its animation done. A change AppKit gives up (another animation
+        /// under way, such as the change of space of a window just shown) is asked again; the delay
+        /// bounds a fault.
         fn full_screen(&mut self, made: &Made, on: bool) -> Result<(), String> {
-            self.full_screen_each_turn(made, on, &mut |_| Ok(()))
+            self.full_screen_each_turn(made, on, FullScreenBy::Toggle, &mut |_| Ok(()))
         }
 
-        /// The window taken to full screen (`true`) or out of it, as [`Session::full_screen`]
-        /// does, `each_turn` run after each turn of the loop while it waits.
+        /// The window taken to full screen (`true`) or out of it `by` the way given, as
+        /// [`Session::full_screen`] does, `each_turn` run after each turn of the loop while it
+        /// waits.
         fn full_screen_each_turn(
             &mut self,
             made: &Made,
             on: bool,
+            by: FullScreenBy,
             each_turn: &mut dyn FnMut(&mut Self) -> Result<(), String>,
         ) -> Result<(), String> {
             let start = Instant::now();
             let mut asked = 0;
             while in_full_screen(&made.appkit) != on {
                 if start.elapsed() > FAULT_DELAY {
-                    return Err(format!("never: full screen {on}, asked {asked} times"));
+                    return Err(format!(
+                        "never: full screen {on} by {by:?}, asked {asked} times"
+                    ));
                 }
-                self.windows.to_toggle_full_screen = Some(made.appkit.clone());
+                self.windows.to_change_full_screen = Some((made.appkit.clone(), by));
                 asked += 1;
                 self.still_for_each_turn(&made.appkit, FULL_SCREEN_STILL_TURNS, each_turn)?;
             }
             if asked > 1 {
-                println!("    note: full screen {on} asked {asked} times");
+                println!("    note: full screen {on} by {by:?} asked {asked} times");
             }
             Ok(())
         }
@@ -891,20 +917,20 @@ mod apple {
             })
         }
 
-        /// The window taken to full screen (`on`) or out of it by AppKit, as the green button
-        /// does, a moment run at each event at which a caller asks for the buttons again
-        /// (presentation.md 15.4, 16.6), and at each change of the window's mask between full
-        /// screen and not, until the frame stands still; each moment noted in `moments`.
+        /// The window taken to full screen (`on`) or out of it by AppKit, `by` the way given, a
+        /// moment run at each event at which a caller asks for the buttons again (presentation.md
+        /// 15.4, 16.6), and at each change of the window's mask between full screen and not, until
+        /// the frame stands still; each moment noted in `moments`.
         fn full_screen_with_moments(
             &mut self,
             made: &Made,
-            on: bool,
+            (on, by): (bool, FullScreenBy),
             head: &mut Option<FullScreenHead>,
             moments: &mut Vec<Moment>,
         ) -> Result<(), String> {
             let mut events = self.windows.layout_events;
             let mut mask = in_full_screen(&made.appkit);
-            self.full_screen_each_turn(made, on, &mut |session| {
+            self.full_screen_each_turn(made, on, by, &mut |session| {
                 let events_now = session.windows.layout_events;
                 let mask_now = in_full_screen(&made.appkit);
                 let cause = if events_now != events {
@@ -1023,6 +1049,49 @@ mod apple {
             }
         }
         seen
+    }
+
+    /// The other windows of the application a person sees over the buttons of `ours` (the
+    /// rectangle of the three, in the coordinates of the screens): a window shown and not
+    /// transparent whose frame meets it, buttons in it or not (an image or a bar the system left
+    /// on the screen). For the notes, each with its class, its level and its frame.
+    fn windows_over_the_buttons(
+        main: MainThreadMarker,
+        ours: &NSWindow,
+    ) -> Result<Vec<String>, String> {
+        let [first, rest @ ..] = buttons_of(ours)?
+            .map(|b| ours.convertRectToScreen(b.convertRect_toView(b.bounds(), None)));
+        let group = rest.iter().fold(first, |group, rect| {
+            let left = group.origin.x.min(rect.origin.x);
+            let bottom = group.origin.y.min(rect.origin.y);
+            let right = (group.origin.x + group.size.width).max(rect.origin.x + rect.size.width);
+            let top = (group.origin.y + group.size.height).max(rect.origin.y + rect.size.height);
+            NSRect::new(
+                NSPoint::new(left, bottom),
+                NSSize::new(right - left, top - bottom),
+            )
+        });
+        let meets = |frame: NSRect| {
+            frame.origin.x < group.origin.x + group.size.width
+                && group.origin.x < frame.origin.x + frame.size.width
+                && frame.origin.y < group.origin.y + group.size.height
+                && group.origin.y < frame.origin.y + frame.size.height
+        };
+        Ok(NSApplication::sharedApplication(main)
+            .windows()
+            .iter()
+            .filter(|window| !core::ptr::eq::<NSWindow>(&**window, ours))
+            .filter(|window| window.isVisible() && window.alphaValue() > 0.0)
+            .filter(|window| meets(window.frame()))
+            .map(|window| {
+                format!(
+                    "{:?} at level {} framed {:?}",
+                    window.class().name(),
+                    window.level(),
+                    window.frame()
+                )
+            })
+            .collect())
     }
 
     /// Whether the window's mask says full screen.
@@ -2532,8 +2601,27 @@ mod apple {
     /// in a window of its own counts). The window fills the screen first (zoomed, as the window of
     /// the editor), so that winit fills it again at the exit, as for the editor. Notes give each
     /// moment (what asked for it, in full screen or not, and the answers): one at an event says
-    /// winit gave it to the loop; then every button seen that closes or zooms, and where.
+    /// winit gave it to the loop; then every button seen that closes or zooms, and where. Red too
+    /// if another window of the application is seen over the window's buttons (an image or a bar
+    /// the system left on the screen, buttons or not). Left by `toggleFullScreen`, as the menu or
+    /// the keys of the system do.
     fn full_screen_head_one_set_of_buttons_after_the_full_screen(session: &mut Session) -> Ran {
+        one_set_of_buttons_after_leaving(session, FullScreenBy::Toggle)
+    }
+
+    /// As [`full_screen_head_one_set_of_buttons_after_the_full_screen`], the full screen left by
+    /// the head's green button (`performZoom`), as the person at the machine leaves it: the double
+    /// set seen in the editor came after that exit, not after the other.
+    fn full_screen_head_one_set_of_buttons_after_leaving_by_the_green_button(
+        session: &mut Session,
+    ) -> Ran {
+        one_set_of_buttons_after_leaving(session, FullScreenBy::GreenButton)
+    }
+
+    /// The window zoomed, taken to full screen by `toggleFullScreen` and out of it `by` the way
+    /// given, its head followed at each moment; then judged (see
+    /// [`full_screen_head_one_set_of_buttons_after_the_full_screen`]).
+    fn one_set_of_buttons_after_leaving(session: &mut Session, by: FullScreenBy) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
@@ -2550,9 +2638,16 @@ mod apple {
         println!("    note: the window zoomed: {}", made.appkit.isZoomed());
         let mut head = None;
         let mut moments = vec![session.moment(&made, &mut head, MOMENT_AT_THE_START)?];
+        let entry = (true, FullScreenBy::Toggle);
         let ran = session
-            .full_screen_with_moments(&made, true, &mut head, &mut moments)
-            .and_then(|()| session.full_screen_with_moments(&made, false, &mut head, &mut moments));
+            .full_screen_with_moments(&made, entry, &mut head, &mut moments)
+            .and_then(|()| {
+                // The pointer of a person who clicks the green is over the group: the signs shown.
+                if let (FullScreenBy::GreenButton, Some(held)) = (by, head.as_ref()) {
+                    show_full_screen_signs(session.main, held, true);
+                }
+                session.full_screen_with_moments(&made, (false, by), &mut head, &mut moments)
+            });
         for (index, moment) in moments.iter().enumerate() {
             println!("    note: moment {index} {moment}");
         }
@@ -2561,6 +2656,8 @@ mod apple {
         for (what, found) in ["close", "zoom"].iter().zip(&seen) {
             println!("    note: seen that act as {what}: {found:?}");
         }
+        let over = windows_over_the_buttons(session.main, &made.appkit);
+        println!("    note: other windows over the buttons: {over:?}");
         let still_held = head.is_some();
         if let Some(head) = head.take() {
             session.release(head);
@@ -2582,6 +2679,10 @@ mod apple {
                 "two sets of buttons seen after the full screen: {closes} that close, {zooms} \
                  that zoom"
             )
+        })?;
+        let over = over?;
+        check(over.is_empty(), || {
+            format!("other windows seen over the buttons after the full screen: {over:?}")
         })?;
         Ok(Outcome::Passed)
     }
