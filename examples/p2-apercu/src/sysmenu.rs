@@ -275,7 +275,36 @@ fn table_combination(keys: &str) -> Option<Combination> {
             _ => return None,
         };
     }
-    Some((crate::widgets::Key::Letter(command::place_sign(key)?), mods))
+    let key = match command::place_sign(key) {
+        Some(sign) => crate::widgets::Key::Letter(sign),
+        None => command::key_named(key)?,
+    };
+    Some((key, mods))
+}
+
+/// The row of the bar that keeps `combination`, if one does: a row the session does not play
+/// whose keys held with Command write it, which the bar holds by itself, or which a field of text
+/// edits with ([`FIELD_KEYS`]). A shortcut of the session is never given it: the system would play
+/// that row, or the field, and never the shortcut.
+pub(crate) fn kept_by_bar(combination: Combination) -> Option<&'static Line> {
+    static KEPT: std::sync::OnceLock<Vec<(Combination, &'static Line)>> =
+        std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(|| {
+        MENUS
+            .iter()
+            .flat_map(|&(_, lines)| lines.iter())
+            .flat_map(|line| match line.row {
+                Row::Sub(hung) => hung,
+                _ => std::slice::from_ref(line),
+            })
+            .filter(|line| !matches!(line.row, Row::Act(action) if command::plays(action)))
+            .filter(|line| line.keys.split('+').any(|part| part == "Meta"))
+            .filter_map(|line| Some((table_combination(line.keys)?, line)))
+            .collect()
+    });
+    kept.iter()
+        .find(|(keeps, _)| *keeps == combination)
+        .map(|(_, line)| *line)
 }
 
 /// Whether `combination` is one of the keys a field of text edits with ([`FIELD_KEYS`]).
@@ -887,6 +916,28 @@ mod tests {
         );
         assert_eq!(keys_to_write(&mut shown, given, true), None);
         assert_eq!(keys_to_write(&mut shown, None, true), Some(None), "emptied");
+    }
+
+    /// The rows the session does not play keep the keys the table writes beside them with
+    /// Command, those of a field of text too; a row the session plays keeps none.
+    #[test]
+    fn a_combination_a_row_of_the_bar_keeps_names_that_row() {
+        use crate::widgets::{Key, Mods};
+        let command = Mods::NONE.with_command(true);
+        let kept = |key, mods| kept_by_bar((key, mods)).map(|line| line.text(Language::French));
+        assert_eq!(
+            kept(Key::Letter('i'), command).as_deref(),
+            Some("Importer des fichiers…")
+        );
+        assert_eq!(kept(Key::Letter('c'), command).as_deref(), Some("Copier"));
+        assert_eq!(
+            kept(Key::Letter('s'), command.with_shift(true)).as_deref(),
+            Some("Enregistrer la scène sous…")
+        );
+        assert_eq!(kept(Key::Enter, command).as_deref(), Some("Jouer"), "named");
+        assert_eq!(kept(Key::Letter('z'), command), None, "the session's");
+        assert_eq!(kept(Key::Letter('u'), command), None, "none holds it");
+        assert_eq!(kept(Key::Letter('i'), Mods::NONE), None, "without Command");
     }
 
     /// A key a field of text edits with, given to a row the session plays, stays the field's:

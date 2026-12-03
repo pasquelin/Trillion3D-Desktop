@@ -172,16 +172,24 @@ fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
     ]
 }
 
+/// What holds a combination a capture is given: the line of another command, or a row of the
+/// menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Holder {
+    Line(usize),
+    Menu(&'static crate::shell::Line),
+}
+
 /// A combination pressed in a capture that another command holds, or given back by the button that
 /// puts the defaults back while another command holds it: shown under the line; its button that
-/// replaces takes it from the other command, in the places that hold it only.
+/// replaces takes it from the other command, in the places that hold it only. One a row of the
+/// menus of the system keeps is shown alone: nothing takes it from that row.
 #[derive(Debug)]
 struct Conflict {
-    /// The line of the capture and its place, and the line of the command that holds the
-    /// combination.
+    /// The line of the capture and its place, and what holds the combination.
     row: usize,
     slot: usize,
-    holder: usize,
+    holder: Holder,
     combination: Combination,
     /// The words of the warning (the name of the command that holds it).
     words: String,
@@ -1478,8 +1486,20 @@ impl Config {
         Some(SettingLine::alert_row(text, look, *rect))
     }
 
-    /// The words and the button of the warning of a combination held, if the view shows it.
+    /// Whether the warning of a combination held offers to replace it: the line of another command
+    /// holds it, not a row of the menus of the system.
+    fn replaceable(&self) -> bool {
+        self.conflict
+            .as_ref()
+            .is_some_and(|conflict| matches!(conflict.holder, Holder::Line(_)))
+    }
+
+    /// The words and the button of the warning of a combination held, if the view shows it and
+    /// it offers to replace it.
     fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+        if !self.replaceable() {
+            return None;
+        }
         let row = self.conflict_row(text, look)?;
         let replace = Label::ShortcutReplace.text(self.language);
         Some(AlertLine::parts(text, look, row, replace))
@@ -1487,15 +1507,18 @@ impl Config {
 
     /// The combination of the warning goes to the place of its line: the command that held it
     /// loses it in the places that hold it only, which stay empty; its other place stays. Nothing
-    /// undoes it; the button of each line that puts the defaults back does.
+    /// undoes it; the button of each line that puts the defaults back does. Nothing for one a row
+    /// of the menus of the system keeps.
     fn replace_shortcut(&mut self, text: &Text, look: &Look) {
-        let Some(conflict) = self.conflict.take() else {
+        let Some(conflict) = self
+            .conflict
+            .take_if(|conflict| matches!(conflict.holder, Holder::Line(_)))
+        else {
             return;
         };
-        if let Some(Control::Capture(holder)) = self
-            .rows
-            .get_mut(conflict.holder)
-            .map(|row| &mut row.control)
+        if let Holder::Line(holder) = conflict.holder
+            && let Some(Control::Capture(holder)) =
+                self.rows.get_mut(holder).map(|row| &mut row.control)
         {
             command::drop_combination(
                 &mut holder.slots,
@@ -1515,17 +1538,24 @@ impl Config {
         self.show(text, look);
     }
 
-    /// Shows the warning that the command of the line `holder` holds `combination`, under the
-    /// line `index`, for its place `slot`.
+    /// Shows the warning that `holder` holds `combination` (the command of a line, or a row of the
+    /// menus of the system, named), under the line `index`, for its place `slot`.
     fn warn_held(
         &mut self,
         (index, slot): (usize, usize),
-        holder: usize,
+        holder: Holder,
         combination: Combination,
         (text, look): (&Text, &Look),
     ) {
         let mut words = String::new();
-        let name = self.rows.get(holder).map_or("", |row| &*row.title);
+        let menu_row;
+        let name = match holder {
+            Holder::Line(line) => self.rows.get(line).map_or("", |row| &*row.title),
+            Holder::Menu(row) => {
+                menu_row = row.text(self.language);
+                &menu_row
+            }
+        };
         crate::labels::fill(
             &mut words,
             Label::ShortcutTaken.text(self.language),
@@ -1544,7 +1574,8 @@ impl Config {
 
     /// `event` to the two captures of the shortcut of the line `index`, whose control lies at
     /// `control`: while one waits, it alone takes it. A combination no other command holds goes to
-    /// its place; one held shows its warning under the line.
+    /// its place; one held, or kept by a row of the menus of the system, shows its warning under
+    /// the line.
     fn capture_event(
         &mut self,
         index: usize,
@@ -1575,6 +1606,15 @@ impl Config {
                 outcome = Some((slot, intent));
             }
         }
+        // A row of the menus of the system keeps it: the system would play that row, never this
+        // command; nothing takes it.
+        let kept = match outcome {
+            Some((slot, CaptureIntent::Captured(key, mods))) => {
+                crate::sysmenu::kept_by_bar((key, mods))
+                    .map(|row| (slot, Holder::Menu(row), (key, mods)))
+            }
+            _ => None,
+        };
         if let Some(Control::Capture(shortcut)) =
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
@@ -1582,6 +1622,7 @@ impl Config {
             // A combination its other place holds already: the capture ends, nothing changes. Its
             // own place showing it by default takes it given: the key that types it.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
+                && kept.is_none()
                 && !(shortcut.shown().iter().enumerate())
                     .any(|(other, shown)| other != slot && *shown == Some((key, mods)))
                 && let Some(place) = shortcut.slots.get_mut(slot)
@@ -1591,8 +1632,14 @@ impl Config {
                 self.find_clashes();
             }
         }
-        if let Some((slot, CaptureIntent::Conflict(key, mods, holder))) = outcome {
-            self.warn_held((index, slot), holder, (key, mods), (text, look));
+        let held = match outcome {
+            Some((slot, CaptureIntent::Conflict(key, mods, holder))) => {
+                Some((slot, Holder::Line(holder), (key, mods)))
+            }
+            _ => kept,
+        };
+        if let Some((slot, holder, combination)) = held {
+            self.warn_held((index, slot), holder, combination, (text, look));
         }
     }
 
@@ -1616,6 +1663,7 @@ impl Config {
         });
         match held {
             Some((slot, holder, combination)) => {
+                let holder = Holder::Line(holder);
                 self.warn_held((index, slot), holder, combination, (text, look));
             }
             None => self.show(text, look),
@@ -1623,8 +1671,8 @@ impl Config {
     }
 
     /// Which places of the shortcut of the line `index` hold a combination another command of a
-    /// context that may be active with it holds too: two commands for one key, one of them alone
-    /// answers.
+    /// context that may be active with it holds too, or a row of the menus of the system keeps:
+    /// two commands for one key, one of them alone answers.
     fn clashing(&self, index: usize) -> [bool; SLOTS] {
         match self.rows.get(index).map(|row| &row.control) {
             Some(Control::Capture(shortcut)) => shortcut.clash,
@@ -1637,9 +1685,12 @@ impl Config {
     fn find_clashes(&mut self) {
         for index in 0..self.rows.len() {
             let clash = match &self.rows[index].control {
+                // Held by another command, or kept by a row of the menus of the system (a file
+                // of an earlier version may give it).
                 Control::Capture(shortcut) => shortcut.shown().map(|slot| {
                     slot.is_some_and(|combination| {
                         holder_of(&self.rows, index, shortcut.context, combination).is_some()
+                            || crate::sysmenu::kept_by_bar(combination).is_some()
                     })
                 }),
                 _ => continue,
@@ -1914,7 +1965,9 @@ impl Config {
                     self.row_event(index, event, control, (text, look));
                 }
                 Item::Conflict => {
-                    let Some(row) = self.conflict_row(text, look) else {
+                    // Kept by a row of the menus of the system: no button to press.
+                    let Some(row) = self.conflict_row(text, look).filter(|_| self.replaceable())
+                    else {
                         continue;
                     };
                     let replace = Label::ShortcutReplace.text(self.language);
@@ -2349,12 +2402,18 @@ impl Config {
                     let replace = Label::ShortcutReplace.text(self.language);
                     if let Some(conflict) = &self.conflict {
                         let row = SettingLine::alert_row(text, look, rect);
-                        conflict.replace.draw(
-                            canvas,
-                            (text, look),
-                            row,
-                            (&conflict.words, replace),
-                        );
+                        match conflict.holder {
+                            Holder::Line(_) => conflict.replace.draw(
+                                canvas,
+                                (text, look),
+                                row,
+                                (&conflict.words, replace),
+                            ),
+                            // Nothing takes it from a row of the menus of the system.
+                            Holder::Menu(_) => {
+                                AlertLine::draw_alone(canvas, (text, look), row, &conflict.words);
+                            }
+                        }
                     }
                 }
                 Item::Empty => {
@@ -3685,6 +3744,43 @@ mod tests {
         assert!(config.capture_waits());
         let _ = config.event(Event::FocusLost, setup, &session);
         assert!(!config.capture_waits(), "the focus lost ends it");
+    }
+
+    /// A combination a row of the menus of the system keeps is not taken: its warning names that
+    /// row, with no button to replace it, and nothing is told to the session.
+    #[test]
+    fn a_combination_a_row_of_the_menus_keeps_is_shown_held_and_never_taken() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::Shortcuts),
+        );
+        let before = config.capture_seen(Action::Undo);
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        let command_i = Event::Key(Key::Letter('i'), Mods::NONE.with_command(true));
+        let told = config.event(command_i, setup, &session);
+        assert_eq!(told, ConfigIntent::None, "nothing told to the session");
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Conflict)
+        );
+        let words = config
+            .conflict
+            .as_ref()
+            .map(|conflict| conflict.words.as_str());
+        assert_eq!(words, Some("Déjà employé par « Importer des fichiers… »"));
+        assert!(
+            !config.press_replace(setup, &session),
+            "no button to replace"
+        );
+        // Escape closes the warning: the place is as it was.
+        let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
+        assert_eq!(config.capture_seen(Action::Undo), before);
     }
 
     #[test]

@@ -345,7 +345,8 @@ pub(crate) mod codes {
     );
 
     t3dd_base::error_code!(
-        /// The keys given write no combination.
+        /// The keys given write no combination a shortcut plays: none a key pressed makes, or one
+        /// a row of the menus of the system keeps.
         pub BAD_KEYS = "preview.bad_keys"
     );
 
@@ -1481,7 +1482,8 @@ pub mod preview {
     /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none), or `default` to give the place back its
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
-    /// them. Unchanged when no place changes.
+    /// them. Keys a row of the menus of the system keeps (its own, or those a field of text
+    /// edits with) are refused: the system would play that row. Unchanged when no place changes.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
@@ -1496,13 +1498,20 @@ pub mod preview {
             super::Held::Given(None)
         } else {
             // Keys no press makes would leave the place unplayable.
-            let combination = super::read_combination(keys);
-            super::Held::Given(Some(combination.ok_or_else(|| {
+            let combination = super::read_combination(keys).ok_or_else(|| {
                 refuse(
                     &codes::BAD_KEYS,
                     t3dd_base::message!("these keys write no combination a key pressed makes"),
                 )
-            })?))
+            })?;
+            // A row of the menus of the system plays them first: the place would never play.
+            if crate::sysmenu::kept_by_bar(combination).is_some() {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!("a row of the menus of the system keeps these keys"),
+                ));
+            }
+            super::Held::Given(Some(combination))
         };
         let action = usize::try_from(args.action)
             .ok()
@@ -2410,6 +2419,15 @@ const NAMED_KEYS: [(NamedKey, crate::widgets::Key); 14] = [
     (NamedKey::F2, crate::widgets::Key::Rename),
 ];
 
+/// The key of a name a control reads whose name on the keyboard is `name` (`Enter`, `Home`), if
+/// one is ([`NAMED_KEYS`]).
+pub(crate) fn key_named(name: &str) -> Option<crate::widgets::Key> {
+    NAMED_KEYS
+        .iter()
+        .find(|(named, _)| format!("{named:?}") == name)
+        .map(|(_, key)| *key)
+}
+
 /// The modifiers as the controls read them.
 pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
     crate::widgets::Mods::NONE
@@ -3087,6 +3105,33 @@ mod tests {
         );
         let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
         assert!(host.call_json("preview.shortcut.set", &past).is_some());
+    }
+
+    /// Keys a row of the menus of the system keeps, its own or those a field of text edits with,
+    /// are refused: the system would play that row, never the shortcut; the place is unchanged.
+    #[test]
+    fn a_shortcut_is_never_given_keys_a_row_of_the_menus_keeps() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo) else {
+            panic!("a key plays undo");
+        };
+        for keys in ["⌘I", "⌘C", "⇧⌘S", "⌘↩"] {
+            let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        assert_eq!(
+            session.shortcuts.places(Action::Undo),
+            [Held::Default; SLOTS]
+        );
+        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
     }
 
     /// Keys no press makes are refused (a letter with Option alone types another sign; Shift and

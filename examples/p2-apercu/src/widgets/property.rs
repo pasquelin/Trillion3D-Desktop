@@ -490,8 +490,7 @@ impl AlertLine {
         (words, action): (&str, &str),
     ) {
         let (room, button) = Self::parts(text, look, row, action);
-        let top = text.centred(look.menu_style, room.y, room.h);
-        draw_alert(canvas, text, look, (room.x, top), room.w, words);
+        Self::draw_alone(canvas, (text, look), room, words);
         super::Button::draw(
             canvas,
             text,
@@ -500,6 +499,18 @@ impl AlertLine {
             (action, super::ButtonKind::Neutral),
             &self.button,
         );
+    }
+
+    /// Draws the line at `row` when nothing can act on what it says: `words` in the color of
+    /// danger, across it, cut with an ellipsis at its end; no button.
+    pub(crate) fn draw_alone(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        row: Rect,
+        words: &str,
+    ) {
+        let top = text.centred(look.menu_style, row.y, row.h);
+        draw_alert(canvas, text, look, (row.x, top), row.w, words);
     }
 }
 
