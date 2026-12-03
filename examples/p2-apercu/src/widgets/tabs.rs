@@ -555,6 +555,11 @@ impl NavList {
         self.scroll.tick(now);
     }
 
+    /// Whether its bar still shows a moment after a scroll.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroll.lingers()
+    }
+
     /// The space inside a line before its words, and after them.
     const fn line_padding(&self, look: &Look) -> i64 {
         if self.wide {

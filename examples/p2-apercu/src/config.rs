@@ -1823,6 +1823,12 @@ impl Config {
         (self.scroll, self.nav)
     }
 
+    /// Whether one of its bars still shows a moment after a scroll: the host then arms their
+    /// hiding.
+    pub(crate) fn bars_linger(&self) -> bool {
+        self.scroll.lingers() || self.nav.lingers()
+    }
+
     /// The window got the focus back, after an alert or from another application: the field that
     /// held the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
     pub(crate) fn focus_back(&mut self) {

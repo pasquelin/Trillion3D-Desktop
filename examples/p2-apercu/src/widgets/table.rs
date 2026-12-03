@@ -284,6 +284,11 @@ impl Table {
         (head, body, rows)
     }
 
+    /// Whether its bar still shows a moment after a scroll.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroll.lingers()
+    }
+
     /// The pixels its rows are scrolled down (read by the tests).
     #[cfg(test)]
     pub(crate) fn offset(&self) -> i64 {

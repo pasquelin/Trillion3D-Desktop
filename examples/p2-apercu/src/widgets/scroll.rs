@@ -58,8 +58,9 @@ impl PartialEq for ScrollBar {
 }
 
 impl ScrollBar {
-    /// Whether it still shows after its last scroll, on its clock.
-    fn lingers(&self) -> bool {
+    /// Whether it still shows after its last scroll, its thumb let go or its track pressed, on its
+    /// clock: the host then arms the hiding of the bars.
+    pub(crate) fn lingers(&self) -> bool {
         self.clock < self.shown_until
     }
 
@@ -555,6 +556,11 @@ impl Scroller {
     /// Time passed, to `now` on the clock of the caller ([`ScrollBar::tick`]).
     pub(crate) fn tick(&mut self, now: u64) {
         self.bar.tick(now);
+    }
+
+    /// Whether its bar still shows a moment after a scroll ([`ScrollBar::lingers`]).
+    pub(crate) fn lingers(&self) -> bool {
+        self.bar.lingers()
     }
 
     /// Draws the bar of the view at `view` showing `content` pixels, over it.

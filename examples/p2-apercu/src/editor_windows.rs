@@ -519,6 +519,16 @@ fn draws_again(event: Event<'_>, before: Face, after: Face) -> bool {
 }
 
 impl Content {
+    /// Whether one of its bars still shows a moment after a scroll.
+    fn bars_linger(&self) -> bool {
+        match self {
+            Self::Modules { bar, .. } => bar.lingers(),
+            Self::NewDocument { nav, .. } => nav.lingers(),
+            Self::Licences { table, .. } => table.lingers(),
+            Self::About { .. } => false,
+        }
+    }
+
     /// Its face now: what a pointer moved may change of what it shows. No allocation.
     fn face(&self) -> Face {
         match self {
@@ -1019,6 +1029,12 @@ impl EditorWindow {
     pub(crate) fn focus_back(&mut self) {
         self.content.focus_back();
         self.pane.stale = true;
+    }
+
+    /// Whether one of its bars still shows a moment after a scroll: the host then arms their
+    /// hiding.
+    pub(crate) fn bars_linger(&self) -> bool {
+        self.content.bars_linger()
     }
 
     /// Takes the folders read off the loop, if it reads some and they are read: drawn again then.

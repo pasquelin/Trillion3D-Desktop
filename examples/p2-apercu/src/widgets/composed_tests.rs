@@ -3071,6 +3071,31 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
 }
 
 #[test]
+fn only_a_bar_pressed_lingers_after_a_release_so_a_click_elsewhere_arms_no_hiding() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let track = (
+        (rect.right() - look.scroll_inset - 2) as f32,
+        (rect.bottom() - look.scroll_inset - 2) as f32,
+    );
+    let click = |at| {
+        let mut tree = ScrolledTree::default();
+        for event in [
+            Event::Tick(1000),
+            Event::Down(at, NONE),
+            Event::Tick(1100),
+            Event::Up(at, NONE),
+        ] {
+            tree.event(event, &look, rect, &forest);
+        }
+        tree.lingers()
+    };
+    assert!(!click(on_row(&look, rect, 1)), "a click on a row");
+    assert!(click(track), "a press on the track");
+}
+
+#[test]
 fn a_tree_scrolled_by_the_keys_leaves_no_row_lit_under_a_pointer_that_did_not_move() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = tree_rect(&look);

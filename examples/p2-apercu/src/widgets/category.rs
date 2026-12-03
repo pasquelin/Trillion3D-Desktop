@@ -225,6 +225,11 @@ impl Shelves {
         }
     }
 
+    /// Whether its bar still shows a moment after a scroll.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroll.lingers()
+    }
+
     /// The words searched: the tests read them.
     #[cfg(test)]
     pub(crate) fn query(&self) -> &str {

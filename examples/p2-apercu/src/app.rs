@@ -4185,8 +4185,11 @@ impl Running {
                 let spec = widgets::Branches::row(&branches, index);
                 widgets::TreeRow::rename_rect(&look, row, (&spec, None))
             });
-        self.layer_stale = true;
-        self.woken = true;
+        // Time passing changes nothing of the name typed: the tree under it says if its bar hid.
+        if !matches!(event, widgets::Event::Tick(_)) {
+            self.layer_stale = true;
+            self.woken = true;
+        }
         let renamed = match self.inputs.rename.event(event, field, &look, &self.text) {
             widgets::NameIntent::None => return Self::rename_takes(event, field),
             widgets::NameIntent::Closed => None,
@@ -4752,6 +4755,15 @@ impl Running {
     /// The time that passed, as the controls read it: the milliseconds since the opening.
     fn tick(&self) -> widgets::Event<'static> {
         widgets::Event::Tick(self.now_ms())
+    }
+
+    /// Whether a bar of a list of the main window still shows a moment after a scroll (its
+    /// thumb let go, its track pressed): their hiding is then armed.
+    fn bars_linger(&self) -> bool {
+        self.inputs.tree.lingers()
+            || self.inputs.folders.lingers()
+            || self.inputs.files_list.lingers()
+            || self.inputs.shelves.lingers()
     }
 
     /// A view scrolled: where the bars show only while scrolling, they are due to hide a moment
@@ -6387,8 +6399,11 @@ impl App {
                     let mods = mods_of(running.modifiers);
                     running.give_focused(running.tick());
                     running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
-                    // A bar pressed on its track or dragged by its thumb hides a moment after.
-                    running.scrolled();
+                    // A bar pressed on its track or dragged by its thumb hides a moment after;
+                    // a click on nothing that scrolls arms nothing.
+                    if running.bars_linger() {
+                        running.scrolled();
+                    }
                 }
                 let drag = running.drag.take();
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
@@ -6656,7 +6671,7 @@ impl App {
                     } else {
                         widgets::Event::Up(point, mods)
                     });
-                    if !down {
+                    if !down && running.config.as_ref().is_some_and(Config::bars_linger) {
                         running.scrolled();
                     }
                 }
@@ -6919,7 +6934,11 @@ impl App {
                     // moment after the release.
                     running.give_window(index, running.tick());
                     running.give_window(index, event);
-                    if !down {
+                    let lingers = running
+                        .windows
+                        .get(index)
+                        .is_some_and(EditorWindow::bars_linger);
+                    if !down && lingers {
                         running.scrolled();
                     }
                 }

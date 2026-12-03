@@ -496,6 +496,11 @@ impl ScrolledTree {
         self.scroll.offset
     }
 
+    /// Whether its bar still shows a moment after a scroll.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroll.lingers()
+    }
+
     /// Scrolls it down by `offset` pixels from its top (a place asked from outside: a command).
     pub(crate) fn scroll_to(&mut self, offset: i64) {
         self.scroll.offset = offset.max(0);
