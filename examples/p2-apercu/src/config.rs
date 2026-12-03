@@ -1173,8 +1173,7 @@ impl Config {
     }
 
     /// The same window in `language`, at the same place: the values waiting for Apply and the
-    /// shortcuts captured kept and shown, a picker of a colour open kept open, the same page,
-    /// search, sections, scroll and question;
+    /// shortcuts captured kept and shown, the same page, search, sections, scroll and question;
     /// the rest read again from `session`. What the language changed by Apply on its line, or by
     /// a command, leads to. Off the images.
     pub(crate) fn in_language(
@@ -1201,11 +1200,9 @@ impl Config {
                 show_value(&mut row.control, &value);
                 row.staged = Some(value);
             }
-            match (&mut row.control, was.control) {
-                (Control::Capture(now), Control::Capture(then)) => now.slots = then.slots,
-                // A picker of a colour open stays open, where its drag is: its window stays.
-                (Control::Color(now), Control::Color(then)) if then.is_open() => *now = then,
-                _ => {}
+            if let (Control::Capture(now), Control::Capture(then)) = (&mut row.control, was.control)
+            {
+                now.slots = then.slots;
             }
         }
         self.find_clashes();
@@ -1218,9 +1215,6 @@ impl Config {
         self.search.set(before.search.text());
         self.scope = before.scope;
         self.asking = before.asking;
-        // Giving that picker up still puts back what its line waited for before (the lines are in
-        // the same order).
-        self.colour_before = before.colour_before;
         (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
         self.show(text, look);
         if let Some(held) = before.conflict {
@@ -4486,40 +4480,6 @@ mod tests {
         assert_eq!(config.rows[index].staged, Some(Value::Color(opened_with)));
         assert_eq!(colour_shown(&config, index), Some(opened_with));
         assert_ne!(colour_held(&config, index, &session), Some(opened_with));
-    }
-
-    #[test]
-    fn a_colour_picker_open_stays_open_in_another_language_and_its_give_up_puts_back_what_waited() {
-        let (_host, session) = opened();
-        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
-        let look = Look::chart(1.0);
-        let setup = (&text, &look);
-        let mut config = window(&session, setup, PageId::Appearance);
-        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
-        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
-        // The picker opened from nothing waiting, a colour dragged; then the language changes.
-        let _ = click(&mut config, Rect::middle(swatch), setup, &session);
-        drag_in_picker(&mut config, index, 0.5, setup, &session);
-        assert!(config.pending());
-        let bounds = config.room;
-        let mut config = config.in_language(&session, (Language::English, &look, &text), bounds);
-        assert!(
-            config.colours_open().any(|open| open == index),
-            "open still"
-        );
-        // Given up in the picker: nothing waits, the swatch shows what the session holds.
-        to_picker(
-            &mut config,
-            index,
-            Event::Key(Key::Escape, Mods::NONE),
-            setup,
-            &session,
-        );
-        assert_eq!(config.rows[index].staged, None);
-        assert_eq!(
-            colour_shown(&config, index),
-            colour_held(&config, index, &session)
-        );
     }
 
     #[test]
