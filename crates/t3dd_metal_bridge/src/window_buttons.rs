@@ -27,6 +27,8 @@ use raw_window_handle::{RawWindowHandle, WindowHandle};
 use crate::BridgeError;
 
 #[cfg(target_os = "macos")]
+use objc2::Message;
+#[cfg(target_os = "macos")]
 use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSButton, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
@@ -373,6 +375,13 @@ pub(crate) fn standard_buttons(window: &NSWindow) -> Option<[Retained<NSButton>;
     three_buttons(|kind| window.standardWindowButton(kind))
 }
 
+/// Whether a weak reference still gives `object`, compared by address.
+#[cfg(target_os = "macos")]
+pub(crate) fn still_gives<T: Message>(weak: &Weak<T>, object: &Retained<T>) -> bool {
+    weak.load()
+        .is_some_and(|held| Retained::as_ptr(&held) == Retained::as_ptr(object))
+}
+
 /// A place and the container it was read in, as the core sees it: `B` is AppKit's weak reference,
 /// or the identity of a container of the double of the tests.
 #[cfg(target_os = "macos")]
@@ -483,16 +492,16 @@ fn finite(write: &TitleBarWrite) -> bool {
         .all(|value| value.is_finite())
 }
 
-/// Whether the frames read back are those read first, to the bit: the container and the three
-/// buttons.
+/// Whether the frames read back are those read first, to the bit: the container in its parent
+/// (where it is written, and where a read back reads it) and the three buttons.
 #[cfg(target_os = "macos")]
 fn same_bits(back: &TitleBarRead, first: &TitleBarRead) -> bool {
-    back.container_pt
+    back.container_in_frame_pt
         .iter()
         .chain(back.buttons_pt.iter().flatten())
         .zip(
             first
-                .container_pt
+                .container_in_frame_pt
                 .iter()
                 .chain(first.buttons_pt.iter().flatten()),
         )
@@ -539,12 +548,12 @@ impl<F: BarFrames> Undo<'_, F> {
         write_frames(self.frames, &self.parent, sizes, write);
     }
 
-    /// Writes back the container and the origins of the buttons as read before the first write: a
-    /// copy, no computing.
+    /// Writes back the container (its frame as read in its parent, which is where it is written)
+    /// and the origins of the buttons as read before the first write: a copy, no computing.
     fn write_back(&mut self) {
         let read = self.read;
         let write = TitleBarWrite {
-            container_pt: read.container_pt,
+            container_pt: read.container_in_frame_pt,
             origins_pt: read.buttons_pt.map(|[left, top, _, _]| [left, top]),
         };
         self.write(&read, &write);
@@ -759,8 +768,7 @@ impl BarFrames for TitleBar {
     }
 
     fn holds(&self, bar: &Weak<NSView>) -> bool {
-        bar.load()
-            .is_some_and(|held| Retained::as_ptr(&held) == Retained::as_ptr(&self.container))
+        still_gives(bar, &self.container)
     }
 
     fn keep(&self) -> Weak<NSView> {

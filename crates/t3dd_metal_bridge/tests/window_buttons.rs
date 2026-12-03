@@ -1653,7 +1653,6 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
     /// A window of a size that is not a whole number of points.
     const UNEVEN: LogicalSize<f64> = LogicalSize::new(800.5, 499.5);
 
@@ -1709,6 +1708,7 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
     fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
         match answer {
             HeadAnswer::Held {
@@ -2011,15 +2011,19 @@ mod apple {
             let cover = NSView::initWithFrame(NSView::alloc(session.main), content.bounds());
             content.addSubview(&cover);
             let before = children_of(&made.appkit)?;
-            let answer = hold_full_screen_head(
-                &handle_of(&made.window)?,
-                session.main,
-                &mut NeverHolds(RealHead::on_row()),
-                head,
-            )
-            .map_err(|error| format!("hold_full_screen_head refused: {error}"))?;
-            let after = children_of(&made.appkit)?;
+            let answer = handle_of(&made.window).and_then(|handle| {
+                hold_full_screen_head(
+                    &handle,
+                    session.main,
+                    &mut NeverHolds(RealHead::on_row()),
+                    head,
+                )
+                .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+            });
+            let after = children_of(&made.appkit);
+            // Taken out before any early return: the views after this test see no cover.
             cover.removeFromSuperview();
+            let (answer, after) = (answer?, after?);
             let why = UnheldWhy::OffTarget;
             check(answer == HeadAnswer::Unheld { why }, || {
                 format!("{answer:?} where Unheld {{ OffTarget }} was due")

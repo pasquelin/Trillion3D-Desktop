@@ -177,19 +177,16 @@ fn lower_than_a_button(row: &SystemButtonsRow, buttons: &[Rect; BUTTONS]) -> boo
     buttons.iter().any(|button| row.height_pt < button.height)
 }
 
-/// Whether two rectangles are the same, to the tolerance.
-fn same_rect(a: &Rect, b: &Rect, tolerance: f64) -> bool {
-    near(a.left, b.left, tolerance)
-        && near(a.top, b.top, tolerance)
-        && near(a.width, b.width, tolerance)
-        && near(a.height, b.height, tolerance)
-}
-
 /// Whether the container's left, top and width are those of `edges`, to the tolerance.
 fn same_edges(bar: &Rect, edges: &Rect, tolerance: f64) -> bool {
     near(bar.left, edges.left, tolerance)
         && near(bar.top, edges.top, tolerance)
         && near(bar.width, edges.width, tolerance)
+}
+
+/// Whether two rectangles are the same, to the tolerance.
+fn same_rect(a: &Rect, b: &Rect, tolerance: f64) -> bool {
+    same_edges(a, b, tolerance) && near(a.height, b.height, tolerance)
 }
 
 /// Whether the buttons start from the right edge: close right of zoom.
@@ -215,17 +212,17 @@ fn read_place(bar: &Rect, buttons: &[Rect; BUTTONS], from_right: bool) -> PlaceK
     }
 }
 
-/// The target of `row`: the container grown to the row if it is lower (its top the window's), but
-/// never past the window's height; each button centred in the row, the first at the margin, the
-/// others at the gaps read. The window never refuses a row: a button whose place falls outside the
-/// window is cut by it, as the header is.
+/// The target of `row`, from the place `read` of `buttons` in `bar`: the container grown to the row
+/// if it is lower (its top the window's), but never past the window's height; each button centred
+/// in the row, the first at the margin, the others at the gaps read. The window never refuses a
+/// row: a button whose place falls outside the window is cut by it, as the header is.
 fn target_place(
     bar: &Rect,
     buttons: &[Rect; BUTTONS],
+    read: PlaceKept,
     row: &SystemButtonsRow,
     [window_width, window_height]: [f64; PAIR_PARTS],
 ) -> PlaceKept {
-    let read = read_place(bar, buttons, starts_from_right(buttons));
     let first = if read.from_right {
         row.left_pt - (window_width - bar.right())
     } else {
@@ -440,7 +437,7 @@ impl ButtonsOnRow {
             return TitleBarDecision::Refused;
         }
         let before = read_place(&bar, &buttons, starts_from_right(&buttons));
-        let target = target_place(&bar, &buttons, &self.row, read.window_pt);
+        let target = target_place(&bar, &buttons, before, &self.row, read.window_pt);
         self.moving.decide(bar, &buttons, target, before)
     }
 

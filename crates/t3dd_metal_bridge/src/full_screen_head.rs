@@ -41,8 +41,6 @@ use crate::BridgeError;
 use crate::window_buttons::{BUTTONS, PAIR_PARTS, RectPt};
 
 #[cfg(target_os = "macos")]
-use objc2::Message;
-#[cfg(target_os = "macos")]
 use objc2::rc::{Retained, Weak};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
@@ -55,7 +53,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::surface::{appkit_view, view_of};
 #[cfg(target_os = "macos")]
 use crate::window_buttons::{
-    CLOSE, HALF, MINIMIZE, Rect, ZOOM, standard_buttons, three_buttons, top_left_of, window_rect_of,
+    CLOSE, HALF, MINIMIZE, Rect, ZOOM, standard_buttons, still_gives, three_buttons, top_left_of,
+    window_rect_of,
 };
 
 /// What the band of the menu bar is made of, read; nothing is written. Points, except
@@ -481,7 +480,7 @@ fn give_head_back(mut head: FullScreenHead) -> HeadGivenBack {
     drop(head);
     HeadGivenBack {
         buttons_removed: true,
-        bar_given_back: bar.is_some_and(give_bar_back),
+        bar_given_back: bar.is_some_and(|bar| give_bar_back(&bar, BOTH_PARTS)),
     }
 }
 
@@ -495,23 +494,9 @@ impl Drop for FullScreenHead {
             button.removeFromSuperview();
         }
         if let Some(bar) = self.bar.take() {
-            give_bar_back(bar);
+            give_bar_back(&bar, BOTH_PARTS);
         }
     }
-}
-
-/// Gives a hidden bar its two values back, as far as AppKit still keeps it; whether it did.
-#[cfg(target_os = "macos")]
-fn give_bar_back(bar: HiddenBar) -> bool {
-    let content = bar.content.load();
-    if let Some(content) = &content {
-        content.setHidden(bar.before.hidden);
-    }
-    let window = bar.window.load();
-    if let Some(window) = &window {
-        window.setIgnoresMouseEvents(bar.before.ignores_mouse);
-    }
-    content.is_some() || window.is_some()
 }
 
 /// Fixed (format): the rank of the content view among the two parts of a bar in
@@ -523,6 +508,33 @@ const CONTENT_PART: usize = 0;
 /// [`HeadWrite::give_back_held`].
 #[cfg(target_os = "macos")]
 const WINDOW_PART: usize = 1;
+
+/// Fixed (format): both parts of a bar, its content view and its window.
+#[cfg(target_os = "macos")]
+const BOTH_PARTS: [bool; PAIR_PARTS] = [true; PAIR_PARTS];
+
+/// Fixed (structure): the two values of a bar the head hides: its content view hidden, its window
+/// ignoring the mouse.
+#[cfg(target_os = "macos")]
+const HIDDEN: BarValues = BarValues {
+    hidden: true,
+    ignores_mouse: true,
+};
+
+/// Gives the parts of a hidden bar flagged in `parts` (its content view, then its window) their
+/// values from before, as far as AppKit still keeps them; whether a part flagged still existed.
+#[cfg(target_os = "macos")]
+fn give_bar_back(bar: &HiddenBar, parts: [bool; PAIR_PARTS]) -> bool {
+    let content = parts[CONTENT_PART].then(|| bar.content.load()).flatten();
+    if let Some(content) = &content {
+        content.setHidden(bar.before.hidden);
+    }
+    let window = parts[WINDOW_PART].then(|| bar.window.load()).flatten();
+    if let Some(window) = &window {
+        window.setIgnoresMouseEvents(bar.before.ignores_mouse);
+    }
+    content.is_some() || window.is_some()
+}
 
 /// What the bridge reads and writes for a call: our window in full screen as AppKit has it, or the
 /// double of the tests. Rectangles are in points from the window's top-left corner, except those
@@ -567,9 +579,7 @@ trait HeadSide {
     fn set_origin(&mut self, button: &Self::Button, frame: &RectPt);
     /// Takes a button out of its view.
     fn remove(&mut self, button: &Self::Button);
-    /// Hides the bar found and makes it ignore the mouse.
-    fn hide_bar(&mut self);
-    /// Gives the bar found `values`.
+    /// Gives the bar found `values` (to hide it, [`HIDDEN`]).
     fn set_bar(&mut self, values: BarValues);
     /// Gives the parts of the bar the head holds flagged in `parts` (its content view, then its
     /// window) their values from before, as far as AppKit still keeps them.
@@ -657,14 +667,8 @@ fn hold_on<S: HeadSide>(
     buttons: &[S::Button; BUTTONS],
     made: bool,
 ) -> Result<HeadAnswer, BridgeError> {
-    // Every read.
-    let frames = buttons.each_ref().map(|button| side.frame(button));
-    let mut covered = [false; BUTTONS];
-    if !made {
-        for ((covered, button), frame) in covered.iter_mut().zip(buttons).zip(&frames) {
-            *covered = !side.hits(button, frame);
-        }
-    }
+    // Every read; buttons just made are in no view, never hit tested.
+    let (frames, covered) = buttons_read(&*side, buttons, !made);
     let bar = side.bar_found();
     let read = HeadRead {
         window_pt: side.window_pt(),
@@ -741,16 +745,12 @@ fn hold_on<S: HeadSide>(
         }
     }
     if let (true, BarRead::Guarded(values)) = (write.hide_bar, bar) {
-        undo.side.hide_bar();
+        undo.side.set_bar(HIDDEN);
         undo.bar_read = Some(values);
     }
 
     // The read back, judged by the plan.
-    let back_frames = buttons.each_ref().map(|button| undo.side.frame(button));
-    let mut back_covered = [false; BUTTONS];
-    for ((covered, button), frame) in back_covered.iter_mut().zip(buttons).zip(&back_frames) {
-        *covered = !undo.side.hits(button, frame);
-    }
+    let (back_frames, back_covered) = buttons_read(&*undo.side, buttons, true);
     let back = HeadBack {
         buttons_pt: back_frames,
         covered: back_covered,
@@ -770,6 +770,20 @@ fn hold_on<S: HeadSide>(
         bar: state_of(bar),
         wrote: true,
     })
+}
+
+/// The frames of `buttons`, read, and whether each is not hit at the centre of its frame (`false`
+/// for all, nothing hit tested, unless `hit_tested`).
+#[cfg(target_os = "macos")]
+fn buttons_read<S: HeadSide>(
+    side: &S,
+    buttons: &[S::Button; BUTTONS],
+    hit_tested: bool,
+) -> ([RectPt; BUTTONS], [bool; BUTTONS]) {
+    let frames = buttons.each_ref().map(|button| side.frame(button));
+    let covered =
+        core::array::from_fn(|index| hit_tested && !side.hits(&buttons[index], &frames[index]));
+    (frames, covered)
 }
 
 /// What a call wrote, kept from its first write on, to undo it all: the buttons made, the frames
@@ -922,13 +936,6 @@ impl<'h> AppKitHead<'h> {
     }
 }
 
-/// Whether a weak reference still gives `object`, compared by address.
-#[cfg(target_os = "macos")]
-fn still_gives<T: Message>(weak: &Weak<T>, object: &Retained<T>) -> bool {
-    weak.load()
-        .is_some_and(|held| Retained::as_ptr(&held) == Retained::as_ptr(object))
-}
-
 /// A rectangle of AppKit as it is read, in its own coordinates, its top as its origin's height.
 #[cfg(target_os = "macos")]
 fn as_read(rect: NSRect) -> RectPt {
@@ -1047,18 +1054,13 @@ impl HeadSide for AppKitHead<'_> {
     /// Just above `below` (`Above`, the view given), or below every sibling without it (`Below`,
     /// no view).
     fn put_back_above(&mut self, button: &Retained<NSButton>, below: Option<&Retained<NSView>>) {
-        match below {
-            Some(below) => self.content.addSubview_positioned_relativeTo(
-                button,
-                NSWindowOrderingMode::Above,
-                Some(below),
-            ),
-            None => self.content.addSubview_positioned_relativeTo(
-                button,
-                NSWindowOrderingMode::Below,
-                None,
-            ),
-        }
+        let mode = if below.is_some() {
+            NSWindowOrderingMode::Above
+        } else {
+            NSWindowOrderingMode::Below
+        };
+        self.content
+            .addSubview_positioned_relativeTo(button, mode, below.map(|view| &**view));
     }
 
     fn set_enabled(&mut self, button: &Retained<NSButton>, enabled: bool) {
@@ -1075,13 +1077,6 @@ impl HeadSide for AppKitHead<'_> {
         button.removeFromSuperview();
     }
 
-    fn hide_bar(&mut self) {
-        if let Some(found) = &self.found {
-            found.content.setHidden(true);
-            found.window.setIgnoresMouseEvents(true);
-        }
-    }
-
     fn set_bar(&mut self, values: BarValues) {
         if let Some(found) = &self.found {
             found.content.setHidden(values.hidden);
@@ -1090,18 +1085,8 @@ impl HeadSide for AppKitHead<'_> {
     }
 
     fn give_back_held(&mut self, parts: [bool; PAIR_PARTS]) {
-        let Some(held) = &*self.held_bar else {
-            return;
-        };
-        if parts[CONTENT_PART]
-            && let Some(content) = held.content.load()
-        {
-            content.setHidden(held.before.hidden);
-        }
-        if parts[WINDOW_PART]
-            && let Some(window) = held.window.load()
-        {
-            window.setIgnoresMouseEvents(held.before.ignores_mouse);
+        if let Some(held) = &*self.held_bar {
+            give_bar_back(held, parts);
         }
     }
 
@@ -1337,13 +1322,6 @@ mod tests {
         fn remove(&mut self, button: &usize) {
             self.writes += 1;
             self.state.views.retain(|view| view != button);
-        }
-
-        fn hide_bar(&mut self) {
-            self.set_bar(BarValues {
-                hidden: true,
-                ignores_mouse: true,
-            });
         }
 
         fn set_bar(&mut self, values: BarValues) {
