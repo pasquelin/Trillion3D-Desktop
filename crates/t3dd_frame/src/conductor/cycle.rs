@@ -435,6 +435,8 @@ pub struct FrameConductor {
     /// The tracks whose steps wait on the lot of another track (`TrackEntry::waits_on`): none,
     /// and no track is looked at for it.
     waiting: u32,
+    /// The tracks whose steps wait for an image (`TrackEntry::blocked`).
+    blocked: u32,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
     /// the phase master's image leaves at the beat (§3.16).
@@ -501,6 +503,17 @@ fn wait_on(entry: &mut TrackEntry, waiting: &mut u32, on: Option<TrackId>) {
         _ => {}
     }
     entry.waits_on = on;
+}
+
+/// Sets what the steps of `entry` wait for, `blocked` counting the tracks that wait for an image.
+#[inline]
+fn block(entry: &mut TrackEntry, blocked: &mut u32, on: Blocked) {
+    match (entry.blocked != Blocked::No, on != Blocked::No) {
+        (false, true) => *blocked = blocked.saturating_add(1),
+        (true, false) => *blocked = blocked.saturating_sub(1),
+        _ => {}
+    }
+    entry.blocked = on;
 }
 
 /// Every track of `entries` that waits on the lot of `track` is asked again: a pass over the
@@ -720,6 +733,7 @@ impl FrameConductor {
             spare_owner_lists: SpareOwnerLists::default(),
             in_flight: 0,
             waiting: 0,
+            blocked: 0,
             source: None,
             beat_image: None,
             markers: None,
@@ -1153,10 +1167,7 @@ impl FrameConductor {
 
     /// Whether a track's steps wait for an image.
     fn any_blocked(&self) -> bool {
-        self.entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.blocked != Blocked::No)
+        self.blocked != 0
     }
 
     /// Adds a track with its `world` and its `graphs`, anchored at the time of the last
@@ -2070,13 +2081,13 @@ impl FrameConductor {
     /// Whether the counts kept beside the tracks say what a pass over them would say: checked
     /// after each cycle by the builds that keep their assertions, never by a build shipped.
     fn counts_agree(&self) -> bool {
-        let waiting = self
-            .entries
-            .iter()
-            .flatten()
-            .filter(|entry| entry.waits_on.is_some())
+        let tracks = || self.entries.iter().flatten();
+        let waiting = tracks().filter(|entry| entry.waits_on.is_some()).count();
+        let blocked = tracks()
+            .filter(|entry| entry.blocked != Blocked::No)
             .count();
         usize::try_from(self.waiting).is_ok_and(|kept| kept == waiting)
+            && usize::try_from(self.blocked).is_ok_and(|kept| kept == blocked)
     }
 
     /// Serves the images the system asked for, before any stage is asked for its image: the
@@ -2898,8 +2909,11 @@ impl FrameConductor {
                 self.mark(PacingMarker::RenderPrepEnd, image);
             }
         }
-        for entry in self.entries.iter_mut().flatten() {
-            entry.blocked = Blocked::No;
+        if self.blocked != 0 {
+            for entry in self.entries.iter_mut().flatten() {
+                entry.blocked = Blocked::No;
+            }
+            self.blocked = 0;
         }
     }
 
@@ -3588,7 +3602,7 @@ impl FrameConductor {
         let first = sim.clock.next_tick();
         if due && (entry.blocked == Blocked::Slot || !entry.ring.can_take_for_steps(first)) {
             if entry.blocked != Blocked::Slot {
-                entry.blocked = Blocked::Slot;
+                block(entry, &mut self.blocked, Blocked::Slot);
                 self.status.slot_blocked += 1;
             }
             return StepsLaunch::Nothing;
@@ -3646,7 +3660,7 @@ impl FrameConductor {
             let Some(slot) = taken else {
                 // Found above; never lost between: the clock as it was.
                 sim.clock = clock_before;
-                entry.blocked = Blocked::Slot;
+                block(entry, &mut self.blocked, Blocked::Slot);
                 self.status.slot_blocked += 1;
                 return StepsLaunch::Nothing;
             };
@@ -3656,7 +3670,7 @@ impl FrameConductor {
                 if entry.blocked != Blocked::Room {
                     self.status.pending_blocked += 1;
                 }
-                entry.blocked = Blocked::Room;
+                block(entry, &mut self.blocked, Blocked::Room);
             }
             if !calls && !mail_waits(&mut mailbox, &mut entry.carrier) {
                 return StepsLaunch::Nothing;
@@ -3701,7 +3715,7 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = over_half;
-                entry.blocked = Blocked::No;
+                block(entry, &mut self.blocked, Blocked::No);
                 entry.retry_at = None;
                 // A lot of no step does not spend the step of the image.
                 if plan.ticks > 0 && sim.clock.step_mode() == StepMode::Variable {
