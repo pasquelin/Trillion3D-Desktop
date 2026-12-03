@@ -60,6 +60,7 @@ const PS_PER_NS: u64 = 1_000;
 /// on steps of `resolution` nanoseconds, from a phase that moves at each run (two runs of
 /// one length read one step apart, as on a real clock); one run in `interrupt_every` loses
 /// its core for `interruption` nanoseconds.
+#[derive(Clone)]
 struct TestClock {
     picos: Cell<u64>,
     resolution: u64,
@@ -86,18 +87,6 @@ impl TestClock {
         self.interruption = nanoseconds;
         self
     }
-
-    /// A clock in the state of this one, to read ahead what a run on it will read.
-    fn twin(&self) -> Self {
-        Self {
-            picos: Cell::new(self.picos.get()),
-            resolution: self.resolution,
-            phase: Cell::new(self.phase.get()),
-            runs: Cell::new(self.runs.get()),
-            interrupt_every: self.interrupt_every,
-            interruption: self.interruption,
-        }
-    }
 }
 
 /// The iterations of a piece of a run of `iterations`, cut in the pieces of the build
@@ -115,12 +104,16 @@ fn piece_of(iterations: u32) -> u64 {
 fn stops_before_its_end(clock: &TestClock, iterations: u32, cut: NanoDuration) -> bool {
     let piece = piece_of(iterations);
     let last = u64::from(iterations).saturating_sub(1) / piece * piece;
-    if last == 0 {
-        return false;
-    }
-    let ahead = clock.twin();
+    let ahead = clock.clone();
     let started = ahead.read(0);
-    ahead.read(last).saturating_since(started) > cut
+    last > 0 && ahead.read(last).saturating_since(started) > cut
+}
+
+/// Whether the build cuts a run in the pieces of the default or more: the runs of these
+/// tests are slow enough to stop before their end then, so that the stop is tried there (the
+/// unit test of the crate tries it in every build).
+fn pieces_of_the_default_or_more() -> bool {
+    u64::from(t3dd_topology::PROBE_PIECES) >= t3dd_topology::PROBE_PIECES_DEFAULT
 }
 
 impl ProbeClock for TestClock {
@@ -215,22 +208,13 @@ fn probe_loop_stops_at_threshold() {
     let reference = ProbeReference::new(length);
     let factor = 1.7;
     let cut = reference.cut(factor);
-    // Three times slower: the run stops at its cut, within one piece of it: before its end
-    // when a reading between two pieces is past the cut (with the pieces of the default,
-    // at the first reading past it), at its end otherwise (one piece, a clock read at its
-    // end only).
+    // Three times slower: the run stops at its cut, within one piece of it, before its end
+    // when a reading between two pieces is past the cut.
     let slow = TestClock::new(3 * PS_PER_NS, 1);
     let stops = stops_before_its_end(&slow, length.iterations, cut);
-    let pieces = u64::from(t3dd_topology::PROBE_PIECES);
-    if pieces >= t3dd_topology::PROBE_PIECES_DEFAULT {
-        assert!(stops, "{pieces} pieces");
-    }
-    if pieces == t3dd_topology::PROBE_PIECES_LEAST {
-        assert!(!stops, "{pieces} piece");
-    }
+    assert!(stops || !pieces_of_the_default_or_more());
     let run = run_probe_loop(length.iterations, &slow, Some(cut));
     assert_eq!(run.is_whole(), !stops, "{run:?}");
-    assert_eq!(run.iterations_done < run.iterations, stops, "{run:?}");
     assert!(run.duration > cut);
     let piece = piece_of(length.iterations) * 3;
     assert!(
@@ -266,18 +250,11 @@ fn throttle_probe_detects_injected_slowdown() {
         );
     }
     // A slowdown of two, injected: seen, and the run stopped at its cut, before its end when
-    // a reading between two pieces is past it (with the pieces of the default, always), at
-    // its end otherwise (one piece, a clock read at its end only).
+    // a reading between two pieces is past it.
     clock.picos.set(2 * PS_PER_NS);
     let best = reference.best();
     let stops = stops_before_its_end(&clock, length.iterations, cut);
-    let pieces = u64::from(t3dd_topology::PROBE_PIECES);
-    if pieces >= t3dd_topology::PROBE_PIECES_DEFAULT {
-        assert!(stops, "{pieces} pieces");
-    }
-    if pieces == t3dd_topology::PROBE_PIECES_LEAST {
-        assert!(!stops, "{pieces} piece");
-    }
+    assert!(stops || !pieces_of_the_default_or_more());
     let run = run_probe_loop(length.iterations, &clock, Some(cut));
     assert_eq!(run.is_whole(), !stops, "{run:?}");
     assert!(run.duration > cut);

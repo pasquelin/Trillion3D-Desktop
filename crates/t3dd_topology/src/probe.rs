@@ -409,10 +409,37 @@ mod tests {
             assert!(run.is_whole());
             assert_eq!(clock.0.get(), u64::from(pieces) + 1, "{pieces}");
         }
-        // The loop shipped is cut in the pieces of the build.
+        // The loop shipped is cut in the pieces of the build: at most that many, as many as
+        // pieces of the size it rounds up take to cover the run.
         let clock = CountingClock(core::cell::Cell::new(0));
         let _ = run_probe_loop(iterations, &clock, None);
-        assert_eq!(clock.0.get(), u64::from(PROBE_PIECES) + 1);
+        let piece = u64::from(iterations).div_ceil(u64::from(PROBE_PIECES));
+        let pieces = u64::from(iterations).div_ceil(piece);
+        assert!(pieces <= u64::from(PROBE_PIECES));
+        assert_eq!(clock.0.get(), pieces + 1);
+    }
+
+    /// Cut in the pieces of the default, whatever the build gives the loop shipped, a run
+    /// stops at the first reading past its cut, within one piece of it, before its end: the
+    /// stop is tried in every build, where the tests of the loop shipped may not try it (one
+    /// piece, or too few for a reading to fall between the cut and the end).
+    #[test]
+    fn a_run_in_pieces_stops_at_the_first_reading_past_its_cut() {
+        let iterations = u32::try_from(PROBE_PIECES_MOST).unwrap_or(u32::MAX);
+        let pieces = u32::try_from(PROBE_PIECES_DEFAULT).unwrap_or(u32::MAX);
+        let piece = u64::from(iterations).div_ceil(u64::from(pieces));
+        // The clock reads one nanosecond an iteration: the cut lies halfway through the run.
+        let cut = NanoDuration(u64::from(iterations) / 2);
+        let clock = CountingClock(core::cell::Cell::new(0));
+        let run = run_in_pieces(iterations, pieces, &clock, Some(cut));
+        let first_past = (cut.0 / piece + 1) * piece;
+        assert!(first_past < u64::from(iterations));
+        assert!(!run.is_whole());
+        assert_eq!(u64::from(run.iterations_done), first_past);
+        assert_eq!(run.duration, NanoDuration(first_past));
+        assert!(run.duration > cut && run.duration.0 <= cut.0 + piece);
+        // Read at its start and after each piece done, none after the stop.
+        assert_eq!(clock.0.get(), first_past / piece + 1);
     }
 
     #[test]
