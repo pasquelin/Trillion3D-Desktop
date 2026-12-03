@@ -48,7 +48,7 @@ mod apple {
     use std::time::Instant;
 
     use objc2::MainThreadOnly;
-    use objc2::rc::{Retained, Weak};
+    use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2::runtime::NSObjectProtocol;
     use objc2_app_kit::{
         NSAlert, NSApplication, NSButton, NSControl, NSMenu, NSScreen, NSView, NSWindow,
@@ -167,7 +167,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 31] = [
+    const TESTS: [Test<Body>; 32] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -292,6 +292,11 @@ mod apple {
             name: "full_screen_head_one_set_of_buttons_after_the_full_screen",
             allocation: false,
             body: Body::WithSession(full_screen_head_one_set_of_buttons_after_the_full_screen),
+        },
+        Test {
+            name: "window_closed_by_the_loop_destroyed_and_freed",
+            allocation: false,
+            body: Body::WithSession(window_closed_by_the_loop_destroyed_and_freed),
         },
         Test {
             name: "full_screen_head_given_back_after_close",
@@ -493,13 +498,17 @@ mod apple {
         }
     }
 
-    /// The windows the loop of events makes, the changes of focus it saw, the windows it saw
-    /// destroyed, and the count of the events at which a caller asks for the buttons again
-    /// (presentation.md 15.4: a new size, a new scale, a new theme, the focus).
+    /// The windows the loop of events makes, the window it closes, the changes of focus it saw,
+    /// the windows it saw destroyed, and the count of the events at which a caller asks for the
+    /// buttons again (presentation.md 15.4: a new size, a new scale, a new theme, the focus).
     #[derive(Default)]
     struct Windows {
         asked: Option<WindowAttributes>,
         made: Option<Result<Window, String>>,
+        /// The window the loop drops, inside its handler: there winit hands the handler the
+        /// `Destroyed` of the close. A window dropped outside the loop is closed all the same, but
+        /// winit then finds no handler for the event and drops it.
+        to_close: Option<Window>,
         focus: Vec<(WindowId, bool)>,
         destroyed: Vec<WindowId>,
         layout_events: u32,
@@ -526,6 +535,7 @@ mod apple {
         }
 
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            self.to_close = None;
             if let Some(attributes) = self.asked.take() {
                 self.made = Some(
                     event_loop
@@ -644,6 +654,31 @@ mod apple {
             let appkit = appkit_window(self.main, &window)?;
             self.still(&appkit)?;
             Ok(Made { window, appkit })
+        }
+
+        /// The window closed by winit, until the loop sees its `Destroyed`: the loop drops it
+        /// inside its handler ([`Windows::to_close`]), where winit hands it the event; the delay
+        /// only bounds a fault.
+        fn close(&mut self, made: Made) -> Result<(), String> {
+            let Made { window, appkit } = made;
+            let id = window.id();
+            drop(appkit);
+            self.windows.to_close = Some(window);
+            self.until("the window destroyed", |windows| {
+                windows.destroyed.contains(&id)
+            })
+        }
+
+        /// Runs the loop until nothing keeps `window` alive; the delay only bounds a fault.
+        fn until_freed(&mut self, what: &str, window: &Weak<NSWindow>) -> Result<(), String> {
+            let start = Instant::now();
+            while window.load().is_some() {
+                if start.elapsed() > FAULT_DELAY {
+                    return Err(format!("never: {what}"));
+                }
+                self.turn()?;
+            }
+            Ok(())
         }
 
         /// The window taken to full screen (`true`) or out of it by AppKit, as the green button
@@ -2373,31 +2408,86 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// The close the test of the head given back after a close stands on (presentation.md
+    /// 16.15 (b): the window closed by winit until `Destroyed`), with three buttons made by the
+    /// factory in its content view and held by strong references, as a head holds its own: a
+    /// window closed by [`Session::close`] gives its `Destroyed` to the loop, and once the pool of
+    /// the test is drained nothing keeps it alive, the buttons still held. Red if the window is
+    /// dropped outside the loop (AppKit closes it, but winit finds no handler for the event and
+    /// drops it: the wait never ends); red if the closed window lives on (what the test's own calls
+    /// left to a pool never drained, or a strong hold on a button that kept its window).
+    /// Whether a button held is still in a window is not judged: AppKit takes the window from the
+    /// views it held when it frees it. Runs in hidden windows.
+    fn window_closed_by_the_loop_destroyed_and_freed(session: &mut Session) -> Ran {
+        let (window, buttons) = autoreleasepool(|_| {
+            let made = session.editor_window(SIZE)?;
+            let buttons = factory_buttons_in_content(&made.appkit, session.main)?;
+            let window = Weak::from_retained(&made.appkit);
+            session.close(made)?;
+            Ok::<_, String>((window, buttons))
+        })?;
+        session.until_freed("the window closed freed, the buttons still held", &window)?;
+        drop(buttons);
+        Ok(Outcome::Passed)
+    }
+
+    /// Close, minimize and zoom made by the factory for the style of `window`, added to its
+    /// content view, and held.
+    fn factory_buttons_in_content(
+        window: &NSWindow,
+        main: MainThreadMarker,
+    ) -> Result<[Retained<NSButton>; 3], String> {
+        let content = window.contentView().ok_or("no content view")?;
+        let make = |kind| {
+            NSWindow::standardWindowButton_forStyleMask(kind, window.styleMask(), main)
+                .ok_or("the factory made no button")
+        };
+        let buttons = [
+            make(NSWindowButton::CloseButton)?,
+            make(NSWindowButton::MiniaturizeButton)?,
+            make(NSWindowButton::ZoomButton)?,
+        ];
+        for button in &buttons {
+            content.addSubview(button);
+        }
+        Ok(buttons)
+    }
+
     /// presentation.md 16.15 (b): the head held in full screen, the window closed by winit until
-    /// `Destroyed`, then the head given back, which takes no window. Red if the giving back panics
-    /// (the runner says so) or brings the binary down. Notes say, just before the call, how many
-    /// buttons made are still in a window, and after it whether the bar was given back (a bar
-    /// already freed by AppKit is not given back). The head is given back whatever failed before;
-    /// then the loop runs while the system leaves the space of the window closed.
+    /// `Destroyed` ([`Session::close`]), then the head given back, which takes no window. Red if
+    /// the giving back panics (the runner says so) or brings the binary down. The window is made,
+    /// held and closed in a pool drained before the giving back, so that what the test's own calls
+    /// left there keeps nothing alive; the loop then runs until the window is freed, its delay
+    /// only bounding the wait (AppKit may keep a window of a space it is leaving). Notes say, just
+    /// before the call, whether the window was freed and how many buttons made are still in a
+    /// window, and after it whether the bar was given back (a bar already freed by AppKit is not
+    /// given back). The head is given back whatever failed before; then the loop runs while the
+    /// system leaves the space of the window closed.
     fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
-        let made = session.editor_window(SIZE)?;
-        let side = seen(&made.appkit)?.side();
         let mut head = None;
-        let entered = session.full_screen(&made, true).and_then(|()| {
-            let answer = session.hold(&made, &mut head)?;
-            let buttons = made_buttons(&made.appkit, side)?;
-            held(answer).map(|_| buttons)
-        });
-        let Made { window, appkit } = made;
-        let id = window.id();
-        drop(window);
-        drop(appkit);
-        let closed = session.until("the window destroyed", |windows| {
-            windows.destroyed.contains(&id)
-        });
+        let (window, entered, closed) = autoreleasepool(|_| {
+            let made = session.editor_window(SIZE)?;
+            let side = seen(&made.appkit)?.side();
+            let window = Weak::from_retained(&made.appkit);
+            let entered = session.full_screen(&made, true).and_then(|()| {
+                let answer = session.hold(&made, &mut head)?;
+                let buttons = made_buttons(&made.appkit, side)?;
+                held(answer).map(|_| buttons)
+            });
+            let closed = session.close(made);
+            Ok::<_, String>((window, entered, closed))
+        })?;
+        let freed = if session
+            .until_freed("the window closed freed", &window)
+            .is_ok()
+        {
+            "freed"
+        } else {
+            "still alive past the delay"
+        };
         if let Some(head) = head.take() {
             if let Ok(buttons) = &entered {
                 let in_a_window = buttons
@@ -2405,8 +2495,8 @@ mod apple {
                     .filter(|button| button.window().is_some())
                     .count();
                 println!(
-                    "    note: the window closed, before the giving back: {in_a_window} of the \
-                     three buttons made still in a window"
+                    "    note: the window closed, before the giving back: the window {freed}; \
+                     {in_a_window} of the three buttons made still in a window"
                 );
             }
             let given = session.release(head);
