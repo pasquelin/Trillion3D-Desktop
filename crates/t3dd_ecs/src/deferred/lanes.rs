@@ -736,6 +736,8 @@ impl DeferredCells {
 
     /// Drops the round of `writer` alone: what it recorded since its `begin_writes`, the other
     /// writers untouched (a system run alone that failed, lot L6a). Out of an application.
+    /// The mark of what waits (`waiting`) stays as it is: another writer may wait still, and
+    /// a mark left raised costs the next point a plan, never a change.
     pub(crate) fn drop_round(&self, writer: WriterId) -> Result<(), EcsError> {
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
         let writer = table.live(writer)?;
@@ -916,17 +918,27 @@ impl World {
                 "world.apply_unfinished: the application a failed step had planned could not end"
             );
         }
+        // Whether every lane was emptied: then nothing waits for a point of application, no
+        // record, no refusal to count, no round written.
+        let mut emptied = false;
         if let Ok(table) = self.cells.deferred.writers.try_borrow() {
+            emptied = true;
             for writer in &table.writers {
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
                         log.clear();
                         lane.clear_filled(&mut log);
+                    } else {
+                        emptied = false;
                     }
                 }
                 writer.state.store(round::IDLE, Ordering::Release);
                 writer.sent.store(false, Ordering::Release);
             }
+        }
+        if emptied {
+            // The next point is quiet: it plans nothing for the lanes emptied here.
+            self.cells.deferred.waiting.store(false, Ordering::Release);
         }
         for ops in self.cells.deferred.store_ops.iter() {
             if let Ok(mut ops) = ops.try_borrow_mut() {

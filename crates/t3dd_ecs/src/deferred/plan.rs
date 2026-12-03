@@ -3043,6 +3043,35 @@ mod tests {
         Ok(())
     }
 
+    /// A step abandoned leaves nothing waiting: the next point is quiet, and borrows not even
+    /// the table of the writers, held here elsewhere. The round of one writer dropped alone
+    /// leaves the mark raised: the other writer still waits, and the next point applies it.
+    #[test]
+    fn a_step_abandoned_leaves_the_next_point_quiet() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(2)?;
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        world.drop_deferred();
+        let cells = Arc::clone(&world.cells);
+        {
+            let _held = cells
+                .deferred
+                .writers
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            world.plan_application()?;
+            assert!(!world.apply.planned);
+        }
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        cells.deferred.drop_round(writers[0])?;
+        assert_eq!(world.write_queued_now()?.created, 1);
+        assert_eq!(world.status()?.entities, 1);
+        Ok(())
+    }
+
     #[test]
     fn held_counts_every_list_and_trim_waits_for_the_plan() {
         const N: usize = 100;
