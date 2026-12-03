@@ -1644,7 +1644,7 @@ impl Planner<'_> {
             Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
         // A store empty until now: the stores a destruction walks are found again.
-        self.live_found &= values != 1;
+        self.live_found &= replaced || values != 1;
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -2151,7 +2151,7 @@ impl Planner<'_> {
             Ok((linked, store.len()))
         })?;
         // A store empty until now: the stores a destruction walks are found again.
-        self.live_found &= pairs != 1;
+        self.live_found &= linked != Linked::New || pairs != 1;
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -2859,8 +2859,9 @@ fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(Entity
 mod store_walk_tests {
     use t3dd_tasks::NodeRank;
 
-    use crate::deferred::SystemId;
+    use crate::deferred::{DeferredWriter, SystemId};
     use crate::entity::EntityHandle;
+    use crate::registry::ComponentKey;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, OnTargetDestroyed,
         ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
@@ -2936,9 +2937,9 @@ mod store_walk_tests {
     /// The targets a source ties, each then destroyed by a record of its own.
     const TARGETS: usize = 8;
 
-    /// The searches of the stores and the turns over them of one application that destroys,
-    /// one by one, the `TARGETS` targets a source ties, in a world of the types of `set`.
-    fn walks_of(set: &'static ComponentSet) -> Result<(u64, u64), EcsError> {
+    /// A world of the types of `set`, on a machine of a cache of 128 KiB, with the key of
+    /// `Ties`.
+    fn world_of(set: &'static ComponentSet) -> Result<(World, ComponentKey), EcsError> {
         let mut registry = TypeRegistry::new();
         registry.declare(set);
         let facts = EcsFacts {
@@ -2950,11 +2951,62 @@ mod store_walk_tests {
             max_backlog_ticks: 16,
             step_nanos: 8_333_333,
         };
-        let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
         let ties = world
             .types()
             .key_of_decl(Ties::DECL)
             .ok_or(EcsError::UnknownType)?;
+        Ok((world, ties))
+    }
+
+    /// The searches of the stores of one application that destroys an entity, makes `write`
+    /// on the only entity with a keyed value and its only pair, then destroys another one.
+    fn finds_around(
+        write: &mut dyn FnMut(&mut DeferredWriter<'_>, EntityHandle, EntityHandle),
+    ) -> Result<u64, EcsError> {
+        let (mut world, ties) = world_of(&MANY)?;
+        let holder = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(0.0)),
+            (Note::DECL, &Note(1)),
+        ]))?;
+        let mut made = [EntityHandle::DANGLING; 3];
+        for entity in &mut made {
+            *entity = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        }
+        let [target, first, second] = made;
+        world.relate_now(ties, holder, target, &Ties)?;
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.destroy(first);
+            write(deferred, holder, target);
+            deferred.destroy(second);
+        })?;
+        let finds = world.apply.store_finds;
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, 2);
+        Ok(world.apply.store_finds - finds)
+    }
+
+    /// A write that replaces the only value of a keyed store, or the only pair of a store of
+    /// links, between two destructions, fills no empty store: the stores are searched once.
+    #[test]
+    fn a_replacement_between_two_destructions_searches_the_stores_once() -> Result<(), EcsError> {
+        let replace_value = finds_around(&mut |deferred, holder, _| {
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(replace_value, 1);
+        let replace_pair = finds_around(&mut |deferred, holder, target| {
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(replace_pair, 1);
+        Ok(())
+    }
+
+    /// The searches of the stores and the turns over them of one application that destroys,
+    /// one by one, the `TARGETS` targets a source ties, in a world of the types of `set`.
+    fn walks_of(set: &'static ComponentSet) -> Result<(u64, u64), EcsError> {
+        let (mut world, ties) = world_of(set)?;
         let source = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0.0))]))?;
         let mut targets = [EntityHandle::DANGLING; TARGETS];
         for target in &mut targets {
