@@ -951,12 +951,13 @@ impl ScriptRun {
         let parked = self.person.as_ref().map(|wait| wait.invocation);
         let run = self.source.id().run;
         for track in core::mem::take(&mut self.played_on) {
-            let in_flight = self
+            let awaited = self
                 .waiting
                 .iter()
                 .filter(|(invocation, _, on)| *on == Some(track) && Some(*invocation) != parked)
-                .count();
-            registry.owe_mark(run, track, u32::try_from(in_flight).unwrap_or(u32::MAX));
+                .map(|(invocation, _, _)| *invocation)
+                .collect();
+            registry.owe_mark(run, track, awaited);
         }
     }
 

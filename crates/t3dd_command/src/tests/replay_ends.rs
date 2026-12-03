@@ -267,3 +267,95 @@ fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
     }
     Ok(())
 }
+
+/// The places the table of players of `track` has taken in its windows of duplicates.
+fn places_taken(track: &mut Track) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(track
+        .world
+        .resource::<PlayerTable>()
+        .ok_or("players")?
+        .places_taken())
+}
+
+/// How the person answers the request `token`: approved or refused.
+fn answer(registry: &Registry, token: u64, approve: bool) -> Outcome {
+    let name = if approve {
+        "confirmation.approve"
+    } else {
+        "confirmation.reject"
+    };
+    let answered = registry
+        .call(
+            &mut interface(),
+            CallRequest::json(name, &format!("{{\"token\":\"{token:x}\"}}")),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(answered.status, Status::Done, "{answered:?}");
+    Ok(())
+}
+
+/// A replay driven by its host whose two moves each wait for a person: the first approved and
+/// sent to its track, the second still waiting for its person, the first not applied yet.
+fn first_sent_second_waiting(
+    registry: &Registry,
+) -> Result<(crate::record::ScriptRun, u64), Box<dyn std::error::Error>> {
+    let grants = crate::endpoint::Grants::NONE
+        .grant(crate::decl::Effect::Observe)
+        .under_confirmation(crate::decl::Effect::Control);
+    let script = crate::record::Script::parse(&script_of(&[MOVE, MOVE]))?;
+    let mut run = crate::record::ScriptRun::new(script, 7, grants, true);
+    let tick = t3dd_base::TickIndex(0);
+    let _ = run.submit_due(registry, tick);
+    let (first, _) = run.waits_for_person().ok_or("the first move waits")?;
+    answer(registry, first, true)?;
+    run.take_approved(registry);
+    let _ = run.submit_due(registry, tick);
+    let (second, line) = run.waits_for_person().ok_or("the second move waits")?;
+    assert_eq!(line, 3, "the second move waits");
+    Ok((run, second))
+}
+
+/// After the end of a replay whose first move is still to apply and whose second, stamped
+/// already, is answered without ever reaching its track: the mark waits for the first move,
+/// then frees every place of the replay.
+fn the_mark_waits_for_the_first_move(registry: &Registry, track: &mut Track) -> Outcome {
+    // The answer of the second comes out after the end: it is not one the mark waits for.
+    let _ = drain(registry);
+    assert_eq!(
+        registry.scripts.owed_count(),
+        1,
+        "the first move is still to answer"
+    );
+    track.step(registry);
+    assert_eq!(track.world.value, 1);
+    let _ = drain(registry);
+    assert_eq!(registry.scripts.owed_count(), 0);
+    track.step(registry);
+    assert_eq!(places_taken(track)?, 0, "no place of the replay is held");
+    Ok(())
+}
+
+#[test]
+fn a_refused_call_answered_after_the_end_does_not_send_the_mark() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let (mut run, second) = first_sent_second_waiting(&registry)?;
+    answer(&registry, second, false)?;
+    run.end(&registry);
+    the_mark_waits_for_the_first_move(&registry, &mut track)
+}
+
+#[test]
+fn an_expired_call_answered_after_the_end_does_not_send_the_mark() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let (mut run, _) = first_sent_second_waiting(&registry)?;
+    // A table of no place lets the second go, told as no person confirmed it in time.
+    let mut let_go = Vec::new();
+    registry.confirmations.resize(0, &mut let_go);
+    assert_eq!(let_go.len(), 1, "the second move expires");
+    registry.tell_expired(let_go);
+    run.end(&registry);
+    the_mark_waits_for_the_first_move(&registry, &mut track)
+}

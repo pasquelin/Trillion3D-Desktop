@@ -17,7 +17,7 @@ use crate::endpoint::Grants;
 use crate::envelope::Envelope;
 use crate::error::{CommandError, built};
 use crate::gate::MAIN_TRACK;
-use crate::ids::{JobId, SourceId};
+use crate::ids::{InvocationId, JobId, SourceId};
 use crate::persist::{self, StoragePath};
 use crate::record::{REPLAYED_SOURCE, Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
@@ -45,8 +45,10 @@ pub(crate) struct ScriptInboxes {
 struct OwedMark {
     run: u32,
     track: TrackId,
-    /// The game actions of the replay on the track still to answer.
-    in_flight: u32,
+    /// The game actions of the replay on the track still to answer, by their invocations: the
+    /// answer of another call (one a person refused, or one that expired, as it waited for a
+    /// person at the end) takes none of them out.
+    awaited: Vec<InvocationId>,
 }
 
 struct ScriptInbox {
@@ -175,7 +177,7 @@ impl Registry {
             let plays = run != 0 && envelope.stamp.is_some();
             if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
                 if plays {
-                    self.answered_after_end(run, envelope.track);
+                    self.answered_after_end(run, envelope.track, envelope.invocation);
                 }
                 return Some(envelope);
             }
@@ -186,7 +188,7 @@ impl Registry {
                 let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
                     // Under the lock of the inboxes: the end of its replay counted it already.
                     if plays {
-                        self.answered_after_end(run, envelope.track);
+                        self.answered_after_end(run, envelope.track, envelope.invocation);
                     }
                     return Some(envelope);
                 };
@@ -228,38 +230,44 @@ impl Registry {
         run.end(self);
     }
 
-    /// The track `track` owes the mark of the end of the replay `run`, once its `in_flight`
-    /// game actions there are answered.
-    pub(crate) fn owe_mark(&self, run: u32, track: TrackId, in_flight: u32) {
+    /// The track `track` owes the mark of the end of the replay `run`, once its game actions
+    /// `awaited` there are answered.
+    pub(crate) fn owe_mark(&self, run: u32, track: TrackId, awaited: Vec<InvocationId>) {
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
         marks.push(OwedMark {
             run,
             track,
-            in_flight,
+            awaited,
         });
         self.scripts.set_owed(&marks);
     }
 
-    /// A game action of the replay `run` on `track` answered after the end of that replay: the
-    /// mark it owes goes once none is left to answer. Nothing but one atomic read when no mark
-    /// is owed.
-    fn answered_after_end(&self, run: u32, track: TrackId) {
+    /// The game action `invocation` of the replay `run` on `track` answered after the end of
+    /// that replay: the mark it owes goes once none it awaits is left. An answer it does not
+    /// await changes nothing. Nothing but one atomic read when no mark is owed.
+    fn answered_after_end(&self, run: u32, track: TrackId, invocation: InvocationId) {
         if self.scripts.owed.load(Ordering::Acquire) == 0 {
             return;
         }
         let Ok(mut marks) = self.scripts.marks.lock() else {
             return;
         };
-        let Some(at) = marks
-            .iter()
-            .position(|mark| mark.run == run && mark.track == track && mark.in_flight > 0)
-        else {
+        let Some((at, rank)) = marks.iter().enumerate().find_map(|(at, mark)| {
+            (mark.run == run && mark.track == track)
+                .then(|| {
+                    mark.awaited
+                        .iter()
+                        .position(|awaited| *awaited == invocation)
+                })
+                .flatten()
+                .map(|rank| (at, rank))
+        }) else {
             return;
         };
-        marks[at].in_flight -= 1;
-        if marks[at].in_flight == 0 && self.deposit_mark(run, track) {
+        marks[at].awaited.swap_remove(rank);
+        if marks[at].awaited.is_empty() && self.deposit_mark(run, track) {
             marks.swap_remove(at);
             self.scripts.set_owed(&marks);
         }
@@ -277,7 +285,7 @@ impl Registry {
             return;
         };
         marks.retain(|mark| {
-            if mark.in_flight > 0 {
+            if !mark.awaited.is_empty() {
                 return self.track(mark.track).is_some();
             }
             !self.deposit_mark(mark.run, mark.track)

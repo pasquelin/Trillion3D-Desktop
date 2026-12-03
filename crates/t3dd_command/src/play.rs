@@ -704,6 +704,15 @@ impl PlayerTable {
         }
     }
 
+    /// The places taken in the windows of duplicates, every player together.
+    #[cfg(test)]
+    pub(crate) fn places_taken(&self) -> usize {
+        self.windows
+            .iter()
+            .filter(|window| window.source.is_some())
+            .count()
+    }
+
     /// Copies this table into `dst`, of the same capacity: no allocation.
     pub fn copy_into(&self, dst: &mut PlayerTable) {
         dst.rows.clear();
