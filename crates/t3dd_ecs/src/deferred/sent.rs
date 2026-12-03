@@ -132,7 +132,8 @@ impl World {
     ///
     /// The table of the writers stays in the world, borrowed for writing, while the commands
     /// run. A command that reaches the table again finds it lent: a call that needs it is
-    /// refused as `Busy`; a call that only reports on it or tidies it passes it by
+    /// refused as `Busy` (a rekey is refused before reaching it, by a graph bound or by the
+    /// second handle of the cells); a call that only reports on it or tidies it passes it by
     /// (`sent_commands_pending` says none waits; the bytes held count none of the lanes, and a
     /// trim gives none back).
     /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
@@ -185,8 +186,8 @@ impl World {
             }
             let current = *writer.round.get_mut();
             // `read_in_order` still borrows each case on its own and gives no value for a case
-            // lent; none can be while the drain holds the table, so a case without a value is a
-            // fault of construction, refused.
+            // lent; none can be while the drain holds the table. Were one met all the same, a
+            // fault of construction, it is refused as `Busy`, what this read has always given.
             for case in writer.cases.get_mut().read_in_order() {
                 if !case.written {
                     continue;
