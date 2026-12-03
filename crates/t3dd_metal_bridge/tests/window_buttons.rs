@@ -32,6 +32,11 @@
 //! "skipped" then; `--shown` shows the windows and runs them, a pass to make when the person at the
 //! machine expects it. Each window lives only for its test; every wait has its bound, and the bound
 //! is a failure.
+//!
+//! **The exceptions of Objective-C are traced**: one thrown by AppKit crosses a test without the
+//! hook of Rust and cannot be caught by the runner, so the binary runs itself again with the
+//! variables of the runtime that print each throw and its stack (`traced`): the stack names the
+//! call that threw, even when a destructor raises again on the way out and the process aborts.
 
 /// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
 #[cfg(target_os = "macos")]
@@ -45,6 +50,7 @@ mod fault_delay;
 mod apple {
     use core::ffi::c_void;
     use core::time::Duration;
+    use std::os::unix::process::ExitStatusExt;
     use std::time::Instant;
 
     use objc2::MainThreadOnly;
@@ -167,7 +173,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 32] = [
+    const TESTS: [Test<Body>; 33] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -327,6 +333,11 @@ mod apple {
             name: "title_bar_guard_round_trip_exact",
             allocation: false,
             body: Body::WithSession(title_bar_guard_round_trip_exact),
+        },
+        Test {
+            name: "exceptions_of_the_system_traced",
+            allocation: false,
+            body: Body::Alone(exceptions_of_the_system_traced),
         },
     ];
 
@@ -2462,7 +2473,9 @@ mod apple {
     /// before the call, whether the window was freed and how many buttons made are still in a
     /// window, and after it whether the bar was given back (a bar already freed by AppKit is not
     /// given back). The head is given back whatever failed before; then the loop runs while the
-    /// system leaves the space of the window closed.
+    /// system leaves the space of the window closed, and a new window is taken to full screen and
+    /// out, then closed: a fault the close and the giving back leave behind in AppKit, which would
+    /// bring the binary down at the next full screen, falls in this test, not in the next one.
     fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2507,6 +2520,15 @@ mod apple {
         }
         closed?;
         let _ = entered?;
+        let after = session.editor_window(SIZE)?;
+        let cycle = session.through_full_screen(&after, |_| Ok(()));
+        let closed_after = session.close(after);
+        println!(
+            "    note: after the giving back, a new window taken to full screen and out: {}",
+            if cycle.is_ok() { "done" } else { "failed" }
+        );
+        cycle?;
+        closed_after?;
         Ok(Outcome::Passed)
     }
 
@@ -2706,6 +2728,23 @@ mod apple {
         })
     }
 
+    /// The runtime of Objective-C of this process prints each exception it throws, with the stack
+    /// of the throw: every variable of [`TRACE_EXCEPTIONS`] is set, by [`traced`] or by the person
+    /// running the binary. Red if the tests run without one of them (`main` calling [`run`]
+    /// itself): an exception of AppKit would then cross a test unseen, and one raised again by a
+    /// destructor on the way out would leave only "panic in a destructor during cleanup".
+    fn exceptions_of_the_system_traced() -> Ran {
+        let unset: Vec<&str> = TRACE_EXCEPTIONS
+            .iter()
+            .filter(|(name, _)| std::env::var_os(name).is_none())
+            .map(|(name, _)| *name)
+            .collect();
+        check(unset.is_empty(), || {
+            format!("the runtime of Objective-C runs the tests without {unset:?}")
+        })?;
+        Ok(Outcome::Passed)
+    }
+
     /// The choice of the runner on `arguments`, with `own_flags`.
     fn chosen<const N: usize>(
         arguments: &[&str],
@@ -2775,9 +2814,61 @@ mod apple {
         }))
     }
 
+    /// Fixed (format): the variables the runtime of Objective-C reads when a process starts, and
+    /// the value that makes it print each exception it throws (`objc[pid]: EXCEPTIONS: throwing
+    /// …, a NSException`) with the stack of the throw, whether a handler catches it or not.
+    const TRACE_EXCEPTIONS: [(&str, &str); 2] = [
+        ("OBJC_PRINT_EXCEPTIONS", "YES"),
+        ("OBJC_PRINT_EXCEPTION_THROW", "YES"),
+    ];
+
+    /// Runs the tests with the exceptions of Objective-C traced; the code of the process. An
+    /// exception of AppKit unwinds through a test without the hook of Rust, so nothing says it:
+    /// the runner cannot catch it (Rust aborts), and a destructor that calls AppKit on the way out
+    /// may raise one again, which leaves only "panic in a destructor during cleanup". Traced, the
+    /// stack of each throw names the call that threw it. The runtime reads its variables only when
+    /// a process starts: if one of [`TRACE_EXCEPTIONS`] is unset, the binary runs itself again,
+    /// with the same arguments and those set (a value given by the person running it is kept),
+    /// and takes the child's code; a child ended by a signal gives a failure, which it names.
+    pub(crate) fn traced() -> i32 {
+        let unset: Vec<(&str, &str)> = TRACE_EXCEPTIONS
+            .into_iter()
+            .filter(|(name, _)| std::env::var_os(name).is_none())
+            .collect();
+        if unset.is_empty() {
+            return run();
+        }
+        let binary = match std::env::current_exe() {
+            Ok(binary) => binary,
+            Err(error) => {
+                eprintln!("error: the binary is not found to run it traced: {error}");
+                return 1;
+            }
+        };
+        match std::process::Command::new(binary)
+            .args(std::env::args_os().skip(1))
+            .envs(unset)
+            .status()
+        {
+            Ok(status) => status.code().unwrap_or_else(|| {
+                eprintln!(
+                    "error: the run traced ended by the signal {}",
+                    status
+                        .signal()
+                        .map_or_else(|| "unknown".to_owned(), |signal| signal.to_string())
+                );
+                1
+            }),
+            Err(error) => {
+                eprintln!("error: the binary is not run again traced: {error}");
+                1
+            }
+        }
+    }
+
     /// Runs the tests the arguments choose, each with the session if it needs one (without a
-    /// screen, those say "skipped"); the code of the process.
-    pub(crate) fn run() -> i32 {
+    /// screen, those say "skipped"), in this process.
+    fn run() -> i32 {
         main_thread_runner::run(
             "the tests of the buttons of a window",
             &TESTS,
@@ -2794,5 +2885,5 @@ mod apple {
 
 fn main() {
     #[cfg(target_os = "macos")]
-    std::process::exit(apple::run());
+    std::process::exit(apple::traced());
 }
