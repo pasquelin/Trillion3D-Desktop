@@ -1317,6 +1317,8 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use objc2::runtime::NSObject;
+
     use super::*;
 
     /// The size of the window of the double, in points.
@@ -2048,6 +2050,26 @@ mod tests {
                 "{case}: (windows ignoring the mouse, content views hidden), the head given back"
             );
         }
+    }
+
+    /// `weak_reference_still_gives_only_its_object` (presentation.md 16.16, the bar replaced in
+    /// part): on the real runtime of Objective-C, with no window and off the main thread, a weak
+    /// reference gives its own object, not another object alive, and nothing once its object is
+    /// freed. The comparison a part of AppKit is matched with (its gesture `kept_as`), and the one
+    /// of the container of the buttons of a window (`TitleBar::holds`). Red if the comparison is
+    /// only whether the reference gives something, or always true.
+    #[test]
+    fn weak_reference_still_gives_only_its_object() {
+        let object = NSObject::new();
+        let other = NSObject::new();
+        let weak = Weak::from_retained(&object);
+        assert!(still_gives(&weak, &object), "its own object not given");
+        assert!(!still_gives(&weak, &other), "another object alive given");
+        drop(object);
+        assert!(
+            !still_gives(&weak, &other),
+            "an object given once its own is freed"
+        );
     }
 
     /// The factory refuses: `Unheld { FactoryRefused }`, the plan never asked, nothing written.
