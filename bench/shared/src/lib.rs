@@ -1899,7 +1899,11 @@ fn load_averages(text: &str) -> Value {
         .collect()
 }
 
-fn machine_facts() -> Value {
+/// The machine as a result writes it (`machine` of the envelope): its model, its chip, its cores
+/// of performance and of efficiency, its memory, its system and the version and build of it.
+/// The one reading of it, for the envelope and for a bench that compares a result with this
+/// machine (`ordonnanceur`, its control).
+pub fn machine_facts() -> Value {
     let sysctl = |key: &str| text("sysctl", &["-n", key]).unwrap_or_else(|e| e);
     let sw = |flag: &str| text("sw_vers", &[flag]).unwrap_or_else(|e| e);
     json!({

@@ -4,7 +4,7 @@
 
 use bench_runner::{
     MachineSettings, ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes,
-    clock_step_ns, git, given_folder, hide_personal, setting_text, text, utc_now, whole_setting,
+    clock_step_ns, git, given_folder, machine_facts, setting_text, text, utc_now, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -527,24 +527,14 @@ fn read_control(
             });
         }
     };
-    let (settings, machine) = (
-        as_written(by_variable)?,
-        as_written(&MachineSettings::from_environment()?.to_json())?,
-    );
     let measure = Measure {
         commit: bench_commit,
-        settings: &settings,
-        machine: &machine,
+        settings: by_variable,
+        machine: &MachineSettings::from_environment()?.to_json(),
+        machine_facts: &machine_facts(),
         now: &utc_now()?,
     };
     Ok(Control::judged(named, &envelope, &measure))
-}
-
-/// `value` as a result file writes it: the personal folders and names hidden
-/// (`bench_runner::hide_personal`).
-fn as_written(value: &Value) -> Result<Value, Stop> {
-    serde_json::from_str(&hide_personal(&value.to_string()))
-        .map_err(|e| Stop::Failed(format!("hiding the personal folders of {value}: {e}")))
 }
 
 impl Settings {

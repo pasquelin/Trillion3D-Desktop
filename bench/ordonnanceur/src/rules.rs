@@ -14,7 +14,9 @@
 //! two builds hold the same crate, read by the same rule, which must read no gap beyond the
 //! noise on any path ([`Control`]).
 
-use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile};
+use bench_runner::{
+    Gap, hide_personal, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile,
+};
 use serde_json::{Value, json};
 
 use crate::copies::Build;
@@ -322,12 +324,23 @@ pub enum Control {
 pub struct Measure<'a> {
     /// The commit of the bench the measure runs at: the control must have run at it.
     pub commit: &'a str,
-    /// Its settings by variable.
+    /// Its settings by variable, as in force.
     pub settings: &'a Value,
-    /// The settings of its machine side.
+    /// The settings of its machine side, as in force.
     pub machine: &'a Value,
+    /// The machine it runs on, as `bench_runner::machine_facts` reads it at its start: the
+    /// control must have run on the same.
+    pub machine_facts: &'a Value,
     /// Its start, in UTC, in RFC 3339: the control must be of its day.
     pub now: &'a str,
+}
+
+/// `value` as a result file writes it, the personal folders and names hidden
+/// (`bench_runner::hide_personal`): what the measure reads in clear is compared with what the
+/// control's envelope wrote masked, under the same mask.
+fn as_written(value: &Value) -> Result<Value, String> {
+    serde_json::from_str(&hide_personal(&value.to_string()))
+        .map_err(|e| format!("hiding the personal folders of {value}: {e}"))
 }
 
 impl Control {
@@ -417,10 +430,24 @@ fn day_of(date: &str) -> Option<&str> {
 /// does not say « control passed », or its run was not at rest;
 /// its reference is not its head; one of its settings differs from the measure's, but those of
 /// [`NOT_COMPARED`] (its head among them: another head); the settings of its machine side differ;
-/// it is not of the measure's day; it ran at another commit of the bench.
+/// it is not of the measure's day; it ran at another commit of the bench; it ran on another
+/// machine. What the measure reads in clear (its settings, those of its machine side, its
+/// machine) is compared under the mask its result is written with
+/// (docs/design/ordonnanceur.md, amendment 34, point 36).
 fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
-    let (settings, machine, day) = (measure.settings, measure.machine, day_of(measure.now));
     let mut why = Vec::new();
+    let mut written = |value: &Value| {
+        as_written(value).unwrap_or_else(|e| {
+            why.push(e);
+            Value::Null
+        })
+    };
+    let (settings, machine, facts) = (
+        written(measure.settings),
+        written(measure.machine),
+        written(measure.machine_facts),
+    );
+    let day = day_of(measure.now);
     if envelope["bench"] != json!("ordonnanceur") {
         why.push(format!(
             "it is not a result of this bench: {}",
@@ -461,13 +488,20 @@ fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
         // Neither its reference nor any setting can be read: one reason, not one per setting.
         why.push("it writes no settings by variable".to_owned());
     } else {
-        why.extend(settings_refusals(its, settings));
+        why.extend(settings_refusals(its, &settings));
     }
-    if envelope["settings"] != *machine {
+    if envelope["settings"] != machine {
         why.push(format!(
             "the settings of its machine side differ from the measure's: {} (the measure: \
              {machine})",
             envelope["settings"]
+        ));
+    }
+    if envelope["machine"] != facts {
+        why.push(format!(
+            "it ran on another machine, or on this one before its system changed: {} (the \
+             measure: {facts}); the rule holds on this machine on this day only",
+            envelope["machine"]
         ));
     }
     let its_day = envelope["date_utc"].as_str().and_then(day_of);
@@ -823,16 +857,34 @@ mod tests {
         json!({ "noise_iqr_permille": 2000 })
     }
 
-    /// `envelope` of a control judged against the measure of reference `r`.
-    fn judged(envelope: &Value) -> Control {
+    /// The machine the measure runs on, as `machine_facts` reads it.
+    fn facts() -> Value {
+        json!({ "model": "Mac14,6", "chip": "Apple M2 Max", "os": { "version": "27.0" } })
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
+    fn judged_on(envelope: &Value, facts: &Value) -> Control {
         let (settings, machine) = (measure("r"), machine());
         let measure = Measure {
             commit: BENCH_COMMIT,
             settings: &settings,
             machine: &machine,
+            machine_facts: facts,
             now: NOW,
         };
         Control::judged("control.json", envelope, &measure)
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r`, on its machine.
+    fn judged(envelope: &Value) -> Control {
+        judged_on(envelope, &facts())
+    }
+
+    /// Whether the control `envelope` lets the net loss decide: issue 2 when it serves, 3 when
+    /// it does not.
+    fn issue_after(envelope: &Value) -> Value {
+        let control = judged(envelope);
+        decision(&loss(), &control)["issue"].clone()
     }
 
     /// The net loss the measures of these tests read: issue 2 when a control serves.
@@ -853,6 +905,7 @@ mod tests {
             "machine_at_rest": true,
             "date_utc": date,
             "settings": machine(),
+            "machine": facts(),
             "bench_settings": { "settings_by_variable": {
                 HEAD: head,
                 REFERENCE: head,
@@ -943,6 +996,39 @@ mod tests {
             decision(&loss(), &control)["issue"],
             json!(UNDECIDED),
             "{control:?}"
+        );
+    }
+
+    /// (13) A control that ran on another machine proves the rule holds there, not here: it
+    /// does not serve, issue 3.
+    #[test]
+    fn a_control_of_another_machine_does_not_serve() {
+        let good = control_file("h", true, "2026-12-03T08:00:00Z");
+        assert_eq!(issue_after(&good), json!(SLOWER));
+        let mut other = good.clone();
+        other["machine"]["chip"] = json!("Apple M4 Pro");
+        assert_eq!(issue_after(&other), json!(UNDECIDED));
+    }
+
+    /// (13) The machine the measure reads in clear is compared under the mask the control's
+    /// envelope was written with: a value that holds the home folder serves, masked on one side
+    /// and in clear on the other.
+    #[test]
+    fn the_machine_is_compared_under_the_mask_of_the_result() {
+        let Ok(home) = std::env::var("HOME") else {
+            panic!("HOME is not set: the mask of the result cannot be tried");
+        };
+        let mut here = facts();
+        here["model"] = json!(format!("{home}/Mac14,6"));
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        control["machine"] = serde_json::from_str(&hide_personal(&here.to_string()))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(control["machine"], here, "the mask hid nothing");
+        let judged = judged_on(&control, &here);
+        assert_eq!(
+            decision(&loss(), &judged)["issue"],
+            json!(SLOWER),
+            "{judged:?}"
         );
     }
 
