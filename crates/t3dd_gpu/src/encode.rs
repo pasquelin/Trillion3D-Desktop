@@ -386,13 +386,8 @@ impl ImageWork {
         full: Option<ErrorCode>,
     ) {
         if let Err(batch) = list.push(batch) {
-            if let Some(code) = full {
-                self.refuse(code);
-            }
-            self.discard_list(device, list);
-            if let Err(batch) = list.push(batch) {
-                drop(batch);
-            }
+            self.discard_full(device, list, full);
+            let _ = list.push(batch);
         }
     }
 
@@ -406,12 +401,17 @@ impl ImageWork {
         full: Option<ErrorCode>,
     ) {
         if list.push_kept(form).is_err() {
-            if let Some(code) = full {
-                self.refuse(code);
-            }
-            self.discard_list(device, list);
+            self.discard_full(device, list, full);
             let _ = list.push_kept(form);
         }
+    }
+
+    /// Discards the full `list`, first noted as the refusal `full` of the image when given.
+    fn discard_full(&self, device: &GpuDevice, list: &mut BatchList, full: Option<ErrorCode>) {
+        if let Some(code) = full {
+            self.refuse(code);
+        }
+        self.discard_list(device, list);
     }
 
     /// Marks the image in progress refused by `code`: nothing of it is submitted.
@@ -666,13 +666,10 @@ impl ImageWork {
                 words = words.saturating_add(command.words());
                 continue;
             };
-            let ImageTape::Kept(kept) = tape else {
-                *open = true;
-                words = words.saturating_add(command.words());
-                continue;
-            };
-            match kept.choose(device, queue, *open, &mut closures, &mut asked) {
-                Some((part, slot)) => {
+            if let ImageTape::Kept(kept) = tape {
+                if let Some((part, slot)) =
+                    kept.choose(device, queue, *open, &mut closures, &mut asked)
+                {
                     let note = KeptNote {
                         queue,
                         part,
@@ -687,13 +684,13 @@ impl ImageWork {
                         self.refuse(codes::TABLE_FULL);
                     }
                     *open = false;
+                    continue;
                 }
-                None => {
-                    reencoded += 1;
-                    *open = true;
-                    words = words.saturating_add(command.words());
-                }
+                reencoded += 1;
             }
+            // Encoded in its block.
+            *open = true;
+            words = words.saturating_add(command.words());
         }
         if reencoded > 0 {
             // Relaxed: a count shown, never a proof.
