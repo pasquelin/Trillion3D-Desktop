@@ -176,7 +176,6 @@ pub(crate) struct ApplyState {
     cascade: Vec<EntityHandle>,
     /// The entities of a cascade of another machine, left as they are in `remote`.
     spared: Vec<EntityHandle>,
-    sources: Vec<EntityHandle>,
     doomed: BitSet,
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
@@ -273,7 +272,6 @@ impl ApplyState {
             bytes(&self.spans),
             bytes(&self.cascade),
             bytes(&self.spared),
-            bytes(&self.sources),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
             bytes(&self.asking),
@@ -306,7 +304,6 @@ impl ApplyState {
         self.spans = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
-        self.sources = Vec::new();
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
@@ -2296,26 +2293,21 @@ impl Planner<'_> {
                 .map_or(OnTargetDestroyed::Remove, |relation| {
                     relation.on_target_destroyed
                 });
-            let ApplyState {
-                records, sources, ..
-            } = &mut *self.st;
+            let records = &mut self.st.records;
             let node = self.node;
             let mut pairs = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            sources.clear();
-            pairs.sources_of(entity, &mut |source, _| sources.push(source));
-            for &source in sources.iter() {
-                match rule {
-                    OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                        pairs.unlink(source, entity);
-                    }
-                    OnTargetDestroyed::KeepDangling => {
-                        pairs.dangle(source, entity);
-                    }
-                }
+            // Each pair taken at the head of the ring of the target, in its order.
+            let unlinked = &mut |source| {
                 records.extend(
                     link_records(source, entity, relation, StructureKind::Unrelate)
                         .map(|record| record.at_node(node)),
                 );
+            };
+            match rule {
+                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
+                    pairs.unlink_target(entity, unlinked);
+                }
+                OnTargetDestroyed::KeepDangling => pairs.dangle_target(entity, unlinked),
             }
             self.change.touch(&[relation]);
         }
@@ -2777,7 +2769,6 @@ mod tests {
         state.spans.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
-        state.sources.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
         state.asking.reserve(N);
@@ -2794,7 +2785,7 @@ mod tests {
                 + size_of::<StructureRecord>()
                 + 2 * handle
                 + size_of::<(ArchetypeId, usize, bool)>()
-                + 3 * handle
+                + 2 * handle
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()

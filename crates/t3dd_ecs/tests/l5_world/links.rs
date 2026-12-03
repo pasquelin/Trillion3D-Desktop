@@ -12,23 +12,52 @@ use t3dd_ecs::{
 use crate::apply::deferred_world;
 use crate::support::{Bundle, CHUNK_SIZES, ChildOf, Holds, Outcome, PartOf, Remembers, key};
 
-/// The destructions an observer saw, entity by entity.
+/// The records an observer saw, in their order: the kind and the entity of each.
 #[derive(Clone, Default)]
-struct Deaths {
-    seen: Arc<RwLock<Vec<EntityHandle>>>,
+struct Journal {
+    seen: Arc<RwLock<Vec<(StructureKind, EntityHandle)>>>,
 }
 
-impl StructureObserver for Deaths {
+impl Journal {
+    /// The records seen since the last call, taken.
+    fn take(&self) -> Vec<(StructureKind, EntityHandle)> {
+        self.seen
+            .write()
+            .map(|mut seen| core::mem::take(&mut *seen))
+            .unwrap_or_default()
+    }
+}
+
+impl StructureObserver for Journal {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
         if let Ok(mut seen) = self.seen.write() {
             seen.extend(
                 records
                     .iter()
-                    .filter(|record| record.kind() == StructureKind::Destroy)
-                    .map(StructureRecord::entity),
+                    .map(|record| (record.kind(), record.entity())),
             );
         }
     }
+}
+
+/// The targets of `source` by the link `L`, in the order of its links.
+fn targets_of<L: t3dd_ecs::Component>(
+    world: &World,
+    source: EntityHandle,
+) -> Result<Vec<EntityHandle>, EcsError> {
+    let mut targets = Vec::new();
+    world.for_each_target(key::<L>(world)?, source, &mut |target, _| {
+        targets.push(target)
+    })?;
+    Ok(targets)
+}
+
+/// The two records of a pair unlinked from `source` to `target`.
+fn unlinked(source: EntityHandle, target: EntityHandle) -> [(StructureKind, EntityHandle); 2] {
+    [
+        (StructureKind::Unrelate, source),
+        (StructureKind::LinkTarget, target),
+    ]
 }
 
 /// Records `f` in one block of `writer`, then applies it.
@@ -52,8 +81,8 @@ fn entities(world: &mut World, count: u16) -> Result<Vec<EntityHandle>, EcsError
 #[test]
 fn relation_cascade_destroys_once() -> Outcome {
     let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
-    let deaths = Deaths::default();
-    world.add_structure_observer(Box::new(deaths.clone()));
+    let journal = Journal::default();
+    world.add_structure_observer(Box::new(journal.clone()));
     let made = entities(&mut world, 5)?;
     let (a, b, c, d, keep) = (made[0], made[1], made[2], made[3], made[4]);
     // A is a part of B, B a part of A: a cycle. C and D are parts of A; D is also a child of C.
@@ -72,22 +101,101 @@ fn relation_cascade_destroys_once() -> Outcome {
         deferred.destroy(a);
     })?;
     assert_eq!(report.destroyed, 4);
-    let seen = deaths
-        .seen
-        .read()
-        .map(|seen| seen.clone())
-        .unwrap_or_default();
+    let seen: Vec<EntityHandle> = journal
+        .take()
+        .into_iter()
+        .filter(|(kind, _)| *kind == StructureKind::Destroy)
+        .map(|(_, entity)| entity)
+        .collect();
     assert_eq!(seen.len(), 4);
     for entity in [a, b, c, d] {
         assert_eq!(seen.iter().filter(|seen| **seen == entity).count(), 1);
         assert!(!world.contains(entity));
     }
     assert_eq!(census.live(), [keep]);
-    let holds = key::<Holds>(&world)?;
-    let mut targets = 0;
-    world.for_each_target(holds, keep, &mut |_, _| targets += 1)?;
-    assert_eq!(targets, 0);
+    assert!(targets_of::<Holds>(&world, keep)?.is_empty());
     assert_eq!(world.status()?.links, 0);
+    Ok(())
+}
+
+#[test]
+fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
+    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let journal = Journal::default();
+    world.add_structure_observer(Box::new(journal.clone()));
+    let made = entities(&mut world, 7)?;
+    let (holder, other, targets) = (made[0], made[1], &made[2..]);
+    // The holder holds and remembers five targets; the other holds the middle one.
+    deferred(&mut world, writers[0], &mut |deferred| {
+        for &target in targets {
+            deferred.relate(holder, target, Holds);
+            deferred.relate(holder, target, Remembers);
+        }
+        deferred.relate(other, targets[2], Holds);
+    })?;
+    journal.take();
+    // The middle one destroyed: only its pairs go, the others keep their order; `remove` takes
+    // its pairs in the order of its sources, then `keep_dangling` leaves its own.
+    let middle = targets[2];
+    deferred(&mut world, writers[0], &mut |deferred| {
+        deferred.destroy(middle)
+    })?;
+    let mut expected = vec![(StructureKind::Destroy, middle)];
+    expected.extend(unlinked(holder, middle));
+    expected.extend(unlinked(other, middle));
+    expected.extend(unlinked(holder, middle));
+    assert_eq!(journal.take(), expected);
+    let kept = [targets[0], targets[1], targets[3], targets[4]];
+    assert_eq!(targets_of::<Holds>(&world, holder)?, kept);
+    assert!(targets_of::<Holds>(&world, other)?.is_empty());
+    let dangling = EntityHandle::DANGLING;
+    assert_eq!(
+        targets_of::<Remembers>(&world, holder)?,
+        [targets[0], targets[1], dangling, targets[3], targets[4]]
+    );
+    // Every other target destroyed: no pair held is left, every pair remembered dangles.
+    deferred(&mut world, writers[0], &mut |deferred| {
+        for target in kept {
+            deferred.destroy(target);
+        }
+    })?;
+    assert!(targets_of::<Holds>(&world, holder)?.is_empty());
+    assert_eq!(targets_of::<Remembers>(&world, holder)?, [dangling; 5]);
+    assert_eq!(world.status()?.links, 5);
+    Ok(())
+}
+
+#[test]
+fn a_destruction_cleans_its_links_in_the_order_of_their_names() -> Outcome {
+    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let journal = Journal::default();
+    world.add_structure_observer(Box::new(journal.clone()));
+    let made = entities(&mut world, 6)?;
+    let (doomed, held, remembered, holder, rememberer, child) =
+        (made[0], made[1], made[2], made[3], made[4], made[5]);
+    // Linked in the order of the keys of the types, never of their names.
+    deferred(&mut world, writers[0], &mut |deferred| {
+        deferred.relate(rememberer, doomed, Remembers);
+        deferred.relate(holder, doomed, Holds);
+        deferred.relate(doomed, remembered, Remembers);
+        deferred.relate(doomed, held, Holds);
+        deferred.relate(child, doomed, ChildOf { order: 0 });
+    })?;
+    journal.take();
+    deferred(&mut world, writers[0], &mut |deferred| {
+        deferred.destroy(doomed)
+    })?;
+    // First the pairs it is the source of, then those that target it, each type in the order
+    // of its name: `child_of`, `holds`, `remembers`; then the child of the cascade.
+    let mut expected = vec![(StructureKind::Destroy, doomed)];
+    expected.extend(unlinked(doomed, held));
+    expected.extend(unlinked(doomed, remembered));
+    expected.extend(unlinked(child, doomed));
+    expected.extend(unlinked(holder, doomed));
+    expected.extend(unlinked(rememberer, doomed));
+    expected.push((StructureKind::Destroy, child));
+    assert_eq!(journal.take(), expected);
+    assert_eq!(world.status()?.links, 1);
     Ok(())
 }
 
@@ -108,15 +216,8 @@ fn a_destroyed_target_follows_the_rule_of_its_link() -> Outcome {
     // source goes.
     assert_eq!(report.destroyed, 2);
     assert!(world.contains(holder) && world.contains(rememberer) && !world.contains(part));
-    let mut held = Vec::new();
-    world.for_each_target(key::<Holds>(&world)?, holder, &mut |target, _| {
-        held.push(target)
-    })?;
-    assert!(held.is_empty());
-    let mut remembered = Vec::new();
-    world.for_each_target(key::<Remembers>(&world)?, rememberer, &mut |target, _| {
-        remembered.push(target)
-    })?;
+    assert!(targets_of::<Holds>(&world, holder)?.is_empty());
+    let remembered = targets_of::<Remembers>(&world, rememberer)?;
     assert_eq!(remembered.len(), 1);
     assert!(!world.contains(remembered[0]));
     Ok(())

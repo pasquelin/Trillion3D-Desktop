@@ -69,6 +69,12 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     /// Unlinks every pair of the source `source`, calling `f` with the target of each, in the
     /// order of the links.
     fn unlink_source(&mut self, source: EntityHandle, f: &mut dyn FnMut(EntityHandle));
+    /// Unlinks every pair of the target `target`, calling `f` with the source of each, in the
+    /// order of the ring: each pair taken at the head of the ring, O(1).
+    fn unlink_target(&mut self, target: EntityHandle, f: &mut dyn FnMut(EntityHandle));
+    /// Keeps every pair of the target `target`, its target dangling, calling `f` with the
+    /// source of each, in the order of the ring: each pair taken at the head of the ring, O(1).
+    fn dangle_target(&mut self, target: EntityHandle, f: &mut dyn FnMut(EntityHandle));
     /// Whether `source` is the source of a pair: the head of its ring, one read.
     fn has_targets(&self, source: EntityHandle) -> bool;
     /// Whether `target` is the target of a pair: the head of its ring, one read.
@@ -420,6 +426,25 @@ impl<T: Reflected> PairColumn for PairStore<T> {
                 f(pair.target);
             }
             self.remove_pair(head);
+        }
+    }
+
+    fn unlink_target(&mut self, target: EntityHandle, f: &mut dyn FnMut(EntityHandle)) {
+        while let Some(head) = self.head(Ring::Target, target) {
+            if let Some(pair) = self.pairs.get(head) {
+                f(pair.source);
+            }
+            self.remove_pair(head);
+        }
+    }
+
+    fn dangle_target(&mut self, target: EntityHandle, f: &mut dyn FnMut(EntityHandle)) {
+        while let Some(head) = self.head(Ring::Target, target) {
+            self.remove_from(Ring::Target, target, head);
+            if let Some(pair) = self.pairs.get_mut(head) {
+                f(pair.source);
+                pair.target = EntityHandle::DANGLING;
+            }
         }
     }
 
