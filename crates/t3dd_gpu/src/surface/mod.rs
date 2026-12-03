@@ -695,10 +695,7 @@ pub(crate) mod tests {
         // Each its record, its output and its last number.
         let records: Vec<_> = device.surfaces.live().collect();
         assert_eq!(records.len(), 2);
-        let word = |texture: TextureId| {
-            let raw = texture.raw();
-            Some((raw.index(), raw.generation().get()))
-        };
+        let word = |texture: TextureId| Some(texture.raw());
         let by_rank = |rank: u32| records.iter().find(|record| record.rank == rank);
         let (a, b) = (
             by_rank(first.record.rank).unwrap_or_else(|| panic!("the first record")),

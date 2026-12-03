@@ -10,7 +10,7 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
-use t3dd_base::{FrameIndex, NanoDuration};
+use t3dd_base::{FrameIndex, NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId};
 
 use crate::backend::surface::{
@@ -224,8 +224,8 @@ pub(crate) struct SurfaceSnapshot {
     pub(crate) mode: Option<PresentMode>,
     /// The bound of the last acquisition.
     pub(crate) acquire_bound: AcquireBound,
-    /// The handle word of the last output presented, rank and generation; `None` before any.
-    pub(crate) output: Option<(u32, u32)>,
+    /// The handle of the last output presented; `None` before any.
+    pub(crate) output: Option<RawHandle>,
     /// The number of the image of the last present.
     pub(crate) frame: FrameIndex,
     /// Its counts, perhaps of two turns side by side.
@@ -425,12 +425,13 @@ impl SurfaceTable {
     pub(crate) fn write_present(
         &self,
         id: RecordId,
-        output: (u32, u32),
+        output: RawHandle,
         frame: FrameIndex,
         counters: &SurfaceCounters,
     ) {
         self.write(id.rank, |record| {
-            let word = (u64::from(output.1) << u32::BITS) | u64::from(output.0);
+            let word =
+                (u64::from(output.generation().get()) << u32::BITS) | u64::from(output.index());
             record.output.store(word, Ordering::Relaxed);
             record.frame.store(frame.0, Ordering::Relaxed);
             for (word, value) in record.counters.iter().zip(counter_words(counters)) {
@@ -540,10 +541,16 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         modes: record.modes.load(Ordering::Relaxed),
         mode: PresentMode::ALL.get(byte(&record.mode)).copied(),
         acquire_bound,
-        output: (output != 0).then_some((
-            u32::try_from(output & u64::from(u32::MAX)).unwrap_or(0),
-            u32::try_from(output >> u32::BITS).unwrap_or(0),
-        )),
+        // A generation is never zero: a word of zero, none yet.
+        output: u32::try_from(output >> u32::BITS)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .map(|generation| {
+                RawHandle::new(
+                    u32::try_from(output & u64::from(u32::MAX)).unwrap_or(0),
+                    generation,
+                )
+            }),
         frame: FrameIndex(record.frame.load(Ordering::Relaxed)),
         counters: counters_of(words),
     })

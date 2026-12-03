@@ -120,7 +120,7 @@ impl GpuSurface {
         device.arm_submitted(main, value);
         let counters = self.backend.counters();
         self.table
-            .write_present(self.record, (word.index, word.generation), frame, &counters);
+            .write_present(self.record, output.raw(), frame, &counters);
         Ok(PresentTicket {
             frame,
             point: TimelinePoint {

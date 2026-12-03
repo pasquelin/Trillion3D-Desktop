@@ -16,7 +16,9 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use t3dd_base::{ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, NanoDuration};
-use t3dd_command::{CommandError, ControlCtx, JobCtx, Prepared, StoragePath, StorageRoot};
+use t3dd_command::{
+    CommandError, ControlCtx, FileWrite, JobCtx, Prepared, StoragePath, StorageRoot,
+};
 
 use crate::commands::memory::{Described, handle_named, refusal_without_device};
 use crate::commands::refusal_without_state;
@@ -49,7 +51,7 @@ static GPU_REFUSAL: MessageTemplate =
     MessageTemplate::checked("{refusal}", &["refusal"], None, None);
 
 /// `error` as the answer of a command, its code kept.
-fn gpu_refusal(error: &GpuError) -> CommandError {
+pub(crate) fn gpu_refusal(error: &GpuError) -> CommandError {
     refusal_said(error.code(), error.to_string())
 }
 
@@ -656,23 +658,65 @@ fn role_named(name: &str) -> Result<QueueRole, CommandError> {
 }
 
 /// The instant past which a job of `device` stops waiting: `gpu.wait.max_ms` from now.
-fn deadline_of(device: &GpuDevice) -> Instant {
+pub(crate) fn deadline_of(device: &GpuDevice) -> Instant {
     let now = Instant::now();
     now.checked_add(core::time::Duration::from_nanos(device.watch.wait_max().0))
         .unwrap_or(now)
 }
 
+/// What an export into a PNG file wrote.
+pub(crate) struct PngExported {
+    /// The path written; empty in a dry run.
+    pub(crate) path: String,
+    /// The width and height of the image.
+    pub(crate) extent: [u32; EXTENT_AXES],
+    /// The bytes of the file.
+    pub(crate) bytes: u64,
+    /// The hash of the content of the file.
+    pub(crate) hash: String,
+}
+
+/// Writes the level `mip` of the layer `layer` of `texture` on `device` into a PNG file at
+/// `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
+/// written, which never holds it.
+///
+/// # Errors
+///
+/// Those of `texture_png`, then those of the writing of the file.
+pub(crate) fn export_png(
+    device: Arc<GpuDevice>,
+    texture: TextureId,
+    (mip, layer): (u32, u32),
+    path: &StoragePath,
+    ctx: &mut JobCtx<'_>,
+) -> Result<PngExported, CommandError> {
+    let (file, extent) = texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+    drop(device);
+    let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
+    let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
+        (file.bytes, file.hash.to_string())
+    });
+    Ok(PngExported {
+        path: if written.dry_run {
+            String::new()
+        } else {
+            path.to_text()
+        },
+        extent,
+        bytes,
+        hash,
+    })
+}
+
 #[t3dd_command::command_set(module = "gpu")]
 mod set {
-    use t3dd_command::{
-        CommandError, ControlCtx, FileWrite, JobCtx, JobStep, ObserveCtx, Plan, Prepared,
-    };
+    use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
 
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::{
-        DeviceObject, ReadPart, deadline_of, device_of_job, export_path, gpu_refusal,
-        hand_the_device, named, read_of, read_tight, role_named, texture_png,
+        DeviceObject, ReadPart, deadline_of, device_of_job, export_path, export_png, gpu_refusal,
+        hand_the_device, named, read_of, read_tight, role_named,
     };
     use crate::model::error::GpuError;
     use crate::queue::QueueRole;
@@ -968,28 +1012,15 @@ mod set {
                 what: "an export of a resource that is not a texture",
             }));
         };
-        let (file, extent) = texture_png(
-            &device,
-            texture,
-            (args.mip, args.layer),
-            deadline_of(&device),
-        )?;
-        // The device let go before the file is written: a write never holds it.
-        drop(device);
-        let written = ctx.replace_files(&[FileWrite {
-            path: &path,
-            bytes: &file,
-        }])?;
-        result.path = if written.dry_run {
-            String::new()
-        } else {
-            path.to_text()
+        let exported = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+        let [width, height] = exported.extent;
+        *result = TextureExported {
+            path: exported.path,
+            width,
+            height,
+            bytes: exported.bytes,
+            hash: exported.hash,
         };
-        [result.width, result.height] = extent;
-        if let Some(file) = written.files.first() {
-            result.bytes = file.bytes;
-            result.hash = file.hash.to_string();
-        }
         Ok(JobStep::Done)
     }
 
