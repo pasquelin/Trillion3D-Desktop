@@ -7,7 +7,7 @@
 //! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
 //! is sorted alone, on its rows).
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{FieldPath, RawHandle};
@@ -351,13 +351,16 @@ pub(crate) struct BlockSpan {
 
 /// The state of the round of a writer.
 pub(crate) mod round {
-    /// Fixed (structure): no record waits, the state a round starts in.
+    /// Fixed (structure): no record waits, the state a writer starts in.
     pub(crate) const IDLE: u32 = 0;
     /// Fixed (structure): its records wait for the next point of application.
     pub(crate) const WRITTEN: u32 = 1;
     /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
-    /// The third of the three states of a round, after `IDLE` and `WRITTEN`.
     pub(crate) const APPLIED: u32 = 2;
+    /// Fixed (structure): a round begun, nothing recorded in it yet. Open until the next point
+    /// of application; past a point that had nothing to apply, it is at rest, as `IDLE`
+    /// (`Writer::in_round`). The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
+    pub(crate) const OPEN: u32 = 3;
 }
 
 /// A system that writes deferred changes: its lanes, its cases, its round. A writer is the
@@ -373,10 +376,47 @@ pub(crate) struct Writer {
     pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
     /// The number of the round, one more at each `begin_writes`.
     pub(crate) round: AtomicU32,
-    /// `round::IDLE`, `WRITTEN` or `APPLIED`.
+    /// `round::IDLE`, `OPEN`, `WRITTEN` or `APPLIED`.
     pub(crate) state: AtomicU32,
+    /// The count of the quiet points of application (`DeferredCells::quiet_points`) when its
+    /// round was begun: a round left `OPEN` is open only while no quiet point passed since.
+    pub(crate) opened: AtomicU64,
     /// Whether a command was sent this round: its lanes wait for the boundary.
     pub(crate) sent: AtomicBool,
+}
+
+impl Writer {
+    /// Whether its round is open, its state read once: records that wait for a point of
+    /// application, or a round begun since the last point with nothing recorded yet. `quiet`
+    /// is the count of the quiet points (`DeferredCells::quiet_points`).
+    pub(crate) fn in_round(&self, quiet: u64) -> bool {
+        match self.state.load(Ordering::Acquire) {
+            round::WRITTEN => true,
+            round::OPEN => self.opened.load(Ordering::Acquire) == quiet,
+            _ => false,
+        }
+    }
+
+    /// Whether it waits for something: its round open (`in_round`), or the boundary for the
+    /// commands it sent.
+    pub(crate) fn waits(&self, quiet: u64) -> bool {
+        match self.state.load(Ordering::Acquire) {
+            round::WRITTEN => true,
+            round::OPEN => self.opened.load(Ordering::Acquire) == quiet,
+            round::APPLIED => self.sent.load(Ordering::Acquire),
+            _ => false,
+        }
+    }
+
+    /// Whether it is at rest, with nothing in its lanes: `IDLE`, or a round left empty that a
+    /// quiet point closed.
+    fn at_rest(&self, quiet: u64) -> bool {
+        match self.state.load(Ordering::Acquire) {
+            round::IDLE => true,
+            round::OPEN => self.opened.load(Ordering::Acquire) != quiet,
+            _ => false,
+        }
+    }
 }
 
 /// The table of the writers of a world, and their order by system.
@@ -430,6 +470,15 @@ pub(crate) struct DeferredCells {
     /// The references to set the nodes of store left since the last end of an application:
     /// the value had no such field (an enumeration in another variant, a list too short).
     pub(crate) refs_skipped: core::sync::atomic::AtomicU64,
+    /// Whether something waits for the next point of application: raised by a block that left
+    /// a record or a refusal in its lane (`write_deferred`), taken down by the plan that reads
+    /// it, raised again by a plan stopped on its way. Down, the point has nothing to apply and
+    /// its plan ends at this one read (docs/design/ecs.md §5).
+    pub(crate) waiting: AtomicBool,
+    /// The count of the quiet points of application: those that had nothing to apply. Each
+    /// closes the rounds begun before it and left empty (`Writer::in_round`), without a walk
+    /// of the writers. Written by the plan alone, in its exclusive node.
+    pub(crate) quiet_points: AtomicU64,
 }
 
 impl DeferredCells {
@@ -446,7 +495,14 @@ impl DeferredCells {
             any_references,
             version: core::sync::atomic::AtomicU64::new(0),
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
+            waiting: AtomicBool::new(false),
+            quiet_points: AtomicU64::new(0),
         }
+    }
+
+    /// The count of the quiet points of application (`quiet_points`).
+    pub(crate) fn quiet(&self) -> u64 {
+        self.quiet_points.load(Ordering::Acquire)
     }
 
     /// Whether the values of the type `key` may hold a reference to an entity.
@@ -479,8 +535,9 @@ impl DeferredCells {
             return 0;
         };
         let mut given_back = 0_u64;
+        let quiet = self.quiet();
         for writer in &table.writers {
-            if writer.state.load(Ordering::Acquire) != round::IDLE {
+            if !writer.at_rest(quiet) {
                 continue;
             }
             for lane in &writer.lanes {
@@ -540,11 +597,8 @@ impl DeferredCells {
         let Ok(table) = self.writers.try_borrow() else {
             return true;
         };
-        let waits = table.writers.iter().any(|writer| {
-            let state = writer.state.load(Ordering::Acquire);
-            state == round::WRITTEN
-                || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
-        });
+        let quiet = self.quiet();
+        let waits = table.writers.iter().any(|writer| writer.waits(quiet));
         waits
             || self
                 .store_ops
@@ -691,6 +745,7 @@ impl World {
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
             round: AtomicU32::new(0),
             state: AtomicU32::new(round::IDLE),
+            opened: AtomicU64::new(0),
             sent: AtomicBool::new(false),
         };
         // The place of a writer retired is taken first: the table never grows past the writers
@@ -749,12 +804,14 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
+        let quiet = self.cells.deferred.quiet();
         let WriterTable { writers, order, .. } = &mut *table;
         for (at, writer) in writers.iter_mut().enumerate() {
-            let state = writer.state.load(Ordering::Acquire);
-            let idle = state == round::IDLE
-                || (state == round::APPLIED && !writer.sent.load(Ordering::Acquire));
-            if writer.system == RETIRED || writer.graph != graph || keep(writer.system) || !idle {
+            if writer.system == RETIRED
+                || writer.graph != graph
+                || keep(writer.system)
+                || writer.waits(quiet)
+            {
                 continue;
             }
             writer.system = RETIRED;

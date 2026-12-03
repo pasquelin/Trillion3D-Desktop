@@ -430,6 +430,33 @@ fn a_round_waits_for_its_application() -> Outcome {
 }
 
 #[test]
+fn a_round_left_empty_closes_at_the_next_point() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 2, 1)?;
+    let (writer, other) = (writers[0], writers[1]);
+    // A round begun, its block written with nothing: still open, a second round is refused
+    // until a point of application.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |_| {})?;
+    assert_eq!(world.begin_writes(writer, 1), Err(EcsError::Busy));
+    // The point has nothing to apply; it closes the round, which begins again.
+    assert_eq!(world.write_queued_now()?, Default::default());
+    world.begin_writes(writer, 1)?;
+    // A record after the quiet point waits for the next one, which applies it.
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(census.live().len(), 1);
+    // A refusal alone waits as well (a type of another build): the point counts it.
+    world.begin_writes(other, 1)?;
+    world.write_deferred(other, 0, 0, &mut |deferred| {
+        deferred.unrelate::<crate::support::Tag>(EntityHandle::DANGLING, EntityHandle::DANGLING);
+    })?;
+    assert_eq!(world.write_queued_now()?.refused, 1);
+    Ok(())
+}
+
+#[test]
 fn abandon_step_empties_the_lanes() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
@@ -520,6 +547,52 @@ pub fn warm_application(
     })
     .count_total;
     Ok((allocations, outcome?))
+}
+
+/// Begins a round of each writer of `writers` and writes one block of each with nothing.
+fn rounds_left_empty(world: &mut World, writers: &[WriterId]) -> Result<(), EcsError> {
+    for &writer in writers {
+        world.begin_writes(writer, 4)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})?;
+    }
+    Ok(())
+}
+
+/// Once the world is warm, nothing allocates: a point of application of three writers on two
+/// lanes, a quiet point after rounds begun and left empty, and a quiet point without a round.
+#[test]
+fn points_of_many_writers_allocate_nothing() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 3, 2)?;
+    let keys = Keys::of(&world)?;
+    for at in 0..256_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let mut known = Vec::with_capacity(1024);
+    for round in 0..200 {
+        for &writer in &writers {
+            cycle(&mut world, &keys, writer, &census, &mut known, round)?;
+        }
+        world.write_queued_now()?;
+        rounds_left_empty(&mut world, &writers)?;
+        world.write_queued_now()?;
+        world.write_queued_now()?;
+    }
+    for &writer in &writers {
+        cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
+    }
+    let mut applied = Ok(Default::default());
+    let full = allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    let applied = applied?;
+    assert!(applied.created > 0 && applied.destroyed > 0 && applied.row_moves > 0);
+    rounds_left_empty(&mut world, &writers)?;
+    let mut closed = Ok(Default::default());
+    let left_empty = allocation_counter::measure(|| closed = world.write_queued_now()).count_total;
+    assert_eq!(closed?, Default::default());
+    let mut bare = Ok(Default::default());
+    let quiet = allocation_counter::measure(|| bare = world.write_queued_now()).count_total;
+    assert_eq!(bare?, Default::default());
+    assert_eq!((full, left_empty, quiet), (0, 0, 0));
+    Ok(())
 }
 
 #[test]

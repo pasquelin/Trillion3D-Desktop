@@ -3957,13 +3957,21 @@ mod tests {
     }
 
     /// An application begun waits for its end before new keys: refused `DeferredPending`
-    /// while its plan waits for its node "entities and log", whatever the lanes hold.
+    /// while its plan waits for its node "entities and log", whatever the lanes hold. The
+    /// record planned leaves nothing in the lanes nor in the stores: the destruction of an
+    /// entity already gone (a point with nothing recorded has no plan, and begins nothing).
     #[test]
     fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let mut registry = TypeRegistry::new();
         registry.declare(&MOVE_TYPES);
         let types = registry.freeze()?;
+        world.set_lanes(1)?;
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        let gone = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+        world.destroy_now(gone)?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| deferred.destroy(gone))?;
         world.plan_application()?;
         assert!(!world.cells.deferred.pending());
         assert_eq!(

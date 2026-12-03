@@ -511,10 +511,8 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        let state = writer.state.load(Ordering::Acquire);
-        if state == round::WRITTEN
-            || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
-        {
+        let quiet = self.deferred.quiet();
+        if writer.waits(quiet) {
             return Err(EcsError::Busy);
         }
         let mut cases = writer.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -523,7 +521,10 @@ impl WorldCells {
         }
         cases.begin(blocks).map_err(|_| EcsError::Busy)?;
         writer.round.fetch_add(1, Ordering::AcqRel);
-        writer.state.store(round::WRITTEN, Ordering::Release);
+        // Open, not written: a round that records nothing makes no work for the point of
+        // application, which reads only `DeferredCells::waiting`.
+        writer.opened.store(quiet, Ordering::Release);
+        writer.state.store(round::OPEN, Ordering::Release);
         Ok(())
     }
 
@@ -546,7 +547,7 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+        if !writer.in_round(self.deferred.quiet()) {
             return Err(EcsError::Busy);
         }
         let lane = writer
@@ -587,6 +588,7 @@ impl WorldCells {
         let Some(taken) = taken else {
             return Err(EcsError::Busy);
         };
+        let refused = log.refused;
         let mut deferred = DeferredWriter {
             log: &mut log,
             lane,
@@ -600,6 +602,19 @@ impl WorldCells {
         f(&mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         let end_at = log.records.len();
+        // A value, an argument or an event is queued only with its record, or counted refused:
+        // a block that left neither left nothing. What it left waits for the next point of
+        // application, said before anything below can fail: the writer is written, and the
+        // world told. Each mark read before it is written: the tasks of a step share its line
+        // without writing it more than once.
+        if u32::try_from(end_at).map_or(true, |end| end > start) || log.refused != refused {
+            if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+                writer.state.store(round::WRITTEN, Ordering::Release);
+            }
+            if !self.deferred.waiting.load(Ordering::Relaxed) {
+                self.deferred.waiting.store(true, Ordering::Release);
+            }
+        }
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
