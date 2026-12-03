@@ -75,16 +75,6 @@ fn answered(stream: &mut UnixStream) -> Result<(Option<u64>, String), Box<dyn Er
     answer_of(&read_raw(stream)?)
 }
 
-/// What `message` says: the call it answers, and its envelope, or the code and the text of its
-/// refusal.
-fn answer_of(message: &[u8]) -> Result<(Option<u64>, String), Box<dyn Error>> {
-    match wire::read_to_client(message)? {
-        ToClient::Answer { id, envelope } => Ok((Some(id), text(envelope)?.to_owned())),
-        ToClient::Refused { id, code, message } => Ok((id, format!("{code}: {message}"))),
-        other => Err(format!("{other:?}").into()),
-    }
-}
-
 /// Ends every job held, then turns until `stream` has something to read.
 fn finish_then_read(
     stepped: &mut Stepped,
@@ -867,7 +857,7 @@ fn a_long_key_over_the_link_is_refused() -> Outcome {
 }
 
 #[test]
-fn the_sources_kept_follow_the_places_posted() -> Outcome {
+fn the_sources_kept_follow_the_places_set_while_serving() -> Outcome {
     let opened = LinkSettings::default();
     let mut stepped = Stepped::open(opened.clone())?;
     let start = Instant::now();
@@ -883,13 +873,13 @@ fn the_sources_kept_follow_the_places_posted() -> Outcome {
     drop(clients);
     stepped.turn_until(start, |endpoint| endpoint.handle().status().open == 0)?;
     assert_eq!(stepped.endpoint.sources_kept(), 3);
-    // Fewer places posted: the oldest sources kept past them are forgotten at once.
+    // Fewer places set while it serves: the oldest sources kept past them are forgotten at once.
     let fewer = LinkSettings {
         max_connections: 1,
         ..opened
     };
-    stepped.endpoint.handle().post_settings(&fewer);
-    stepped.turn_until(start, |endpoint| endpoint.settings_taken() == 1)?;
+    assert!(stepped.endpoint.handle().set_live(&fewer));
+    stepped.turn_until(start, |endpoint| endpoint.hot_changes_read() == 1)?;
     assert_eq!(stepped.endpoint.sources_kept(), 1);
     Ok(())
 }
