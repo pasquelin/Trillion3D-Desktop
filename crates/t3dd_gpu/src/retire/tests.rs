@@ -1782,6 +1782,34 @@ fn a_full_page_of_resources_builds_no_next_entry() {
 }
 
 #[test]
+fn the_copy_of_a_buffer_of_ranges_is_counted_under_its_account() {
+    /// Fixed (test): the bytes of the buffer of ranges of this test.
+    const BYTES: u64 = 1 << 16;
+    let account = declare_account("test.gpu.ranges_kept").unwrap_or_else(|_| panic!("an account"));
+    let device = device(&DeviceOptions::default());
+    let reserved = || account.stats().reserved_bytes;
+    let before = reserved();
+    let mut ranges = device
+        .create_range_buffer(
+            &BufferDesc {
+                account,
+                ..buffer_desc(BYTES)
+            },
+            4,
+        )
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    // Its copy kept on the processor, counted under the account of its description while it
+    // lives, given back at its destruction.
+    assert!(
+        reserved() >= before + BYTES,
+        "{} for {BYTES}",
+        reserved() - before
+    );
+    assert_eq!(ranges.destroy(&device), Ok(()));
+    assert_eq!(reserved(), before);
+}
+
+#[test]
 fn a_buffer_of_ranges_sends_each_byte_once() {
     let device = device(&DeviceOptions::default());
     assert!(matches!(
