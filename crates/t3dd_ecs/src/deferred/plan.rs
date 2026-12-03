@@ -185,6 +185,14 @@ pub(crate) struct ApplyState {
     live_links: Vec<(ComponentKey, OnTargetDestroyed)>,
     /// The keyed types that hold a value, found with them.
     live_keyed: Vec<ComponentKey>,
+    /// The searches of the stores a destruction walks (`find_live_stores` past its first
+    /// read), counted for the tests only.
+    #[cfg(test)]
+    store_finds: u64,
+    /// The turns of the destructions over the stores of links and of keyed values, counted
+    /// for the tests only.
+    #[cfg(test)]
+    store_turns: u64,
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
@@ -2223,6 +2231,10 @@ impl Planner<'_> {
         if self.live_found {
             return Ok(());
         }
+        #[cfg(test)]
+        {
+            self.st.store_finds += 1;
+        }
         let cells = self.cells;
         let ApplyState {
             live_links,
@@ -2309,9 +2321,15 @@ impl Planner<'_> {
                 cascade,
                 doomed,
                 live_links,
+                #[cfg(test)]
+                store_turns,
                 ..
             } = &mut *self.st;
             for &(relation, rule) in live_links.iter() {
+                #[cfg(test)]
+                {
+                    *store_turns += 1;
+                }
                 if rule != OnTargetDestroyed::DestroySource {
                     continue;
                 }
@@ -2344,8 +2362,16 @@ impl Planner<'_> {
             records,
             live_links,
             live_keyed,
+            #[cfg(test)]
+            store_turns,
             ..
         } = &mut *self.st;
+        // The three walks below, one turn per store each walk lists.
+        #[cfg(test)]
+        {
+            let turns = 2 * live_links.len() + live_keyed.len();
+            *store_turns += u64::try_from(turns).unwrap_or(u64::MAX);
+        }
         // First every pair the entity is the source of, type by type in the order of the names.
         for &(relation, _) in live_links.iter() {
             let mut pairs = cells
@@ -2830,6 +2856,143 @@ fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(Entity
         }
     }
     list.truncate(kept);
+}
+
+#[cfg(test)]
+mod store_walk_tests {
+    use t3dd_tasks::NodeRank;
+
+    use crate::deferred::SystemId;
+    use crate::entity::EntityHandle;
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, OnTargetDestroyed,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
+    };
+
+    /// A place: what every entity of the tests holds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "walk.spot")]
+    struct Spot(f32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+    }
+
+    /// Declares a link `$name` of the rule `$rule`.
+    macro_rules! link {
+        ($name:ident, $stable:literal, $rule:expr) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name;
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>()
+                    .with_relation(RelationDecl {
+                        targets: RelationTargets::Many,
+                        on_target_destroyed: $rule,
+                        ordered: false,
+                    });
+            }
+        };
+    }
+
+    link!(Ties, "walk.ties", OnTargetDestroyed::Remove);
+    link!(Binds, "walk.binds", OnTargetDestroyed::DestroySource);
+    link!(Grips, "walk.grips", OnTargetDestroyed::KeepDangling);
+
+    /// Declares a keyed type `$name`.
+    macro_rules! keyed {
+        ($name:ident, $stable:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $stable)]
+            struct $name(u32);
+
+            impl Component for $name {
+                const DECL: &'static ComponentDecl =
+                    &ComponentDecl::of_cloneable::<$name>().with_storage(Storage::Keyed);
+            }
+        };
+    }
+
+    keyed!(Note, "walk.note");
+    keyed!(Badge, "walk.badge");
+
+    /// One type of link, the one the tests fill.
+    static FEW: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[Spot::DECL, Ties::DECL],
+    };
+
+    /// The same, with two more types of links and two keyed types, all left empty.
+    static MANY: ComponentSet = ComponentSet {
+        module: "walk",
+        components: &[
+            Spot::DECL,
+            Ties::DECL,
+            Binds::DECL,
+            Grips::DECL,
+            Note::DECL,
+            Badge::DECL,
+        ],
+    };
+
+    /// The targets a source ties, each then destroyed by a record of its own.
+    const TARGETS: usize = 8;
+
+    /// The searches of the stores and the turns over them of one application that destroys,
+    /// one by one, the `TARGETS` targets a source ties, in a world of the types of `set`.
+    fn walks_of(set: &'static ComponentSet) -> Result<(u64, u64), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(set);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+        let ties = world
+            .types()
+            .key_of_decl(Ties::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let source = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0.0))]))?;
+        let mut targets = [EntityHandle::DANGLING; TARGETS];
+        for target in &mut targets {
+            *target = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))?;
+            world.relate_now(ties, source, *target, &Ties)?;
+        }
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for &target in &targets {
+                deferred.destroy(target);
+            }
+        })?;
+        let (finds, turns) = (world.apply.store_finds, world.apply.store_turns);
+        let report = world.write_queued_now()?;
+        assert_eq!(report.destroyed, u32::try_from(TARGETS).unwrap_or(u32::MAX));
+        Ok((
+            world.apply.store_finds - finds,
+            world.apply.store_turns - turns,
+        ))
+    }
+
+    /// N destructions of one application search the stores once, and walk only the one
+    /// that holds something: as many turns whatever the count of types declared
+    /// (docs/design/ecs.md §3.18).
+    #[test]
+    fn destructions_walk_only_the_stores_that_hold_something() -> Result<(), EcsError> {
+        let few = walks_of(&FEW)?;
+        let many = walks_of(&MANY)?;
+        assert_eq!(few.0, 1);
+        assert_eq!(many, few);
+        // Per target: the cascade looks at the one link, and the two walks of its pairs.
+        assert_eq!(few.1, u64::try_from(3 * TARGETS).unwrap_or(u64::MAX));
+        Ok(())
+    }
 }
 
 /// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
