@@ -210,6 +210,28 @@ impl Select {
         (label, ink): (&str, crate::canvas::Pixel),
     ) {
         let disabled = self.disabled;
+        let (left, end) = Self::draw_closed(canvas, (text, look), rect, disabled);
+        let style = look.field_style;
+        text.draw_within(
+            canvas,
+            (left, text.centred(style, rect.y, rect.h)),
+            style,
+            look.faded(ink, disabled),
+            label,
+            (end - left).max(0),
+            Cut::End,
+        );
+    }
+
+    /// Draws the closed box of a list at `rect`, the one writing of a select's and of a field of
+    /// a file's: its frame, and its chevron at its end, the space of a button inside each edge.
+    /// Gives where its words start and where they end, a gap before the chevron.
+    pub(super) fn draw_closed(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        disabled: bool,
+    ) -> (i64, i64) {
         paint::field_frame(canvas, look, rect, disabled, None);
         let side = look.glyph_small;
         let chevron_x = rect.right() - look.button_padding - side;
@@ -221,16 +243,6 @@ impl Select {
             side,
             look.faded(look.muted, disabled),
         );
-        let style = look.field_style;
-        let left = rect.x + look.button_padding;
-        text.draw_within(
-            canvas,
-            (left, text.centred(style, rect.y, rect.h)),
-            style,
-            look.faded(ink, disabled),
-            label,
-            (chevron_x - look.gap - left).max(0),
-            Cut::End,
-        );
+        (rect.x + look.button_padding, chevron_x - look.gap)
     }
 }

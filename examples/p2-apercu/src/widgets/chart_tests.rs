@@ -1659,6 +1659,27 @@ fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
 }
 
 #[test]
+fn a_field_of_a_file_closed_is_the_closed_box_of_a_list_as_a_select_is() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 300, look.control);
+    let size = (300, look.control as u32);
+    let asset = AssetField::new();
+    let field = asset.field_in(&look, rect);
+    let mut drawn = canvas(size.0, size.1);
+    drawn.fill(0, 0, rect.w, rect.h, look.panel);
+    asset.draw(&mut drawn, &text, &look, rect, &ASSET);
+    let mut boxed = canvas(size.0, size.1);
+    boxed.fill(0, 0, rect.w, rect.h, look.panel);
+    Select::default().draw(&mut boxed, &text, &look, field, "ciel.hdr");
+    // Its frame, its name, its chevron: the very pixels of a select of the same name.
+    for x in field.x..field.right() {
+        for y in field.y..field.bottom() {
+            assert_eq!(drawn.pixel(x, y), boxed.pixel(x, y), "{x}, {y}");
+        }
+    }
+}
+
+#[test]
 fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 300, look.control);

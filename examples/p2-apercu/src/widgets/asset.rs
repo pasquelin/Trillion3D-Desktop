@@ -17,8 +17,8 @@ use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
-    ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, TextField, ToolButton,
-    paint,
+    ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, Select, TextField,
+    ToolButton, paint,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -496,7 +496,8 @@ impl AssetField {
         let disabled = self.disabled;
         let (columns, buttons) = self.parts(look, rect);
         let field = columns.control;
-        paint::field_frame(canvas, look, field, disabled, None);
+        // The closed box of a list, as a select's.
+        let (x, words_end) = Select::draw_closed(canvas, (text, look), field, disabled);
         // The glyph of its kind in its box, tinted while a file is set, quiet when none: never a
         // hole where the other choosers of the panel show a glyph.
         // An empty that means something wears its own glyph, in full ink.
@@ -506,18 +507,7 @@ impl AssetField {
             (None, None) => (spec.kind.0, look.muted),
         };
         columns.draw_glyph(canvas, (text, look), glyph, look.faded(ink, disabled));
-        let x = field.x + look.field_padding;
-        let chevron = look.glyph_small;
-        let chevron_x = field.right() - look.field_padding - chevron;
-        text.icon(
-            canvas,
-            Icon::ChevronDown,
-            chevron_x,
-            field.y + (field.h - chevron) / 2,
-            chevron,
-            look.faded(look.muted, disabled),
-        );
-        let room = (chevron_x - look.gap - x).max(0);
+        let room = (words_end - x).max(0);
         let top = text.centred(look.field_style, field.y, field.h);
         let gone = spec.missing && spec.name.is_some();
         let (words, color) = match spec.name {
@@ -548,7 +538,7 @@ impl AssetField {
             Cut::End,
         );
         if gone {
-            let left = (chevron_x - look.gap - end - space).max(0);
+            let left = (words_end - end - space).max(0);
             text.draw_within(
                 canvas,
                 (end + space, top),
