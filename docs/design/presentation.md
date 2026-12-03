@@ -6293,7 +6293,7 @@ l'amendement accordé en place le même jour ; repris le même jour après sa co
 (`…/presentation-amendement-17-langue-conformite-2-2026-12-03.md` : 1 grave, 6 moyens, 8 mineurs), puis après sa
 troisième (`…-3-2026-12-03.md` : 5 moyens, 9 mineurs) sa quatrième (`…-4-2026-12-03.md` : 3 moyens, 1 mineur) et sa
 cinquième (`…-5-2026-12-03.md` : 4 moyens, 2 mineurs), puis après sa sixième (`…-6-2026-12-03.md` : 3 moyens,
-7 mineurs), chacun repris écart par écart en 17.17 ; question 21
+7 mineurs) et sa septième (`…-7-2026-12-03.md` : 1 moyen, 8 mineurs), chacun repris écart par écart en 17.17 ; question 21
 répondue le 2026-12-03, « La variante proche » (option 1), le téléchargement de `sys-locale` autorisé, et la
 question 23 répondue, « Une phrase, sans bouton » (option 1), le même jour))** : le constat du
 mainteneur du 2026-12-03, ses mots : « attention au multi langue ». Sur la même machine, réglée en français,
@@ -6393,11 +6393,14 @@ de compatibilité, à établir au même lot. **Son propriétaire est ce design**
 frontière d'Android, `t3dd_android_bridge`, est la sienne (lot `android-pont-L1`). **L'exigence** : à l'ouverture et
 à chaque changement de la langue de l'hôte, la frontière pose au système cette langue, par l'identifiant de la table
 de l'hôte (D2) ; au « système », la liste vide (`LocaleList.getEmptyLocaleList`, qui rend le choix au système,
-LS21) ; l'activité reçoit elle-même le changement de configuration, sans être recréée (LS21 : sinon le système la
+LS21). **Pourquoi l'inverse de Windows**, qui pose une langue même au « système » (17.6) : sous Android,
+`localeConfig` borne déjà le choix du système à nos langues, si bien que le système et nos mots restent d'accord
+sans rien poser ; et une langue posée s'inscrirait dans les réglages d'Android comme le choix de l'application par
+la personne, et figerait ce choix ; sous Windows, rien ne borne le système à nos langues, d'où la pose. L'activité reçoit elle-même le changement de configuration, sans être recréée (LS21 : sinon le système la
 recrée) ; `LocaleManager` est une interface Java : le moyen de l'appeler depuis la frontière, et s'il demande un
 `unsafe` (son dossier, DEC-083), `[à vérifier à ce lot]`. **Aucun lot dans cet amendement** : la pose entre dans la
 frontière d'Android par un amendement de ce design quand l'hôte d'Android s'écrit (DEC-142 : écrite, bloquée sans
-l'hôte). **L'essai à écrire à ce lot**, `app_locales_follow_the_host_language` (sur un appareil ou un émulateur,
+l'hôte). **L'essai à écrire au lot de l'amendement qui portera la pose**, `app_locales_follow_the_host_language` (sur un appareil ou un émulateur,
 à la porte) : après la pose de `de`, la relecture des langues de l'application (`getApplicationLocales`) rend `de` ;
 au « système », la liste vide (fautes : la pose oubliée au changement ; une langue hors de la table posée ; une
 langue posée au « système »). **Consoles** : la langue est celle que le
@@ -6463,12 +6466,19 @@ de repli ; le script n'en lit que les identifiants et le repli, l'éditeur tout 
 une structure, parce que le compilateur signale le champ d'une structure qu'un côté ne lit pas et pas la colonne
 d'un n-uplet (vérifié le 2026-12-03 avec `rustc`, édition 2024 : « fields `code` and `name` are never read » pour la
 structure, rien pour le n-uplet) ; **`src/app_facts.rs`** (neuf), une seule fonction, pure, que les deux côtés
-appellent : la liste de propriétés entière, ses deux clés de langue tirées de la table, plus les clés que
-l'appelant lui donne (celles du paquet, que `bundle.rs` écrit comme aujourd'hui ; aucune pour le programme nu). Le
+appellent : la liste de propriétés entière, avec ses deux clés de langue faites des identifiants et du repli
+**que l'appelant lui donne en arguments** (elle ne lit pas la table elle-même : l'éditeur et le script lui passent
+ceux de `languages.rs`, un jeu ceux de la table de son projet, D4 (2)), plus les clés que l'appelant lui donne
+(celles du paquet, que `bundle.rs` écrit comme aujourd'hui ; aucune pour le programme nu). Le
 choix de l'argument de l'éditeur de liens, que seul le script emploie, reste dans `build.rs`. Les deux fichiers
-n'ont aucune dépendance : aucune dépendance de construction ni crate de plus. Le second preneur de
+n'ont aucune dépendance : aucune dépendance de construction ni crate de plus. Leurs deux lignes `mod` dans
+`src/main.rs` sont sous `#[cfg(target_os = "macos")]`, comme toutes les autres : l'éditeur ne compile que sous
+macOS (hors de macOS, `main` dit qu'il ne tourne que sous macOS et s'arrête) ; le script, lui, les lit sur toute
+machine et décide en cours d'exécution d'après `CARGO_CFG_TARGET_OS` : rien n'y reste sans appelant. Le second preneur de
 `app_facts.rs` sera le paquet d'un jeu livré, qui la prend sans copie avec les langues de son projet (17.14, D4
-(1)) ; le service du moteur n'en a pas besoin (il n'écrit aucune liste de propriétés). Effets attendus, chacun vu par
+(1)) : le fichier passe dans `t3dd_bundle`, sans dépendance ; l'éditeur le prend par sa dépendance à cette crate,
+et son script par un `#[path]` vers le même fichier, ce qui garde le script sans dépendance de construction et C-1
+inchangé ; le service du moteur n'en a pas besoin (il n'écrit aucune liste de propriétés). Effets attendus, chacun vu par
 l'essai : le menu du bouton vert, les boîtes et les entrées d'AppKit suivent ; la liste « Applications » de Langue
 et région peut proposer l'éditeur avec ses quinze langues (LS5) `[à vérifier au lot]` : **c'est la voie** par
 laquelle la personne donne, sous macOS, une autre langue aux textes du système (question 20, option 3 ; 17.6), et
@@ -6491,8 +6501,11 @@ puis `LC_ALL`, `LC_MESSAGES`, `LANG` (aujourd'hui `LANGUAGE` n'est pas lue).
 **Où vit la lecture.** **Dans l'éditeur, macOS seulement** (`editeur-langues-systeme`) : l'éditeur ne tourne que
 sous macOS ; l'identifiant que rend le Mac est l'un des nôtres (il choisit parmi ceux que l'éditeur déclare, LS4),
 et se rapporte à la table par un simple regard dans sa colonne d'identifiants (`src/labels.rs`, à côté de la lecture,
-essai 9) ; la lecture et ce regard sont sous `#[cfg(target_os = "macos")]` ; ailleurs, l'éditeur, qui n'y tourne
-pas, prend la langue de repli, et aucune fonction n'y reste sans appelant. **Dans le moteur** (pour tout hôte
+essai 9), compilé sous macOS seulement, comme tout l'éditeur. **Si le lot de la lecture de D2 est fusionné avant
+le départ d'`editeur-langues-systeme`**, l'éditeur n'écrit ni cette lecture ni ce regard : il appelle ceux de D2
+(D2 (1)), par sa dépendance à `t3dd_platform`, qu'il a déjà sous macOS ; l'essai 9 n'est alors pas écrit, ses cas
+étant ceux de D2 (5). **Sinon**, les deux écritures coexistent pour un temps borné : de la fusion du lot de D2
+jusqu'au passage de l'éditeur au service (D1 (6)), qui retire celle de l'éditeur et son essai 9. **Dans le moteur** (pour tout hôte
 fenêtré, jeu compris, et pour l'éditeur quand il passera au service) : les lectures de Windows et de Linux, et le
 rapport d'une langue de la personne à la table (par l'identifiant, puis par la langue seule, la région et le
 codage retirés), ne sont pas écrits ici ni dans l'éditeur, qui ne les appelle pas : ils s'écrivent une fois, là où
@@ -6598,7 +6611,7 @@ elle-même (`general.language`, `sample_data.rs` l. 238, écrite par `preview.se
 | Commande ou événement | Arguments | Rend | Classe |
 |----------|-----------|------|--------|
 | `preview.language.status` | — | la langue de l'éditeur, celle que le système a choisie pour l'application à l'ouverture, celle que parlent ses textes maintenant ; par sorte de surface de 17.2 : `follows` (la langue de l'éditeur), `system_choice` (macOS : la langue que le Mac donne à l'éditeur, autre que la sienne, 17.6), `session` (un autre processus, ou un programme lancé par `rfd`), `absent` (langue non installée ou non prise), et sa raison ; la réponse de la dernière demande d'ouverture de Réglages Système (`accepted`, `refused`, `pending`) | `observe` |
-| `preview.language.open_system_settings` | — | macOS : lance la demande (17.6) et rend `pending` ; la réponse vient par l'état et par l'événement ; sans session graphique, ce que dit `open` (`[à vérifier au lot]` : depuis un terminal à distance, `open` peut ouvrir Réglages Système sur la session de la personne connectée ; la commande rend alors « acceptée », ce qui est vrai) (PIL-5) ; Windows et Linux : `absent`, avec la raison (les textes du système y suivent la langue de l'éditeur, 17.6) | `control` (n'écrit rien ; ouvre une fenêtre d'une autre application) |
+| `preview.language.open_system_settings` | — | lance la demande (17.6 ; l'éditeur ne compile que sous macOS) et rend `pending` ; la réponse vient par l'état et par l'événement ; sans session graphique, ce que dit `open` (`[à vérifier au lot]` : depuis un terminal à distance, `open` peut ouvrir Réglages Système sur la session de la personne connectée ; la commande rend alors « acceptée », ce qui est vrai) (PIL-5) ; sous Windows et Linux, la commande n'existe que dans le service de D1 (17.14, D1 (2) et (7)) | `control` (n'écrit rien ; ouvre une fenêtre d'une autre application) |
 | événement `preview.language.changed` (PIL-12) | — | émis quand la langue de l'éditeur change, et quand la réponse d'une demande d'ouverture arrive : le contenu de `preview.language.status` | — |
 
 `preview.language.status` et l'événement marchent sans fenêtre (PIL-5). Le changement de langue lui-même est
@@ -6647,15 +6660,15 @@ l'éditeur passe dans la file unique d'`editeur.md` §14.2, un lot à la fois ; 
 
 | Lot | Contenu | Fichiers possédés | Attend | Critère de fin | Essais nommés |
 |-----|---------|-------------------|--------|----------------|---------------|
-| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2) et (4), 17.4, 17.5 (l'éditeur lit lui-même la langue du système), 17.6 (macOS : le Mac décide ; la phrase propre au programme nu, réponse à la question 23), 17.7, les deux commandes, l'événement, les quatre lignes d'exemple | dans l'éditeur : `build.rs` (neuf : il lit `src/languages.rs` et `src/app_facts.rs` par `#[path]`, sans aucune dépendance de construction ; il décide lui-même de l'argument de l'éditeur de liens, 17.4), `tests/system_texts_language.rs` (neuf : le lanceur des essais 3 et 4 (a)), `src/languages.rs` (neuf, des données seulement : la table des quinze langues en n-uplets, leurs codes, leurs identifiants d'Apple, un ou plusieurs, leurs noms dans leur propre langue ; la langue de repli ; sans dépendance), `src/app_facts.rs` (neuf : la seule fonction de la liste de propriétés, pure, appelée par `bundle.rs` et par `build.rs`, toutes les cibles ; essai 1), leurs deux lignes `mod` dans `src/main.rs` (règle de partage), `src/labels.rs` (la table prise de `languages.rs` ; la lecture de 17.5 et le regard de l'identifiant dans la table, macOS seulement ; les étiquettes des deux phrases ; essais 6 et 9), `src/bundle.rs` (essai 2), `src/args.rs` (`--print-languages` ; `-AppleLanguages` et sa valeur acceptés et laissés au système), `src/command.rs` (les deux commandes, l'événement ; essai 11), `src/asks.rs` (la seule fonction des boutons d'alerte ; essai 5 (b)), `src/sysmenu.rs` (essai 5 (a)), `src/sample_data.rs` (la liste des langues prise de la table ; l'aide de `general.language` ; les quatre lignes d'exemple), `src/app.rs` (le choix de la phrase et du bouton, donnés à la note de la ligne de la langue, que dessine le composant demandé en 17.14 ; la demande en cours, son échéance de réveil et sa fin), `src/selftest.rs` (essai 4 (b)), `Cargo.toml` (options `NSBundle` et `NSArray` de `objc2-foundation` ; la clé `build-script`) | la validation de cet amendement ; sa place dans la file unique d'`editeur.md` ; **la note d'une ligne de réglage, fusionnée** (la demande à `editeur-reglages.md`, 17.14, livrée par l'agent des composants) | les essais 1, 2, 3, 4, 5 (a) et (b), 6, 9 et 11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; C-1 mesuré avec le script de construction (le temps du build incrémental de l'éditeur, une ligne changée dans une crate feuille), versé au compte rendu ; le temps de réponse d'`open` relevé (17.8) ; `cargo check -vv` de l'éditeur pour une cible Linux, sans avertissement, la sortie du script ne portant aucun argument de l'éditeur de liens (règle de 14.12 ; faute vue rouge : l'argument passé pour Linux) ; les passes à la main de 17.15 ; `tools/check.sh` | 1, 2, 3, 4, 5 (a), 5 (b), 6, 9, 11 |
+| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2) et (4), 17.4, 17.5 (l'éditeur lit lui-même la langue du système), 17.6 (macOS : le Mac décide ; la phrase propre au programme nu, réponse à la question 23), 17.7, les deux commandes, l'événement, les quatre lignes d'exemple | dans l'éditeur : `build.rs` (neuf : il lit `src/languages.rs` et `src/app_facts.rs` par `#[path]`, sans aucune dépendance de construction ; il décide lui-même de l'argument de l'éditeur de liens, 17.4), `tests/system_texts_language.rs` (neuf : le lanceur des essais 3 et 4 (a)), `src/languages.rs` (neuf, des données seulement : la table des quinze langues en n-uplets, leurs codes, leurs identifiants d'Apple, un ou plusieurs, leurs noms dans leur propre langue ; la langue de repli ; sans dépendance), `src/app_facts.rs` (neuf : la seule fonction de la liste de propriétés, pure, appelée par `bundle.rs` et par `build.rs`, les identifiants et le repli en arguments ; essai 1), leurs deux lignes `mod` dans `src/main.rs`, sous `#[cfg(target_os = "macos")]` comme les autres (règle de partage), `src/labels.rs` (la table prise de `languages.rs` ; la lecture de 17.5 et le regard de l'identifiant dans la table, ou l'appel de ceux de D2 s'ils sont fusionnés avant (17.5) ; les étiquettes des deux phrases ; essais 6 et 9, l'essai 9 seulement si la lecture est écrite ici), `src/bundle.rs` (essai 2), `src/args.rs` (`--print-languages` ; `-AppleLanguages` et sa valeur acceptés et laissés au système), `src/command.rs` (les deux commandes, l'événement ; essai 11), `src/asks.rs` (la seule fonction des boutons d'alerte ; essai 5 (b)), `src/sysmenu.rs` (essai 5 (a)), `src/sample_data.rs` (la liste des langues prise de la table ; l'aide de `general.language` ; les quatre lignes d'exemple), `src/app.rs` (le choix de la phrase et du bouton, donnés à la note de la ligne de la langue, que dessine le composant demandé en 17.14 ; la demande en cours, son échéance de réveil et sa fin), `src/selftest.rs` (essai 4 (b)), `Cargo.toml` (options `NSBundle` et `NSArray` de `objc2-foundation` ; la clé `build-script`) | la validation de cet amendement ; sa place dans la file unique d'`editeur.md` ; **la note d'une ligne de réglage, fusionnée** (la demande à `editeur-reglages.md`, 17.14, livrée par l'agent des composants) | les essais 1, 2, 3, 4, 5 (a) et (b), 6, 9 et 11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; C-1 mesuré avec le script de construction (le temps du build incrémental de l'éditeur, une ligne changée dans une crate feuille), versé au compte rendu ; le temps de réponse d'`open` relevé (17.8) ; `cargo check -vv` de l'éditeur pour une cible Linux, sans avertissement, la sortie du script ne portant aucun argument de l'éditeur de liens (règle de 14.12 ; faute vue rouge : l'argument passé pour Linux) ; les passes à la main de 17.15 ; `tools/check.sh` | 1, 2, 3, 4, 5 (a), 5 (b), 6, 9, 11 |
 | `win32-pont-langue` | FW17 et ses marques PW | `crates/t3dd_win32_bridge/src/shell/language.rs` (neuf, avec l'essai 7) ; une ligne `mod language;` dans `crates/t3dd_win32_bridge/src/shell/mod.rs` et l'option `Win32_Globalization` dans la liste des options de `windows` de `crates/t3dd_win32_bridge/Cargo.toml` (règle de partage du §14 : une ligne de rangement, une ligne d'option ajoutée par le premier lot qui l'emploie) | `win32-pont-L1` ; la validation de l'amendement 14, et D1 reprise par cette validation (17.14 ; sans le service de D1, FW17 n'aurait aucun appelant) ; l'inscription de la crate par l'agent qui conduit (DEC-086) | audit de chaque appel ; compilé sur le Mac pour les deux cibles Windows ; essais à la porte | 7 |
 
 **Ce qu'aucun de ces lots ne touche** : les fichiers de `fenetre-boites-fichiers` (14.12, non parti), qui donne
 l'environnement de `zenity` selon D1 (1) dans ses propres fichiers, s'il lance `zenity` lui-même.
 
 **17.11 Les essais**, chacun vu rouge sur sa faute posée avant d'être vu vert, la faute consignée au compte rendu.
-(1) `app_facts_declare_each_language_once` (`src/app_facts.rs` de l'éditeur, toutes les cibles) : la liste porte les
-identifiants de la table, dans son ordre, chacun une fois, et la langue de repli comme langue de développement ;
+(1) `app_facts_declare_each_language_once` (`src/app_facts.rs` de l'éditeur, macOS) : la liste porte les
+identifiants donnés (ceux de la table), dans leur ordre, chacun une fois, et la langue de repli comme langue de développement ;
 avec les clés du paquet, elles aussi ; sans clé donnée (le programme nu), **seulement les deux clés de langue, sans
 identifiant** (fautes : une langue sautée ; une langue en double ; un des deux identifiants du portugais ou du
 chinois perdu ; la langue de développement écrite à part ; un identifiant dans le programme nu). L'argument de
@@ -6705,13 +6718,13 @@ seulement, comme le regard qu'il essaie) : les identifiants choisis `pt` et `pt-
 `zh-Hant` → chinois, `es` → espagnol, un identifiant hors de la table (`nl`) → repli (fautes : `pt-PT` ou
 `zh-Hant` non rapportés à leur langue ; un identifiant hors de la table qui tombe ailleurs que sur le repli). Les
 cas de Windows et de Linux (la langue seule, la région et le codage retirés, l'ordre de gettext) sont à D2 (5), ceux
-de la règle des variantes à D1 (7) : l'éditeur n'appelle ni ces lectures ni cette règle. (11) `open_system_settings_follows_the_platform` (`src/command.rs`, unitaire) : sous macOS
-la commande préparée est `/usr/bin/open` avec l'adresse lue dans le réglage ; une adresse hors de
-`x-apple.systempreferences:`, ou qui commence par `-`, est refusée à l'écriture avec la plage admise ; ailleurs,
-`absent` et sa raison ; l'écriture du réglage des textes du système sous macOS répond « sans effet » ; une demande
-en cours pose une échéance de réveil, retirée à la fin d'`open` ou au délai (fautes : l'adresse écrite en dur ;
-`-a Terminal` ou `file:///` acceptés ; une réponse `ok` hors de macOS ; une écriture sans effet acceptée en
-silence ; aucune échéance pendant `pending`). (8), (10), (12) à (15) : passés aux demandes de 17.14, avec leurs cas et leurs fautes (D1 (7), D2 (5)).
+de la règle des variantes à D1 (7) : l'éditeur n'appelle ni ces lectures ni cette règle. (11) `open_system_settings_opens_the_address_of_the_setting` (`src/command.rs`, unitaire, macOS
+comme tout l'éditeur) : la commande préparée est `/usr/bin/open` avec l'adresse lue dans le réglage ; une adresse
+hors de `x-apple.systempreferences:`, ou qui commence par `-`, est refusée à l'écriture avec la plage admise ;
+l'écriture du réglage des textes du système répond « sans effet » ; une demande en cours pose une échéance de
+réveil, retirée à la fin d'`open` ou au délai (fautes : l'adresse écrite en dur ; `-a Terminal` ou `file:///`
+acceptés ; une écriture sans effet acceptée en silence ; aucune échéance pendant `pending`). La réponse hors de
+macOS (`absent` et sa raison) n'est pas dans l'éditeur : elle est au service de D1, avec son essai (D1 (7)). (8), (10), (12) à (15) : passés aux demandes de 17.14, avec leurs cas et leurs fautes (D1 (7), D2 (5)).
 
 **17.12 Les seize défauts, et ce que l'amendement fait mieux.**
 
@@ -6777,7 +6790,7 @@ d'`objc2-foundation` et `bitflags` dans toutes les crates qui prennent `objc2-ap
 comprise (les options s'unifient), pour un clic rare ; `/usr/bin/open` rend la même réponse (acceptée ou refusée) sans
 rien ajouter (LS19). (12) **Prendre `sys-locale` aussi sous macOS et Linux** : sous macOS elle lit la liste de la
 personne, pas le choix du système pour notre application (17.5) ; sous Linux elle ne suit pas la règle de `C` de
-gettext (LS20) ; la fonction pure de 17.5 suffit. (13) **Déclarer seulement `pt-BR` et `zh-Hans`** (option 2 de la
+gettext (LS20) ; la lecture de D2 (1) suffit. (13) **Déclarer seulement `pt-BR` et `zh-Hans`** (option 2 de la
 question 21) : écartée par la réponse du mainteneur (« La variante proche ») : une personne en portugais du Portugal
 ou en chinois traditionnel aurait perdu une langue qu'elle lit. (14) **Traduire deux langues de plus** (portugais du
 Portugal, chinois traditionnel ; option 3) : écartée pour maintenant ; elle reste possible plus tard, par deux
@@ -6805,7 +6818,9 @@ macOS, ne les appelle pas : elles y auraient été du code sans appelant ; leur 
 de D2, part avant le service de D1 et hors de la file de l'éditeur : il aurait dû les copier ou toucher aux
 fichiers de cette file. **Retenu** : chaque fonction s'écrit une fois, là où elle est appelée d'abord (le rapport
 et les lectures au lot de D2, D2 (1) ; la règle des variantes au service de D1, D1 (5)) ; l'éditeur n'écrit que ce
-qu'il appelle (17.4, 17.5) ; la seule fonction qu'il partage, la liste de propriétés, passe sans copie au paquet
+qu'il appelle (17.4, 17.5) ; seule sa lecture de macOS et son regard dans la table peuvent exister deux fois, pour
+un temps borné : si le lot de D2 n'est pas fusionné avant le sien, de cette fusion jusqu'à D1 (6), qui les retire
+de l'éditeur ; fusionné avant, l'éditeur prend ceux de D2 (17.5) ; la seule fonction qu'il partage, la liste de propriétés, passe sans copie au paquet
 d'un jeu (D4 (1)). (20) **L'option `window` de `t3dd_platform`** (LS23) : sans objet, le script de construction
 de l'éditeur ne prend plus aucune crate.
 
@@ -6833,14 +6848,19 @@ phrase et le bouton ne sont pas des valeurs du réglage : ils viennent de l'éta
 `language.changed` ; sans note, la ligne est celle d'aujourd'hui. (2) **Un mécanisme commun** : le même pour
 tout réglage dont un module donne une note ; le moyen par lequel une ligne connaît la commande d'état qui la
 nourrit est à `editeur-reglages.md` de le décider (une ligne de plus dans la table « Ce que montre la ligne » de
-son §3.5, avec ce qu'elle lit et quand), jamais un cas écrit pour la langue dans la fenêtre. (3) **Sa place** :
+son §3.5, avec ce qu'elle lit et quand), jamais un cas écrit pour la langue dans la fenêtre. **C'est la même pièce
+que la ligne « attend un rechargement » de ce §3.5** (une phrase, « 4 maintenant · 8 après le rechargement de
+*module X* », et un bouton qui joue une commande, « Recharger le module », lus dans `setting.pending.list`) : un
+seul composant pour les deux, que L2b écrit une fois (DEC-265, sans doublon). (3) **Sa place** :
 la note sous l'aide, sur toute la largeur de la ligne ; son bouton au bout de la note, sous le bouton de fin de
 ligne ; le bouton de fin de ligne (« Revenir au global », aujourd'hui le retour au défaut) garde sa place et son
 rôle, jamais pris par celui de la note. (4) **Le composant** : `SettingLine` n'a de place que pour le nom, une aide,
 le contrôle et le bouton de fin de ligne (§3.5) ; la note s'y ajoute, demandée à l'agent des composants (DEC-265),
-dans le lot L2b (`composants-reglages`) ; si `editeur-langues-systeme` part avant L2b, l'agent des composants livre
-cette seule pièce avant lui, dans les fichiers des composants du moment (aujourd'hui
-`examples/p2-apercu/src/widgets/setting.rs`), par un lot de la file unique d'`editeur.md` §14.2 ; la fenêtre ne la
+dans le lot L2b (`composants-reglages`) ; si `editeur-langues-systeme` part avant L2b, **L2b est coupé en deux** :
+sa première part, **`composants-note-de-ligne`**, ne porte que la note (fichiers possédés : le composant de la ligne
+de réglage du moment, aujourd'hui `examples/p2-apercu/src/widgets/setting.rs`, et son essai du (5)), écrite par
+l'agent des composants, placée dans la file unique d'`editeur.md` §14.2 juste avant `editeur-langues-systeme` ; le
+reste de L2b garde sa place et prend la note telle quelle ; la fenêtre ne la
 dessine jamais (REG-9, essai `no_file_outside_the_components_draws_anything_itself`). (5) **L'essai qui la garde**,
 au lot du composant : `a_setting_line_places_its_note_and_its_button_under_its_help` (fautes : la note dessinée
 par la fenêtre ; le bouton de la note à la place du bouton de fin de ligne ; une note montrée sans état ; une
@@ -6877,18 +6897,18 @@ arrive sous la forme que décide D2** ; la plus simple, que cet amendement recom
 partagée seulement en tenant les trois conditions de DEC-115. (5) **La règle des variantes (17.6) s'écrit une
 fois, dans ce service**, son premier appelant, avec ses cas (7) ; elle prend le rapport d'une langue à la table là où
 D2 l'écrit (D2 (1)), sans copie ; rien n'est pris de l'éditeur ni copié de lui (il n'écrit ni cette règle ni ce
-rapport, 17.5) ; ce lot ne dépend d'aucun lot de l'éditeur ; une crate neuve, s'il en faut une, est en couche 2
-(Plateforme), hors du socle, prise par `path` (`{ path = "../<nom>" }`), avec sa ligne dans `tools/crates.tsv` et la
-carte régénérée ; elle compte dans le poids du module qui la prend. (6) **Le passage de l'éditeur au service** : un
+rapport, 17.5) ; ce lot ne dépend d'aucun lot de l'éditeur ; **il attend la fusion du lot de la lecture de D2**
+(le rapport à la table et la table de l'hôte). (6) **Le passage de l'éditeur au service** : un
 lot de la file unique d'`editeur.md`, après ses pas 3 (`editeur-lien`), 8 (`editeur-fenetre`) et 8a
-(`editeur-boutons-systeme`), fusionné avec le lot du service par une seule fusion : jamais deux noms d'une même
+(`editeur-boutons-systeme`), **et après la fusion du lot de la lecture de D2** (l'éditeur y lit le fait de D2), fusionné avec le lot du service par une seule fusion : jamais deux noms d'une même
 commande ; nos mots dans la même langue avant et après ; au même lot, la lecture de macOS de l'éditeur et son
-regard dans la table (17.5, essai 9) sont retirés, l'éditeur lisant le fait de D2, et sa table gagne les formes de
+regard dans la table (17.5, essai 9), s'il les a écrits, sont retirés (la fin du double borné de 17.5), l'éditeur lisant le fait de D2, et sa table gagne les formes de
 Windows et de gettext dans la forme que D2 décide, puis passe à l'hôte par D2 (2). (7) **Ses essais**, chacun vu rouge sur sa faute : `LANGUAGE`
 sous la forme de gettext pour ce que notre code lance (fautes : absent ; l'environnement du processus modifié ;
 `follows` sous `C` ; `zh-Hant`, la forme d'Apple) ; `system_texts = system` ne demande rien (fautes : la pose faite ;
 la variable donnée) ; le service de macOS, avec les cas et les fautes de l'essai 11 de 17.11, plus `system_choice`
-(faute : `follows`) et le programme nu sans bouton ; la variante de la personne et la coupe à cinq (fautes : six
+(faute : `follows`) et le programme nu sans bouton ; sous Windows et Linux, `open_system_settings` rend `absent` et
+sa raison (faute : une réponse `ok` hors de macOS ; ce cas, que l'éditeur ne compile pas, est ici seulement) ; la variante de la personne et la coupe à cinq (fautes : six
 langues au pont ; deux listes pour une même valeur ; la liste vidée au retour au « système ») ; **la règle des
 variantes**, sur une table donnée (les cas tirés de l'essai 9 de 17.11, que l'éditeur n'appelle pas) : Windows,
 langue de l'hôte le chinois, la personne `["zh-TW", "en-US"]` → `zh-TW` ; la personne `["fr-FR"]` → `zh-CN` (la
@@ -6909,7 +6929,10 @@ table de l'hôte. **Ces lectures et ce rapport s'écrivent une fois, dans le lot
 appelant (moyens 1 et 2 de la sixième conformité : l'éditeur ne les appelle pas, il ne les écrit donc pas, 17.5) :
 le rapport d'une langue de la personne à la table, par l'identifiant, puis par la langue seule, la région et le
 codage retirés (`zh-TW`, `zh_HK.UTF-8`) ; le service de D1 le prend de là pour la règle des variantes (D1 (5)) ; D2
-décide du module ou de la crate qui les porte. **La table d'un hôte porte, pour chaque identifiant, ses formes
+décide du module ou de la crate qui les porte (`t3dd_system_ui` dépend déjà de `t3dd_platform`, 14.1) ; une crate
+neuve, s'il en faut une, est en couche 2 (Plateforme), hors du socle, prise par `path` (`{ path = "../<nom>" }`),
+avec sa ligne dans `tools/crates.tsv` et la carte régénérée ; elle compte dans le poids du module qui la prend.
+**L'éditeur prend ces fonctions de là pour macOS** si ce lot est fusionné avant `editeur-langues-systeme` (17.5). **La table d'un hôte porte, pour chaque identifiant, ses formes
 d'Apple, de Windows et de gettext** (17.3 (4), 17.6), dans la forme que D2 décide. (2) **La table donnée par l'hôte
 au lancement** par le point 177 : le programme de l'hôte la met dans
 `HostLaunch.host_offers` ; un seul module la déclare par `takes_from_host(name)` et la prend par
@@ -6961,8 +6984,11 @@ dont la langue n'est pas dans la table voit l'anglais au lieu du français.
 son écriture) **et aux hôtes d'iOS, d'iPadOS, d'Android et des consoles.** Il doit tenir : (1) le paquet d'un jeu
 déclare les langues du projet comme 17.4 le fait pour l'éditeur (`CFBundleLocalizations` et sa langue de
 développement sous macOS, iOS et iPadOS ; `localeConfig` sous Android) ; sous Apple, par la fonction de l'éditeur
-qui écrit la liste de propriétés (`src/app_facts.rs`, 17.4), écrite une fois : elle passe dans `t3dd_bundle` sans
-copie, retirée de l'éditeur au même lot, qui la prend de là (un lot de la file de l'éditeur à ce moment) ; (2) **la
+qui écrit la liste de propriétés (`src/app_facts.rs`, 17.4), écrite une fois : elle reçoit les identifiants et le
+repli en arguments (ceux de la table du projet, (2)), et passe telle quelle dans `t3dd_bundle`, sans copie et sans
+dépendance ; elle est retirée de l'éditeur au même lot, l'éditeur la prenant par sa dépendance à `t3dd_bundle` et
+son script de construction par un `#[path]` vers le même fichier, sans dépendance de construction (C-1 inchangé)
+(un lot de la file de l'éditeur à ce moment) ; (2) **la
 table des langues d'un jeu est une donnée du projet** : un fichier du projet, à côté de ses traductions, qui porte les
 codes, les identifiants pour le système sous leurs trois formes, les noms et **la langue de repli** ; pas un réglage
 (sa forme imbriquée n'est pas un type de `reglages.md` §3.3) ; le programme de l'hôte du jeu la lit au lancement et la
@@ -7097,6 +7123,20 @@ phrase du point 177 complétée, non retirée (D2 (2)) ; (6) la pose de la langu
 (ce design, `t3dd_android_bridge`), l'exigence et l'essai à écrire (17.2, « Les autres plateformes ») ; (7)
 `win32-pont-langue` attend aussi D1 reprise par la validation de l'amendement 14 (17.10) ; chaque morceau de
 `-sectcreate` passé seul par `-Xlinker` (17.4).
+
+**Après la septième conformité** (`…-7-2026-12-03.md`). **M1** (l'éditeur ne compile que sous macOS) : les deux
+lignes `mod` neuves sous `#[cfg(target_os = "macos")]` comme les autres ; l'essai 1 dit « macOS » ; « ailleurs »
+retiré de 17.5, de la ligne de `open_system_settings` en 17.8 et de l'essai 11, renommé
+`open_system_settings_opens_the_address_of_the_setting` ; la réponse `absent` hors de macOS et sa faute sont dans
+D1 (7) seulement. **Mineurs** : (1) la phrase de la crate neuve passe de D1 (5) à D2 (1) ; (2) D1 (5) et D1 (6)
+attendent la fusion du lot de la lecture de D2 ; (3) 17.13 (12) renvoie à D2 (1) ; (4) la liste de propriétés
+reçoit les identifiants et le repli en arguments, et le chemin de `build.rs` après son passage dans `t3dd_bundle`
+est dit (un `#[path]` vers le même fichier, sans dépendance de construction) (17.4, D4 (1)) ; (5) le lot qui livre la
+note avant L2b est nommé, `composants-note-de-ligne`, avec ses fichiers, son essai et sa place dans la file ; (6) la
+note est la même pièce que la ligne « attend un rechargement » d'`editeur-reglages.md` §3.5 : un seul composant ;
+(7) si le lot de D2 est fusionné avant, l'éditeur prend la lecture et le regard de D2 ; sinon le double est borné,
+jusqu'à D1 (6) qui le retire (17.5, 17.13 (19)) ; (8) sous Android, pourquoi rien n'est posé au « système », et
+l'essai écrit au lot de l'amendement qui portera la pose (17.2).
 
 **Question 20 (amendement 17 ; répondue le 2026-12-03 : option 3, la réponse sous les options ; le texte de la
 question est gardé tel qu'il a été posé) : sous macOS, quand la langue choisie dans l'éditeur diffère de celle du système, comment
