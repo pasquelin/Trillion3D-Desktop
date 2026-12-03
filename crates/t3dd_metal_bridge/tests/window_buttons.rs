@@ -3393,11 +3393,7 @@ mod apple {
              {:?}; served without sending at turn {:?}; the « out » of winit at turn {:?}; \
              requests kept {}",
             caller.asked,
-            if caller.asked.len() > 1 {
-                "the second request made in the transition"
-            } else {
-                "no second request: the transition over at the third turn"
-            },
+            caller.second_request(),
             caller.mask_took,
             caller.sent,
             caller.served_unsent,
@@ -3412,7 +3408,8 @@ mod apple {
     /// The caller of [`full_screen_exit_asked_during_the_entry_is_kept`], at the wait of each turn
     /// of the loop, as a service: the entry asked at the first turn, the exit at the second, kept
     /// if that turn is in the transition and sent once winit and the mask both say full screen;
-    /// the exit asked again at the third turn if the transition lasts, and not added.
+    /// the exit asked again at the third turn if the request is still kept and the transition
+    /// lasts, and not added.
     #[derive(Default)]
     struct KeptExit {
         /// The turns run.
@@ -3455,11 +3452,13 @@ mod apple {
 
         /// The decisions of the caller at the turn [`KeptExit::turn`], winit saying the window in
         /// full screen (`winit_full`), the mask saying it (`mask_full`); `leave` sends the exit.
-        /// The exit asked at the second turn, and asked again at the third if the transition
-        /// lasts: kept if the turn is in the transition (winit says full screen, the mask not
-        /// yet), once (a second request is not added), sent at once if both say full screen,
-        /// nothing to leave otherwise; a kept request sent at the first turn both say full
-        /// screen, or served without sending if winit says the window out first.
+        /// The exit asked at the second turn, and asked again at the third if the first is
+        /// still kept and the transition lasts (a transition at the third turn with nothing kept
+        /// is the start of the exit sent, where (d) keeps nothing): kept if the turn is in the
+        /// transition (winit says full screen, the mask not yet), once (a second request is not
+        /// added), sent at once if both say full screen, nothing to leave otherwise; a kept
+        /// request sent at the first turn both say full screen, or served without sending if
+        /// winit says the window out first.
         fn step(
             &mut self,
             winit_full: bool,
@@ -3476,7 +3475,7 @@ mod apple {
             let in_transition = winit_full && !mask_full;
             let asked = match self.turn {
                 2 => true,
-                3 => in_transition,
+                3 => in_transition && self.pending,
                 _ => false,
             };
             if asked {
@@ -3496,6 +3495,17 @@ mod apple {
             } else if self.pending && self.was_full && !winit_full {
                 self.pending = false;
                 self.served_unsent = Some(self.turn);
+            }
+        }
+
+        /// What became of the second request, for the note.
+        fn second_request(&self) -> &'static str {
+            if self.asked.len() > 1 {
+                "the second request made while the first was kept in the transition"
+            } else if self.kept == 0 {
+                "no second request: nothing kept at the second turn"
+            } else {
+                "no second request: the transition over at the third turn"
             }
         }
 
