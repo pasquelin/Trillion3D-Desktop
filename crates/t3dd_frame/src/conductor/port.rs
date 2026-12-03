@@ -158,7 +158,11 @@ impl FrameCompletionPort {
     /// the queue once more; a lot deposits, then reads it: one of the two sees the other.
     #[inline]
     pub(crate) fn set_wake_on_return(&self, kinds: LotKinds) {
-        self.wake_on_return.store(kinds.0, Ordering::SeqCst);
+        // The conductor alone writes the word and reads back its own last store; a value that
+        // is already there was stored `SeqCst`, before the next look at the queue in that order.
+        if self.wake_on_return.load(Ordering::Relaxed) != kinds.0 {
+            self.wake_on_return.store(kinds.0, Ordering::SeqCst);
+        }
     }
 
     /// The lots the queue holds at most.
@@ -279,6 +283,37 @@ mod tests {
         port.finish(image(), &RunReport::default(), RunOutcome::Done);
         assert!(woken.load(Ordering::SeqCst), "an image awaited");
         assert_eq!(port.lost(), 0);
+    }
+
+    /// The kinds posed are those `finish` reads, whether posed again unchanged or changed:
+    /// a pose that writes nothing when the value holds keeps the last one written.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[test]
+    fn finish_reads_the_kinds_posed_again_or_changed() {
+        let woken = Arc::new(AtomicBool::new(false));
+        let Some(capacity) = core::num::NonZeroUsize::new(8) else {
+            panic!("a capacity");
+        };
+        let port =
+            FrameCompletionPort::new(capacity, WakeHandle::of_flagged_thread(Arc::clone(&woken)));
+        let images = LotKinds::NONE.with(LotKind::Image);
+        let steps = LotKinds::NONE.with(LotKind::Step);
+        // Each pose, and whether an image that did not ask to wake the conductor wakes it.
+        for (kinds, wakes) in [
+            (LotKinds::NONE, false),
+            (images, true),
+            (images, true),
+            (steps, false),
+            (steps, false),
+            (images, true),
+        ] {
+            port.set_wake_on_return(kinds);
+            let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, 1);
+            input.prepare(false);
+            port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
+            assert_eq!(woken.swap(false, Ordering::SeqCst), wakes, "{kinds:?}");
+            let _ = port.take();
+        }
     }
 
     /// An input that counts its drops, marked so that it is known when it comes back.
