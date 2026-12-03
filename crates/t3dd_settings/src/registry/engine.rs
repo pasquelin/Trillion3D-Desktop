@@ -4065,13 +4065,21 @@ impl SettingsRegistry {
             return copies_for(self, ctx);
         }
         let mut own = SourceSnapshot::default();
+        let mut errors = Vec::new();
         if let Some(prepared) = file {
-            let mut snapshot = prepared.snapshot;
-            let mut errors = prepared.errors;
-            self.validate_snapshot(FileLayer::UserProfile(id), &mut snapshot, &mut errors);
-            own = snapshot;
+            own = prepared.snapshot;
+            errors = prepared.errors;
+            self.validate_snapshot(FileLayer::UserProfile(id), &mut own, &mut errors);
         }
-        self.born(ContextName::User(id), Scope::User, own)
+        let copies = self.born(ContextName::User(id), Scope::User, own);
+        // Its lists refused for the cap are those of this loading, as at a swap of its file.
+        if let Some(context) = self
+            .context_of(Address::User(id))
+            .and_then(|ctx| self.context_mut(ctx))
+        {
+            lists_refused_for_cap(&errors, &mut context.refused_lists);
+        }
+        copies
     }
 
     /// A user profile is created: the settings per user whose default reads the facts of
@@ -5246,7 +5254,7 @@ mod tests {
 
     use super::*;
     use crate::source::{FileOrigin, FilePosition, ParsedSettingsFile, prepare_source};
-    use crate::{Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+    use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -5258,6 +5266,60 @@ mod tests {
         #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
                   sources = "project, user, scene, session", writer = player, simulation)]
         rate: u32,
+    }
+
+    /// Pins of each user profile: a list its file may give.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "pin.settings", version = 1, default)]
+    #[settings(domain = "pin", group = none)]
+    struct PinSettings {
+        /// The pins.
+        #[reflect(range(0..=9), unit = "none")]
+        #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+                  scope = user, sources = "user", writer = player)]
+        pins: SettingList<u32>,
+    }
+
+    #[test]
+    fn a_user_profile_born_with_its_file_keeps_its_lists_refused_for_the_cap() {
+        // The file of a profile born with it gives a list one item past the cap of every list:
+        // refused, its setting is kept, as a swap of the same file keeps it, for the next write
+        // of the file to copy the list back.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) = start.add_set(ModuleName("pin"), PinSettings::DECL) {
+            panic!("the set is declared: {error}");
+        }
+        let index = start.decl_index().clone();
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let Ok(name) = NameKey::new("player") else {
+            panic!("a name");
+        };
+        let id = UserProfileId(name);
+        let path = "user:profiles/player.json";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer: FileLayer::UserProfile(id),
+            path: Box::from(path),
+            content: ContentHash::of(path.as_bytes()),
+        });
+        let items = (0..=registry.own.max_list_items)
+            .map(|_| SettingValue::Unsigned(1))
+            .collect();
+        parsed.push_value(
+            &index,
+            "pin.pins",
+            EntryValue::Value(SettingValue::List(items)),
+            FilePosition { line: 1, column: 1 },
+        );
+        registry.user_born(
+            id,
+            Some(prepare_source(&crate::SourceSnapshot::default(), parsed)),
+        );
+        let Lookup::Found { key, .. } = registry.decl_index().lookup("pin.pins") else {
+            panic!("the pins are declared");
+        };
+        assert_eq!(registry.refused_lists_of(Some(id)), [key]);
     }
 
     /// A file of `layer` that gives the pace `value`.
