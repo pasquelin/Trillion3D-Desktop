@@ -36,7 +36,10 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
   `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,
-  Cargo compilant toutes les crates d'un build au même profil et aux mêmes drapeaux de cible.
+  Cargo compilant toutes les crates d'un build au même profil et aux mêmes drapeaux de cible ;
+  `machine_facts()`, la machine telle que l'enveloppe d'un résultat l'écrit (`machine` : modèle,
+  puce, cœurs, mémoire, système), la seule lecture de ces faits, pour l'enveloppe et pour un banc
+  qui compare un résultat à cette machine.
   Servent : `ordonnanceur` (sa commande et son programme `timed/`). Les copies d'autres bancs
   (`quantile` de plusieurs, `Reader` et `compiled()` de leurs programmes mesurés) restent les
   leurs jusqu'à un lot de ménage.
