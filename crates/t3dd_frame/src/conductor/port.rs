@@ -280,4 +280,51 @@ mod tests {
         assert!(woken.load(Ordering::SeqCst), "an image awaited");
         assert_eq!(port.lost(), 0);
     }
+
+    /// An input that counts its drops, marked so that it is known when it comes back.
+    struct Marked {
+        mark: u64,
+        dropped: Arc<AtomicU64>,
+    }
+
+    impl RunInput for Marked {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            self.mark
+        }
+    }
+
+    impl Drop for Marked {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A lot that finds the queue full is counted lost and dropped at once; the one before
+    /// stays in the queue, the only one taken.
+    #[test]
+    fn a_lot_that_finds_the_queue_full_is_counted_and_dropped() {
+        let Some(capacity) = core::num::NonZeroUsize::new(1) else {
+            panic!("a capacity");
+        };
+        let port = FrameCompletionPort::new(capacity, WakeHandle::of_current_thread());
+        let dropped = Arc::new(AtomicU64::new(0));
+        for mark in [1, 2] {
+            let input = Marked {
+                mark,
+                dropped: Arc::clone(&dropped),
+            };
+            port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
+        }
+        assert_eq!(port.lost(), 1);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the second is dropped");
+        assert_eq!(port.waiting(), 1);
+        let first = port.take().map(|returned| returned.input.step_mark());
+        assert_eq!(first, Some(1), "the first is kept");
+        assert!(port.take().is_none());
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
+    }
 }
