@@ -6737,6 +6737,12 @@ impl App {
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
             // The focus back to the window (an alert over it closed, the application came back
             // in front): its field that held the keys keeps them, all its text selected (18.15).
+            // No longer the active window: a press whose release was lost holds no drag.
+            WindowEvent::Focused(false) => {
+                if let Some(pane) = running.settings_pane.as_mut() {
+                    pane.grip.let_go();
+                }
+            }
             WindowEvent::Focused(true) => {
                 if let Some(config) = running.config.as_mut() {
                     config.focus_back();
@@ -6992,6 +6998,9 @@ impl App {
             // No longer the active window: nothing stays pressed nor lit; not while the self-test
             // plays, as the main window, which another application in front must not disturb.
             WindowEvent::Focused(false) => {
+                if let Some(window) = running.windows.get_mut(index) {
+                    window.pane.grip.let_go();
+                }
                 if self.self_test.is_none() {
                     running.give_window(index, widgets::Event::FocusLost);
                 }
@@ -7132,7 +7141,12 @@ impl App {
                     running.give_picker(widgets::Event::Secondary(point, mods));
                 }
             }
-            WindowEvent::Focused(false) => running.give_picker(widgets::Event::FocusLost),
+            WindowEvent::Focused(false) => {
+                if let Some(picker) = running.picker.as_mut() {
+                    picker.pane.grip.let_go();
+                }
+                running.give_picker(widgets::Event::FocusLost);
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.stale = true;
