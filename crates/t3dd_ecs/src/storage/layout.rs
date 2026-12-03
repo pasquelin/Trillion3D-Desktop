@@ -832,6 +832,10 @@ mod tests {
         assert_eq!(PartialSums::default().find(0), (0, 0));
     }
 
+    /// A group as a test writes it: its key, then the ranks in the archetype, the slots and the
+    /// rows of its chunks.
+    type GroupWritten = (u128, &'static [u32], &'static [u32], &'static [u32]);
+
     /// The chunks of the group of `key` from the rank `first`, each with its rank, its slot
     /// and its rows, walked to the end.
     fn group_from(layout: &ArchetypeLayout, key: u128, first: u32) -> Vec<(u32, u32, u32)> {
@@ -864,7 +868,7 @@ mod tests {
         assert_eq!(used, 7);
         // The groups by key: their ranks in the archetype, the slots of their chunks (made in
         // the order the rows were taken) and the rows of each chunk.
-        let groups: [(u128, &[u32], &[u32], &[u32]); 3] = [
+        let groups: [GroupWritten; 3] = [
             (1, &[0], &[0], &[3]),
             (5, &[1, 2, 3, 4], &[1, 3, 5, 6], &[4, 4, 4, 1]),
             (9, &[5, 6], &[2, 4], &[4, 4]),
