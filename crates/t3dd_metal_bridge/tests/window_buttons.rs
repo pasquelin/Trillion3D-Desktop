@@ -30,7 +30,8 @@
 //! of AppKit for a button by its kind gives are read on a hidden window. The tests that need a
 //! window on the screen (the focus, a sheet, full screen, so every test of the head held) say
 //! "skipped" then; `--shown` shows the windows and runs them, a pass to make when the person at the
-//! machine expects it. Each window lives only for its test; every wait has its bound, and the bound
+//! machine expects it; such a run first prints its head (the commit, the files changed, the machine
+//! and the command). Each window lives only for its test; every wait has its bound, and the bound
 //! is a failure.
 //!
 //! **The exceptions of Objective-C are traced**: one thrown by AppKit crosses a test without the
@@ -1065,14 +1066,17 @@ mod apple {
                     Err(error) => return Err(format!("leave_full_screen refused: {error}")),
                 },
             }
-            let mut exit_seen = ExitSeen::default();
+            let mut exit_seen = ExitSeen {
+                states: StatesSeen::in_full_screen(),
+                ..ExitSeen::default()
+            };
             let mut events = self.windows.layout_events;
             let mut last_frame = made.appkit.frame();
             let mut still = 0;
             let mut turn = 0;
             while still < FULL_SCREEN_STILL_TURNS {
                 if start.elapsed() > FULL_SCREEN_SETTLE_LIMIT {
-                    return Err(if exit_seen.winit_out.is_none() {
+                    return Err(if exit_seen.states.out.is_none() {
                         format!("never: the exit by {exit:?}")
                     } else {
                         format!("never settled: the exit by {exit:?}")
@@ -1083,7 +1087,7 @@ mod apple {
                 let now = start.elapsed();
                 let winit_full = made.window.fullscreen().is_some();
                 let mask_full = in_full_screen(&made.appkit);
-                exit_seen.note_turn(turn, now, winit_full, mask_full);
+                exit_seen.states.note(turn, now, winit_full, mask_full);
                 let in_transition = winit_full && !mask_full;
                 if head.is_some() {
                     if !winit_full {
@@ -1161,15 +1165,10 @@ mod apple {
         /// Each call made at a turn of the transition (winit says full screen, the mask no longer
         /// does), with its turn: none is due.
         in_transition: Vec<(u32, &'static str)>,
-        /// Each change of (winit says full screen, the mask says it), with its time.
-        turns: Vec<(Duration, bool, bool)>,
+        /// What winit and the mask said at each turn, from the full screen on.
+        states: StatesSeen,
         /// Each `Unheld` answered during the exit.
         unheld: Vec<UnheldWhy>,
-        /// The « out » of winit: the turn and the time winit first said the window out of the
-        /// full screen, and whether the mask had lost it by then.
-        winit_out: Option<(u32, Duration, bool)>,
-        /// The turn and the time the mask first lost the full screen.
-        mask_lost: Option<(u32, Duration)>,
         /// The place of the three buttons of the system read at F35, then each change of it until
         /// the stillness: its turn, its time since the « out » of winit, the place.
         buttons: Vec<(u32, Duration, ButtonsPlace)>,
@@ -1178,24 +1177,6 @@ mod apple {
     }
 
     impl ExitSeen {
-        /// The turn `turn` at `now`: winit says the window in full screen (`winit_full`), the
-        /// mask says it (`mask_full`).
-        fn note_turn(&mut self, turn: u32, now: Duration, winit_full: bool, mask_full: bool) {
-            if self
-                .turns
-                .last()
-                .is_none_or(|&(_, winit, mask)| (winit, mask) != (winit_full, mask_full))
-            {
-                self.turns.push((now, winit_full, mask_full));
-            }
-            if !winit_full && self.winit_out.is_none() {
-                self.winit_out = Some((turn, now, !mask_full));
-            }
-            if !mask_full && self.mask_lost.is_none() {
-                self.mask_lost = Some((turn, now));
-            }
-        }
-
         /// The place of the three buttons of the system of `window` read at the turn `turn`, at
         /// `now`, noted if it is the first read or differs from the last; whether it was noted.
         fn buttons_read(
@@ -1211,8 +1192,9 @@ mod apple {
                 .is_none_or(|&(_, _, last)| last != place);
             if changed {
                 let since_out = self
-                    .winit_out
-                    .map_or(Duration::ZERO, |(_, out, _)| now.saturating_sub(out));
+                    .states
+                    .out
+                    .map_or(Duration::ZERO, |(_, out)| now.saturating_sub(out));
                 self.buttons.push((turn, since_out, place));
             }
             Ok(changed)
@@ -1227,7 +1209,7 @@ mod apple {
 
         /// The faults of the exit itself in presentation.md 16.17 (f) 1, each judged whatever the
         /// others gave, since (f) and (g) share their posed fault: (f) a call made in the
-        /// transition; the stop of (h) (5) ([`ExitSeen::out_after_the_mask`]); (g) the three
+        /// transition; the stop of (h) (5) ([`StatesSeen::out_after_the_mask`]); (g) the three
         /// buttons, the window and they still, more than [`TOLERANCE`] from `placed_before`, their
         /// place read before the entry, or one of them out of our window.
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
@@ -1241,7 +1223,7 @@ mod apple {
                 })
                 .err(),
             );
-            faults.extend(self.out_after_the_mask());
+            faults.extend(self.states.out_after_the_mask());
             faults.extend(match self.buttons.last() {
                 None => Some("(g) the buttons never read after F35".to_owned()),
                 Some((_, _, at_the_end)) => {
@@ -1256,34 +1238,112 @@ mod apple {
             });
             faults
         }
+    }
 
-        /// The stop of presentation.md 16.17 (h) (5), each of its branches judged: red if winit
-        /// never said the window out, if the mask still said full screen at that « out », or if
-        /// the « out » came at the turn the mask lost the full screen (the « out » would no longer
-        /// be the end).
-        fn out_after_the_mask(&self) -> Vec<String> {
-            let Some((out_turn, _, lost_by_then)) = self.winit_out else {
-                return vec!["winit never said the exit".to_owned()];
-            };
-            [
-                check(lost_by_then, || {
-                    "stop (h) (5): the mask still said full screen at the « out » of winit"
-                        .to_owned()
-                }),
-                check(
-                    self.mask_lost
-                        .is_some_and(|(lost_turn, _)| lost_turn != out_turn),
-                    || {
-                        format!(
-                            "stop (h) (5): the « out » of winit came at the turn the mask lost \
-                             the full screen (turn {out_turn})"
-                        )
-                    },
+    /// What winit and the mask of a window said, turn after turn, through the full screen
+    /// (presentation.md 16.17 (f) 1 and 8): each change, the taking and the loss of the mask, the
+    /// « out » of winit, and a return to the full screen after it.
+    #[derive(Default)]
+    struct StatesSeen {
+        /// Each change of (winit says full screen, the mask says it): its turn and its time.
+        changes: Vec<(u32, Duration, bool, bool)>,
+        /// Winit has said the window in full screen.
+        winit_was_full: bool,
+        /// The turn and the time the mask took the full screen.
+        mask_took: Option<(u32, Duration)>,
+        /// The turn and the time the mask first lost the full screen, after taking it.
+        mask_lost: Option<(u32, Duration)>,
+        /// The « out » of winit: the turn and the time it first said the window out of the full
+        /// screen, after saying it in.
+        out: Option<(u32, Duration)>,
+        /// A return to the full screen: the turn, the time, and what winit and the mask said, when
+        /// one of them said the full screen again after the « out », or the mask after its loss.
+        back_in: Option<(u32, Duration, bool, bool)>,
+    }
+
+    impl StatesSeen {
+        /// The states of a window already in full screen, its entry done: winit and the mask say
+        /// it from the start.
+        fn in_full_screen() -> Self {
+            StatesSeen {
+                winit_was_full: true,
+                mask_took: Some((0, Duration::ZERO)),
+                ..StatesSeen::default()
+            }
+        }
+
+        /// The turn `turn` at `now`: winit says the window in full screen (`winit_full`), the
+        /// mask says it (`mask_full`).
+        fn note(&mut self, turn: u32, now: Duration, winit_full: bool, mask_full: bool) {
+            if self
+                .changes
+                .last()
+                .is_none_or(|&(_, _, winit, mask)| (winit, mask) != (winit_full, mask_full))
+            {
+                self.changes.push((turn, now, winit_full, mask_full));
+            }
+            let again = (self.out.is_some() && (winit_full || mask_full))
+                || (self.mask_lost.is_some() && mask_full);
+            if again && self.back_in.is_none() {
+                self.back_in = Some((turn, now, winit_full, mask_full));
+            }
+            self.winit_was_full |= winit_full;
+            if mask_full && self.mask_took.is_none() {
+                self.mask_took = Some((turn, now));
+            }
+            if !mask_full && self.mask_took.is_some() && self.mask_lost.is_none() {
+                self.mask_lost = Some((turn, now));
+            }
+            if !winit_full && self.winit_was_full && self.out.is_none() {
+                self.out = Some((turn, now));
+            }
+        }
+
+        /// Whether winit has said the window out, and winit and the mask say it out still.
+        fn out_and_out_still(&self) -> bool {
+            self.out.is_some()
+                && self
+                    .changes
+                    .last()
+                    .is_some_and(|&(_, _, winit, mask)| !winit && !mask)
+        }
+
+        /// A return to the full screen (presentation.md 16.17 (f) 8): winit or the mask said the
+        /// full screen again after the « out » of winit, or the mask after its loss and before
+        /// any « out » (the mask lost without « out »).
+        fn back_in_fault(&self) -> Option<String> {
+            let back_in = self.back_in?;
+            Some(match self.out {
+                Some((out, _)) if out < back_in.0 => format!(
+                    "back to full screen after the « out » of winit (pass, time, winit says it, \
+                     the mask says it): {back_in:?}"
                 ),
-            ]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect()
+                _ => format!(
+                    "back to full screen after the loss of the mask, before any « out » of winit \
+                     (the mask lost without « out »; pass, time, winit says it, the mask says \
+                     it): {back_in:?}"
+                ),
+            })
+        }
+
+        /// The stop of presentation.md 16.17 (h) (5), one of its branches: red if winit never said
+        /// the window out, if the mask had not lost the full screen by that « out », or if the
+        /// « out » came at the turn the mask lost it (the « out » would no longer be the end).
+        fn out_after_the_mask(&self) -> Option<String> {
+            let Some((out_turn, _)) = self.out else {
+                return Some("winit never said the exit".to_owned());
+            };
+            match self.mask_lost {
+                Some((lost_turn, _)) if lost_turn < out_turn => None,
+                Some((lost_turn, _)) if lost_turn == out_turn => Some(format!(
+                    "stop (h) (5): the « out » of winit came at the turn the mask lost the full \
+                     screen (turn {out_turn})"
+                )),
+                _ => Some(
+                    "stop (h) (5): the mask still said full screen at the « out » of winit"
+                        .to_owned(),
+                ),
+            }
         }
     }
 
@@ -3017,13 +3077,13 @@ mod apple {
         out?;
         println!(
             "    note: {start:?}, by {exit:?}: given back {:?}; unheld during the exit {:?}; \
-             (time, winit says full screen, the mask says it) {:?}; the « out » of winit (turn, \
-             time, the mask lost by then) {:?}, the mask lost (turn, time) {:?}, still at {:?}",
+             (turn, time, winit says full screen, the mask says it) {:?}; the « out » of winit \
+             (turn, time) {:?}, the mask lost (turn, time) {:?}, still at {:?}",
             exit_seen.given,
             exit_seen.unheld,
-            exit_seen.turns,
-            exit_seen.winit_out,
-            exit_seen.mask_lost,
+            exit_seen.states.changes,
+            exit_seen.states.out,
+            exit_seen.states.mask_lost,
             exit_seen.still,
         );
         println!(
@@ -3322,253 +3382,688 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// presentation.md 16.17 (f) 8: an exit asked during an entry is kept, then done. For each
-    /// start ([`Start`]): the entry asked by `set_fullscreen(Some(Borderless(None)))`, as the
-    /// command does, inside the loop; at the first turn that follows, an exit asked; the binary,
-    /// as the caller ([`KeptExit`]), keeps it while the window is in the transition (winit says
-    /// full screen, the mask not yet) and sends it by `leave_full_screen` at the first turn winit
-    /// and the mask both say full screen ((d), the exit asked during a transition); a kept
-    /// request is served without sending if winit says the window out first. At the next
-    /// turn, if the transition lasts, the exit is asked again, and must not be added (a second
-    /// request, kept or sent, is red; noted if the transition was over). Red if the window is not
-    /// out of the full screen (the « out » of winit, then the frame still for
-    /// [`FULL_SCREEN_STILL_TURNS`] turns) within [`FULL_SCREEN_SETTLE_LIMIT`] (if AppKit ignored
-    /// the exit sent, the stop of 16.17 (h) (9)), if `leave_full_screen` is called in the
-    /// transition, if more than one request is kept or sent, if the turn of the request was not
-    /// in the transition (the keeping not tried), if the entry failed (the request served without
-    /// sending: the sending not tried), or if the sending is not one answered `true`; each judged
-    /// whatever the others gave, the sending first, and the stop (h) (9) named only when the
-    /// sending was right (a request sent in the transition, ignored by AppKit, leaves the window
-    /// in full screen too). Notes: the state of winit and of the mask at each request, the turn
-    /// the mask took the full screen, the turn of each sending and its answer, the turn of the
-    /// « out ».
+    /// presentation.md 16.17 (f) 8: an exit asked during an entry is kept or sent, then sent again
+    /// until AppKit takes it. Three parts, each in both starts ([`Start`]): (a) the entry asked by
+    /// `set_fullscreen(Some(Borderless(None)))`, as the command does, and the exit asked at the
+    /// first pass that follows; (b) the entry by `toggleFullScreen`, sent from the loop (the way
+    /// of the green, the menu and the keys), winit and the mask read right after it in the same
+    /// call, and the exit asked at the first pass winit says the window in full screen (in both,
+    /// the binary plays the caller, [`KeptExit`]); (c) the resending at the start of an exit of
+    /// AppKit ([`ExitOfAppKit`]). Green when the three parts are green in both starts: no part
+    /// says « skipped », and the whole test says it only in hidden windows. The faults of each
+    /// part are said in [`KeptExit::faults`] and [`ExitOfAppKit::faults`].
     fn full_screen_exit_asked_during_the_entry_is_kept(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
-            if let Err(fault) = exit_kept_case(session, start) {
-                faults.push(format!("{start:?}: {fault}"));
+            for entry in [Entry::ByWinit, Entry::ByAppKit] {
+                if let Err(fault) = exit_asked_during_the_entry(session, start, entry) {
+                    faults.push(format!("{start:?}, {}: {fault}", entry.part()));
+                }
+            }
+            if let Err(fault) = resending_at_an_exit_of_appkit(session, start) {
+                faults.push(format!("{start:?}, {}: {fault}", ExitOfAppKit::PART));
             }
         }
         check(faults.is_empty(), || faults.join("; "))?;
         Ok(Outcome::Passed)
     }
 
-    /// One case of [`full_screen_exit_asked_during_the_entry_is_kept`]; the window taken out of
-    /// the full screen whatever failed.
-    fn exit_kept_case(session: &mut Session, start: Start) -> Result<(), String> {
+    /// The part (a) or (b) of [`full_screen_exit_asked_during_the_entry_is_kept`], by `entry`:
+    /// the window made from `start`, its frame still, then followed ([`follow`]) with the binary
+    /// as the caller; the window taken out of the full screen whatever failed.
+    fn exit_asked_during_the_entry(
+        session: &mut Session,
+        start: Start,
+        entry: Entry,
+    ) -> Result<(), String> {
         let made = session.started(start)?;
+        session.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
+        let mut caller = KeptExit::new(entry);
+        let settled = follow(session, &made, &mut caller);
+        let out = session.full_screen(&made, false);
+        caller.note(start);
+        let mut faults = caller.faults(settled?);
+        faults.extend(out.err());
+        check(faults.is_empty(), || faults.join(", "))
+    }
+
+    /// The part (c) of [`full_screen_exit_asked_during_the_entry_is_kept`]: the window made from
+    /// `start`, taken to full screen, its entry done (winit and the mask say it, then the frame
+    /// still for [`FULL_SCREEN_STILL_TURNS`] turns), then followed ([`follow`]) through the exit
+    /// [`ExitOfAppKit`] launches; the window taken out of the full screen whatever failed.
+    fn resending_at_an_exit_of_appkit(session: &mut Session, start: Start) -> Result<(), String> {
+        let made = session.started(start)?;
+        let mut part = ExitOfAppKit::new();
+        let settled = session.through_full_screen(&made, |session| {
+            check(made.window.fullscreen().is_some(), || {
+                "winit does not say the window in full screen, its entry done".to_owned()
+            })?;
+            follow(session, &made, &mut part)
+        });
+        part.note(start);
+        let faults = part.faults(settled?);
+        check(faults.is_empty(), || faults.join(", "))
+    }
+
+    /// A part of presentation.md 16.17 (f) 8, run at the wait of each pass of the loop.
+    trait Part {
+        /// One pass of the loop, at its wait, inside it.
+        fn turn(&mut self, made: &Made, handle: &WindowHandle<'_>, main: MainThreadMarker);
+        /// What winit and the mask said so far.
+        fn states(&self) -> &StatesSeen;
+    }
+
+    /// Runs the loop, `part` at the wait of each pass, until winit has said the window out and the
+    /// window stays out (winit and the mask say it out, its frame the same) for
+    /// [`FULL_SCREEN_STILL_TURNS`] turns of [`SLICE`]: whether that came within
+    /// [`FULL_SCREEN_SETTLE_LIMIT`], before any return to the full screen. Winit and the mask are
+    /// read at every pass until then, and not only until the « out »: a window that went back in
+    /// after it, then stood still, does not come out green.
+    fn follow(session: &mut Session, made: &Made, part: &mut impl Part) -> Result<bool, String> {
         let handle = handle_of(&made.window)?;
         let main = session.main;
-        let mut caller = KeptExit::default();
         let begun = Instant::now();
         let mut last_frame = made.appkit.frame();
         let mut still = 0;
-        let mut settled = true;
         while still < FULL_SCREEN_STILL_TURNS {
-            if begun.elapsed() > FULL_SCREEN_SETTLE_LIMIT {
-                settled = false;
-                break;
+            if begun.elapsed() > FULL_SCREEN_SETTLE_LIMIT || part.states().back_in.is_some() {
+                return Ok(false);
             }
-            session.turn_calling(|| caller.turn(&made, &handle, main))?;
+            session.turn_calling(|| part.turn(made, &handle, main))?;
             let frame = made.appkit.frame();
-            still = if caller.out.is_some() && frame == last_frame {
+            still = if part.states().out_and_out_still() && frame == last_frame {
                 still + 1
             } else {
                 0
             };
             last_frame = frame;
         }
-        let out = session.full_screen(&made, false);
-        println!(
-            "    note: {start:?}: asked (turn, winit says full screen, the mask says it) {:?} ({}); \
-             the mask took the full screen at turn {:?}; sent (turn, in the transition, answer) \
-             {:?}; served without sending at turn {:?}; the « out » of winit at turn {:?}; \
-             requests kept {}",
-            caller.asked,
-            caller.second_request(),
-            caller.mask_took,
-            caller.sent,
-            caller.served_unsent,
-            caller.out,
-            caller.kept
-        );
-        let mut faults = caller.faults(settled);
-        faults.extend(out.err());
-        check(faults.is_empty(), || faults.join(", "))
+        Ok(true)
     }
 
-    /// The caller of [`full_screen_exit_asked_during_the_entry_is_kept`], at the wait of each turn
-    /// of the loop, as a service: the entry asked at the first turn, the exit at the second, kept
-    /// if that turn is in the transition and sent once winit and the mask both say full screen;
-    /// the exit asked again at the third turn if the request is still kept and the transition
-    /// lasts, and not added.
-    #[derive(Default)]
+    /// The bound of the answer to an exit sent: past it, an exit the mask says not taken is sent
+    /// again. The default of `system_ui.full_screen.exit_answer_wait_ms` (500 ms, nine times the
+    /// longest loss of the mask seen after a sending, 56.5 ms), which the binary does not read: it
+    /// plays the caller with the defaults (presentation.md 16.17 (d) (i), (n) (1)).
+    const EXIT_ANSWER_WAIT: Duration = Duration::from_millis(500);
+
+    /// The span the resendings of an exit cover after its first sending. The default of
+    /// `system_ui.full_screen.exit_resend_span_ms` (2 s, twice the second a change of space lasts
+    /// by what winit writes), which the binary does not read (presentation.md 16.17 (n) (2)).
+    const EXIT_RESEND_SPAN: Duration = Duration::from_secs(2);
+
+    /// The resendings an exit may have, fixed at its first sending: [`EXIT_RESEND_SPAN`] over
+    /// [`EXIT_ANSWER_WAIT`], rounded down (four).
+    fn resendings_allowed() -> u32 {
+        u32::try_from(EXIT_RESEND_SPAN.as_millis() / EXIT_ANSWER_WAIT.as_millis())
+            .unwrap_or(u32::MAX)
+    }
+
+    /// What made a sending of the exit ([`Sent::by`]): the request, sent at once.
+    const BY_REQUEST: &str = "the request";
+    /// The request kept in the transition, made again once winit and the mask say the full screen.
+    const BY_KEPT_REQUEST: &str = "the request kept";
+    /// A resending, past the bound of the sending before.
+    const BY_RESENDING: &str = "a resending";
+    /// The second request, which never sends: a sending it made is a fault ([`KeptExit::faults`]).
+    const BY_SECOND_REQUEST: &str = "the second request";
+
+    /// How the window enters the full screen in the parts (a) and (b) of presentation.md
+    /// 16.17 (f) 8.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        /// (a) Asked of winit, `set_fullscreen(Some(Borderless(None)))`, as the command does: winit
+        /// sets its state, then sends `toggleFullScreen`, in the same call.
+        ByWinit,
+        /// (b) `toggleFullScreen`, sent from the loop: the way of the green, the menu and the
+        /// keys, where winit sets its state at its call « will enter ».
+        ByAppKit,
+    }
+
+    impl Entry {
+        /// The name of the part, for the faults and the notes.
+        fn part(self) -> &'static str {
+            match self {
+                Entry::ByWinit => "(a) the entry by winit",
+                Entry::ByAppKit => "(b) the entry by AppKit",
+            }
+        }
+    }
+
+    /// A sending of the exit by `leave_full_screen`: what made it, its pass, its time since the
+    /// entry asked, what winit and the mask said just before it, and its answer.
+    #[derive(Debug)]
+    struct Sent {
+        by: &'static str,
+        pass: u32,
+        at: Duration,
+        winit_full: bool,
+        mask_full: bool,
+        answer: Result<bool, BridgeError>,
+    }
+
+    /// The caller of the parts (a) and (b) of [`full_screen_exit_asked_during_the_entry_is_kept`],
+    /// at the wait of each pass of the loop, as the service and the editor (presentation.md
+    /// 16.17 (d) and (n)): the entry asked at the first pass, by `entry`; the exit asked at the
+    /// first pass that follows in (a), at the first pass winit says the window in full screen in
+    /// (b); the request kept if the window is in the transition (winit says full screen, the mask
+    /// not yet) and made again at the first pass both say it, or served without sending if winit
+    /// says the window out first; sent at once if both say it. Once sent and answered `true`, the
+    /// state « exit asked »: at the first pass past [`EXIT_ANSWER_WAIT`] after the last sending,
+    /// winit and the mask still saying full screen (read by the binary before it sends), the exit
+    /// is sent again, at most [`resendings_allowed`] times, fixed at the first sending; past the
+    /// bound of the last, the mask still saying it, the exit is given up; the « out » of winit or
+    /// the mask lost ends that state (an exit under way). At the pass after the first sending, in
+    /// the bound, winit still saying full screen, a second request, answered « exit already under
+    /// way » without sending anything ((d) (i)).
     struct KeptExit {
-        /// The turns run.
-        turn: u32,
-        /// Winit has said the window in full screen.
-        was_full: bool,
-        /// An exit asked and kept, not yet sent nor served.
+        /// How the entry is asked.
+        entry: Entry,
+        /// The passes run.
+        pass: u32,
+        /// When the entry was asked: the times of the notes count from it.
+        begun: Instant,
+        /// What winit and the mask said at each pass.
+        states: StatesSeen,
+        /// What winit and the mask said right after the entry asked, in the same call.
+        after_entry_asked: Option<(bool, bool)>,
+        /// The request of the exit: its pass, its time, what winit and the mask said.
+        asked: Option<(u32, Duration, bool, bool)>,
+        /// A request kept in the transition, not yet sent nor served.
         pending: bool,
         /// The requests kept.
         kept: u32,
-        /// Each request of an exit: its turn, whether winit said full screen then, and the mask.
-        asked: Vec<(u32, bool, bool)>,
-        /// Each sending: its turn, whether that turn was in the transition, the answer.
-        sent: Vec<(u32, bool, Result<bool, BridgeError>)>,
-        /// The turn a kept request was served without sending: winit said the window out before
+        /// The pass a kept request was served without sending: winit said the window out before
         /// the mask took the full screen, an entry that failed.
         served_unsent: Option<u32>,
-        /// The turn the mask took the full screen.
-        mask_took: Option<u32>,
-        /// The « out » of winit: the turn it said the window out after saying it in.
-        out: Option<u32>,
+        /// Each sending.
+        sends: Vec<Sent>,
+        /// The state « exit asked »: the time of the last sending answered `true`.
+        exit_asked: Option<Duration>,
+        /// The resendings still allowed, fixed at the first sending.
+        resendings_left: u32,
+        /// The second request: its pass, its time, and whether it fell in the bound of the first
+        /// sending, winit saying full screen (then answered « exit already under way »).
+        second: Option<(u32, Duration, bool)>,
+        /// The pass and the time the exit was given up.
+        given_up: Option<(u32, Duration)>,
     }
 
-    impl KeptExit {
-        /// One turn of the caller: the entry asked at the first, then, at each other, the state of
-        /// winit and the mask read and the caller's decisions ([`KeptExit::step`]).
+    impl Part for KeptExit {
+        /// One pass of the caller: at the first, the entry asked, then winit and the mask read
+        /// right after it, in the same call; at each other, winit and the mask read, then the
+        /// caller's decisions ([`KeptExit::step`]).
         fn turn(&mut self, made: &Made, handle: &WindowHandle<'_>, main: MainThreadMarker) {
-            self.turn += 1;
-            if self.turn == 1 {
-                made.window
-                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            self.pass += 1;
+            if self.pass == 1 {
+                self.begun = Instant::now();
+                match self.entry {
+                    Entry::ByWinit => made
+                        .window
+                        .set_fullscreen(Some(Fullscreen::Borderless(None))),
+                    Entry::ByAppKit => made.appkit.toggleFullScreen(None),
+                }
+                let read = (
+                    made.window.fullscreen().is_some(),
+                    in_full_screen(&made.appkit),
+                );
+                self.after_entry_asked = Some(read);
+                self.states.note(1, self.begun.elapsed(), read.0, read.1);
                 return;
             }
             self.step(
+                self.begun.elapsed(),
                 made.window.fullscreen().is_some(),
                 in_full_screen(&made.appkit),
                 || leave_full_screen(handle, main),
             );
         }
 
-        /// The decisions of the caller at the turn [`KeptExit::turn`], winit saying the window in
-        /// full screen (`winit_full`), the mask saying it (`mask_full`); `leave` sends the exit.
-        /// The exit asked at the second turn, and asked again at the third if the first is
-        /// still kept and the transition lasts (a transition at the third turn with nothing kept
-        /// is the start of the exit sent, where (d) keeps nothing): kept if the turn is in the
-        /// transition (winit says full screen, the mask not yet), once (a second request is not
-        /// added), sent at once if both say full screen, nothing to leave otherwise; a kept
-        /// request sent at the first turn both say full screen, or served without sending if
-        /// winit says the window out first.
+        fn states(&self) -> &StatesSeen {
+            &self.states
+        }
+    }
+
+    impl KeptExit {
+        /// The caller of a part, before its first pass.
+        fn new(entry: Entry) -> Self {
+            KeptExit {
+                entry,
+                pass: 0,
+                begun: Instant::now(),
+                states: StatesSeen::default(),
+                after_entry_asked: None,
+                asked: None,
+                pending: false,
+                kept: 0,
+                served_unsent: None,
+                sends: Vec::new(),
+                exit_asked: None,
+                resendings_left: 0,
+                second: None,
+                given_up: None,
+            }
+        }
+
+        /// The decisions of the caller at a pass after the first, at `now` since the entry asked,
+        /// winit saying the window in full screen (`winit_full`), the mask saying it
+        /// (`mask_full`); `leave` sends the exit. See [`KeptExit`].
         fn step(
             &mut self,
+            now: Duration,
             winit_full: bool,
             mask_full: bool,
             mut leave: impl FnMut() -> Result<bool, BridgeError>,
         ) {
-            self.was_full |= winit_full;
-            if mask_full && self.mask_took.is_none() {
-                self.mask_took = Some(self.turn);
-            }
-            if self.was_full && !winit_full && self.out.is_none() {
-                self.out = Some(self.turn);
-            }
-            let in_transition = winit_full && !mask_full;
-            let asked = match self.turn {
-                2 => true,
-                3 => in_transition && self.pending,
-                _ => false,
-            };
-            if asked {
-                self.asked.push((self.turn, winit_full, mask_full));
-                if in_transition {
-                    if !self.pending {
-                        self.pending = true;
-                        self.kept += 1;
-                    }
-                } else if winit_full && mask_full {
-                    self.sent.push((self.turn, in_transition, leave()));
+            let pass = self.pass;
+            self.states.note(pass, now, winit_full, mask_full);
+            if self.asked.is_none() && (self.entry == Entry::ByWinit || winit_full) {
+                self.asked = Some((pass, now, winit_full, mask_full));
+                if winit_full && !mask_full {
+                    self.pending = true;
+                    self.kept += 1;
+                } else if winit_full {
+                    self.send(BY_REQUEST, now, winit_full, mask_full, &mut leave);
                 }
+            } else if self.second.is_none()
+                && let Some(first_at) = self
+                    .sends
+                    .first()
+                    .filter(|first| first.pass + 1 == pass)
+                    .map(|first| first.at)
+            {
+                // In the bound of the first sending, the request is answered « exit already under
+                // way », and nothing is sent ((d) (i)).
+                let in_bound = winit_full && now.saturating_sub(first_at) < EXIT_ANSWER_WAIT;
+                self.second = Some((pass, now, in_bound));
             }
             if self.pending && winit_full && mask_full {
                 self.pending = false;
-                self.sent.push((self.turn, in_transition, leave()));
-            } else if self.pending && self.was_full && !winit_full {
+                self.send(BY_KEPT_REQUEST, now, winit_full, mask_full, &mut leave);
+            } else if self.pending && !winit_full && self.states.winit_was_full {
                 self.pending = false;
-                self.served_unsent = Some(self.turn);
+                self.served_unsent = Some(pass);
+            } else if let Some(last) = self.exit_asked {
+                if !(winit_full && mask_full) {
+                    // The « out », or the mask lost: an exit under way, the resending ends.
+                    self.exit_asked = None;
+                } else if now.saturating_sub(last) >= EXIT_ANSWER_WAIT {
+                    if self.resendings_left == 0 {
+                        // Past the bound of the last resending, the mask still says the full
+                        // screen: the exit is given up.
+                        self.exit_asked = None;
+                        self.given_up = Some((pass, now));
+                    } else {
+                        self.resendings_left -= 1;
+                        self.send(BY_RESENDING, now, winit_full, mask_full, &mut leave);
+                    }
+                }
             }
+        }
+
+        /// The exit sent by `leave`, made `by`, at `now`, winit and the mask saying `winit_full`
+        /// and `mask_full`: the resendings allowed fixed at the first sending; the state « exit
+        /// asked » from `now` if the answer is `true`, ended otherwise.
+        fn send(
+            &mut self,
+            by: &'static str,
+            now: Duration,
+            winit_full: bool,
+            mask_full: bool,
+            leave: &mut impl FnMut() -> Result<bool, BridgeError>,
+        ) {
+            let answer = leave();
+            if self.sends.is_empty() {
+                self.resendings_left = resendings_allowed();
+            }
+            self.exit_asked = matches!(answer, Ok(true)).then_some(now);
+            self.sends.push(Sent {
+                by,
+                pass: self.pass,
+                at: now,
+                winit_full,
+                mask_full,
+                answer,
+            });
         }
 
         /// What became of the second request, for the note.
-        fn second_request(&self) -> &'static str {
-            if self.asked.len() > 1 {
-                "the second request made while the first was kept in the transition"
-            } else if self.kept == 0 {
-                "no second request: nothing kept at the second turn"
-            } else {
-                "no second request: the transition over at the third turn"
+        fn second_request(&self) -> String {
+            let sent = self.sends.iter().any(|sent| sent.by == BY_SECOND_REQUEST);
+            match (self.second, self.sends.first()) {
+                (Some((pass, at, true)), _) if sent => {
+                    format!("made at pass {pass}, {at:?}, in the bound: the exit sent")
+                }
+                (Some((pass, at, true)), _) => format!(
+                    "made at pass {pass}, {at:?}, in the bound: answered « exit already under \
+                     way », nothing sent"
+                ),
+                (Some((pass, at, false)), _) => format!(
+                    "not made: at pass {pass}, {at:?}, past the bound of the first sending or \
+                     winit saying the window out"
+                ),
+                (None, Some(_)) => "not made: no pass after the first sending".to_owned(),
+                (None, None) => "not made: nothing sent".to_owned(),
             }
         }
 
-        /// The faults of the case, the sending judged first, then the end (`settled`: the window
-        /// out and still within [`FULL_SCREEN_SETTLE_LIMIT`]): a request sent in the transition
-        /// may be ignored by AppKit, and the window then never leaves; that is the fault of the
-        /// sending, and the stop (h) (9) is named only when the sending was right. The keeping is
-        /// tried only if the turn of the request was in the transition, and the sending only if
-        /// the entry did not fail: each is red otherwise, never passed over.
-        fn faults(&self, settled: bool) -> Vec<String> {
-            let in_transition: Vec<u32> = self
-                .sent
+        /// In (b), what the entry sent showed of the gap of presentation.md 16.17 (n) (7): winit
+        /// saying the full screen already in the sending, or the passes of the loop between the
+        /// sending and the first pass winit says it; and the mask saying the entry before winit,
+        /// which goes back to the architect.
+        fn winit_after_the_entry(&self) -> String {
+            let first_in = self
+                .states
+                .changes
                 .iter()
-                .filter(|(_, in_transition, _)| *in_transition)
-                .map(|(turn, _, _)| *turn)
+                .find(|&&(_, _, winit, _)| winit)
+                .map(|&(pass, ..)| pass);
+            let gap = match first_in {
+                Some(1) => {
+                    "winit said the full screen in the sending itself: the gap nil".to_owned()
+                }
+                Some(2) => "no pass between the sending and the first pass winit said the full \
+                            screen"
+                    .to_owned(),
+                Some(pass) => format!(
+                    "{} passes between the sending and the first pass winit said the full screen",
+                    pass.saturating_sub(2)
+                ),
+                None => "winit never said the full screen".to_owned(),
+            };
+            if self.after_entry_asked == Some((false, true)) {
+                format!(
+                    "{gap}; the mask said the full screen before winit, right after the sending: \
+                     (n) (7) goes back to the architect"
+                )
+            } else {
+                gap
+            }
+        }
+
+        /// The notes of the part, each with its pass and its time since the entry asked: what
+        /// winit and the mask said right after the entry asked (and, in (b), the gap of (n) (7));
+        /// the request, and whether the window was in the transition then; each sending and its
+        /// answer; the second request; the sending AppKit took (the last before the mask was
+        /// lost) and the one before it, which frame the end of the animation of the entry; each
+        /// change of winit and of the mask until the stillness; the taking and the loss of the
+        /// mask, the « out » of winit; a request served without sending; the giving up.
+        fn note(&self, start: Start) {
+            let part = self.entry.part();
+            let sent_before_the_loss: Vec<(&str, u32, Duration)> =
+                self.states.mask_lost.map_or_else(Vec::new, |(lost, _)| {
+                    self.sends
+                        .iter()
+                        .filter(|sent| sent.pass < lost)
+                        .map(|sent| (sent.by, sent.pass, sent.at))
+                        .collect()
+                });
+            let taken_and_before =
+                &sent_before_the_loss[sent_before_the_loss.len().saturating_sub(2)..];
+            println!(
+                "    note: {start:?}, {part}: right after the entry asked (winit says full screen, \
+                 the mask says it) {:?}{}; asked (pass, time, winit, mask) {:?}, in the \
+                 transition {}; requests kept {}, served without sending at {:?}",
+                self.after_entry_asked,
+                if self.entry == Entry::ByAppKit {
+                    format!(", {}", self.winit_after_the_entry())
+                } else {
+                    String::new()
+                },
+                self.asked,
+                self.asked.is_some_and(|(_, _, winit, mask)| winit && !mask),
+                self.kept,
+                self.served_unsent,
+            );
+            println!(
+                "    note: {start:?}, {part}: sent {:?}; the second request {}; the sending AppKit \
+                 took and the one before it (by, pass, time) {taken_and_before:?}; given up at \
+                 {:?}",
+                self.sends,
+                self.second_request(),
+                self.given_up,
+            );
+            println!(
+                "    note: {start:?}, {part}: (pass, time, winit says full screen, the mask says \
+                 it) {:?}; the mask took the full screen at {:?}, lost it at {:?}; the « out » of \
+                 winit at {:?}",
+                self.states.changes, self.states.mask_took, self.states.mask_lost, self.states.out,
+            );
+        }
+
+        /// The faults of the part, each judged whatever the others gave (`settled`: the window
+        /// out and still within [`FULL_SCREEN_SETTLE_LIMIT`], before any return to the full
+        /// screen): the exit never asked; a sending within [`EXIT_ANSWER_WAIT`] of the one before;
+        /// a sending while the mask had lost the full screen or winit said the window out; a
+        /// sending answered other than `true`; more than `1 +` [`resendings_allowed`] sendings;
+        /// the second request that sends; more than one request kept; the entry failed (the
+        /// request served without sending: the test would prove nothing); a return to the full
+        /// screen, or the stop (h) (5); then the end: the mask lost without the « out » of winit,
+        /// the window never out (the stop (h) (9) named only when every sending was right), or
+        /// never still.
+        fn faults(&self, settled: bool) -> Vec<String> {
+            let not_second = || {
+                self.sends
+                    .iter()
+                    .filter(|sent| sent.by != BY_SECOND_REQUEST)
+            };
+            let too_soon: Vec<(u32, Duration)> = not_second()
+                .zip(not_second().skip(1))
+                .filter(|(before, sent)| sent.at.saturating_sub(before.at) < EXIT_ANSWER_WAIT)
+                .map(|(_, sent)| (sent.pass, sent.at))
                 .collect();
+            let out_of_full: Vec<(u32, bool, bool)> = self
+                .sends
+                .iter()
+                .filter(|sent| !(sent.winit_full && sent.mask_full))
+                .map(|sent| (sent.pass, sent.winit_full, sent.mask_full))
+                .collect();
+            let not_true: Vec<(u32, &Result<bool, BridgeError>)> = self
+                .sends
+                .iter()
+                .filter(|sent| !matches!(sent.answer, Ok(true)))
+                .map(|sent| (sent.pass, &sent.answer))
+                .collect();
+            let most = usize::try_from(resendings_allowed())
+                .unwrap_or(usize::MAX)
+                .saturating_add(1);
             let mut faults: Vec<String> = [
-                check(in_transition.is_empty(), || {
+                check(self.asked.is_some(), || {
+                    "the exit never asked: winit never said the window in full screen".to_owned()
+                }),
+                check(too_soon.is_empty(), || {
                     format!(
-                        "leave_full_screen called in the transition, at the turns \
-                         {in_transition:?}"
+                        "a sending within {EXIT_ANSWER_WAIT:?} of the one before (pass, time): \
+                         {too_soon:?}"
                     )
                 }),
-                check(self.kept <= 1 && self.sent.len() <= 1, || {
+                check(out_of_full.is_empty(), || {
                     format!(
-                        "more than one request kept ({}) or sent ({})",
-                        self.kept,
-                        self.sent.len()
+                        "a sending while the mask had lost the full screen or winit said the \
+                         window out (pass, winit, mask): {out_of_full:?}"
                     )
                 }),
-                check(matches!(self.asked.first(), Some((_, true, false))), || {
-                    format!(
-                        "no transition at the turn of the request (turn, winit says full \
-                         screen, the mask says it) {:?}: the keeping not tried",
-                        self.asked.first()
-                    )
+                check(not_true.is_empty(), || {
+                    format!("a sending answered other than true (pass, answer): {not_true:?}")
+                }),
+                check(self.sends.len() <= most, || {
+                    format!("{} sendings, more than {most}", self.sends.len())
+                }),
+                check(
+                    self.sends.iter().all(|sent| sent.by != BY_SECOND_REQUEST),
+                    || {
+                        "the second request sent the exit, where « exit already under way » was due"
+                            .to_owned()
+                    },
+                ),
+                check(self.kept <= 1, || {
+                    format!("more than one request kept ({})", self.kept)
                 }),
                 check(self.served_unsent.is_none(), || {
                     format!(
-                        "the entry failed: winit said the window out at the turn {:?}, the \
-                         request kept served without sending: the sending not tried",
+                        "the entry failed: winit said the window out at pass {:?}, the request \
+                         kept served without sending: the sending not tried",
                         self.served_unsent
                     )
                 }),
-                check(
-                    self.served_unsent.is_some()
-                        || self.sent.len() > 1
-                        || matches!(self.sent.as_slice(), [(_, _, Ok(true))]),
-                    || {
-                        format!(
-                            "one sending answered true was due; sent (turn, in the transition, \
-                             answer) {:?}",
-                            self.sent
-                        )
-                    },
-                ),
             ]
             .into_iter()
             .filter_map(Result::err)
             .collect();
-            if !settled {
-                faults.push(match (self.out, faults.is_empty()) {
-                    (None, true) => "never: the exit asked during the entry (AppKit ignored the \
-                                     exit sent: the stop (h) (9))"
+            match self.states.back_in_fault() {
+                Some(back_in) => faults.push(back_in),
+                None if self.states.out.is_some() => {
+                    faults.extend(self.states.out_after_the_mask());
+                }
+                None => {}
+            }
+            if !settled && self.states.back_in.is_none() {
+                let lost_after_a_sending = self.states.mask_lost.is_some_and(|(lost, _)| {
+                    self.sends.first().is_some_and(|sent| sent.pass < lost)
+                });
+                faults.push(match (self.states.out, lost_after_a_sending) {
+                    (None, true) => "the mask lost without the « out » of winit".to_owned(),
+                    (None, false) if faults.is_empty() => "never: the exit asked during the \
+                                                           entry (AppKit ignored every sending: \
+                                                           the stop (h) (9))"
                         .to_owned(),
                     (None, false) => "never: the exit asked during the entry".to_owned(),
                     (Some(_), _) => "never settled: the exit asked during the entry".to_owned(),
                 });
+            }
+            faults
+        }
+    }
+
+    /// The part (c) of [`full_screen_exit_asked_during_the_entry_is_kept`], the resending at the
+    /// start of an exit of AppKit (presentation.md 16.17 (f) 8 (c), (n), the second written
+    /// limit): the window in full screen, its entry done; at the first pass, an exit launched by
+    /// `toggleFullScreen`, as a person by the menu, and in the same call, right after it, the mask
+    /// read, then, if it still says the full screen, `leave_full_screen` called, as a resending
+    /// that would fall then; the mask read at the first pass that follows, the true earliest
+    /// moment of a resending, noted apart; then the exit followed to the stillness. Either reading
+    /// right after the launch is a result, never « skipped ».
+    struct ExitOfAppKit {
+        /// The passes run.
+        pass: u32,
+        /// When the exit was launched: the times of the notes count from it.
+        begun: Instant,
+        /// What winit and the mask said at each pass.
+        states: StatesSeen,
+        /// Whether the mask still said the full screen right after the exit launched, in the same
+        /// call.
+        right_after: Option<bool>,
+        /// The time `leave_full_screen` was called right after the launch, the mask still saying
+        /// the full screen, and its answer.
+        resent: Option<(Duration, Result<bool, BridgeError>)>,
+        /// Whether the mask said the full screen at the first pass that follows.
+        first_pass_after: Option<bool>,
+    }
+
+    impl Part for ExitOfAppKit {
+        /// One pass: at the first, the exit launched, the mask read right after it and
+        /// `leave_full_screen` called if it still says the full screen; at the second, the mask
+        /// kept apart; at each, winit and the mask noted.
+        fn turn(&mut self, made: &Made, handle: &WindowHandle<'_>, main: MainThreadMarker) {
+            self.pass += 1;
+            if self.pass == 1 {
+                self.begun = Instant::now();
+                made.appkit.toggleFullScreen(None);
+                let mask_full = in_full_screen(&made.appkit);
+                self.right_after = Some(mask_full);
+                self.resent =
+                    mask_full.then(|| (self.begun.elapsed(), leave_full_screen(handle, main)));
+            }
+            let mask_full = in_full_screen(&made.appkit);
+            if self.pass == 2 {
+                self.first_pass_after = Some(mask_full);
+            }
+            self.states.note(
+                self.pass,
+                self.begun.elapsed(),
+                made.window.fullscreen().is_some(),
+                mask_full,
+            );
+        }
+
+        fn states(&self) -> &StatesSeen {
+            &self.states
+        }
+    }
+
+    impl ExitOfAppKit {
+        /// The name of the part, for the faults and the notes.
+        const PART: &str = "(c) the resending at the start of an exit of AppKit";
+
+        /// The part before its first pass, the window in full screen.
+        fn new() -> Self {
+            ExitOfAppKit {
+                pass: 0,
+                begun: Instant::now(),
+                states: StatesSeen::in_full_screen(),
+                right_after: None,
+                resent: None,
+                first_pass_after: None,
+            }
+        }
+
+        /// What AppKit did with the call of `leave_full_screen` right after the launch, for the
+        /// note: nothing was sent (the mask already lost: the gap nil on this way), the window
+        /// went back in, the « out » of winit came at or before the loss of the mask, or the
+        /// sending was ignored.
+        fn what_appkit_did(&self) -> &'static str {
+            match self.right_after {
+                None => "the exit never launched",
+                Some(false) => "nothing sent: the mask already lost right after the launch",
+                Some(true) if self.states.back_in.is_some() => "the window went back in",
+                Some(true)
+                    if self.states.out.is_some() && self.states.out_after_the_mask().is_some() =>
+                {
+                    "the « out » of winit came at or before the loss of the mask"
+                }
+                Some(true) => "the sending ignored",
+            }
+        }
+
+        /// The notes of the part, each with its pass and its time since the exit launched: the
+        /// reading right after the launch, and the time and the answer of the call; the mask at
+        /// the first pass that follows; what AppKit did; each change of winit and of the mask
+        /// until the stillness, the loss of the mask, the « out » of winit.
+        fn note(&self, start: Start) {
+            println!(
+                "    note: {start:?}, {}: right after the launch, the mask says full screen {:?}, \
+                 leave_full_screen called (time, answer) {:?}; the mask at the first pass after \
+                 {:?}; {}; (pass, time, winit says full screen, the mask says it) {:?}; the mask \
+                 lost at {:?}; the « out » of winit at {:?}",
+                Self::PART,
+                self.right_after,
+                self.resent,
+                self.first_pass_after,
+                self.what_appkit_did(),
+                self.states.changes,
+                self.states.mask_lost,
+                self.states.out,
+            );
+        }
+
+        /// The faults of the part (`settled` as in [`KeptExit::faults`]): a return to the full
+        /// screen, or the stop (h) (5); the window not out and still within
+        /// [`FULL_SCREEN_SETTLE_LIMIT`]. A red here reads « possible, not proved on the way of the
+        /// person », with the mask at the first pass after (presentation.md 16.17 (h) (9)).
+        fn faults(&self, settled: bool) -> Vec<String> {
+            let mut faults: Vec<String> = match self.states.back_in_fault() {
+                Some(back_in) => vec![back_in],
+                None if self.states.out.is_some() => {
+                    self.states.out_after_the_mask().into_iter().collect()
+                }
+                None => Vec::new(),
+            };
+            if !settled && self.states.back_in.is_none() {
+                faults
+                    .push("never out and still: the exit launched by toggleFullScreen".to_owned());
             }
             faults
         }
@@ -3918,6 +4413,9 @@ mod apple {
         if NSScreen::screens(main).is_empty() {
             return Ok(None);
         }
+        if shown {
+            print_run_head();
+        }
         let mut builder = EventLoop::builder();
         builder
             .with_activation_policy(if shown {
@@ -3935,6 +4433,48 @@ mod apple {
             events,
             windows: Windows::default(),
         }))
+    }
+
+    /// The head of the notes of a run in shown windows, so that each journal of a pass says what
+    /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
+    /// files changed in it (a fault posed by hand shows there), the machine (its model, its
+    /// processor, the version of its system) and the command; each read from a program of the
+    /// system, « unknown » where it gives nothing.
+    fn print_run_head() {
+        let tree = env!("CARGO_MANIFEST_DIR");
+        let unknown = || "unknown".to_owned();
+        let commit = output_of("git", &["-C", tree, "rev-parse", "HEAD"]).unwrap_or_else(unknown);
+        let changed = output_of("git", &["-C", tree, "status", "--porcelain"])
+            .map_or_else(unknown, |changed| changed.lines().count().to_string());
+        let machine = output_of(
+            "sysctl",
+            &[
+                "-n",
+                "hw.model",
+                "machdep.cpu.brand_string",
+                "kern.osproductversion",
+            ],
+        )
+        .map_or_else(unknown, |machine| {
+            machine.lines().collect::<Vec<_>>().join(", ")
+        });
+        let command = std::env::args().collect::<Vec<_>>().join(" ");
+        println!(
+            "=== run: commit {commit}, {changed} files changed; machine {machine}; command \
+             {command}"
+        );
+    }
+
+    /// What `program` run with `arguments` writes, trimmed, if it runs and succeeds.
+    fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
     /// Fixed (format): the variables the runtime of Objective-C reads when a process starts, and
