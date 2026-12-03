@@ -105,6 +105,12 @@ impl EngineSettings {
         })
     }
 
+    /// How many writes were asked (each written or refused): what reads the settings reads them
+    /// again only when it moved.
+    pub(crate) fn version(&self) -> u64 {
+        self.invocation
+    }
+
     /// The count of settings.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {

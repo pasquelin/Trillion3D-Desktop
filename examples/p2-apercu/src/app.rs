@@ -1611,9 +1611,12 @@ impl Running {
                     eprintln!("p2-apercu: {message}");
                 }
             }
+            // Read again and drawn only when a value was written: other commands (a camera
+            // driven from the terminal) leave it as it is.
             (Some(config), true) => {
-                config.sync(&self.session);
-                if let Some(pane) = self.settings_pane.as_mut() {
+                if config.follow(&self.session)
+                    && let Some(pane) = self.settings_pane.as_mut()
+                {
                     pane.stale = true;
                 }
             }

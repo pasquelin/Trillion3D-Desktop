@@ -1224,6 +1224,9 @@ pub(crate) const GENERATION_DONE: f32 = 0.4;
 #[derive(Debug)]
 pub(crate) struct Samples {
     values: Vec<Value>,
+    /// How many writes were asked (each written or refused): what reads the values reads them
+    /// again only when it moved.
+    version: u64,
 }
 
 impl Samples {
@@ -1231,7 +1234,13 @@ impl Samples {
     pub(crate) fn new() -> Self {
         Self {
             values: ROWS.iter().map(|row| row.default.value()).collect(),
+            version: 0,
         }
+    }
+
+    /// How many writes were asked.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
     }
 
     /// The rank of the line named `name`, if it is one.
@@ -1267,6 +1276,8 @@ impl Samples {
         let (Some(row), Some(slot)) = (ROWS.get(rank), self.values.get_mut(rank)) else {
             return Err("no such line".to_owned());
         };
+        // Counted written or refused: what showed a value refused reads the one kept again.
+        self.version += 1;
         let refused = || format!("{words:?} does not fit {}", row.name);
         *slot = match row.kind {
             Kind::Toggle => Value::Bool(words.parse().map_err(|_| refused())?),
@@ -1303,6 +1314,7 @@ impl Samples {
     pub(crate) fn reset(&mut self, rank: usize) {
         if let (Some(row), Some(slot)) = (ROWS.get(rank), self.values.get_mut(rank)) {
             *slot = row.default.value();
+            self.version += 1;
         }
     }
 }

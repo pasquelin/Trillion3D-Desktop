@@ -8,12 +8,15 @@
 //! A line sets a setting of the engine where the engine declares one (`engine_settings.rs`: read
 //! here, written by the commands `preview.setting.set` and `preview.setting.clear`), else a line of
 //! example (`sample_data.rs`, through the same commands). Every control is a component of
-//! `widgets` (DEC-265): the frame of the window, the search, the list of pages, the head of a
-//! section, the line of a setting, the switch, the list, the number, the slider, the field of
-//! text, the field of a color, the button, the bar of scrolling, the empty state, the keys.
+//! `widgets`: the frame of the window, the search, the list of pages, the head of a section, the
+//! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
+//! a color, the button, the bar of scrolling, the empty state, the keys.
 //!
-//! It allocates when it opens, when its search changes and when a page or a section opens;
-//! drawing it allocates nothing.
+//! It lays itself out and measures its lines only when what it shows, its room or its look
+//! changes; it reads the values of the session only once one was written. It allocates when it
+//! opens, when it shows more than its storages held, and at the end of a gesture that writes or
+//! warns (Apply, a shortcut held); a key typed, a move of the pointer and drawing it allocate
+//! nothing.
 
 use std::borrow::Cow;
 
@@ -48,6 +51,10 @@ const REPLACED_SHORTCUT: &str = "shortcut.replaced";
 /// The room of a text a line edits, and of the search, in bytes.
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
+
+/// The room of the search in small letters: a letter in small letters takes at most half again
+/// its bytes, so three times holds it with room to spare.
+const QUERY_BYTES: usize = 3 * SEARCH_BYTES;
 
 /// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
 /// settings of the engine it shows (by the first segment of their names).
@@ -137,6 +144,9 @@ struct Shortcut {
     context: KeyContext,
     /// The command it plays.
     action: Action,
+    /// Which places hold a combination another command of a context that may be active with it
+    /// holds too: worked out again only when a place changes ([`Config::find_clashes`]).
+    clash: [bool; SLOTS],
 }
 
 impl Shortcut {
@@ -261,6 +271,8 @@ struct Row {
     /// Whether the window sets it (a setting only the files of the project set is shown, its
     /// control inactive).
     settable: bool,
+    /// The width of its control ([`own_width`]), measured when the page area shows it.
+    width: Option<i64>,
 }
 
 impl Row {
@@ -324,7 +336,7 @@ pub(crate) enum ConfigIntent {
 }
 
 /// The parts of the window, in pixels.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Layout {
     search: Rect,
     list: Rect,
@@ -360,11 +372,20 @@ pub(crate) struct Config {
     rows: Vec<Row>,
     sections: Vec<Section>,
     items: Vec<Item>,
-    /// The items the view shows whole, with their rectangles: filled again at each event and
-    /// image, in its own storage.
+    /// The height of each item, and of them all: measured when the items are made.
+    heights: Vec<i64>,
+    content: f64,
+    /// Where its parts lie, laid out when what they show or the room changes, and the look it
+    /// was laid out with (a look changed lays it out again).
+    layout: Layout,
+    laid_for: Option<Look>,
+    /// The words of the search in small letters, in their own room: what the lines are searched
+    /// for.
+    query: String,
+    /// The items the view shows, whole or in part, with their rectangles, in their own storage;
+    /// and the scroll they were placed at, none once the items or the layout changed.
     visible: Vec<(Item, Rect)>,
-    /// The view of the lines, as last placed.
-    view: Rect,
+    placed: Option<f64>,
     scroll: ScrollBar,
     offset: f64,
     focus: Option<Focus>,
@@ -396,6 +417,9 @@ pub(crate) struct Config {
     /// The line whose text is typed, and what that line waited for Apply before the edit: what
     /// Escape, or the edit validated as it began, puts back.
     typing: Option<(usize, Option<Value>)>,
+    /// How many times the values of the session were written when it last read them
+    /// ([`Config::follow`]).
+    synced: (u64, u64),
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it;
@@ -530,8 +554,13 @@ impl Config {
             rows: Vec::new(),
             sections: Vec::new(),
             items: Vec::new(),
+            heights: Vec::new(),
+            content: 0.0,
+            layout: Layout::default(),
+            laid_for: None,
+            query: String::with_capacity(QUERY_BYTES),
             visible: Vec::new(),
-            view: Rect::default(),
+            placed: None,
             scroll: ScrollBar::default(),
             offset: 0.0,
             focus: None,
@@ -568,6 +597,7 @@ impl Config {
             colour_clicked: false,
             colour_before: None,
             typing: None,
+            synced: (0, 0),
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -703,6 +733,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole: false,
                 settable: true,
+                width: None,
             });
         }
     }
@@ -726,6 +757,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole: false,
                 settable: true,
+                width: None,
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -796,10 +828,12 @@ impl Config {
                         defaults,
                         context,
                         action,
+                        clash: [false; SLOTS],
                     })),
                 },
             );
         }
+        self.find_clashes();
     }
 
     /// The settings of the engine, a section per domain, on the page that names their domain.
@@ -897,6 +931,7 @@ impl Config {
                 reset: ResetButton::default(),
                 whole,
                 settable,
+                width: None,
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -904,9 +939,26 @@ impl Config {
         }
     }
 
+    /// Reads the values again from `session` if a value was written there since it last read
+    /// them (a command of the terminal, of MCP, of the window); whether it did: the window then
+    /// shows them. Nothing when other commands played.
+    pub(crate) fn follow(&mut self, session: &Session) -> bool {
+        if self.synced == Self::versions(session) {
+            return false;
+        }
+        self.sync(session);
+        true
+    }
+
+    /// How many times the values of `session` were written: of example, of the engine.
+    fn versions(session: &Session) -> (u64, u64) {
+        (session.samples.version(), session.settings.version())
+    }
+
     /// Reads the value of every line from `session`, but those changed and waiting, and the one
     /// being edited.
     pub(crate) fn sync(&mut self, session: &Session) {
+        self.synced = Self::versions(session);
         let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
         if let Some(Value::Choice(scope)) = scope {
             self.scope = usize::from(*scope);
@@ -938,13 +990,18 @@ impl Config {
         !self.search.text().trim().is_empty()
     }
 
-    /// Makes the list of what the page area shows: the page chosen, or what the search finds.
+    /// Makes the list of what the page area shows (the page chosen, or what the search finds),
+    /// measures it and lays the window out: the one place they change. In the storage they
+    /// already have.
     fn show(&mut self, text: &Text, look: &Look) {
         self.items.clear();
         if self.searching() {
-            let words = self.search.text().trim().to_lowercase();
+            self.query.clear();
+            for letter in self.search.text().trim().chars() {
+                self.query.extend(letter.to_lowercase());
+            }
             for (index, row) in self.rows.iter().enumerate() {
-                if row.source != Source::Shown && row.words.contains(&words) {
+                if row.source != Source::Shown && row.words.contains(self.query.as_str()) {
                     self.items.push(Item::Row(index));
                 }
             }
@@ -986,8 +1043,30 @@ impl Config {
         {
             self.items.insert(at + 1, Item::Conflict);
         }
-        let room = self.layout(text, look).view.h as f64;
-        self.offset = self.offset.min((self.content(text, look) - room).max(0.0));
+        self.heights.clear();
+        for rank in 0..self.items.len() {
+            let item = self.items[rank];
+            let height = self.height(item, text, look);
+            self.heights.push(height);
+            if let Item::Row(index) = item
+                && let Some(row) = self.rows.get_mut(index)
+            {
+                row.width = own_width(&row.control, (text, look));
+            }
+        }
+        self.content = self.heights.iter().sum::<i64>() as f64;
+        self.layout = self.lay_out(text, look);
+        self.laid_for = Some(*look);
+        self.placed = None;
+        let room = self.layout.view.h as f64;
+        self.offset = self.offset.min((self.content - room).max(0.0));
+    }
+
+    /// Lays the window out again if `look` is not the one it was laid out with.
+    fn laid(&mut self, text: &Text, look: &Look) {
+        if self.laid_for.as_ref() != Some(look) {
+            self.show(text, look);
+        }
     }
 
     /// The height of `item`.
@@ -1003,16 +1082,8 @@ impl Config {
         }
     }
 
-    /// The height of all the page area shows.
-    fn content(&self, text: &Text, look: &Look) -> f64 {
-        self.items
-            .iter()
-            .map(|item| self.height(*item, text, look))
-            .sum::<i64>() as f64
-    }
-
     /// Where its parts lie.
-    fn layout(&self, text: &Text, look: &Look) -> Layout {
+    fn lay_out(&self, text: &Text, look: &Look) -> Layout {
         // The head of the window (`WindowHead`), under the bar of title of the system; the content
         // under it.
         let head_height = WindowHead::WINDOW.height(look).min(self.room.h);
@@ -1167,6 +1238,7 @@ impl Config {
                 now.slots = then.slots;
             }
         }
+        self.find_clashes();
         for (section, was) in self.sections.iter_mut().zip(&before.sections) {
             section.head = was.head;
         }
@@ -1261,39 +1333,38 @@ impl Config {
         });
     }
 
-    /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of the view
-    /// scrolled. No allocation once its storage is large enough.
-    fn place(&mut self, layout: &Layout, text: &Text, look: &Look) {
+    /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of
+    /// the view scrolled; nothing when they are placed at this scroll already. No allocation once
+    /// its storage is large enough.
+    fn place(&mut self, look: &Look) {
+        if self.placed == Some(self.offset) {
+            return;
+        }
+        self.placed = Some(self.offset);
         self.visible.clear();
-        self.view = layout.view;
-        let mut y = layout.view.y - self.offset.round() as i64;
-        let width = self.row_width(layout, look);
-        for rank in 0..self.items.len() {
+        let view = self.layout.view;
+        let mut y = view.y - self.offset.round() as i64;
+        // The width of the lines: the view's, less the room of its bar of scrolling (it is drawn
+        // over the content: what scrolls keeps its place).
+        let width = (view.w - look.scroll_thumb.0 - 2 * look.scroll_inset).max(0);
+        for (item, height) in self.items.iter().zip(&self.heights) {
             // What follows lies under the view.
-            if y >= layout.view.bottom() {
+            if y >= view.bottom() {
                 break;
             }
-            let item = self.items[rank];
-            let height = self.height(item, text, look);
-            let rect = Rect::new(layout.view.x, y, width, height);
+            let rect = Rect::new(view.x, y, width, *height);
             // Lines cut by the edges of the view are drawn too, the canvas clipped to it.
-            if rect.bottom() > layout.view.y {
-                self.visible.push((item, rect));
+            if rect.bottom() > view.y {
+                self.visible.push((*item, rect));
             }
             y += height;
         }
     }
 
-    /// The width of the lines: the view's, less the room of its bar of scrolling (it is drawn
-    /// over the content: what scrolls keeps its place).
-    fn row_width(&self, layout: &Layout, look: &Look) -> i64 {
-        (layout.view.w - look.scroll_thumb.0 - 2 * look.scroll_inset).max(0)
-    }
-
     /// The rectangle of the control of the line `index`, if the view shows the line whole
     /// (after [`Self::place`]).
     fn control_of(&self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
-        let view = self.view;
+        let view = self.layout.view;
         self.visible
             .iter()
             .find(|(item, rect)| {
@@ -1307,7 +1378,7 @@ impl Config {
         let room = SettingLine::at(text, look, rect).control;
         self.rows
             .get(index)
-            .map_or(room, |row| own_rect(&row.control, (text, look), room))
+            .map_or(room, |row| own_rect(row.width, room))
     }
 
     /// What the pointer looks like over `point`: over the search, the list of pages, a chip of
@@ -1315,7 +1386,7 @@ impl Config {
     /// default, what that piece says (not allowed over what cannot be played); the arrow
     /// elsewhere.
     pub(crate) fn cursor_at(&self, (text, look): (&Text, &Look), point: (f32, f32)) -> Cursor {
-        let layout = self.layout(text, look);
+        let layout = self.layout;
         if layout.search.contains(point) {
             return self.search.cursor();
         }
@@ -1358,7 +1429,7 @@ impl Config {
             };
             return Cursor::hand(!differs);
         }
-        let control = own_rect(&row.control, (text, look), line.control);
+        let control = own_rect(row.width, line.control);
         if !control.contains(point) {
             return Cursor::Default;
         }
@@ -1443,6 +1514,7 @@ impl Config {
         {
             *slot = Some(conflict.combination);
         }
+        self.find_clashes();
         self.show(text, look);
     }
 
@@ -1516,6 +1588,7 @@ impl Config {
                 && let Some(place) = shortcut.slots.get_mut(slot)
             {
                 *place = Some((key, mods));
+                self.find_clashes();
             }
         }
         if let Some((slot, CaptureIntent::Conflict(key, mods, holder))) = outcome {
@@ -1533,6 +1606,7 @@ impl Config {
         };
         shortcut.slots = shortcut.defaults;
         let (defaults, context) = (shortcut.defaults, shortcut.context);
+        self.find_clashes();
         self.conflict = None;
         let held = defaults.iter().enumerate().find_map(|(slot, default)| {
             let combination = (*default)?;
@@ -1575,12 +1649,26 @@ impl Config {
     /// answers.
     fn clashing(&self, index: usize) -> [bool; SLOTS] {
         match self.rows.get(index).map(|row| &row.control) {
-            Some(Control::Capture(shortcut)) => shortcut.slots.map(|slot| {
-                slot.is_some_and(|combination| {
-                    holder_of(&self.rows, index, shortcut.context, combination).is_some()
-                })
-            }),
+            Some(Control::Capture(shortcut)) => shortcut.clash,
             _ => [false; SLOTS],
+        }
+    }
+
+    /// Works out again which places of every shortcut clash ([`Self::clashing`]): after a place
+    /// changed, never for an image.
+    fn find_clashes(&mut self) {
+        for index in 0..self.rows.len() {
+            let clash = match &self.rows[index].control {
+                Control::Capture(shortcut) => shortcut.slots.map(|slot| {
+                    slot.is_some_and(|combination| {
+                        holder_of(&self.rows, index, shortcut.context, combination).is_some()
+                    })
+                }),
+                _ => continue,
+            };
+            if let Control::Capture(shortcut) = &mut self.rows[index].control {
+                shortcut.clash = clash;
+            }
         }
     }
 
@@ -1664,18 +1752,19 @@ impl Config {
             }
         }
         // An open list or a capture takes everything next.
-        let layout = self.layout(text, look);
-        self.place(&layout, text, look);
+        self.laid(text, look);
+        self.place(look);
         // The warning of a combination held closes, keeping nothing; a press away still acts
         // where it falls.
         if self.conflict_ends(event, text, look) {
             self.conflict = None;
             self.show(text, look);
-            self.place(&layout, text, look);
+            self.place(look);
             if !matches!(event, Event::Down(..)) {
                 return ConfigIntent::None;
             }
         }
+        let layout = self.layout;
         if let Some(index) = self.open_popup() {
             let rect = self.control_of(index, text, look).unwrap_or_default();
             self.row_event(index, event, rect, (text, look));
@@ -1731,10 +1820,11 @@ impl Config {
                 self.focus = focus;
             }
         }
-        // The search.
+        // The search: emptied by its button, the event is its own.
         if self.search.event(event, layout.search, look, text) == Intent::Edited {
             self.offset = 0.0;
             self.show(text, look);
+            return ConfigIntent::None;
         }
         // The list of pages.
         let chosen = self.nav_chosen();
@@ -1745,7 +1835,7 @@ impl Config {
             return ConfigIntent::None;
         }
         // The bar of scrolling, and the wheel over the page.
-        let content = self.content(text, look);
+        let content = self.content;
         if let Intent::Scrolled(offset) =
             self.scroll
                 .event(event, look, layout.view, (content, self.offset))
@@ -1872,7 +1962,7 @@ impl Config {
 
     /// A key or a text, to what has the focus; the arrows move along the pages otherwise.
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
-        let layout = self.layout(text, look);
+        let layout = self.layout;
         match self.focus {
             // A field keeps the keys while it is edited: a search validated by Enter, or emptied
             // by Escape, is edited still.
@@ -1946,30 +2036,28 @@ impl Config {
     /// Scrolls the view the least for the line `index` to show whole: the rectangle of its
     /// control; none when the view does not hold the line.
     fn bring_into_view(&mut self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
-        let layout = self.layout(text, look);
-        self.place(&layout, text, look);
+        self.place(look);
         if let Some(rect) = self.control_of(index, text, look) {
             return Some(rect);
         }
         let mut top = 0;
         let mut line = None;
-        for item in &self.items {
-            let height = self.height(*item, text, look);
+        for (item, height) in self.items.iter().zip(&self.heights) {
             if *item == Item::Row(index) {
-                line = Some((top as f64, height as f64));
+                line = Some((top as f64, *height as f64));
                 break;
             }
             top += height;
         }
         let (top, height) = line?;
-        let room = layout.view.h as f64;
+        let room = self.layout.view.h as f64;
         let offset = if top < self.offset {
             top
         } else {
             top + height - room
         };
-        self.offset = offset.clamp(0.0, (self.content(text, look) - room).max(0.0));
-        self.place(&layout, text, look);
+        self.offset = offset.clamp(0.0, (self.content - room).max(0.0));
+        self.place(look);
         self.control_of(index, text, look)
     }
 
@@ -1977,9 +2065,8 @@ impl Config {
     fn lose_focus(&mut self, text: &Text, look: &Look) {
         match self.focus.take() {
             Some(Focus::Search) => {
-                let layout = self.layout(text, look);
-                self.search
-                    .event(Event::FocusLost, layout.search, look, text);
+                let search = self.layout.search;
+                self.search.event(Event::FocusLost, search, look, text);
             }
             Some(Focus::Row(index)) => {
                 let rect = self.control_of(index, text, look).unwrap_or_default();
@@ -2137,8 +2224,9 @@ impl Config {
 
     /// Draws the window, its open list left to its surface, the picker of a colour to its window.
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, (text, look): (&Text, &Look)) {
-        let layout = self.layout(text, look);
-        self.place(&layout, text, look);
+        self.laid(text, look);
+        self.place(look);
+        let layout = self.layout;
         // The ground of the window (§4.12) and its head: the system draws its frame, its bar of
         // title and its buttons over it.
         widgets::Ground::window(canvas, look, self.room);
@@ -2228,9 +2316,8 @@ impl Config {
             }
         }
         canvas.restore(whole);
-        let content = self.content(text, look);
         self.scroll
-            .draw(canvas, look, layout.view, (content, self.offset));
+            .draw(canvas, look, layout.view, (self.content, self.offset));
         widgets::Rule::across(
             canvas,
             look,
@@ -2492,8 +2579,7 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> bool {
-        let layout = self.layout(text, look);
-        self.place(&layout, text, look);
+        self.place(look);
         let Some((_, button)) = self.conflict_parts(text, look) else {
             return false;
         };
@@ -2521,8 +2607,7 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> Option<Rect> {
-        let layout = self.layout(text, look);
-        self.place(&layout, text, look);
+        self.place(look);
         // On another page: its page is opened first.
         if self.control_of(index, text, look).is_none()
             && let Some(line) = self
@@ -2531,11 +2616,10 @@ impl Config {
                 .position(|page| page.id == self.rows[index].page)
         {
             self.choose(line, text, look);
-            let layout = self.layout(text, look);
-            self.place(&layout, text, look);
+            self.place(look);
         }
         // Under the end of the view: the page is scrolled down to it, as the wheel would.
-        let middle = middle_of(self.layout(text, look).view);
+        let middle = middle_of(self.layout.view);
         for _ in 0..self.rows.len() {
             if self.control_of(index, text, look).is_some() {
                 break;
@@ -2545,8 +2629,7 @@ impl Config {
                 (text, look),
                 session,
             );
-            let layout = self.layout(text, look);
-            self.place(&layout, text, look);
+            self.place(look);
         }
         self.control_of(index, text, look)
     }
@@ -2683,13 +2766,13 @@ fn holder_of(
         .find_map(held_in)
 }
 
-/// The rectangle of `control` in `room`, the room its line keeps for it: at the end of it, as wide
-/// as the web editor draws it (a list as its widest choice, a field, a slider and its value, the
-/// buttons of a shortcut, a button as its word, the swatch of a colour alone); a switch, a readout
-/// and keys take the room and lay themselves in it.
-fn own_rect(control: &Control, (text, look): (&Text, &Look), room: Rect) -> Rect {
+/// The width of `control` at the end of its line, as the web editor draws it (a list as its widest
+/// choice, a field, a slider and its value, the buttons of a shortcut, a button as its word, the
+/// swatch of a colour alone); none for a switch, a readout and keys, which take the room the line
+/// keeps and lay themselves in it.
+fn own_width(control: &Control, (text, look): (&Text, &Look)) -> Option<i64> {
     let widths = look.setting_controls;
-    let width = match control {
+    Some(match control {
         Control::Choice(_, options, _) => Select::width(text, look, options).min(widths.most),
         Control::Number(..) | Control::Text(_) => widths.field,
         Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
@@ -2699,9 +2782,16 @@ fn own_rect(control: &Control, (text, look): (&Text, &Look), room: Rect) -> Rect
         }
         Control::Action(_, words) => Button::width(text, look, words),
         Control::Color(_) => widths.swatch,
-        Control::Toggle(..) | Control::Readout(_) | Control::Keys(_) | Control::None => room.w,
-    }
-    .min(room.w);
+        Control::Toggle(..) | Control::Readout(_) | Control::Keys(_) | Control::None => {
+            return None;
+        }
+    })
+}
+
+/// The rectangle of a control `width` wide ([`own_width`]) in `room`, the room its line keeps for
+/// it: at the end of it.
+fn own_rect(width: Option<i64>, room: Rect) -> Rect {
+    let width = width.unwrap_or(room.w).min(room.w);
     Rect::new(room.right() - width, room.y, width, room.h)
 }
 
@@ -2866,8 +2956,7 @@ mod tests {
         config.scroll.event(scrolled, &look, view, (1000.0, 0.0));
         assert!(config.scroll.lingers());
         // A list of the page opened by a click.
-        let layout = config.layout(&text, &look);
-        config.place(&layout, &text, &look);
+        config.place(&look);
         let Some(index) = config.visible.iter().find_map(|(item, _)| match item {
             Item::Row(index) if matches!(config.rows[*index].control, Control::Choice(..)) => {
                 Some(*index)
@@ -2964,7 +3053,7 @@ mod tests {
             &text,
             &look,
         );
-        let layout = config.layout(&text, &look);
+        let layout = config.layout;
         let rank = row_named(&config, name);
         let Some(section) = config.rows[rank].section else {
             panic!("{name} is in a section")
@@ -2976,7 +3065,7 @@ mod tests {
             {
                 continue;
             }
-            config.place(&layout, &text, &look);
+            config.place(&look);
             let head = config
                 .visible
                 .iter()
@@ -2993,14 +3082,14 @@ mod tests {
         let before = session.settings.value(key).cloned();
         // Scrolled down by the wheel until its line is seen.
         for _ in 0..100 {
-            config.place(&layout, &text, &look);
+            config.place(&look);
             if config.control_of(rank, &text, &look).is_some() {
                 break;
             }
             let wheel = Event::Wheel(middle_of(layout.view), look.control as f32);
             let _ = config.event(wheel, setup, &session);
         }
-        config.place(&layout, &text, &look);
+        config.place(&look);
         let Some(control) = config.control_of(rank, &text, &look) else {
             panic!("{name} is seen")
         };
@@ -3026,7 +3115,7 @@ mod tests {
         assert_ne!(session.settings.value(key).cloned(), before);
         assert!(config.rows[rank].differs);
         // Its default, back by the button at the end of the line.
-        config.place(&layout, &text, &look);
+        config.place(&look);
         let Some((_, rect)) = config
             .visible
             .iter()
@@ -3052,7 +3141,7 @@ mod tests {
         let up = Event::Wheel(middle_of(layout.view), -1.0e6);
         let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "debug.stats");
-        config.place(&layout, &text, &look);
+        config.place(&look);
         let Some(control) = config.control_of(sample, &text, &look) else {
             panic!("seen")
         };
@@ -3136,8 +3225,7 @@ mod tests {
                 .position(|one| one.id == page && one.group.is_none())
                 .unwrap_or_default();
             config.choose(line, &text, &look);
-            let layout = config.layout(&text, &look);
-            config.place(&layout, &text, &look);
+            config.place(&look);
             let found = config.visible.iter().find_map(|(item, rect)| match item {
                 Item::Row(index) if pick(&config.rows[*index].control) => Some((*index, *rect)),
                 _ => None,
@@ -3198,7 +3286,7 @@ mod tests {
         // Laid in its window as it opens; the pointer comes over it.
         config.resize(Rect::new(0, 0, 2000, 1500), &text, &look);
         let _ = config.event(Event::Move((1.0, 1.0), Mods::NONE), setup, &session);
-        let layout = config.layout(&text, &look);
+        let layout = config.layout;
         // The title of the page in 16 points semibold, as the web editor's.
         assert_eq!(layout.title.h, text.line_height(Style::PageTitle));
         assert!(text.line_height(Style::PageTitle) > text.line_height(Style::Title));
@@ -3256,11 +3344,11 @@ mod tests {
         };
         // A page with no choice of where its values go: none in the bar.
         let general = open(PageId::General);
-        assert!(general.layout(&text, &look).scopes.is_none());
+        assert!(general.layout.scopes.is_none());
         // The page of the world has it, under the bar of the window, at the end of the line of
         // the title of the page, which gives way to it; the whole project first.
         let mut world = open(PageId::World);
-        let layout = world.layout(&text, &look);
+        let layout = world.layout;
         let Some(rects) = layout.scopes else {
             panic!("the world has the choice of where its values go");
         };
@@ -3297,8 +3385,7 @@ mod tests {
         assert_eq!(tip.name, Label::ScopeProject.text(Language::French));
         assert_eq!(tip.explains, Label::ScopeProjectHint.text(Language::French));
         // A line the window shows without setting it says why it is greyed.
-        let layout = world.layout(&text, &look);
-        world.place(&layout, &text, &look);
+        world.place(&look);
         let greyed = world.visible.iter().find_map(|(item, rect)| match *item {
             Item::Row(index) if !world.rows[index].settable => Some(*rect),
             _ => None,
@@ -3360,7 +3447,7 @@ mod tests {
         // A group chosen: its page, which has the choice of where the values go, empty for now.
         config.choose(rendering + 1, &text, &look);
         assert_eq!(config.items, vec![Item::Empty]);
-        let layout = config.layout(&text, &look);
+        let layout = config.layout;
         assert!(
             layout.scopes.is_some_and(|rects| rects
                 .iter()
@@ -3517,8 +3604,7 @@ mod tests {
         assert_eq!(config.clashing(remove), [false, true]);
         assert_eq!(config.clashing(undo_line), [false, true]);
         // The mark of the alert before its buttons says why in its bubble.
-        let layout = config.layout(&text, &look);
-        config.place(&layout, &text, &look);
+        config.place(&look);
         let row = config.visible.iter().find_map(|(item, rect)| match *item {
             Item::Row(index) if index == remove => Some(*rect),
             _ => None,
@@ -3555,8 +3641,7 @@ mod tests {
         (text, look): (&Text, &Look),
     ) -> (usize, Rect) {
         config.show_page(page, (text, look));
-        let layout = config.layout(text, look);
-        config.place(&layout, text, look);
+        config.place(look);
         let found = config.visible.iter().find_map(|(item, _)| match *item {
             Item::Row(index) if pick(&config.rows[index]) => config
                 .control_of(index, text, look)
@@ -3588,7 +3673,7 @@ mod tests {
         let mut config = window(&session, setup, PageId::Project);
         let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
-        let away = middle_of(config.layout(&text, &look).title);
+        let away = middle_of(config.layout.title);
         // Clicked in, then away: nothing changed, nothing waits.
         let _ = click(&mut config, middle_of(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
@@ -3636,7 +3721,7 @@ mod tests {
         let mut config = window(&session, setup, PageId::General);
         let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
-        let away = middle_of(config.layout(&text, &look).title);
+        let away = middle_of(config.layout.title);
         let _ = click(&mut config, middle_of(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
         assert_eq!(
@@ -3682,7 +3767,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let search = middle_of(config.layout(&text, &look).search);
+        let search = middle_of(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("max"), setup, &session);
         let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
@@ -3707,11 +3792,10 @@ mod tests {
         // Its window made low enough for its page to scroll, then scrolled by the wheel to an end
         // of the page where its line is not whole.
         config.resize(Rect::new(0, 0, 1520, 230), &text, &look);
-        let view = config.layout(&text, &look).view;
+        let view = config.layout.view;
         for down in [1.0e6, -1.0e6] {
             let _ = config.event(Event::Wheel(middle_of(view), down), setup, &session);
-            let layout = config.layout(&text, &look);
-            config.place(&layout, &text, &look);
+            config.place(&look);
             if config.control_of(index, &text, &look).is_none() {
                 break;
             }
@@ -3743,8 +3827,8 @@ mod tests {
         // passes under the view.
         let cut = (200..900).find_map(|height| {
             config.resize(Rect::new(0, 0, 1520, height), &text, &look);
-            let layout = config.layout(&text, &look);
-            config.place(&layout, &text, &look);
+            let layout = config.layout;
+            config.place(&look);
             let view = layout.view;
             config.visible.iter().find_map(|(item, rect)| match *item {
                 Item::Row(index)
@@ -3849,7 +3933,7 @@ mod tests {
         if let Some(section) = folded {
             config.sections[section].head.open = false;
         }
-        let search = middle_of(config.layout(&text, &look).search);
+        let search = middle_of(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("stats"), setup, &session);
         let (page, items) = (config.page, config.items.clone());
@@ -3896,6 +3980,106 @@ mod tests {
     }
 
     #[test]
+    fn a_move_lays_nothing_out_and_a_key_in_the_search_allocates_nothing() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        // The font of dots counts no layout: without the font of the system, nothing to see.
+        if !text.smooth() {
+            return;
+        }
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let search = middle_of(config.layout.search);
+        // The pointer moving over the window, and the shape it takes there: nothing laid out
+        // again, the window unchanged.
+        let _ = config.event(Event::Move((5.0, 5.0), Mods::NONE), setup, &session);
+        let before = text.laid();
+        for x in 0..20 {
+            let point = (search.0 + x as f32, search.1);
+            let _ = config.event(Event::Move(point, Mods::NONE), setup, &session);
+            let _ = config.cursor_at(setup, point);
+        }
+        assert_eq!(text.laid() - before, 0, "nothing laid out for a move");
+        // Typing in the search: no allocation for a key.
+        let _ = click(&mut config, search, setup, &session);
+        // The first keys fill the storages and the caches of the words measured.
+        for typed in ["m", "a", "x"] {
+            let _ = config.event(Event::Text(typed), setup, &session);
+        }
+        let counted = allocation_counter::measure(|| {
+            for typed in ["_", "s", "t", "e"] {
+                let _ = config.event(Event::Text(typed), setup, &session);
+            }
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "a key in the search allocates nothing"
+        );
+    }
+
+    #[test]
+    fn a_clash_is_worked_out_again_when_a_place_changes() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let (Some(remove), Some(undo)) = (
+            config.shortcut_row(Action::Remove),
+            config.shortcut_row(Action::Undo),
+        ) else {
+            panic!("the lines of removing and of the undo");
+        };
+        // The undo given the second key of removing: both hold it, each says so.
+        assert!(config.press(REPLACED_SHORTCUT, setup, &session));
+        assert!(config.press_shortcut_reset(Action::Remove, setup, &session));
+        assert_eq!(config.clashing(remove), [false, true]);
+        assert_eq!(config.clashing(undo), [false, true]);
+        // The window in another language says so too.
+        let bounds = config.room;
+        let mut config = config.in_language(&session, (Language::English, &look, &text), bounds);
+        assert_eq!(config.clashing(remove), [false, true]);
+        assert_eq!(config.clashing(undo), [false, true]);
+        // Another key captured in the second place of removing: neither clashes any more.
+        let _ = config.event(Event::Key(Key::Escape, Mods::NONE), setup, &session);
+        assert!(config.press_shortcut((Action::Remove, 1), setup, &session));
+        let _ = config.event(Event::Text("k"), setup, &session);
+        assert_eq!(config.clashing(remove), [false; SLOTS]);
+        assert_eq!(config.clashing(undo), [false; SLOTS]);
+    }
+
+    #[test]
+    fn the_window_reads_the_values_again_only_once_one_was_written() {
+        let (mut host, mut session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let mut config = window(&session, (&text, &look), PageId::General);
+        assert!(!config.follow(&session), "nothing written since it opened");
+        // A value of example, then one of the engine, written by their commands.
+        for (name, value) in [("debug.stats", "true"), ("script.stop_on_error", "true")] {
+            play(
+                &mut host,
+                &mut session,
+                vec![(name.to_owned(), Some(value.to_owned()))],
+            );
+            assert!(config.follow(&session), "{name} written");
+            assert!(!config.follow(&session), "read once");
+        }
+        // A value refused is read again too: the line shows the one kept.
+        let answer = host.call(
+            "preview.setting.set",
+            Box::new(SettingArgs {
+                name: "debug.stats".to_owned(),
+                value: "maybe".to_owned(),
+            }),
+        );
+        assert!(answer.is_none());
+        let _ = host.boundary(&mut session);
+        assert!(config.follow(&session), "a write refused");
+    }
+
+    #[test]
     fn a_command_never_holds_one_combination_in_both_its_places() {
         let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
@@ -3921,7 +4105,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let search = middle_of(config.layout(&text, &look).search);
+        let search = middle_of(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("zzzz"), setup, &session);
         assert_eq!(config.items, vec![Item::Empty]);
