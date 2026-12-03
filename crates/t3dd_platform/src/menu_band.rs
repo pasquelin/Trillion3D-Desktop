@@ -97,13 +97,13 @@ pub fn reserved_menu_band(
     .into_iter()
     .find_map(|(height, source)| {
         height
-            .filter(|&height| is_height(height))
+            .filter(|&height| finite_above_zero(height))
             .map(|height| (height, source))
     });
     let Some((bar_pt, source)) = found else {
         return ReservedBand::none(BandSource::Unknown);
     };
-    let left_pt = if is_height(reading.left_by_system_pt) {
+    let left_pt = if finite_above_zero(reading.left_by_system_pt) {
         reading.left_by_system_pt
     } else {
         0.0
@@ -122,8 +122,9 @@ pub fn reserved_menu_band(
     }
 }
 
-/// Whether `value` is a height to take: finite, and greater than zero.
-fn is_height(value: f64) -> bool {
+/// Whether `value` is finite and greater than zero: a height to take, or a tolerance that holds
+/// (`button_plan`).
+pub(crate) fn finite_above_zero(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 

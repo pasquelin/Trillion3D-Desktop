@@ -14,6 +14,8 @@
 //! A rectangle is `[left, top, width, height]`, in points from the window's top-left corner, `top`
 //! going down.
 
+use crate::menu_band::finite_above_zero;
+
 /// Fixed (format): the parts of a rectangle, in this order: left, top, width, height.
 const RECT_PARTS: usize = 4;
 
@@ -156,11 +158,6 @@ fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
 }
 
-/// A tolerance finite and above zero.
-fn tolerance_holds(tolerance_pt: f64) -> bool {
-    tolerance_pt.is_finite() && tolerance_pt > 0.0
-}
-
 /// A row judged alone, with its tolerance: every value of the row finite and not negative, of some
 /// height, its bottom finite; the tolerance finite and above zero.
 fn row_holds(row: &SystemButtonsRow, tolerance_pt: f64) -> bool {
@@ -169,7 +166,7 @@ fn row_holds(row: &SystemButtonsRow, tolerance_pt: f64) -> bool {
         .all(|value| value.is_finite() && *value >= 0.0)
         && row.height_pt > 0.0
         && (row.top_pt + row.height_pt).is_finite()
-        && tolerance_holds(tolerance_pt)
+        && finite_above_zero(tolerance_pt)
 }
 
 /// Whether a row is lower than one of `buttons`.
@@ -481,7 +478,7 @@ impl PlaceBack {
     /// The tolerance judged alone, before anything is read: finite and above zero.
     #[must_use]
     pub fn judge_alone(&mut self) -> bool {
-        tolerance_holds(self.moving.tolerance_pt)
+        finite_above_zero(self.moving.tolerance_pt)
     }
 
     /// The first reading and the place `kept` given back: a container whose frame differs in its
@@ -657,6 +654,16 @@ pub struct HeadReadBack {
     pub covered: [bool; BUTTONS],
 }
 
+/// Whether every origin a head writing gives is finite.
+fn origins_finite(write: &HeadWriting) -> bool {
+    write
+        .origins_pt
+        .iter()
+        .flatten()
+        .flatten()
+        .all(|value| value.is_finite())
+}
+
 /// A length read that is not finite counts as zero: the plan never gives a value to write that is
 /// not finite because of one.
 fn length_or_zero(length: f64) -> f64 {
@@ -747,13 +754,11 @@ impl HeadOnRow {
             return HeadDecision::Refused;
         }
         let from_right = starts_from_right(&system);
-        let offsets = system.map(|button| {
-            if from_right {
-                system[CLOSE].right() - button.right()
-            } else {
-                button.left - system[CLOSE].left
-            }
-        });
+        // The gap of each button from close, along the row from the starting side: the place of
+        // the buttons read in close's own frame.
+        let offsets = read_place(&system[CLOSE], &system, from_right)
+            .offsets_pt
+            .map(|[_, across]| across);
         if !offsets.iter().all(|offset| offset.is_finite()) || offsets[MINIMIZE] <= 0.0 {
             return HeadDecision::NoSystemGap;
         }
@@ -795,13 +800,7 @@ impl HeadOnRow {
                 }
             }
         }
-        if !write
-            .origins_pt
-            .iter()
-            .flatten()
-            .flatten()
-            .all(|value| value.is_finite())
-        {
+        if !origins_finite(&write) {
             return HeadDecision::Refused;
         }
         if !read.made && write == NO_HEAD_WRITING {
