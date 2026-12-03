@@ -88,6 +88,7 @@ impl ObjectService {
         if report.waiting != 0 && report.released.saturating_add(report.nulled) == 0 {
             device.arm_service_on_submitted();
         }
+        device.serve_releasing_rings();
         // Read, not taken: the state is marked written only when a deposit is taken.
         let shrink = state.as_ref().is_some_and(|state| state.asked.ring_trim);
         let ring = device.serve_upload_ring(shrink);

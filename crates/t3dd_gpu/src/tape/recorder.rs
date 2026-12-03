@@ -814,6 +814,7 @@ impl<'d> PassRecorder<'d> {
                 object: "readback ring",
             });
         }
+        ring.check_live()?;
         let past = GpuError::OutOfBounds {
             what: "a read back past the bytes of a case",
         };

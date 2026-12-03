@@ -348,8 +348,10 @@ struct HeldRing<'d> {
 
 impl Drop for HeldRing<'_> {
     fn drop(&mut self) {
-        // A case still written by the card keeps the ring until the end of the device: a read
-        // given up only at a wait past `gpu.wait.max_ms`, its ticket abandoned first.
+        // A case still written by the card (a read given up at a wait past `gpu.wait.max_ms`,
+        // its ticket abandoned first) leaves the ring to a service point, which gives it back
+        // once the copy ends. The ring is of this device and given back once, here: no other
+        // refusal comes.
         let _ = self.device.release_readback_ring(&self.ring);
     }
 }

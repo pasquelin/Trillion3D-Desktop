@@ -11,7 +11,7 @@
 //! that nothing of the realization outlives it: no allocation, no copy, no lock of the layer.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use t3dd_collections::BoundedQueue;
@@ -165,7 +165,14 @@ pub struct ReadbackRing {
     free: BoundedQueue<u32>,
     /// The read backs refused because every case was taken (`gpu.readback_full`).
     full: AtomicU64,
+    /// Given back by `release_readback_ring`: every call that follows on it is refused.
+    released: AtomicBool,
 }
+
+/// The refusal of a call on a ring given back.
+const RING_GIVEN_BACK: GpuError = GpuError::StaleHandle {
+    object: "a readback ring given back",
+};
 
 /// Gives a case back to the free queue of its ring when it is dropped armed: after a reading,
 /// even when the reader panics, since the realization frees the case then too.
@@ -215,6 +222,16 @@ impl ReadbackRing {
         core::ptr::eq(self.device.as_ptr(), Arc::as_ptr(&device.tapes.pool))
     }
 
+    /// `gpu.stale_handle` once it was given back, before the realization is asked.
+    pub(crate) fn check_live(&self) -> Result<(), GpuError> {
+        // Acquire: the giving back stored it with release.
+        if self.released.load(Ordering::Acquire) {
+            Err(RING_GIVEN_BACK)
+        } else {
+            Ok(())
+        }
+    }
+
     /// A free case, taken; `gpu.readback_full`, counted, when none is.
     pub(crate) fn take_slot(&self) -> Result<u32, GpuError> {
         self.free.pop().ok_or_else(|| {
@@ -242,7 +259,7 @@ impl ReadbackRing {
                 what: "a ticket of another ring",
             });
         }
-        Ok(())
+        self.check_live()
     }
 
     /// Reads `ticket` without ever waiting: once its copy is done on the card, `read` receives
@@ -346,23 +363,73 @@ impl GpuDevice {
             slot_bytes,
             free,
             full: AtomicU64::new(0),
+            released: AtomicBool::new(false),
         })
     }
 
-    /// Gives `ring` back: every call that follows on it is refused.
+    /// Gives `ring` back now, or at a service point once no copy runs into it; every call that
+    /// follows on it is refused (`gpu.stale_handle`). Marked given back first, then asked of the
+    /// realization; refused while a case is written, waits to be read, is borrowed, or is
+    /// abandoned with its copy running, it enters the list of the rings to give back, which the
+    /// service point visits.
     ///
     /// # Errors
     ///
-    /// `gpu.wrong_device`; what the realization refused: `gpu.readback_in_use` while a case is
-    /// written, waits to be read, is borrowed, or is abandoned with its copy running;
-    /// `gpu.stale_handle` for a ring given back already.
+    /// `gpu.wrong_device`; `gpu.stale_handle` for a ring given back already; what the
+    /// realization refused, but `gpu.readback_in_use`.
     pub fn release_readback_ring(&self, ring: &ReadbackRing) -> Result<(), GpuError> {
         if !ring.is_of(self) {
             return Err(GpuError::WrongDevice {
                 object: "readback ring",
             });
         }
-        self.backend_ref().release_readback_ring(ring.id)
+        if ring
+            .released
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(RING_GIVEN_BACK);
+        }
+        match self.backend_ref().release_readback_ring(ring.id) {
+            Err(GpuError::ReadbackInUse) => {
+                // One place per ring of the table, and a ring enters once, by its flag: never
+                // full.
+                let _ = self.releasing.push((ring.id, ring.slots));
+                Ok(())
+            }
+            given => given,
+        }
+    }
+
+    /// The rings given back while a copy ran into them, waiting at a service point.
+    pub fn rings_releasing(&self) -> usize {
+        self.releasing.len()
+    }
+
+    /// The service point of the rings given back while a copy ran into them: each case of each
+    /// is read once without a reader (a case written and never read, or never to be written,
+    /// is freed; one whose copy runs stays), then the ring is asked of the realization again;
+    /// refused, it stays, and the service is asked at the next value submitted. Off the frame;
+    /// only the methods of reading of the contract.
+    pub(crate) fn serve_releasing_rings(&self) {
+        let backend = self.backend_ref();
+        let mut waits = false;
+        for _ in 0..self.releasing.len() {
+            let Some((ring, slots)) = self.releasing.pop() else {
+                break;
+            };
+            for slot in 0..slots {
+                let _ = backend.read_slot(ring, slot, &mut |_| {});
+            }
+            if backend.release_readback_ring(ring) == Err(GpuError::ReadbackInUse) {
+                // The place it left: never full.
+                let _ = self.releasing.push((ring, slots));
+                waits = true;
+            }
+        }
+        if waits {
+            self.arm_service_on_submitted();
+        }
     }
 }
 
@@ -493,5 +560,122 @@ mod tests {
             Ok(ReadOutcome::Ready)
         );
         assert!(called, "the bytes of its own tape");
+    }
+}
+
+#[cfg(test)]
+mod giving_back {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::commands::memory::memory_status_of;
+    use crate::memory::kinds::{BufferDesc, BufferUsage};
+    use crate::queue::QueueRole;
+    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::settings::watch::WatchOptions;
+    use crate::submit::BackgroundSubmit;
+    use crate::tape::format::BufferRef;
+    use crate::tape::recorder::{PassHeader, PassRegion};
+
+    /// The header of the passes of these tests.
+    const HEADER: PassHeader<'static> = PassHeader {
+        pass: 1,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+
+    /// What these tests read back.
+    fn source(from: crate::model::handles::BufferId) -> ReadSource {
+        ReadSource::Buffer(BufferRange {
+            buffer: BufferRef::Buffer(from),
+            offset: 0,
+            bytes: 16,
+        })
+    }
+
+    /// A ring of one case of `device` whose case a submission copies into, the main queue
+    /// held when `held`: the value of the submission.
+    fn copied_into(
+        device: &GpuDevice,
+        from: crate::model::handles::BufferId,
+        held: bool,
+    ) -> (ReadbackRing, u64) {
+        let main = device.queues().native(QueueRole::Main);
+        let ring = device
+            .create_readback_ring(1, 64)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        reference(device).hold_queue(main, held);
+        let mut pass = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let _ticket = pass
+            .read_back(&ring, source(from))
+            .unwrap_or_else(|error| panic!("a read back: {error}"));
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let Ok(BackgroundSubmit::Submitted(point)) =
+            device.submit_background(QueueRole::Main, &[&tape], &[], None)
+        else {
+            panic!("the copy submitted");
+        };
+        (ring, point.value)
+    }
+
+    /// The rings waiting to be given back, as `gpu.memory.status` says them.
+    fn releasing(device: &GpuDevice) -> u32 {
+        memory_status_of(device, None).readback.rings_releasing
+    }
+
+    #[test]
+    fn a_busy_ring_is_given_back_later() {
+        let device = device(&DeviceOptions::default());
+        let main = device.queues().native(QueueRole::Main);
+        let from = device
+            .create_buffer(
+                &BufferDesc {
+                    usage: buffer_desc(64).usage.with(BufferUsage::COPY_SOURCE),
+                    ..buffer_desc(64)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        // A copy running into its case: given back, later; refused from now on.
+        let (ring, value) = copied_into(&device, from, true);
+        assert_eq!(device.release_readback_ring(&ring), Ok(()));
+        let mut next = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert_eq!(
+            next.read_back(&ring, source(from)).err(),
+            Some(RING_GIVEN_BACK)
+        );
+        drop(next);
+        assert_eq!(device.release_readback_ring(&ring), Err(RING_GIVEN_BACK));
+        assert_eq!(releasing(&device), 1);
+        device.serve_releasing_rings();
+        assert_eq!(releasing(&device), 1, "its copy still runs");
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, value);
+        device.serve_releasing_rings();
+        assert_eq!(releasing(&device), 0, "given back once its copy ended");
+        // As many rings as the table holds, given back so: a ring is still made after them.
+        let most = WatchOptions::default()
+            .max_rings()
+            .map_or(0, core::num::NonZeroU32::get);
+        for _ in 0..most {
+            let (ring, value) = copied_into(&device, from, true);
+            assert_eq!(device.release_readback_ring(&ring), Ok(()));
+            reference(&device).hold_queue(main, false);
+            reference(&device).simulate_progress(main, value);
+            device.serve_releasing_rings();
+        }
+        assert_eq!(releasing(&device), 0);
+        // A case written and never read: given back at the next service point.
+        let (ring, _) = copied_into(&device, from, false);
+        assert_eq!(device.release_readback_ring(&ring), Ok(()));
+        device.serve_releasing_rings();
+        assert_eq!(releasing(&device), 0);
+        assert!(device.create_readback_ring(1, 64).is_ok());
     }
 }

@@ -637,8 +637,9 @@ impl Drop for Stage<'_> {
     fn drop(&mut self) {
         self.destroy_made();
         // Every reading of a case is read before it ends: the ring is free and given back. A
-        // case that failed with a reading in flight leaves its ring refused here, and the
-        // device gives it back when it closes.
+        // case that failed with a reading in flight leaves its ring to a service point, which
+        // gives it back once the copy ends. The ring is of this device and given back once,
+        // here: no other refusal comes.
         let _ = self.device.release_readback_ring(&self.ring);
     }
 }

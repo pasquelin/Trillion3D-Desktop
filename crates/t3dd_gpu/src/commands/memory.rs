@@ -638,6 +638,16 @@ pub(crate) struct UploadResult {
     pub(crate) background_refused: u64,
 }
 
+/// The rings of reading back, as `gpu.memory.status` says them.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.readback_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReadbackResult {
+    /// The rings given back that wait for the end of their copies, given back at a service
+    /// point.
+    pub(crate) rings_releasing: u32,
+}
+
 /// The bytes of one group of the resources held.
 #[t3dd_command::command_result]
 #[reflect(name = "gpu.memory_group", default)]
@@ -682,6 +692,8 @@ pub(crate) struct MemoryStatusResult {
     pub(crate) card_limited: CardLimitedResult,
     /// The upload ring.
     pub(crate) upload: UploadResult,
+    /// The rings of reading back.
+    pub(crate) readback: ReadbackResult,
     /// The buffers and textures held that are not ready to be named yet, counted at the call.
     pub(crate) awaiting_residency: u32,
     /// With `by`, the bytes of the buffers and textures held, by group: the kinds in their
@@ -940,6 +952,9 @@ pub(crate) fn memory_status_of(
             switch_refused: ring.switch_refused(),
             background_ready: ring.background_ready(),
             background_refused: ring.background_refused(),
+        },
+        readback: ReadbackResult {
+            rings_releasing: u32::try_from(device.rings_releasing()).unwrap_or(u32::MAX),
         },
         awaiting_residency: device.awaiting_residency(),
         groups,
