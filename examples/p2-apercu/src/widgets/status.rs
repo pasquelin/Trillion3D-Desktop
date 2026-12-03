@@ -84,12 +84,12 @@ impl StatusFlyout {
         }
     }
 
-    /// What it opens over the content, over its face, when it is open, holding `lines`.
-    pub(crate) fn surface(&self, look: &Look, lines: &[StatusLine<'_>]) -> Option<Surface> {
+    /// What it opens over the content, over its face, when it is open, holding `count` lines.
+    pub(crate) fn surface(&self, look: &Look, count: usize) -> Option<Surface> {
         let anchor = self.anchor?;
         let pad = look.menu_padding;
         let one = look.control + 2 * pad;
-        let whole = self.rows(look, (0, 0), lines.len()).content() + 2 * pad;
+        let whole = self.rows(look, (0, 0), count).content() + 2 * pad;
         let width = look.flyout_width;
         Some(Surface {
             anchor,
@@ -103,20 +103,20 @@ impl StatusFlyout {
         })
     }
 
-    /// Takes `event`, in the pixels of its surface (`size` large): the wheel and its bar scroll,
-    /// the pointer lights a line, a press on a line gives [`Intent::Chosen`]; Escape or the focus
-    /// lost close it.
+    /// Takes `event`, in the pixels of its surface (`size` large), holding `count` lines: the
+    /// wheel and its bar scroll, the pointer lights a line, a press on a line gives
+    /// [`Intent::Chosen`]; Escape or the focus lost close it.
     pub(crate) fn event_surface(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        lines: &[StatusLine<'_>],
+        count: usize,
         size: (i64, i64),
     ) -> Intent {
         if !self.is_open() {
             return Intent::None;
         }
-        let rows = self.rows(look, size, lines.len());
+        let rows = self.rows(look, size, count);
         if self.scroller.event(event, look, rows.view, rows.content()) {
             return Intent::None;
         }
@@ -131,22 +131,23 @@ impl StatusFlyout {
         }
     }
 
-    /// Draws its `lines` at (0, 0) of the canvas of its surface, `size` large: only those in
-    /// view.
-    pub(crate) fn draw_surface(
+    /// Draws its `count` lines, read in their order from `lines`, at (0, 0) of the canvas of its
+    /// surface, `size` large: only those in view are read past the first.
+    pub(crate) fn draw_surface<'a>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        lines: &[StatusLine<'_>],
+        (lines, count): (impl Iterator<Item = StatusLine<'a>>, usize),
         size: (i64, i64),
     ) {
         if !self.is_open() {
             return;
         }
         paint::surface_frame(canvas, look, Rect::new(0, 0, size.0, size.1));
-        let rows = self.rows(look, size, lines.len());
+        let rows = self.rows(look, size, count);
         let before = paint::clip(canvas, rows.view);
-        for index in rows.seen() {
+        let seen = rows.seen();
+        for (index, line) in seen.clone().zip(lines.skip(seen.start)) {
             let place = rows.place(index);
             let row = Rect::new(place.x, place.y, place.w, look.control);
             if self.over == Some(index) {
@@ -158,7 +159,7 @@ impl StatusFlyout {
                 (row.w - 2 * look.button_padding).max(0),
                 row.h,
             );
-            match lines[index] {
+            match line {
                 (words, Some(done)) => {
                     draw_flyout_task(canvas, (text, look), inner, (words, done));
                 }

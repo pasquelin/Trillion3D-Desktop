@@ -2808,7 +2808,7 @@ impl Log {
     }
 
     /// The lines written, oldest first.
-    pub(crate) fn lines(&self) -> impl DoubleEndedIterator<Item = &LogLine> {
+    pub(crate) fn lines(&self) -> impl DoubleEndedIterator<Item = &LogLine> + Clone {
         let room = self.room();
         let start = (self.next + room - self.count) % room;
         (0..self.count).map(move |offset| &self.lines[(start + offset) % room])

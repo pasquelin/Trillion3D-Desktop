@@ -1056,14 +1056,14 @@ fn the_bar_of_a_flyout_scrolled_shows_a_moment_then_hides_on_the_clock_of_the_ho
     flyout.event_face(down_at(face), face);
     // Lower than its lines: they scroll.
     let size = (look.flyout_width, 2 * look.control);
-    let lines: [StatusLine<'_>; 20] = [("Une tâche", None); 20];
+    let lines = 20;
     let over = (30.0, (look.control / 2) as f32);
     for event in [Event::Tick(1000), Event::Wheel(over, 30.0)] {
-        flyout.event_surface(event, &look, &lines, size);
+        flyout.event_surface(event, &look, lines, size);
     }
     assert!(flyout.lingers(), "a moment after the scroll");
     let later = Event::Tick(1000 + look.scroll_linger);
-    flyout.event_surface(later, &look, &lines, size);
+    flyout.event_surface(later, &look, lines, size);
     assert!(!flyout.lingers(), "then hidden");
 }
 
@@ -1090,7 +1090,8 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
         window.bytes() == before.as_slice(),
         "nothing drawn in the window"
     );
-    let Some(surface) = flyout.surface(&look, &GENERATIONS) else {
+    let generations = || (GENERATIONS.iter().copied(), GENERATIONS.len());
+    let Some(surface) = flyout.surface(&look, GENERATIONS.len()) else {
         panic!("open");
     };
     assert_eq!(surface.size.0, look.flyout_width);
@@ -1098,13 +1099,13 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
     assert!(placed.bottom() <= face.y, "over its face");
     let size = (placed.w, placed.h);
     let mut own = canvas(size.0 as u32, size.1 as u32);
-    flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+    flyout.draw_surface(&mut own, (&text, &look), generations(), size);
     assert!(holds(&own, look.accent), "the bar of the task in it");
     // The words of a long task take the room its bar of the status bar leaves: written where a
     // bar half the line wide would lie, its rail raised so that it shows on the surface.
-    let long = [("Texte vers image en cours de génération", Some(0.4))];
+    let long: StatusLine<'_> = ("Texte vers image en cours de génération", Some(0.4));
     let mut lined = canvas(size.0 as u32, size.1 as u32);
-    flyout.draw_surface(&mut lined, (&text, &look), &long, size);
+    flyout.draw_surface(&mut lined, (&text, &look), (std::iter::once(long), 1), size);
     let (pad, inset) = (look.menu_padding, look.button_padding);
     let row = Rect::new(pad + inset, pad, size.0 - 2 * pad - 2 * inset, look.control);
     let figures = text.width(crate::text::Style::Figures, "100 %");
@@ -1123,22 +1124,28 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
     );
     let [down, _] = click(line_middle(&look, 1));
     assert_eq!(
-        flyout.event_surface(down, &look, &GENERATIONS, size),
+        flyout.event_surface(down, &look, GENERATIONS.len(), size),
         Intent::Chosen(1)
     );
     // A press on its face again closes it; Escape too.
     assert_eq!(flyout.event_face(down_at(face), face), Intent::Closed);
-    assert!(flyout.surface(&look, &GENERATIONS).is_none());
+    assert!(flyout.surface(&look, GENERATIONS.len()).is_none());
     flyout.event_face(down_at(face), face);
     assert_eq!(
-        flyout.event_surface(Event::Key(Key::Escape, NONE), &look, &GENERATIONS, size),
+        flyout.event_surface(
+            Event::Key(Key::Escape, NONE),
+            &look,
+            GENERATIONS.len(),
+            size
+        ),
         Intent::Closed
     );
     // Opened and drawn again: nothing allocated.
     let mut open_draw_close = |flyout: &mut StatusFlyout| {
         flyout.event_face(down_at(face), face);
-        flyout.event_surface(Event::Move((30.0, 20.0), NONE), &look, &GENERATIONS, size);
-        flyout.draw_surface(&mut own, (&text, &look), &GENERATIONS, size);
+        let count = GENERATIONS.len();
+        flyout.event_surface(Event::Move((30.0, 20.0), NONE), &look, count, size);
+        flyout.draw_surface(&mut own, (&text, &look), generations(), size);
         draw_status_task(&mut window, (&text, &look), face, (words, 0.4));
         flyout.close();
     };

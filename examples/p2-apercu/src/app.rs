@@ -1764,9 +1764,9 @@ impl Running {
             return Some((Owner::Tabs, surface, false));
         }
         for place in [crate::ui::STATUS_JOBS, crate::ui::STATUS_ACTIVITY] {
-            let (lines, count) = self.status_lines(place);
+            let (_, count) = self.status_lines(place);
             let flyout = self.inputs.status.get(usize::from(place))?;
-            if let Some(surface) = flyout.surface(&self.inputs.look, &lines[..count]) {
+            if let Some(surface) = flyout.surface(&self.inputs.look, count) {
                 return Some((Owner::Status(place), surface, false));
             }
         }
@@ -1849,7 +1849,10 @@ impl Running {
     }
 
     /// The lines of the flyout of the face `place` of the status bar, and their count.
-    fn status_lines(&self, place: u8) -> ([widgets::StatusLine<'_>; command::LOG_ROOM], usize) {
+    fn status_lines(
+        &self,
+        place: u8,
+    ) -> (impl Iterator<Item = widgets::StatusLine<'_>> + Clone, usize) {
         status_lines(
             place,
             (
@@ -1869,25 +1872,14 @@ impl Running {
     fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: widgets::Rect) {
         let look = self.inputs.look;
         let size = self.surface.size();
-        let (lines, count) = status_lines(
-            place,
-            (
-                &self.log,
-                self.language,
-                (
-                    self.session.editor.log_levels,
-                    self.session.editor.log_topics,
-                ),
-            ),
-            (&self.session.samples, &self.inputs.list_chosen),
-        );
+        let (_, count) = self.status_lines(place);
         let Some(flyout) = self.inputs.status.get_mut(usize::from(place)) else {
             return;
         };
         if event.is_pointer() {
             flyout.event_face(event, rect);
         } else {
-            flyout.event_surface(event, &look, &lines[..count], size);
+            flyout.event_surface(event, &look, count, size);
         }
         if matches!(event, widgets::Event::Up(..)) && !flyout.is_open() {
             self.focus = None;
@@ -2329,21 +2321,9 @@ impl Running {
             }
             Some(Owner::Status(place)) => {
                 let look = self.inputs.look;
-                let (lines, count) = status_lines(
-                    place,
-                    (
-                        &self.log,
-                        self.language,
-                        (
-                            self.session.editor.log_levels,
-                            self.session.editor.log_topics,
-                        ),
-                    ),
-                    (&self.session.samples, &self.inputs.list_chosen),
-                );
+                let (_, count) = self.status_lines(place);
                 if let Some(flyout) = self.inputs.status.get_mut(usize::from(place))
-                    && let Intent::Chosen(_) =
-                        flyout.event_surface(event, &look, &lines[..count], size)
+                    && let Intent::Chosen(_) = flyout.event_surface(event, &look, count, size)
                 {
                     // A line taken: the engine has nothing to show of it yet; the flyout closes.
                     flyout.close();
@@ -2658,7 +2638,7 @@ impl Running {
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        flyout.draw_surface(canvas, setup, &lines[..count], size);
+                        flyout.draw_surface(canvas, setup, (lines.clone(), count), size);
                     },
                 )
             }
@@ -9168,30 +9148,34 @@ fn settings_source(event: widgets::Event<'_>) -> Source {
     }
 }
 
-/// The lines of the flyout of the face `place` of the status bar, and their count: the generation
-/// of example under way (the operation chosen in the panel of generation, its share); or the
-/// activity, the lines of `log` the levels and the subjects of `filter` keep (those of the
-/// journal; its search is the journal's own), the newest first. No allocation.
+/// The lines of the flyout of the face `place` of the status bar, read in their order, and their
+/// count: the generation of example under way (the operation chosen in the panel of generation,
+/// its share); or the activity, the lines of `log` the levels and the subjects of `filter` keep
+/// (those of the journal; its search is the journal's own), the newest first. Read from the log
+/// as they are drawn: nothing copied, no allocation.
 fn status_lines<'a>(
     place: u8,
     (log, language, filter): (&'a Log, Language, (u32, u32)),
     (samples, chosen): (&crate::sample_data::Samples, &[usize; panels::LISTS]),
-) -> ([widgets::StatusLine<'a>; command::LOG_ROOM], usize) {
-    let mut lines: [widgets::StatusLine<'a>; command::LOG_ROOM] = [("", None); command::LOG_ROOM];
-    if place == crate::ui::STATUS_JOBS {
+) -> (
+    impl Iterator<Item = widgets::StatusLine<'a>> + Clone + 'a,
+    usize,
+) {
+    let jobs = place == crate::ui::STATUS_JOBS;
+    let task = jobs.then(|| {
         let (words, count, at) =
             panels::list_choices(panels::LIST_GEN_OPERATION, language, (samples, chosen));
         let operation = words[..count].get(at).copied().unwrap_or_default();
-        lines[0] = (operation, Some(crate::sample_data::GENERATION_DONE));
-        return (lines, 1);
-    }
-    let mut count = 0;
-    let kept = log.lines().filter(|line| line.shown(filter, ""));
-    for (slot, line) in lines.iter_mut().zip(kept) {
-        *slot = (line.text.as_str(), None);
-        count += 1;
-    }
-    lines[..count].reverse();
+        (operation, Some(crate::sample_data::GENERATION_DONE))
+    });
+    let activity = log
+        .lines()
+        .rev()
+        .take(if jobs { 0 } else { usize::MAX })
+        .filter(move |line| line.shown(filter, ""))
+        .map(|line| (line.text.as_str(), None));
+    let lines = task.into_iter().chain(activity);
+    let count = lines.clone().count();
     (lines, count)
 }
 
@@ -10371,6 +10355,10 @@ mod tests {
         }
     }
 
+    /// The most bytes the lines of a flyout of the status bar take, whatever the log keeps: a
+    /// reading of the log, not a copy of its lines (a line is the size of two words and more).
+    const STATUS_LINES_WEIGHT: usize = 256;
+
     #[test]
     fn the_flyout_of_the_activity_keeps_the_lines_the_filters_of_the_journal_keep() {
         use crate::command::{LogLevel, LogTopic};
@@ -10385,7 +10373,12 @@ mod tests {
                 (&log, Language::French, filter),
                 (&samples, &chosen),
             );
-            lines[..count].iter().map(|line| line.0).collect::<Vec<_>>()
+            // Read from the log as they are drawn: no room of the most lines filled and copied.
+            let weight = std::mem::size_of_val(&lines);
+            assert!(weight <= STATUS_LINES_WEIGHT, "{weight} bytes");
+            let words = lines.map(|line| line.0).collect::<Vec<_>>();
+            assert_eq!(words.len(), count);
+            words
         };
         assert_eq!(
             activity((0, 0)),
