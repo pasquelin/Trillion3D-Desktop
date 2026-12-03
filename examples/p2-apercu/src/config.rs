@@ -1438,11 +1438,20 @@ impl Config {
     /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
     /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
-        self.open_surface().or_else(|| {
-            self.rows.iter().position(
-                |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.waiting().is_some()),
-            )
-        })
+        self.open_surface().or_else(|| self.waiting_capture())
+    }
+
+    /// The row whose capture of a shortcut waits for a combination, if one does.
+    fn waiting_capture(&self) -> Option<usize> {
+        self.rows.iter().position(
+            |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.waiting().is_some()),
+        )
+    }
+
+    /// Whether a capture of a shortcut waits for a combination: it is to take every one, the bar
+    /// of menus of the system holding none meanwhile.
+    pub(crate) fn capture_waits(&self) -> bool {
+        self.waiting_capture().is_some()
     }
 
     /// Whether `event` closes the warning of a combination held, keeping nothing: Escape, the
@@ -3650,6 +3659,32 @@ mod tests {
             reset,
             ConfigIntent::Shortcuts(vec![(Action::TogglePause, 0, Held::Default)])
         );
+    }
+
+    /// A capture that waits says so, from its press to the combination that ends it or a press
+    /// away: the bar of menus of the system holds no key meanwhile.
+    #[test]
+    fn a_capture_says_it_waits_from_its_press_to_its_end() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::Shortcuts),
+        );
+        assert!(!config.capture_waits());
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        assert!(config.capture_waits());
+        let command_u = Event::Key(Key::Letter('u'), Mods::NONE.with_command(true));
+        let _ = config.event(command_u, setup, &session);
+        assert!(!config.capture_waits(), "a combination ends it");
+        assert!(config.press_shortcut((Action::Undo, 1), setup, &session));
+        assert!(config.capture_waits());
+        let _ = config.event(Event::FocusLost, setup, &session);
+        assert!(!config.capture_waits(), "the focus lost ends it");
     }
 
     #[test]

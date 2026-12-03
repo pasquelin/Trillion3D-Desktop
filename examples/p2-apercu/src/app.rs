@@ -1611,6 +1611,8 @@ impl Running {
                 self.config = None;
                 self.asked = None;
                 self.question = None;
+                // A capture waiting is gone with it: the bar holds its keys again.
+                self.follow_capture();
                 if let Some(pane) = self.settings_pane.take()
                     && let Err(message) = pane.close(&mut self.gpu)
                 {
@@ -3645,6 +3647,15 @@ impl Running {
             Ok(menu) => self.system_menu = menu,
             Err(message) => eprintln!("p2-apercu: {message}"),
         }
+        self.follow_capture();
+    }
+
+    /// The bar of menus of the system holds its keys, or none while a capture of a shortcut
+    /// waits in the window of settings: the system plays the keys of its menus first, and the
+    /// capture is to take every combination.
+    fn follow_capture(&mut self) {
+        let waits = self.config.as_ref().is_some_and(Config::capture_waits);
+        self.system_menu.hold_keys(!waits, &self.session.shortcuts);
     }
 
     /// The whole image, in pixels: the window's size (the image takes it at the next image).
@@ -3734,6 +3745,10 @@ impl Running {
             picker.pane.stale = true;
         }
         self.play_settings(intent, settings_source(event));
+        // Time passing neither starts nor ends a capture.
+        if !matches!(event, widgets::Event::Tick(_)) {
+            self.follow_capture();
+        }
         true
     }
 
