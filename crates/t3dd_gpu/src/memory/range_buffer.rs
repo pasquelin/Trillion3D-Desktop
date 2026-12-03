@@ -28,10 +28,10 @@
 //!
 //! What it costs to hold, in processor memory: its own size again, the copy kept so that the
 //! comparison is exact, a direct buffer of the base counted under the account of its
-//! description and given back at its destruction; and 72 bytes per range for its send, its two nodes each holding two
-//! spans of 16 bytes (the one leaving and the fresh one) and a place of 4 in the list of the
-//! ranges marked; plus the nodes of the sub-allocator. All of it reserved and written at its
-//! creation, off the frame.
+//! description and given back at its destruction; and 72 bytes per range for its send, its
+//! two nodes each holding two spans of 16 bytes (the one leaving and the fresh one) and a
+//! place of 4 in the list of the ranges marked; plus the nodes of the sub-allocator. All of it
+//! reserved and written at its creation, off the frame.
 
 use t3dd_alloc::DirectBuffer;
 
@@ -468,12 +468,13 @@ impl RangeBuffer {
         let mut done = 0;
         let mut outcome = Ok(());
         let mut in_part_took = false;
+        let kept = self.kept.as_slice();
         for &node in &self.marked {
             let Some(pending) = self.pending.get_mut(widen(node)) else {
                 done += 1;
                 continue;
             };
-            match pending.hand_to(self.kept.as_slice(), send) {
+            match pending.hand_to(kept, send) {
                 Ok(Handed::Whole) => {
                     *pending = NOT_LISTED;
                     done += 1;
