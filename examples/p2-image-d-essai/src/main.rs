@@ -79,6 +79,9 @@ const DEFAULT_WAIT_MS: u64 = 5_000;
 /// Fixed (structure): how many times a lease refused because every background region is busy
 /// is asked again, a service point served between two.
 const LEASE_ATTEMPTS: u32 = 8;
+/// Fixed (structure): the sleep between two looks of a wait of the example, a tool that nothing
+/// wakes on an answer or on the end of a closing: a millisecond, never a spin of a core.
+const LOOK_PAUSE: Duration = Duration::from_millis(1);
 
 /// The directory of the example: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -541,7 +544,7 @@ impl Session {
                 return Err(format!("{name} did not answer within {wait:?}").into());
             }
             self.serve_beside_a_job();
-            std::thread::yield_now();
+            std::thread::sleep(LOOK_PAUSE);
         }
     }
 
@@ -572,7 +575,7 @@ impl Session {
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
         let deadline = Instant::now() + wait;
         while device.strong_count() > 0 && Instant::now() < deadline {
-            std::thread::yield_now();
+            std::thread::sleep(LOOK_PAUSE);
         }
         let closed = device.upgrade().is_none();
         scheduler.stop();
