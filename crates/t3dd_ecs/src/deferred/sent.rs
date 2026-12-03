@@ -14,7 +14,7 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
-use crate::deferred::lanes::{Op, WriterTable, round};
+use crate::deferred::lanes::{Op, Writer, WriterTable, round};
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
@@ -149,32 +149,43 @@ impl World {
         // second handle of the cells, which leaves `&mut self` to the commands; the round ends
         // when the guard drops.
         let cells = Arc::clone(&self.cells);
-        let held = SentRound(
+        let mut held = SentRound(
             cells
                 .deferred
                 .writers
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?,
         );
-        self.run_sent_commands(&held.0, sink).map(|()| true)
+        self.run_sent_commands(&mut held.0, sink).map(|()| true)
     }
 
-    /// Runs the commands of `table` in the order of the key.
+    /// Runs the commands of `table` in the order of the key. The drain holds the table alone:
+    /// its writers, their cases and their lanes are read without a borrow of their own.
     fn run_sent_commands(
         &mut self,
-        table: &WriterTable,
+        table: &mut WriterTable,
         sink: &mut dyn SentCommandSink,
     ) -> Result<(), EcsError> {
-        for &id in &table.order {
-            let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
+        let WriterTable { writers, order, .. } = table;
+        for &id in order.iter() {
+            let Some(writer) = writers.get_mut(usize::try_from(id).unwrap_or(usize::MAX)) else {
                 continue;
             };
-            if !writer.sent.load(Ordering::Acquire) {
+            let Writer {
+                lanes,
+                cases,
+                round: number,
+                sent,
+                ..
+            } = writer;
+            if !*sent.get_mut() {
                 continue;
             }
-            let current = writer.round.load(Ordering::Acquire);
-            let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
-            for case in cases.read_in_order() {
+            let current = *number.get_mut();
+            // The output reads each case through a borrow of its own: none is held by a batch
+            // while the drain holds the table, so a case without a value is a fault of
+            // construction, refused.
+            for case in cases.get_mut().read_in_order() {
                 if !case.written {
                     continue;
                 }
@@ -184,11 +195,11 @@ impl World {
                 if span.round != current {
                     continue;
                 }
-                let lane = writer
-                    .lanes
-                    .get(usize::try_from(span.participant).unwrap_or(usize::MAX))
-                    .ok_or(EcsError::NoSuchRow)?;
-                let log = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+                let log = lanes
+                    .get_mut(usize::try_from(span.participant).unwrap_or(usize::MAX))
+                    .ok_or(EcsError::NoSuchRow)?
+                    .log
+                    .get_mut();
                 let start = usize::try_from(span.start).map_err(|_| EcsError::Full)?;
                 let end = usize::try_from(span.end).map_err(|_| EcsError::Full)?;
                 for record in log.records.get(start..end).unwrap_or(&[]) {
@@ -214,12 +225,13 @@ struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
 impl Drop for SentRound<'_> {
     fn drop(&mut self) {
         for writer in &mut self.0.writers {
-            writer.sent.store(false, Ordering::Release);
-            if writer.state.load(Ordering::Acquire) == round::APPLIED {
+            *writer.sent.get_mut() = false;
+            let state = writer.state.get_mut();
+            if *state == round::APPLIED {
                 for lane in &mut writer.lanes {
                     lane.log.get_mut().clear();
                 }
-                writer.state.store(round::IDLE, Ordering::Release);
+                *state = round::IDLE;
             }
         }
     }
