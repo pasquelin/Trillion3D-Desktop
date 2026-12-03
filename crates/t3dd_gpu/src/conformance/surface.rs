@@ -18,11 +18,13 @@ use crate::queue::QueueRole;
 use crate::surface::{GpuSurface, SurfaceImage};
 use crate::tape::cut::Layout;
 use crate::tape::format::{
-    ColorAttachment, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+    ColorAttachment, EXTENT_AXES, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
 
 /// Fixed (format): the side of the surfaces and outputs of the cases, in pixels.
 const SIDE: u32 = 8;
+/// Fixed (format): the side of an output of another size than the surfaces, in pixels.
+const OTHER_SIDE: u32 = 4;
 /// Fixed (format): the format of the surfaces of the cases, which every API announces.
 const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 /// Fixed (format): the colour the outputs are cleared to.
@@ -62,7 +64,7 @@ fn surface(stage: &Stage<'_>, desc: &SurfaceDesc) -> Result<GpuSurface, CaseFail
 /// An output of `extent`, `format` and `usage` cleared, ready to be copied from.
 fn output(
     stage: &mut Stage<'_>,
-    extent: [u32; 2],
+    extent: [u32; EXTENT_AXES],
     format: TextureFormat,
     usage: TextureUsage,
 ) -> Result<TextureId, CaseFailure> {
@@ -181,7 +183,7 @@ pub(super) fn output_is_checked(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
     )?;
     let other_size = output(
         stage,
-        [SIDE / 2, SIDE / 2],
+        [OTHER_SIDE, OTHER_SIDE],
         FORMAT,
         TextureUsage::COPY_SOURCE,
     )?;
