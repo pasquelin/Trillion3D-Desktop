@@ -3336,8 +3336,11 @@ mod apple {
     /// the full screen (the « out » of winit, then the frame still for
     /// [`FULL_SCREEN_STILL_TURNS`] turns) within [`FULL_SCREEN_SETTLE_LIMIT`] (if AppKit ignored
     /// the exit sent, the stop of 16.17 (h) (9)), if `leave_full_screen` is called in the
-    /// transition, or if more than one request is kept or sent. Notes: the turn the mask took the
-    /// full screen, the turn of each sending and its answer, the turn of the « out ».
+    /// transition, or if more than one request is kept or sent; each judged whatever the others
+    /// gave, the sending first, and the stop (h) (9) named only when the sending was right (a
+    /// request sent in the transition, ignored by AppKit, leaves the window in full screen too).
+    /// Notes: the turn the mask took the full screen, the turn of each sending and its answer,
+    /// the turn of the « out ».
     fn full_screen_exit_asked_during_the_entry_is_kept(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -3362,15 +3365,10 @@ mod apple {
         let begun = Instant::now();
         let mut last_frame = made.appkit.frame();
         let mut still = 0;
-        let mut settled = Ok(());
+        let mut settled = true;
         while still < FULL_SCREEN_STILL_TURNS {
             if begun.elapsed() > FULL_SCREEN_SETTLE_LIMIT {
-                settled = Err(if caller.out.is_none() {
-                    "never: the exit asked during the entry (if AppKit ignored the exit sent, the \
-                     stop (h) (9))"
-                } else {
-                    "never settled: the exit asked during the entry"
-                });
+                settled = false;
                 break;
             }
             session.turn_calling(|| caller.turn(&made, &handle, main))?;
@@ -3388,24 +3386,9 @@ mod apple {
              transition, answer) {:?}; the « out » of winit at turn {:?}; requests kept {}",
             caller.mask_took, caller.sent, caller.out, caller.kept
         );
-        settled?;
-        out?;
-        let in_transition: Vec<u32> = caller
-            .sent
-            .iter()
-            .filter(|(_, in_transition, _)| *in_transition)
-            .map(|(turn, _, _)| *turn)
-            .collect();
-        check(in_transition.is_empty(), || {
-            format!("leave_full_screen called in the transition, at the turns {in_transition:?}")
-        })?;
-        check(caller.kept <= 1 && caller.sent.len() <= 1, || {
-            format!(
-                "more than one request kept ({}) or sent ({})",
-                caller.kept,
-                caller.sent.len()
-            )
-        })
+        let mut faults = caller.faults(settled);
+        faults.extend(out.err());
+        check(faults.is_empty(), || faults.join(", "))
     }
 
     /// The caller of [`full_screen_exit_asked_during_the_entry_is_kept`], at the wait of each turn
@@ -3459,6 +3442,51 @@ mod apple {
             } else if self.pending && self.was_full && !winit_full {
                 self.pending = false;
             }
+        }
+
+        /// The faults of the case, the sending judged first, then the end (`settled`: the window
+        /// out and still within [`FULL_SCREEN_SETTLE_LIMIT`]): a request sent in the transition
+        /// may be ignored by AppKit, and the window then never leaves; that is the fault of the
+        /// sending, and the stop (h) (9) is named only when the sending was right.
+        fn faults(&self, settled: bool) -> Vec<String> {
+            let in_transition: Vec<u32> = self
+                .sent
+                .iter()
+                .filter(|(_, in_transition, _)| *in_transition)
+                .map(|(turn, _, _)| *turn)
+                .collect();
+            let mut faults: Vec<String> = [
+                check(in_transition.is_empty(), || {
+                    format!(
+                        "leave_full_screen called in the transition, at the turns \
+                         {in_transition:?}"
+                    )
+                }),
+                check(self.kept <= 1 && self.sent.len() <= 1, || {
+                    format!(
+                        "more than one request kept ({}) or sent ({})",
+                        self.kept,
+                        self.sent.len()
+                    )
+                }),
+            ]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+            if !settled {
+                faults.push(
+                    match (self.out, faults.is_empty() && self.sent.len() == 1) {
+                        (None, true) => {
+                            "never: the exit asked during the entry (AppKit ignored the \
+                                     exit sent: the stop (h) (9))"
+                                .to_owned()
+                        }
+                        (None, false) => "never: the exit asked during the entry".to_owned(),
+                        (Some(_), _) => "never settled: the exit asked during the entry".to_owned(),
+                    },
+                );
+            }
+            faults
         }
     }
 
