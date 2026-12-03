@@ -218,6 +218,17 @@ impl Rest {
         (!self.recount).then_some(self.awake > 0)
     }
 
+    /// Whether the count kept says what a walk over `tracks` says, more or fewer; true while a
+    /// count again waits (a track born during the cycle).
+    pub(crate) fn count_agrees(&self, tracks: &TrackTable) -> bool {
+        self.recount
+            || self.awake
+                == tracks
+                    .iter()
+                    .filter(|(_, track)| track.state == TrackState::Awake)
+                    .count()
+    }
+
     /// Before the conductor waits, with `in_flight` lots out over `tracks`: with no lot in
     /// flight and no track awake, it rests — the wake of the log armed, or the drain of the
     /// rings that hold records posted through `attached`. Whether a drain was refused: the

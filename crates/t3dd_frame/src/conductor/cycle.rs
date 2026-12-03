@@ -2178,6 +2178,7 @@ impl FrameConductor {
             && usize::try_from(self.blocked).is_ok_and(|kept| kept == blocked)
             && usize::try_from(self.returns_over_half).is_ok_and(|kept| kept == over_half)
             && usize::try_from(self.out_over_half).is_ok_and(|kept| kept == out)
+            && self.rest.count_agrees(&self.tracks)
     }
 
     /// Serves the images the system asked for, before any stage is asked for its image: the
