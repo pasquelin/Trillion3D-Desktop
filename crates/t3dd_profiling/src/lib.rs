@@ -581,17 +581,33 @@ mod tests {
     }
 
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
-    /// the value its variable gives the build, else its default.
+    /// the value the setting reads from the variable of the build, a number or a bound, else
+    /// its default.
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_text_length_is_its_build_setting() {
         let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         assert_eq!(setting.key(), "profiling.zone_text_max_bytes");
         assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES");
-        let given =
-            option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").map(|text| text.parse::<u64>().ok());
-        let expected = given.unwrap_or(Some(super::ZONE_TEXT_MAX_BYTES_DEFAULT));
-        assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), expected);
+        assert_eq!(setting.default(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
+        assert_eq!(
+            setting.bounds(),
+            (
+                super::ZONE_TEXT_MAX_BYTES_LEAST,
+                super::ZONE_TEXT_MAX_BYTES_MOST
+            )
+        );
+        assert_eq!(
+            u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(),
+            Some(setting.value())
+        );
+        assert_eq!(
+            super::ZONE_TEXT_MAX_BYTES_BUILT,
+            Some(super::ZONE_TEXT_MAX_BYTES)
+        );
+        if option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").is_none() {
+            assert_eq!(setting.value(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
+        }
     }
 
     /// Without the profiler, the build setting is not read: no value is compiled, whatever
@@ -630,22 +646,30 @@ mod tests {
     }
 
     /// The depth of the call stack a zone opens with is the build setting
-    /// `profiling.zone_call_stack_depth`: the value its variable gives the build, else its
-    /// default.
+    /// `profiling.zone_call_stack_depth`: the value the setting reads from the variable of the
+    /// build, a number or a bound, else its default.
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_call_stack_depth_is_its_build_setting() {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         assert_eq!(setting.key(), "profiling.zone_call_stack_depth");
         assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_CALL_STACK_DEPTH");
-        let given = option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH")
-            .map(|text| text.parse::<u64>().ok());
-        let expected = given.unwrap_or(Some(super::ZONE_CALL_STACK_DEPTH_DEFAULT));
-        assert_eq!(Some(u64::from(super::ZONE_CALL_STACK_DEPTH)), expected);
+        assert_eq!(setting.default(), super::ZONE_CALL_STACK_DEPTH_DEFAULT);
+        assert_eq!(
+            setting.bounds(),
+            (
+                super::ZONE_CALL_STACK_DEPTH_LEAST,
+                super::ZONE_CALL_STACK_DEPTH_MOST
+            )
+        );
+        assert_eq!(u64::from(super::ZONE_CALL_STACK_DEPTH), setting.value());
         assert_eq!(
             super::ZONE_CALL_STACK_DEPTH_BUILT,
             Some(super::ZONE_CALL_STACK_DEPTH)
         );
+        if option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH").is_none() {
+            assert_eq!(setting.value(), super::ZONE_CALL_STACK_DEPTH_DEFAULT);
+        }
     }
 
     /// Without the profiler, the build setting is not read: no depth is compiled, whatever
