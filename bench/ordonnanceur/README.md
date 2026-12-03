@@ -245,6 +245,24 @@ Et ceux de la partie « machine » (`bench/shared/README.md`), dont
 `T3DD_BENCH_CLOCK_STEP_CHANGES` (les changements de l'horloge lus pour son pas, dans chaque
 lancement) et `T3DD_BENCH_NOISE_IQR_PERMILLE` (le facteur de la règle du bruit).
 
+**Les réglages du moteur.** L'ordonnanceur de chaque chemin tourne avec les valeurs par défaut
+de la crate bâtie (`SchedulerConfig::default()`, celles de la tête dans un bâti, de la
+référence dans l'autre), sauf ces quatre, que le banc change :
+
+| Réglage du moteur | Valeur du banc | Pourquoi |
+|-------------------|----------------|----------|
+| `task.frame_workers` | 0 | aucun worker de frame : le fil attaché garde le temps et joue la ronde lui-même (point 30 (a)) |
+| `task.service_workers` | 0 | aucun worker de service, pour la même raison |
+| la sonde de l'étranglement (`throttle.probe`) | éteinte | rien d'autre ne tourne pendant un lot |
+| `task.max_timers` | K (`T3DD_ORDONNANCEUR_FIRE_TIMERS`) | la table a K cases, autant que de minuteurs dus à chaque ronde |
+
+Le chemin `periodic-derived` lit en plus `task.timer.tolerance_fraction`, laissé au défaut de
+la crate bâtie. Le résultat écrit **tous** les réglages effectifs de l'ordonnanceur, ceux que le
+banc change et ceux laissés au défaut, pour chaque chemin de chaque lancement
+(`launches[].paths[].scheduler_config`, la forme `Debug` de `SchedulerConfig`), et une fois par
+bâti (`scheduler_config.head`, `scheduler_config.reference`), avec `same_in_both_builds` : le
+banc ne change que la crate, et un défaut qui diffère entre les deux crates s'y voit.
+
 **N face au pas de l'horloge** (point 30 (b)). N doit être assez grand pour que 1,5 fois
 (`ONE_STEP_FACTOR`, `bench/shared/src/clock.rs`) le pas de l'horloge, divisé par N, reste sous
 l'écart d'une instruction, comptée pour un cycle. La fréquence prise est la plus haute des cœurs

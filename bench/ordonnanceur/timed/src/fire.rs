@@ -136,6 +136,9 @@ pub struct Played {
     /// What the table counted, read after the path: its rounds, its fires and the periods it
     /// skipped.
     pub table: Value,
+    /// The settings in force of the scheduler the path ran on, every one, those the bench
+    /// changes and those at the default of the crate built: its `Debug` form.
+    pub scheduler_config: String,
 }
 
 /// The lot of rank `lot` refused when its timers counted `fired` fires and not `expected`.
@@ -211,15 +214,22 @@ fn arm(
 
 /// Plays `path` on a scheduler of its own, started on `topology` and stopped after.
 pub fn play(path: Path, fire: &Fire, topology: &CpuTopology) -> Result<Played, String> {
-    let scheduler = Scheduler::start(&config(fire.timers), topology)
+    let config = config(fire.timers);
+    let scheduler = Scheduler::start(&config, topology)
         .map_err(|e| format!("the scheduler of {}: {e}", path.name()))?;
-    let played = play_on(&scheduler, path, fire);
+    let played = play_on(&scheduler, path, fire, format!("{config:?}"));
     scheduler.stop();
     played
 }
 
-/// Plays the lots of `path` on `scheduler`, from the thread that calls.
-fn play_on(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Played, String> {
+/// Plays the lots of `path` on `scheduler`, from the thread that calls; `scheduler_config` the
+/// settings it was started with, as written.
+fn play_on(
+    scheduler: &Scheduler,
+    path: Path,
+    fire: &Fire,
+    scheduler_config: String,
+) -> Result<Played, String> {
     let mut keeper = scheduler
         .attach_current_thread(
             AttachedRole::Participant(THREAD_NAME),
@@ -279,6 +289,7 @@ fn play_on(scheduler: &Scheduler, path: Path, fire: &Fire) -> Result<Played, Str
             "fired": table.fired,
             "skipped_periods": table.skipped_periods,
         }),
+        scheduler_config,
     })
 }
 
@@ -318,6 +329,7 @@ pub fn run(params: &ParamsReader) -> Result<Value, String> {
                 "fired": r.fired,
             })),
             "table": one.table,
+            "scheduler_config": one.scheduler_config,
         }));
     }
     let step = bench_runner::clock_step_ns(clock_step_changes)
@@ -361,6 +373,17 @@ mod tests {
             assert_eq!(played.values.len(), 3, "{}", path.name());
             assert_eq!(played.fires_per_lot, path.rounds(4) * 16);
             assert!(played.values.iter().all(|v| *v > 0.0), "{played:?}");
+            // The settings in force are written, those the bench changes among them.
+            let written = &played.scheduler_config;
+            for set in [
+                "frame_workers: Set(0)",
+                "service_workers: Set(0)",
+                "probe: false",
+                "max_timers: 16",
+                "tolerance_fraction:",
+            ] {
+                assert!(written.contains(set), "{set} in {written}");
+            }
         }
     }
 

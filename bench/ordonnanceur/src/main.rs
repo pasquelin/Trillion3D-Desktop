@@ -299,6 +299,7 @@ impl Bench for Ordonnanceur {
             "profile": copies::PROFILE,
             "compiled": self.compiled,
             "launch_order": "the two builds in turn, the reference first, the order of each pair reversed from one pair to the next",
+            "scheduler_config": rules::scheduler_configs(&launches),
             "launches": written,
             "designed_not_measured_here": designed_not_measured_here(&cpu.arch),
         }))

@@ -119,6 +119,7 @@ impl Launch {
                     "summary": Summary::of(&self.values(path)).written(),
                     "refused": one.map(|p| p["refused"].clone()),
                     "table": one.map(|p| p["table"].clone()),
+                    "scheduler_config": one.map(|p| p["scheduler_config"].clone()),
                 })
             })
             .collect();
@@ -131,6 +132,34 @@ impl Launch {
             "paths": read,
         })
     }
+}
+
+/// The settings in force of the scheduler of each build, as its launches wrote them for every
+/// path (`scheduler_config`, every setting, those the bench changes and those left at the
+/// default of the crate built): the distinct ones of each build, and whether the two builds ran
+/// with the same, which the bench, where only the crate changes, expects.
+pub fn scheduler_configs(launches: &[Launch]) -> Value {
+    let of = |build: Build| -> Vec<Value> {
+        let mut seen: Vec<Value> = Vec::new();
+        let written = launches
+            .iter()
+            .filter(|l| l.build == build)
+            .filter_map(|l| l.output["result"]["paths"].as_array())
+            .flatten()
+            .map(|p| p["scheduler_config"].clone());
+        for config in written {
+            if !seen.contains(&config) {
+                seen.push(config);
+            }
+        }
+        seen
+    };
+    let (head, reference) = (of(Build::Head), of(Build::Reference));
+    json!({
+        "same_in_both_builds": head == reference,
+        "head": head,
+        "reference": reference,
+    })
 }
 
 /// What the rule reads of one build on one path.
@@ -659,6 +688,7 @@ mod tests {
                     "values": values,
                     "refused": if refused { json!({ "lot": 0, "expected": FIRES, "fired": FIRES - 1 }) } else { Value::Null },
                     "table": {},
+                    "scheduler_config": format!("{} build", build.name()),
                 }],
             }}),
             not_at_rest: Vec::new(),
@@ -927,6 +957,22 @@ mod tests {
             decision(&loss(), &control)["issue"],
             json!(UNDECIDED),
             "{control:?}"
+        );
+    }
+
+    /// The settings in force of the scheduler of each build are written, once each, and whether
+    /// the builds ran with the same; each launch writes its own.
+    #[test]
+    fn the_settings_of_each_build_s_scheduler_are_written() {
+        let launches = loss();
+        let configs = scheduler_configs(&launches);
+        assert_eq!(configs["head"], json!(["head build"]), "{configs}");
+        assert_eq!(configs["reference"], json!(["reference build"]));
+        assert_eq!(configs["same_in_both_builds"], json!(false));
+        let written = launches[0].written(&["one-shot".to_owned()]);
+        assert_eq!(
+            written["paths"][0]["scheduler_config"],
+            json!("reference build")
         );
     }
 
