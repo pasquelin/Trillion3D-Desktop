@@ -50,6 +50,8 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     let mut toggle = Toggle::new();
     let mut select = Select::default();
     let mut color = ColorField::new(crate::canvas::rgb(1, 2, 3), None);
+    let look = Look::chart(1.0);
+    let swatch = (Rect::new(0, 0, 220, look.control), (2.0, 2.0));
     for disabled in [false, true] {
         (
             slider.disabled,
@@ -59,7 +61,11 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
         ) = (disabled, disabled, disabled, disabled);
         let wanted = Cursor::hand(disabled);
         assert_eq!(
-            [slider.cursor(), toggle.cursor(), color.cursor()],
+            [
+                slider.cursor(),
+                toggle.cursor(),
+                color.cursor_at(&look, swatch.0, swatch.1)
+            ],
             [wanted; 3]
         );
         // A list to choose from keeps the arrow, as the lists of the system do and the web

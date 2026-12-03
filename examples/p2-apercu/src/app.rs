@@ -4981,7 +4981,9 @@ impl Running {
             Hit::Colour(place) => inputs
                 .colours
                 .get(usize::from(place))
-                .map_or(Cursor::Default, widgets::ColorField::cursor),
+                .map_or(Cursor::Default, |field| {
+                    field.cursor_at(&inputs.look, rect, point)
+                }),
             Hit::List(place) => inputs
                 .lists
                 .get(usize::from(place))

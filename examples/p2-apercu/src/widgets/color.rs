@@ -74,17 +74,6 @@ enum Drag {
     Hue,
 }
 
-/// The part of the field under the pointer: what the pointer looks like over it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Under {
-    /// The swatch, or none of its parts.
-    Swatch,
-    /// The value in hexadecimal, typed at a click.
-    Value,
-    /// The button that puts back the default.
-    Reset,
-}
-
 /// The parts of the picker.
 #[derive(Clone, Copy, Debug)]
 struct Picker {
@@ -107,8 +96,6 @@ pub(crate) struct ColorField {
     hsv: [f32; 3],
     /// The pointer over the swatch.
     swatch: Pointer,
-    /// The part under the pointer.
-    under: Under,
     /// The value in hexadecimal, edited.
     hex: TextField,
     /// The button that puts back the default.
@@ -147,7 +134,6 @@ impl ColorField {
             default,
             hsv: to_hsv(color),
             swatch: Pointer::AT_REST,
-            under: Under::Swatch,
             hex: TextField::new(FieldKind::Bare, hex_text.as_str(), HEX_BYTES)
                 .styled(Style::Readout),
             reset: ResetButton::default(),
@@ -187,15 +173,20 @@ impl ColorField {
         self.opened_with
     }
 
-    /// What the pointer looks like over it: the bar of text over the value in hexadecimal, the
-    /// hand over the swatch and over the button of the default (not allowed while the color is
-    /// its default), not allowed over all of it when it cannot be played.
-    pub(crate) fn cursor(&self) -> Cursor {
-        match self.under {
-            _ if self.disabled => Cursor::hand(true),
-            Under::Value => Cursor::Text,
-            Under::Reset => Cursor::hand(self.default == Some(self.color)),
-            Under::Swatch => Cursor::hand(false),
+    /// What the pointer looks like over `point` of the field at `rect`: the bar of text over the
+    /// value in hexadecimal, the hand over the button of the default (not allowed while the color
+    /// is its default) and over the rest, its swatch; not allowed over all of it when it cannot be
+    /// played.
+    pub(crate) fn cursor_at(&self, look: &Look, rect: Rect, point: (f32, f32)) -> Cursor {
+        let (_, hex_rect, reset) = self.parts(look, rect);
+        if self.disabled {
+            Cursor::hand(true)
+        } else if reset.is_some_and(|reset| reset.contains(point)) {
+            Cursor::hand(self.default == Some(self.color))
+        } else if hex_rect.contains(point) {
+            Cursor::Text
+        } else {
+            Cursor::hand(false)
         }
     }
 
@@ -488,15 +479,6 @@ impl ColorField {
         text: &Text,
     ) -> ColorIntent {
         let (swatch, hex_rect, reset) = self.parts(look, rect);
-        if let Event::Move(point, _) | Event::Down(point, _) = event {
-            self.under = if reset.is_some_and(|reset| reset.contains(point)) {
-                Under::Reset
-            } else if hex_rect.contains(point) {
-                Under::Value
-            } else {
-                Under::Swatch
-            };
-        }
         if self.disabled {
             return ColorIntent::None;
         }
@@ -1088,31 +1070,25 @@ mod tests {
 
     #[test]
     fn the_pointer_says_what_each_part_of_the_field_does() {
-        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let look = Look::chart(1.0);
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), Some(rgb(10, 20, 30)));
         let (swatch, hex_rect, reset) = field.parts(&look, rect);
         let Some(reset) = reset else {
             panic!("a default, a reset");
         };
-        let over = |field: &mut ColorField, part| {
-            field.event_field(
-                Event::Move(test_kit::center(part), test_kit::NONE),
-                rect,
-                &look,
-                &text,
-            );
-            field.cursor()
-        };
-        assert_eq!(over(&mut field, swatch), Cursor::Pointer);
-        assert_eq!(over(&mut field, hex_rect), Cursor::Text, "typed at a click");
-        assert_eq!(
-            over(&mut field, reset),
-            Cursor::NotAllowed,
-            "at its default"
-        );
+        let over = |field: &ColorField, part| field.cursor_at(&look, rect, test_kit::center(part));
+        assert_eq!(over(&field, swatch), Cursor::Pointer);
+        assert_eq!(over(&field, hex_rect), Cursor::Text, "typed at a click");
+        assert_eq!(over(&field, reset), Cursor::NotAllowed, "at its default");
         field.take(rgb(255, 0, 0));
-        assert_eq!(over(&mut field, reset), Cursor::Pointer);
+        assert_eq!(over(&field, reset), Cursor::Pointer);
+        field.disabled = true;
+        assert_eq!(
+            over(&field, hex_rect),
+            Cursor::NotAllowed,
+            "cannot be played"
+        );
     }
 
     #[test]

@@ -517,7 +517,9 @@ impl Form {
             }
             Some(Control::Number(number, _)) if control.contains(point) => number.cursor(),
             Some(Control::Text(text)) if control.contains(point) => text.cursor(),
-            Some(Control::Colour(colour)) if control.contains(point) => colour.cursor(),
+            Some(Control::Colour(colour)) if control.contains(point) => {
+                colour.cursor_at(look, control, point)
+            }
             Some(Control::Span(ends)) => match field.kind {
                 FormKind::Span(_, words) => span_halves((text, look), control, words)
                     .iter()

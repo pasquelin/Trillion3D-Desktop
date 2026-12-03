@@ -1292,7 +1292,8 @@ impl Config {
             };
             return Cursor::hand(!differs);
         }
-        if !own_rect(&row.control, (text, look), line.control).contains(point) {
+        let control = own_rect(&row.control, (text, look), line.control);
+        if !control.contains(point) {
             return Cursor::Default;
         }
         if !row.settable {
@@ -1304,7 +1305,7 @@ impl Config {
             Control::Number(field, _) => field.cursor(),
             Control::Slider(slider, ..) => slider.cursor(),
             Control::Text(field) => field.cursor(),
-            Control::Color(field) => field.cursor(),
+            Control::Color(field) => field.cursor_at(look, control, point),
             Control::Action(state, _) => state.cursor(),
             Control::Capture(_) => Cursor::hand(false),
             Control::Readout(_) | Control::Keys(_) | Control::None => Cursor::Default,

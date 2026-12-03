@@ -1501,6 +1501,40 @@ fn a_field_not_developed_yet_is_played_by_nothing() {
     assert_eq!(form.value(1), Some(FormValue::Number(1.0)));
 }
 
+/// The pointer over the field of a color of a form says the part it is over, as the form asks it
+/// with no motion given to the field: the bar of text over its value in hexadecimal, the hand over
+/// its swatch, before any click and after one in its value.
+#[test]
+fn the_pointer_over_the_color_of_a_form_says_its_part_with_no_motion_given_to_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let fields = [FormField {
+        name: "Teinte",
+        kind: FormKind::Colour,
+        required: false,
+        default: FormValue::Colour(crate::canvas::rgb(10, 20, 30)),
+        unbuilt: false,
+        tool: None,
+    }];
+    let mut form = Form::new(&fields, &[], &look);
+    let control = form_line(&look, 0).control;
+    let middle = (control.y + control.h / 2) as f32;
+    let swatch = ((control.x + look.swatch.0 / 2) as f32, middle);
+    let value = ((control.x + look.swatch.0 + look.gap + 4) as f32, middle);
+    let over = |form: &Form, point| form.cursor_at((&text, &look), rect, (&fields, point));
+    assert_eq!(over(&form, value), Cursor::Text, "before any click");
+    assert_eq!(over(&form, swatch), Cursor::Pointer);
+    for event in click(value) {
+        form.event_form(event, (&text, &look), rect, &fields);
+    }
+    assert_eq!(
+        over(&form, swatch),
+        Cursor::Pointer,
+        "after a click in its value"
+    );
+    assert_eq!(over(&form, value), Cursor::Text);
+}
+
 /// The control of the line `index` of a form 400 wide at the scale 1, and its line.
 fn form_line(look: &Look, index: i64) -> PropertyLine {
     let y = index * (look.control + look.gap);
