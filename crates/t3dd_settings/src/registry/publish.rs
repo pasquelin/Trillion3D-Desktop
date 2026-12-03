@@ -318,8 +318,10 @@ impl PublishedCopies {
         self.changed.get(at)
     }
 
-    /// Clears the changed fields of every set: done at each step 1c, before the buffer. Nothing
-    /// to clear when no buffer marked a field since the last clear: one test of a flag.
+    /// Clears the changed fields of every set: done by an owner that keeps these copies itself,
+    /// an output stage at the start of each image, before the buffers of its mailbox (a world
+    /// keeps its own copies, and their own marks). Does nothing when no buffer marked a field
+    /// since the last clear: one test of a flag.
     pub fn clear_changed(&mut self) {
         if core::mem::take(&mut self.marked) {
             self.changed.iter_mut().for_each(FieldBits::clear);
