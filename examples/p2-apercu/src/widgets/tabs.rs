@@ -4,8 +4,9 @@
 //! tab has a ground (raised in the group that has the focus, the surface in another), the others
 //! are clear and take the surface under the pointer; its text in the color of text, the others
 //! muted; corners of 6, a margin of 6 down and 2 across, a padding of 4. Its button that closes is
-//! always there, its cross muted, a disc of 18 raised under it only when the pointer is over it;
-//! a document not saved shows its mark after its name, the one mark of a name not saved.
+//! always there, the one button of a glyph ([`ToolButton`]) at the size of a tab, 16 with a cross
+//! of 12, 4 before the padding: clear and muted at rest, raised under the pointer; a document not
+//! saved shows its mark after its name, the one mark of a name not saved.
 //!
 //! Tabs of a window: the chosen one filled with the accent, its ink the color on it; the others
 //! take the surface under the pointer.
@@ -20,7 +21,7 @@ use super::menu_button::MenuButton;
 use super::name::draw_document_name;
 use super::scroll::{Rows, Scroller};
 use super::surface::Surface;
-use super::{Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
+use super::{ButtonState, Event, Intent, Key, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
@@ -150,7 +151,7 @@ impl TabStrip {
     fn width(text: &Text, look: &Look, tab: &Tab<'_>) -> i64 {
         let glyph = tab.icon.map_or(0, |_| look.glyph_row + look.gap / 2);
         let close = if tab.closable {
-            look.gap / 2 + look.tab_close.0 + look.tab_close.1
+            look.gap / 2 + ToolButton::sizes(look, ToolHost::Tab).0 + look.tab_close.1
         } else {
             0
         };
@@ -221,7 +222,8 @@ impl TabStrip {
             let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
             let rect = Rect::new(x + across, band.y + down, width.max(0), band.h - 2 * down);
             x = rect.right() + across;
-            let (side, after) = look.tab_close;
+            let (side, _) = ToolButton::sizes(look, ToolHost::Tab);
+            let after = look.tab_close.1;
             let close = tab.closable.then(|| {
                 Rect::new(
                     rect.right() - look.tab_padding - after - side,
@@ -470,18 +472,14 @@ impl TabStrip {
             let Some(close) = place.close else {
                 continue;
             };
-            let over = self.hover == Some((index, true));
-            if over {
-                paint::rounded(canvas, close, look.radius_middle, Some(look.elevated), None);
-            }
-            let side = look.glyph_small;
-            text.icon(
+            let state = ButtonState::hovering(self.hover == Some((index, true)));
+            ToolButton::draw_kept(
                 canvas,
-                Icon::Close,
-                close.x + (close.w - side) / 2,
-                close.y + (close.h - side) / 2,
-                side,
-                if over { look.text } else { look.muted },
+                (text, look),
+                (ToolHost::Tab, Icon::Close),
+                (close.x, close.y),
+                &state,
+                (false, false, None),
             );
         }
     }

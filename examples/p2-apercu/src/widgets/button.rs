@@ -33,6 +33,8 @@ pub(crate) enum ToolHost {
     /// A rail of panels, and what lines up with it (the full screen at the end of the head of the
     /// window): 36 points, a glyph of 22.
     Rail,
+    /// A tab of a document, the button that closes it: 16 points, a glyph of 12.
+    Tab,
 }
 
 /// The state of a button, kept by the caller.
@@ -200,6 +202,7 @@ impl ToolButton {
             ToolHost::Header => (look.control, look.glyph_row),
             ToolHost::Row => (look.control_inline, look.glyph_row),
             ToolHost::Rail => look.rail_button,
+            ToolHost::Tab => (look.tab_close.0, look.glyph_small),
         }
     }
 

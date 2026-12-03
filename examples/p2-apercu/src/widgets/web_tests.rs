@@ -1381,6 +1381,22 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
     strip.draw(&mut lit, &text, &look, (band, kind), (&tabs, 0));
     let near_corner = (cross.x + 2, cross.y + 3);
     assert_eq!(lit.pixel(near_corner.0, near_corner.1), Some(look.elevated));
+    // The one button of a glyph, at the size of a tab: drawn alone on the ground of the tab, it
+    // gives the same pixels, lit and at rest.
+    let tab_ground = look.elevated;
+    for (strip_drawn, over) in [(&lit, true), (&drawn_tab, false)] {
+        let mut alone = canvas(400, look.tab_band as u32);
+        alone.fill(cross.x, cross.y, cross.w, cross.h, tab_ground);
+        ToolButton::draw_kept(
+            &mut alone,
+            (&text, &look),
+            (ToolHost::Tab, crate::icons::Icon::Close),
+            (cross.x, cross.y),
+            &ButtonState::hovering(over),
+            (false, false, None),
+        );
+        assert_eq!(seen(strip_drawn, cross), seen(&alone, cross), "lit: {over}");
+    }
 }
 
 #[test]
