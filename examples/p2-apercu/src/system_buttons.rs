@@ -51,7 +51,7 @@ use crate::theme;
 /// tolerance is passed beside it, [`theme::SYSTEM_BUTTONS_TOLERANCE`].
 pub(crate) fn row(scale: f64, left: Option<f64>) -> SystemButtonsRow {
     let (air, line) = theme::header_line(scale);
-    let top_pt = air as f64 / scale + theme::SYSTEM_BUTTONS_INSET;
+    let top_pt = air as f64 / scale;
     SystemButtonsRow {
         top_pt,
         height_pt: line as f64 / scale,
@@ -788,9 +788,12 @@ impl Follow {
             .then(|| reserved_menu_band(&menu_band_reading(&band), seen, self.last_bar_pt));
         self.last_bar_pt = self.band.and_then(|band| band.bar_pt).or(self.last_bar_pt);
         self.asked_band = self.band;
+        // The buttons AppKit makes for the full screen are moved by the inset the maintainer
+        // chose, they alone: the real ones of the window keep the line of the header.
         let line = row(scale, self.left_pt);
         let moved = SystemButtonsRow {
-            top_pt: line.top_pt + band_height(self.band),
+            top_pt: line.top_pt + band_height(self.band) + theme::SYSTEM_BUTTONS_INSET,
+            left_pt: line.left_pt + theme::SYSTEM_BUTTONS_INSET,
             ..line
         };
         let answer = match bridge.hold(&moved, theme::SYSTEM_BUTTONS_TOLERANCE) {
