@@ -846,7 +846,9 @@ pub(crate) fn hex(color: Pixel) -> Small {
 
 /// The color written in `text`: `#RRGGBB`, `RRGGBB`, `#RGB` or `RGB`, spaces around it left out.
 pub(crate) fn parse_hex(text: &str) -> Option<Pixel> {
-    let digits = text.trim().trim_start_matches('#');
+    let written = text.trim();
+    // One sign before the digits at most.
+    let digits = written.strip_prefix('#').unwrap_or(written);
     // Only digits of base sixteen: a sign the reading of a number would take is refused.
     if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
@@ -1165,6 +1167,7 @@ mod tests {
         assert_eq!(parse_hex("#zzzzzz"), None);
         assert_eq!(parse_hex("+1+2+3"), None, "no sign");
         assert_eq!(parse_hex("#+12345"), None);
+        assert_eq!(parse_hex("##ff0000"), None, "one sign at most");
         assert_eq!(hex(rgb(0x33, 0x36, 0x3b)).as_str(), "#33363B");
     }
 }
