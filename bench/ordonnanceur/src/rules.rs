@@ -278,8 +278,8 @@ pub enum Control {
     /// This run is the control: its two builds hold the same crate.
     ThisRun,
     /// A measure whose control is read and passed: the file it was read from, as given, which
-    /// is not kept once the result is versed; and what the measure keeps of it ([`control_kept`]), so that its
-    /// result holds its control whole.
+    /// is not kept once the result is versed; and what the measure keeps of it
+    /// ([`control_kept`]), so that its result holds its control whole.
     Passed { file: String, kept: Value },
     /// A measure without a passed control: the file named, when one was, and why it does not
     /// serve.
@@ -822,7 +822,7 @@ mod tests {
             "integrity_problems": [],
             "machine_at_rest": true,
             "date_utc": date,
-            "settings": { "noise_iqr_permille": 2000 },
+            "settings": machine(),
             "bench_settings": { "settings_by_variable": {
                 HEAD: head,
                 REFERENCE: head,

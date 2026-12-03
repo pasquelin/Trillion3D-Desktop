@@ -415,12 +415,11 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 /// counts, with its true bound: never a first refusal at a lesser one.
 fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
     // A trial lowers both to one lot and one launch: it proves the bench runs.
-    let (least_lots, least_executions) = if trial {
-        (1, 1)
+    let (least_lots, least_executions, what) = if trial {
+        (1, 1, "a trial")
     } else {
-        (LEAST_LOTS, LEAST_EXECUTIONS)
+        (LEAST_LOTS, LEAST_EXECUTIONS, "a measure")
     };
-    let what = if trial { "a trial" } else { "a measure" };
     if lots < least_lots {
         return Err(Stop::Usage(format!(
             "{LOTS} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of \

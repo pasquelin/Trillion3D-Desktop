@@ -391,9 +391,9 @@ partie et juste après ces démarrages, la charge des autres programmes sous
 lue, ou une pression thermique dont la lecture a échoué, n'est jamais au repos ; une pression
 que le système ne donne pas (Windows, Linux sans zone refroidie) ne compte pas, comme pour le
 lancement entier (depuis le 2026-12-03 : la copie de la règle qu'avait ce banc la comptait
-« pas au repos » ; rien ne change sur la machine de mesure, qui la donne). Sinon, la règle ne tranche pas : « non mesuré », avec les
-raisons, et ce que donnerait la lecture sur cette machine est publié à côté, sans verdict
-(`calm_machine.reading_on_this_machine`).
+« pas au repos » ; rien ne change sur la machine de mesure, qui la donne). Sinon, la règle ne
+tranche pas : « non mesuré », avec les raisons, et ce que donnerait la lecture sur cette
+machine est publié à côté, sans verdict (`calm_machine.reading_on_this_machine`).
 
 ## Partie C — files de référence
 

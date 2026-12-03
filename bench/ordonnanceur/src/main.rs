@@ -52,8 +52,6 @@ static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/ordonnance
 struct Ordonnanceur {
     settings: Option<Settings>,
     environment: Map<String, Value>,
-    /// The bench's commit: the tree of both copies.
-    bench_commit: String,
     /// The run folder, which holds the two copies and their builds: removed when dropped.
     run_folder: Option<RunFolder>,
     removed_left_runs: Vec<String>,
@@ -182,8 +180,12 @@ impl Bench for Ordonnanceur {
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
         let root = &context.root;
         let s = self.read_settings()?;
-        let (work, head, reference) = (s.work.clone(), s.head.clone(), s.reference.clone());
-        self.bench_commit = s.bench_commit.clone();
+        let (work, head, reference, bench_commit) = (
+            s.work.clone(),
+            s.head.clone(),
+            s.reference.clone(),
+            s.bench_commit.clone(),
+        );
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
         let (folder, removed) =
@@ -199,16 +201,10 @@ impl Bench for Ordonnanceur {
             eprintln!(
                 "ordonnanceur: the copy of the {}, {TIMED_PROGRAM} at {} and {} at {commit}",
                 build.name(),
-                self.bench_commit,
+                bench_commit,
                 copies::TASKS_CRATE
             );
-            let copy = copies::make(
-                root,
-                &self.bench_commit,
-                build,
-                commit,
-                run.join(build.name()),
-            )?;
+            let copy = copies::make(root, &bench_commit, build, commit, run.join(build.name()))?;
             self.copies.push(copy);
         }
         let first = self.copy_of(Build::Reference)?.timed();
@@ -292,7 +288,7 @@ impl Bench for Ordonnanceur {
             "paths": read,
             "noise_rule": rules::noise_rule(),
             "clock_step_ns": step,
-            "bench_commit": self.bench_commit,
+            "bench_commit": s.bench_commit,
             "copies": {
                 "made_from": "git archive of the bench's commit, then crates/t3dd_tasks put back from the commit of each build",
                 "removed_left_runs": self.removed_left_runs,
