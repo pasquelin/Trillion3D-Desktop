@@ -51,15 +51,16 @@ Hors du chemin, pour que le mainteneur voie quelque chose en huit heures : `exam
 
 ## Le calibreur de mires (brouillon, à valider par le mainteneur : capacité neuve)
 
-Demande du mainteneur du 2026-12-03 ; design : `docs/design/mires.md`, amendement 1 (écrit par l'architecte en brouillon, à valider par le mainteneur). **Rien ne part avant son accord.** Aucun de ces travaux ne prend la place d'un lot du chemin de la première fenêtre (DEC-258) ; les trois temps de l'aperçu sont des suites de l'agent de l'éditeur, sur sa branche, l'un après l'autre, après ses suites en cours (DEC-266).
+Demande du mainteneur du 2026-12-03 ; design : `docs/design/mires.md`, amendement 1 (écrit par l'architecte en brouillon, à valider par le mainteneur ; repris après sa conformité). **Rien ne part avant son accord.** Aucun de ces travaux ne prend la place d'un lot du chemin de la première fenêtre (DEC-258). Côté aperçu, un seul lot, `calibreur-apercu`, en temps successifs, par l'agent de l'éditeur, sur sa branche, après ses suites en cours (DEC-266) ; ses trois composants manquants (volets, image reçue, courbe d'un compte) sont demandés à l'agent des composants avant le temps 0 (DEC-265, DEC-267). **Une question au mainteneur** (amendement 1, A1.13) : garder l'aperçu jusqu'au vrai éditeur (P3b), ou le retirer à `exemple-L1` comme prévu ; les temps 3 et 4 n'existent que s'il le garde.
 
-| Travail | Ce qu'il montre | Attend | État |
+| Travail | Ce que le mainteneur voit | Attend | État |
 |---|---|---|---|
-| `calibreur-apercu-1` (temps 0) | le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées avec ce qu'elles attendent ; rien ne joue | l'accord du mainteneur ; une place | pas lancé |
-| `calibreur-apercu-2` (temps 1) | l'image d'essai du moteur (backend de référence) dans un volet, qui suit les réglages ; `gpu.*` et `input.*` dans la fenêtre Réglages ; la fenêtre qui applique aussitôt avec une mire ouverte | `calibreur-apercu-1` ; la fusion de `gpu-L3` | pas lancé |
-| `calibreur-apercu-3` (temps 2) | la même image rendue par Metal, à côté de la référence | `calibreur-apercu-2` ; `metal-L1` | pas lancé |
-| ajouts à `mires-L1a` et `mires-L3` | le champ `concerns`, `show` avec un défaut volontaire, `test_scenes.readings`, `t3dd-test-scenes --show` | ces lots (`P1-lots.md`, à y inscrire avec le design des mires) | dans ces lots |
-| le calibreur du vrai éditeur | les mires de la fenêtre et de l'image dans l'éditeur | `editeur.md` (P3b) | à concevoir en P3b |
+| `calibreur-apercu`, temps 0 | le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue** ; la fenêtre Réglages qui applique chaque valeur aussitôt | l'accord du mainteneur ; les trois composants ; une place | pas lancé |
+| `calibreur-apercu`, temps 1 | l'image d'essai du moteur (backend de référence) dans un volet ; ce n'est pas une mire ; les ensembles `gpu.*`, `input.*`, `link.*` dans la fenêtre Réglages ; tout réglage écrit depuis la fenêtre | le temps 0 ; la fusion de `gpu-L3` | pas lancé |
+| `calibreur-apercu`, temps 2 | la même image rendue par Metal, à côté de la référence | le temps 1 ; `metal-L1` | pas lancé |
+| `calibreur-apercu`, temps 3 et 4 (**seulement si l'aperçu est gardé**) | les premières vraies mires (comptes) dans l'éditeur, puis les mires de la fenêtre lancées dans leur fenêtre | `mires-L3` et le second temps de `commandes-L3` ; puis `mires-L5` à `mires-L7` | pas lancé |
+| ajouts à `mires-L1a` et `mires-L3` | le champ `concerns`, `show` avec un défaut volontaire, `test_scenes.readings`, `t3dd-test-scenes --show`, l'arrêt quand le lien de l'éditeur se ferme | ces lots (`P1-lots.md`, à y inscrire avec le design des mires) | dans ces lots |
+| le calibreur du vrai éditeur | les mires de comptes, de la fenêtre et de l'image dans l'éditeur | `editeur.md` (P3b) | à concevoir en P3b |
 
 ## Ce qui peut partir, et quand
 
