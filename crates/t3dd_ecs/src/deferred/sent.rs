@@ -4,7 +4,8 @@
 //! the next step, `World::drain_sent_commands` walks the systems by rank, then their blocks in
 //! order, and for each command calls its drain function, monomorphized for its type, with
 //! `&C::Args`: it runs the command on `&mut World`, without serialization and without erasing
-//! the type of a value. Then the queues empty without giving back their capacity.
+//! the type of a value. Then the queues of the writers whose changes are applied empty without
+//! giving back their capacity.
 
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
@@ -130,11 +131,10 @@ impl World {
     /// Allocates nothing of its own.
     ///
     /// The table of the writers stays in the world, borrowed for writing, while the commands
-    /// run. A call of a command that needs the table finds it lent: what registers, retires or
-    /// gives lanes to writers, opens or writes a round, applies the changes waiting, looks a
-    /// writer up or drains again is refused as `Busy`; what only reports on the table answers
-    /// as for a table lent (`sent_commands_pending` says none waits, the bytes held and given
-    /// back count none of the lanes, the changes pending count as waiting).
+    /// run. A command that reaches the table again finds it lent: a call that needs it is
+    /// refused as `Busy`; a call that only reports on it or tidies it passes it by
+    /// (`sent_commands_pending` says none waits; the bytes held count none of the lanes, and a
+    /// trim gives none back).
     /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
     /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
     /// is at rest; a writer whose changes still wait keeps its lanes for its point of
@@ -166,7 +166,7 @@ impl World {
     }
 
     /// Runs the commands of `table` in the order of the key. The drain holds the table alone:
-    /// its writers, the output of their cases and the records of their lanes are reached
+    /// its writers, their output by block and the records of their lanes are reached
     /// without a borrow of their own; only the output still borrows each case it reads.
     fn run_sent_commands(
         &mut self,
@@ -221,16 +221,14 @@ impl World {
 }
 
 /// The table of the writers held while their commands run. Dropped on every way out of the
-/// drain, an unwinding panic included: it clears the mark `sent` of every writer, and each
-/// writer whose changes are applied has its lanes emptied, their capacity kept, and is at rest;
-/// a writer whose changes still wait keeps its lanes, and no number of round changes. Then the
-/// table is given back.
+/// drain, an unwinding panic included: it leaves the writers as `World::drain_sent_commands`
+/// says, their lanes' capacity kept, then gives the table back.
 struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
 
 impl Drop for SentRound<'_> {
     fn drop(&mut self) {
         for writer in &mut self.0.writers {
-            // Written only where it is set: a writer that sent nothing keeps its line clean.
+            // Written only where set: a writer that sent nothing keeps its cache line clean.
             let sent = writer.sent.get_mut();
             if *sent {
                 *sent = false;
