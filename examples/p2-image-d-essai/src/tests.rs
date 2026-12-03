@@ -60,6 +60,16 @@ fn the_example_writes_its_test_pattern() -> Outcome {
 }
 
 #[test]
+fn a_path_is_one_string_of_the_arguments() {
+    assert_eq!(json_text("captures/a.png"), "captures/a.png");
+    assert_eq!(
+        json_text("a\\b\"c\nd"),
+        "a\\\\b\\\"c\\u000ad",
+        "a backslash, a quote and a line break escaped"
+    );
+}
+
+#[test]
 fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
     // A pattern of 4 × 4 texels takes 64 bytes.
     assert_eq!(size_fits([4, 4], 4, 64), Ok(()));

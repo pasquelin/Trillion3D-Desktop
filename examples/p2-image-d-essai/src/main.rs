@@ -760,6 +760,28 @@ fn run(options: &Options) -> Outcome<Report> {
     ran
 }
 
+/// `text` as the inside of a string of JSON: a quote, a backslash and a control character
+/// escaped, so that a path holding them stays one value of the arguments.
+fn json_text(text: &str) -> String {
+    use core::fmt::Write;
+
+    let mut escaped = String::with_capacity(text.len());
+    for each in text.chars() {
+        match each {
+            '"' | '\\' => {
+                escaped.push('\\');
+                escaped.push(each);
+            }
+            control if control.is_control() => {
+                // Writing into a `String` never fails.
+                let _ = write!(escaped, "\\u{:04x}", u32::from(control));
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 /// Runs the example with `options`, a file being written made aside in `backup`.
 fn run_in(options: &Options, backup: PathBuf) -> Outcome<Report> {
     let mut session = Session::start(options.project.clone(), backup)?;
@@ -769,7 +791,7 @@ fn run_in(options: &Options, backup: PathBuf) -> Outcome<Report> {
         r#"{{"handle":"texture:{}v{}","path":"project:{}"}}"#,
         raw.index(),
         raw.generation(),
-        options.file
+        json_text(&options.file)
     );
     let answer = session.call("gpu.texture.export", &args, options.wait())?;
     let exported = answer.to_json(&session.registry);
