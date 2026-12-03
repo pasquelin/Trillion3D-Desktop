@@ -645,11 +645,20 @@ impl ScrolledTree {
         };
         let spec = branches.row(index);
         let button = branches.action(index);
-        let intent = match row.event_with(event, look, rows.place(index), (&spec, button)) {
-            RowIntent::Open if self.double_renames && matches!(event, Event::Down(..)) => {
-                RowIntent::Rename
+        let intent = match (
+            row.event_with(event, look, rows.place(index), (&spec, button)),
+            event,
+        ) {
+            // A double click whose first press chose another row (the border between two rows
+            // crossed, the view scrolled between them): this one is only chosen.
+            (RowIntent::Open, Event::Down(_, mods)) if self.lead != Some(index) => {
+                RowIntent::Choose {
+                    extend: mods.shift,
+                    add: mods.command,
+                }
             }
-            intent => intent,
+            (RowIntent::Open, Event::Down(..)) if self.double_renames => RowIntent::Rename,
+            (intent, _) => intent,
         };
         self.under = Some((index, row));
         if let RowIntent::Choose { .. } = intent {

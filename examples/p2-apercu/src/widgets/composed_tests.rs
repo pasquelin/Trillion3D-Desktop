@@ -3129,6 +3129,22 @@ fn a_double_click_on_a_row_opens_it_or_in_the_tree_of_the_scene_renames_it() {
         );
         assert_eq!(press(&mut tree, double), TreeIntent::Row(1, second));
     }
+    // A second press marked double on another row than the first (the border crossed): that row
+    // is only chosen.
+    let mut tree = ScrolledTree::default().renaming_on_double_click();
+    press(&mut tree, NONE);
+    let other = on_row(&look, rect, 2);
+    assert_eq!(
+        tree.event(Event::Down(other, double), &look, rect, &forest),
+        TreeIntent::Row(
+            2,
+            RowIntent::Choose {
+                extend: false,
+                add: false
+            }
+        ),
+        "never renamed without its own first press"
+    );
     // On the chevron, a double click folds then unfolds: nothing is opened nor renamed.
     let mut tree = ScrolledTree::default().renaming_on_double_click();
     let chevron = TreeRow::parts(
