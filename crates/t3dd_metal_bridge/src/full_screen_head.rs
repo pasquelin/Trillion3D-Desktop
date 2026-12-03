@@ -101,6 +101,10 @@ pub enum UnheldWhy {
     /// Once written, a button was read back off its target, or not taking the hit test at its
     /// centre; or a held button to put above again is no longer in the content view.
     OffTarget,
+    /// A reference the head keeps to one of the window's own buttons gives nothing: AppKit let
+    /// it go. Answered as soon as the references are read again, before any other button is read;
+    /// the window's buttons are not looked for by their kind, which would give one of the head's.
+    SystemButtonsGone,
 }
 
 /// What a call did with the head of the window.
@@ -264,23 +268,38 @@ pub struct HeadGivenBack {
 }
 
 /// The head of a window held in full screen: the three buttons made by AppKit (strong references,
-/// ours to remove), and the window AppKit shows our title bar in with its content view (weak
-/// references) and their two values before the call that hid them.
+/// ours to remove), the window AppKit shows our title bar in with its content view (weak
+/// references) and their two values before the call that hid them, and the window's own three
+/// buttons, read by the call that made ours and kept once it held (weak references, never written,
+/// never read out of full screen).
 ///
 /// Opaque, not `Clone`; neither `Send` nor `Sync`: it holds views of AppKit, of the main thread
 /// only. Given back by [`release_full_screen_head`]; dropped without it (an owner that lets it go,
 /// an early return), it gives back the same all the same, with no answer.
 #[derive(Debug)]
 pub struct FullScreenHead {
-    /// Close, minimize and zoom, made by the factory of AppKit, in the content view of the window.
+    /// The buttons made by AppKit, and the references to the window's own.
     #[cfg(target_os = "macos")]
-    buttons: [Retained<NSButton>; BUTTONS],
+    held: HeadHeld<Retained<NSButton>, Weak<NSButton>>,
     /// The detached bar hidden by a call, as long as AppKit keeps it.
     #[cfg(target_os = "macos")]
     bar: Option<HiddenBar>,
     /// No head exists where no buttons are ever held.
     #[cfg(not(target_os = "macos"))]
     never: core::convert::Infallible,
+}
+
+/// What a head holds of the buttons: the three it made, and the references it keeps to the
+/// window's own (presentation.md 16.16 (a)). The window's own are looked for by their kind only by
+/// the call that makes the head's: once the head's are in the content view, that search gives one
+/// of them. Every call after reads the window's own through these references.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+struct HeadHeld<B, K> {
+    /// Close, minimize and zoom, made by the factory, in the content view of the window.
+    buttons: [B; BUTTONS],
+    /// The window's close, minimize and zoom, read by the call that made `buttons`.
+    originals: [K; BUTTONS],
 }
 
 /// The detached title bar a call hid: the window AppKit shows it in and its content view, by weak
@@ -325,8 +344,10 @@ pub fn read_menu_band(
 ///
 /// In order, on the main thread: `plan` judged alone (false: `gpu.surface.button_row_invalid`,
 /// nothing read); every read: the view and its window (none: [`NoButtons`]), the style (no title
-/// bar: [`NoButtons`]; not in full screen: [`NotFullScreen`]), the three buttons of the window (one
-/// missing, or close hidden: [`NoButtons`]) and their frames, the detached bar by the guard and its
+/// bar: [`NoButtons`]; not in full screen: [`NotFullScreen`]), the three buttons of the window (by
+/// their kind while `head` holds no buttons, one missing: [`NoButtons`]; through the references
+/// `head` keeps once it holds its own, one giving nothing: [`Unheld`], nothing else read; close
+/// hidden: [`NoButtons`]) and their frames, the detached bar by the guard and its
 /// two values, the bar `head` holds compared to it, the buttons `head` holds (their frames, and
 /// whether each is hit at its centre); if `head` holds no buttons, the factory three times (a
 /// refusal: [`Unheld`]); the first step of the plan on what is read: refused
@@ -336,7 +357,8 @@ pub fn read_menu_band(
 /// absent from the content view: [`Unheld`]); the writes; the read back, judged by the plan: not
 /// held, everything the call wrote undone ([`Unheld`]); held, the parts of the bar held the plan
 /// gives back given back, the bar found kept, and [`Held`]. Nothing is written before the plan's
-/// write, and buttons just made that a call does not hold go out with it, in no view.
+/// write, and buttons just made that a call does not hold go out with it, in no view; the call
+/// that makes them and holds keeps the references to the window's buttons it read.
 ///
 /// Refused, before anything is read: a handle of another kind than AppKit or UIKit, or a view of
 /// another class (`gpu.surface.window_kind_unsupported`).
@@ -356,18 +378,15 @@ pub fn hold_full_screen_head(
         RawWindowHandle::AppKit(handle) => {
             let mut no_bar = None;
             let (held, bar) = match head.as_mut() {
-                Some(FullScreenHead { buttons, bar, .. }) => (Some(&*buttons), bar),
+                Some(FullScreenHead { held, bar, .. }) => (Some(&*held), bar),
                 None => (None, &mut no_bar),
             };
             let (answer, made) = drive(plan, held, || {
                 let view = appkit_view(view_of(handle.ns_view, window))?;
-                Ok(AppKitHead::find(view, main, bar))
+                Ok(AppKitWindow::find(view, main, bar))
             });
-            if let Some(buttons) = made {
-                *head = Some(FullScreenHead {
-                    buttons,
-                    bar: no_bar,
-                });
+            if let Some(held) = made {
+                *head = Some(FullScreenHead { held, bar: no_bar });
             }
             answer
         }
@@ -408,8 +427,8 @@ pub fn show_full_screen_signs(main: MainThreadMarker, head: &FullScreenHead, sho
     let _ = main;
     #[cfg(target_os = "macos")]
     {
-        head.buttons[CLOSE].setHighlighted(shown);
-        head.buttons[ZOOM].setHighlighted(shown);
+        head.held.buttons[CLOSE].setHighlighted(shown);
+        head.held.buttons[ZOOM].setHighlighted(shown);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -486,11 +505,12 @@ fn give_head_back(mut head: FullScreenHead) -> HeadGivenBack {
 
 /// A head dropped gives back what it still holds, as [`release_full_screen_head`] does: its
 /// buttons out of their view, then its bar given its values (presentation.md 16.3: everything is
-/// given back at the exit). On the main thread: the head is neither `Send` nor `Sync`.
+/// given back at the exit); the references to the window's own buttons go with it. On the main
+/// thread: the head is neither `Send` nor `Sync`.
 #[cfg(target_os = "macos")]
 impl Drop for FullScreenHead {
     fn drop(&mut self) {
-        for button in &self.buttons {
+        for button in &self.held.buttons {
             button.removeFromSuperview();
         }
         if let Some(bar) = self.bar.take() {
@@ -536,6 +556,30 @@ fn give_bar_back(bar: &HiddenBar, parts: [bool; PAIR_PARTS]) -> bool {
     content.is_some() || window.is_some()
 }
 
+/// Our window in full screen, found, before its own buttons are read, as AppKit has it or as the
+/// double of the tests does: where those buttons are read from, then the side of the call.
+#[cfg(target_os = "macos")]
+trait HeadWindow {
+    /// The side of the call, once the window's own buttons are read.
+    type Side: HeadSide;
+    /// The window's own close, minimize and zoom, looked for by their kind in its views; `None` if
+    /// one is missing.
+    fn search(&self) -> Option<[<Self::Side as HeadSide>::Original; BUTTONS]>;
+    /// The window's own close, minimize and zoom, through the references a head keeps; `None` if
+    /// one gives nothing.
+    fn load(
+        &self,
+        kept: &[<Self::Side as HeadSide>::Kept; BUTTONS],
+    ) -> Option<[<Self::Side as HeadSide>::Original; BUTTONS]>;
+    /// The side of the call, with the window's own buttons: close hidden, the answer of a window
+    /// that has no head to hold; then the rest of what is found, the bar by the guard on close
+    /// (presentation.md 16.3 (a)).
+    fn adopt(
+        self,
+        originals: [<Self::Side as HeadSide>::Original; BUTTONS],
+    ) -> Result<Self::Side, HeadAnswer>;
+}
+
 /// What the bridge reads and writes for a call: our window in full screen as AppKit has it, or the
 /// double of the tests. Rectangles are in points from the window's top-left corner, except those
 /// of the buttons of the window, which are in their common parent.
@@ -545,6 +589,12 @@ trait HeadSide {
     type Button;
     /// A view of the content view, kept to give a button its rank back.
     type View;
+    /// One of the window's own buttons, as the call read it.
+    type Original;
+    /// The reference a head keeps to one of the window's own buttons.
+    type Kept;
+    /// The references to keep to the window's own buttons this call read.
+    fn keep(&self) -> [Self::Kept; BUTTONS];
     /// The width and the height of the window.
     fn window_pt(&self) -> [f64; PAIR_PARTS];
     /// The frames of close, minimize and zoom of the window, in their common parent.
@@ -619,30 +669,45 @@ fn finite(write: &HeadWrite) -> bool {
         .all(|value| value.is_finite())
 }
 
-/// The steps of presentation.md 16.16 (a) for F36: `plan` judged alone, before anything is read;
-/// the window found (or the answer of a window that has no head to hold); the factory if the head
-/// lends no buttons; then the call. The buttons the head holds are lent to the call, which cannot
-/// let them go; the buttons it made go out with the answer only if the call holds them.
+/// What a head of the side `S` holds: its buttons and its references to the window's own.
 #[cfg(target_os = "macos")]
-fn drive<S: HeadSide>(
+type HeldBy<S> = HeadHeld<<S as HeadSide>::Button, <S as HeadSide>::Kept>;
+
+/// The steps of presentation.md 16.16 (a) for F36: `plan` judged alone, before anything is read;
+/// the window found (or the answer of a window that has no head to hold); its own buttons, looked
+/// for by their kind if the head lends none of its own (one missing: no buttons), through the
+/// references the head keeps if it does (one giving nothing: not held, nothing else read): the
+/// search would give one of the head's buttons once they are in the content view; the factory if
+/// the head lends no buttons; then the call. What the head holds is lent to the call, which cannot
+/// let it go; the buttons the call made, and the references to the window's buttons it read, go
+/// out with the answer only if the call holds them.
+#[cfg(target_os = "macos")]
+fn drive<W: HeadWindow>(
     plan: &mut dyn HeadPlan,
-    held: Option<&[S::Button; BUTTONS]>,
-    find: impl FnOnce() -> Result<Result<S, HeadAnswer>, BridgeError>,
-) -> (
-    Result<HeadAnswer, BridgeError>,
-    Option<[S::Button; BUTTONS]>,
-) {
+    held: Option<&HeldBy<W::Side>>,
+    find: impl FnOnce() -> Result<Result<W, HeadAnswer>, BridgeError>,
+) -> (Result<HeadAnswer, BridgeError>, Option<HeldBy<W::Side>>) {
     if !plan.judge_alone() {
         return (Err(BridgeError::ButtonRowInvalid), None);
     }
-    let mut side = match find() {
-        Ok(Ok(side)) => side,
+    let window = match find() {
+        Ok(Ok(window)) => window,
         Ok(Err(answer)) => return (Ok(answer), None),
         Err(refused) => return (Err(refused), None),
     };
+    let originals = match held {
+        None => window.search().ok_or(HeadAnswer::NoButtons),
+        Some(held) => window.load(&held.originals).ok_or(HeadAnswer::Unheld {
+            why: UnheldWhy::SystemButtonsGone,
+        }),
+    };
+    let mut side = match originals.and_then(|originals| window.adopt(originals)) {
+        Ok(side) => side,
+        Err(answer) => return (Ok(answer), None),
+    };
     let mut made = None;
-    let buttons: &[S::Button; BUTTONS] = match held {
-        Some(buttons) => buttons,
+    let buttons: &[<W::Side as HeadSide>::Button; BUTTONS] = match held {
+        Some(held) => &held.buttons,
         None => match side.make_buttons() {
             Some(buttons) => made.insert(buttons),
             None => {
@@ -653,7 +718,11 @@ fn drive<S: HeadSide>(
     };
     let answer = hold_on(&mut side, plan, buttons, held.is_none());
     let holds = matches!(answer, Ok(HeadAnswer::Held { .. }));
-    (answer, made.filter(|_| holds))
+    let made = made.filter(|_| holds).map(|buttons| HeadHeld {
+        buttons,
+        originals: side.keep(),
+    });
+    (answer, made)
 }
 
 /// The steps of presentation.md 16.16 (a) for F36 once the buttons are lent or `made`: every read,
@@ -867,8 +936,8 @@ struct FoundBar {
 }
 
 /// Our window in full screen, found: the size of its frame (read once), its content view, its
-/// style, its three buttons, the detached bar the guard found, and the slot of the bar the head
-/// holds, lent to the call.
+/// style, its three buttons as the call read them, the detached bar the guard found, and the slot
+/// of the bar the head holds, lent to the call.
 #[cfg(target_os = "macos")]
 struct AppKitHead<'h> {
     main: MainThreadMarker,
@@ -881,16 +950,26 @@ struct AppKitHead<'h> {
     held_bar: &'h mut Option<HiddenBar>,
 }
 
+/// Our window in full screen, found by steps 2 and 3 of presentation.md 16.4, before its own
+/// buttons are read: the window, its style, and the slot of the bar the head holds, lent to the
+/// call.
 #[cfg(target_os = "macos")]
-impl<'h> AppKitHead<'h> {
-    /// Steps 2 to 5 of presentation.md 16.4: the window of `view`, its style, its three buttons,
-    /// its content view, and the detached bar by the guard (16.3 (a)). Only reads; the marker
-    /// proves the main thread.
+struct AppKitWindow<'h> {
+    main: MainThreadMarker,
+    window: Retained<NSWindow>,
+    style: NSWindowStyleMask,
+    held_bar: &'h mut Option<HiddenBar>,
+}
+
+#[cfg(target_os = "macos")]
+impl<'h> AppKitWindow<'h> {
+    /// The window of `view` and its style: no window or no title bar, no buttons; not in full
+    /// screen, nothing more is read. Only reads; the marker proves the main thread.
     fn find(
         view: &NSView,
         main: MainThreadMarker,
         held_bar: &'h mut Option<HiddenBar>,
-    ) -> Result<AppKitHead<'h>, HeadAnswer> {
+    ) -> Result<AppKitWindow<'h>, HeadAnswer> {
         let window = view.window().ok_or(HeadAnswer::NoButtons)?;
         let style = window.styleMask();
         if !style.contains(NSWindowStyleMask::Titled) {
@@ -899,10 +978,41 @@ impl<'h> AppKitHead<'h> {
         if !style.contains(NSWindowStyleMask::FullScreen) {
             return Err(HeadAnswer::NotFullScreen);
         }
-        let [close, minimize, zoom] = standard_buttons(&window).ok_or(HeadAnswer::NoButtons)?;
+        Ok(AppKitWindow {
+            main,
+            window,
+            style,
+            held_bar,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl<'h> HeadWindow for AppKitWindow<'h> {
+    type Side = AppKitHead<'h>;
+
+    /// `standardWindowButton`, three times: a button of the kind found in the views of the window,
+    /// which, in full screen, is the window's own only while no button of the head is there.
+    fn search(&self) -> Option<[Retained<NSButton>; BUTTONS]> {
+        standard_buttons(&self.window)
+    }
+
+    /// The three references loaded, one message each, none written.
+    fn load(&self, kept: &[Weak<NSButton>; BUTTONS]) -> Option<[Retained<NSButton>; BUTTONS]> {
+        let [Some(close), Some(minimize), Some(zoom)] = kept.each_ref().map(Weak::load) else {
+            return None;
+        };
+        Some([close, minimize, zoom])
+    }
+
+    /// Steps 3 to 5 of presentation.md 16.4: close hidden, its content view, the detached bar by
+    /// the guard on close (16.3 (a)), the size of the window. Only reads.
+    fn adopt(self, originals: [Retained<NSButton>; BUTTONS]) -> Result<AppKitHead<'h>, HeadAnswer> {
+        let close = &originals[CLOSE];
         if close.isHidden() {
             return Err(HeadAnswer::NoButtons);
         }
+        let window = self.window;
         let content = window.contentView().ok_or(HeadAnswer::NoButtons)?;
         let (found_as, found) = match close.window() {
             None => (BarRead::NotFound, None),
@@ -924,14 +1034,14 @@ impl<'h> AppKitHead<'h> {
             },
         };
         Ok(AppKitHead {
-            main,
+            main: self.main,
             window_size: window.frame().size,
             content,
-            style,
-            originals: [close, minimize, zoom],
+            style: self.style,
+            originals,
             found,
             found_as,
-            held_bar,
+            held_bar: self.held_bar,
         })
     }
 }
@@ -951,6 +1061,16 @@ fn as_read(rect: NSRect) -> RectPt {
 impl HeadSide for AppKitHead<'_> {
     type Button = Retained<NSButton>;
     type View = Retained<NSView>;
+    type Original = Retained<NSButton>;
+    type Kept = Weak<NSButton>;
+
+    /// Three weak references: three boxes of `objc2`, on the one call that makes the head's
+    /// buttons and holds.
+    fn keep(&self) -> [Weak<NSButton>; BUTTONS] {
+        self.originals
+            .each_ref()
+            .map(|button| Weak::<NSButton>::new(button))
+    }
 
     fn window_pt(&self) -> [f64; PAIR_PARTS] {
         [self.window_size.width, self.window_size.height]
@@ -1134,6 +1254,9 @@ mod tests {
     const FIRST: usize = 0;
     const SECOND: usize = 1;
 
+    /// The window's own close, minimize and zoom.
+    const ORIGINALS: [usize; BUTTONS] = [200, 201, 202];
+
     /// Everything the double holds: what a call may write, and nothing else.
     #[derive(Debug, Clone, PartialEq)]
     struct State {
@@ -1158,6 +1281,8 @@ mod tests {
         elsewhere: BarRead,
         factory_refuses: bool,
         buttons_stay: bool,
+        /// The window's own buttons, as the call read them.
+        adopted: [usize; BUTTONS],
         reads: core::cell::Cell<usize>,
         writes: usize,
     }
@@ -1179,6 +1304,7 @@ mod tests {
                 elsewhere: BarRead::NotFound,
                 factory_refuses: false,
                 buttons_stay: false,
+                adopted: ORIGINALS,
                 reads: core::cell::Cell::new(0),
                 writes: 0,
             }
@@ -1199,7 +1325,8 @@ mod tests {
             let mut double = Double::new();
             let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
             assert!(matches!(answer, Ok(HeadAnswer::Held { .. })), "{answer:?}");
-            assert_eq!(made, Some([0, 1, 2]));
+            let made = made.map(|held| (held.buttons, held.originals));
+            assert_eq!(made, Some((HELD.buttons, HELD.originals)));
             double.state.views = views.to_vec();
             double.found = Some((FIRST, SECOND));
             double.reads.set(0);
@@ -1208,9 +1335,32 @@ mod tests {
         }
     }
 
+    impl HeadWindow for &mut Double {
+        type Side = Self;
+
+        fn search(&self) -> Option<[usize; BUTTONS]> {
+            Some(ORIGINALS)
+        }
+
+        fn load(&self, kept: &[usize; BUTTONS]) -> Option<[usize; BUTTONS]> {
+            Some(*kept)
+        }
+
+        fn adopt(self, originals: [usize; BUTTONS]) -> Result<Self, HeadAnswer> {
+            self.adopted = originals;
+            Ok(self)
+        }
+    }
+
     impl HeadSide for &mut Double {
         type Button = usize;
         type View = usize;
+        type Original = usize;
+        type Kept = usize;
+
+        fn keep(&self) -> [usize; BUTTONS] {
+            self.adopted
+        }
 
         fn window_pt(&self) -> [f64; PAIR_PARTS] {
             self.read();
@@ -1410,13 +1560,20 @@ mod tests {
     fn call(
         double: &mut Double,
         plan: &mut TestPlan,
-        held: Option<&[usize; BUTTONS]>,
-    ) -> (Result<HeadAnswer, BridgeError>, Option<[usize; BUTTONS]>) {
+        held: Option<&HeadHeld<usize, usize>>,
+    ) -> (
+        Result<HeadAnswer, BridgeError>,
+        Option<HeadHeld<usize, usize>>,
+    ) {
         drive(plan, held, || Ok(Ok(double)))
     }
 
-    /// The buttons the head of [`Double::held_then_replaced`] holds.
-    const HELD: [usize; BUTTONS] = [0, 1, 2];
+    /// What the head of [`Double::held_then_replaced`] holds: the buttons it made, the window's
+    /// own read by the call that made them.
+    const HELD: HeadHeld<usize, usize> = HeadHeld {
+        buttons: [0, 1, 2],
+        originals: ORIGINALS,
+    };
 
     /// A plan that moves the three held buttons down, puts close and minimize above, hides the
     /// bar found, keeps it, gives back the content view of the bar held; it holds as `holds` says.
@@ -1642,11 +1799,14 @@ mod tests {
             })
         ));
         let held = made.unwrap_or_else(|| panic!("no buttons held"));
-        assert!(!double.state.enabled[held[MINIMIZE]], "minimize not greyed");
+        assert!(
+            !double.state.enabled[held.buttons[MINIMIZE]],
+            "minimize not greyed"
+        );
         double.writes = 0;
         let mut keep = TestPlan::answering(HeadStep::Keep);
         let (answer, again) = call(&mut double, &mut keep, Some(&held));
-        let buttons_pt = held.map(|button| double.state.frames[button]);
+        let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
         assert_eq!(
             answer,
             Ok(HeadAnswer::Held {
