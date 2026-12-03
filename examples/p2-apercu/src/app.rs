@@ -84,6 +84,11 @@ const AWAY_SHARE: (f64, f64) = (0.3, 0.8);
 /// its window across and down: within its square, at its top.
 const PICKER_DRAG: ((f32, f32), (f32, f32)) = ((0.3, 0.15), (0.7, 0.3));
 
+/// The number of each value of a vector of the Details, as its events and the pointer over it
+/// read it.
+const VECTOR_SPEC: widgets::NumberSpec =
+    widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
+
 /// The room of a text of the frame, in bytes.
 const TEXT_BYTES: usize = 128;
 
@@ -4609,11 +4614,9 @@ impl Running {
         let Some(field) = self.inputs.vectors.get_mut(usize::from(place)) else {
             return false;
         };
-        let spec =
-            widgets::NumberSpec::new(crate::theme::POSITION_STEP, crate::theme::POSITION_DECIMALS);
         let lit = field.lit();
         let typing = field.editing().is_some();
-        let intent = field.event_line(event, &line, &spec, (&look, &self.text));
+        let intent = field.event_line(event, &line, &VECTOR_SPEC, (&look, &self.text));
         let taken = typing
             || field.editing().is_some()
             || !matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
@@ -4967,9 +4970,9 @@ impl Running {
                     .ui
                     .rect_of(hit)
                     .map(|block| panels::vector_line(&inputs.look, block));
-                match (inputs.vectors.get(usize::from(place)), line, self.cursor) {
-                    (Some(field), Some(line), Some(at)) => {
-                        field.cursor_line(&inputs.look, &line, (at.0 as f32, at.1 as f32))
+                match (inputs.vectors.get(usize::from(place)), line) {
+                    (Some(field), Some(line)) => {
+                        field.cursor_line(&inputs.look, (&line, &VECTOR_SPEC), point)
                     }
                     _ => Cursor::Default,
                 }

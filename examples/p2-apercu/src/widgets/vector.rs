@@ -11,7 +11,6 @@
 //! default. The column of actions at the end of the line holds the link and the button that puts
 //! back the defaults, always drawn, played only while a value differs from its default.
 
-use super::number::framed;
 use super::property::{PropertyLine, ResetButton};
 use super::{
     ButtonState, Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, ToolButton,
@@ -246,11 +245,12 @@ impl VectorField {
 
     /// What the pointer looks like over `point` in the line `line`: the hand over the name that
     /// folds it, over the link, the padlocks and the buttons of the defaults (not allowed while
-    /// one cannot play), the arrow elsewhere; over a value, ask its field.
+    /// one cannot play), the arrow elsewhere; over a value, ask its field, framed as its field
+    /// frames it, each value of `spec`.
     pub(crate) fn cursor_line(
         &self,
         look: &Look,
-        line: &PropertyLine,
+        (line, spec): (&PropertyLine, &NumberSpec),
         point: (f32, f32),
     ) -> Cursor {
         let parts = self.line_parts(look, line);
@@ -275,7 +275,9 @@ impl VectorField {
         // Over a value, its field says; over the letter before it, the arrow.
         (0..AXES)
             .find(|axis| {
-                framed(look, parts.fields[*axis], Self::letter(&parts, *axis)).contains(point)
+                Self::axis_spec(spec, look, (&parts, *axis))
+                    .framed(look, parts.fields[*axis])
+                    .contains(point)
             })
             .map_or(Cursor::Default, |axis| self.fields[axis].cursor())
     }

@@ -198,7 +198,7 @@ fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
             "never at its full color while it cannot play"
         );
         assert_eq!(
-            vector.cursor_line(&look, &line, center(reset)),
+            vector.cursor_line(&look, (&line, &spec), center(reset)),
             Cursor::NotAllowed
         );
     }
@@ -227,6 +227,13 @@ fn the_letter_of_an_axis_stands_before_its_field_whose_start_edge_takes_the_colo
             Some(look.axes[axis]),
             "the start edge of the field in the color of its axis"
         );
+        // The pointer: the arrow over the letter, what the field says over the field, framed as
+        // the field frames itself.
+        let over = |point| vector.cursor_line(&look, (&line, &spec), point);
+        assert_eq!(over(center(letter)), Cursor::Default, "over the letter");
+        let middle = (look.control / 2) as f32;
+        assert_eq!(over((field as f32, middle)), Cursor::ResizeHorizontal);
+        assert_eq!(over(((field - 1) as f32, middle)), Cursor::Default);
     }
 }
 
@@ -252,8 +259,12 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     let mut vector = VectorField::new([0.0, 0.5, 0.0], false)
         .with_defaults([0.0; 3])
         .with_holds();
+    let spec = NumberSpec::new(0.01, 2);
     let name = center(line.label);
-    assert_eq!(vector.cursor_line(&look, &line, name), Cursor::Pointer);
+    assert_eq!(
+        vector.cursor_line(&look, (&line, &spec), name),
+        Cursor::Pointer
+    );
     assert_eq!(
         press(&mut vector, &line, (&look, &text), name),
         VectorIntent::Unfolded(true)
@@ -265,7 +276,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     let [x, y, _] = [1, 2, 3].map(|rows| line.below(&look, rows));
     // The reset of X is inert (X is at its default); that of Y plays and puts Y back alone.
     assert_eq!(
-        vector.cursor_line(&look, &line, center(x.action(&look, 1))),
+        vector.cursor_line(&look, (&line, &spec), center(x.action(&look, 1))),
         Cursor::NotAllowed
     );
     assert_eq!(
@@ -280,7 +291,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
     // The padlock of X holds X: its field is faded, nothing moves it.
     assert_eq!(
-        vector.cursor_line(&look, &line, center(x.action(&look, 0))),
+        vector.cursor_line(&look, (&line, &spec), center(x.action(&look, 0))),
         Cursor::Pointer
     );
     assert_eq!(
@@ -294,8 +305,10 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     );
     assert_eq!(vector.held(), [true, false, false]);
     let field = center(x.control);
-    assert_eq!(vector.cursor_line(&look, &line, field), Cursor::NotAllowed);
-    let spec = NumberSpec::new(0.01, 2);
+    assert_eq!(
+        vector.cursor_line(&look, (&line, &spec), field),
+        Cursor::NotAllowed
+    );
     for event in drag(field, (field.0 + 80.0, field.1), NONE) {
         assert_eq!(
             vector.event_line(event, &line, &spec, (&look, &text)),
@@ -364,7 +377,7 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
     // As the web's: the reset of the line plays while an axis differs, held or not; the held
     // axis stays where it is. That of the held axis itself does not play.
     assert_eq!(
-        vector.cursor_line(&look, &line, center(line.action(&look, 1))),
+        vector.cursor_line(&look, (&line, &spec), center(line.action(&look, 1))),
         Cursor::Pointer,
     );
     assert_eq!(

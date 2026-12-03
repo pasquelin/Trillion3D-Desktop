@@ -5606,28 +5606,29 @@ mod tests {
         let middle = |rect: crate::widgets::Rect| {
             ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
         };
+        let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        let over = |field: &crate::widgets::VectorField, rect| {
+            field.cursor_line(&look, (&line, &spec), middle(rect))
+        };
         for place in [VECTOR_POSITION, VECTOR_ROTATION, VECTOR_SCALE] {
             let mut field = vector_field(usize::from(place));
             let scale = place == VECTOR_SCALE;
             // The link of the proportions, on the scale only.
-            let over_link = field.cursor_line(&look, &line, middle(link));
-            assert_eq!(over_link == Cursor::Pointer, scale, "place {place}");
+            assert_eq!(
+                over(&field, link) == Cursor::Pointer,
+                scale,
+                "place {place}"
+            );
             // At the transform that leaves the actor as it is, the reset cannot play; moved, it
             // can.
-            assert_eq!(
-                field.cursor_line(&look, &line, middle(reset)),
-                Cursor::NotAllowed
-            );
+            assert_eq!(over(&field, reset), Cursor::NotAllowed);
             field.set([2.0, 3.0, 4.0]);
-            assert_eq!(
-                field.cursor_line(&look, &line, middle(reset)),
-                Cursor::Pointer
-            );
+            assert_eq!(over(&field, reset), Cursor::Pointer);
         }
         // The velocity is a row of three values: no buttons of a line.
         let velocity = vector_field(VECTOR_VELOCITY);
         assert_eq!(
-            velocity.cursor_line(&look, &line, middle(reset)),
+            over(&velocity, reset),
             Cursor::NotAllowed,
             "no defaults to put back"
         );

@@ -355,13 +355,14 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
         Some(look.panel),
         "the first value starts after its letter"
     );
-    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::Pointer);
-    assert_eq!(vector.cursor_line(&look, &line, link), Cursor::Pointer);
+    let over = |vector: &VectorField, point| vector.cursor_line(&look, (&line, &spec), point);
+    assert_eq!(over(&vector, reset), Cursor::Pointer);
+    assert_eq!(over(&vector, link), Cursor::Pointer);
     assert_eq!(play(&mut vector, link), VectorIntent::Locked(true));
     assert_eq!(play(&mut vector, reset), VectorIntent::Reset);
     assert_eq!(vector.values(), [0.0, 0.0, 1.0]);
     // Nothing differs now: the button is not played.
-    assert_eq!(vector.cursor_line(&look, &line, reset), Cursor::NotAllowed);
+    assert_eq!(over(&vector, reset), Cursor::NotAllowed);
     assert_eq!(play(&mut vector, reset), VectorIntent::None);
     let mut after = super::test_kit::canvas(460, look.control as u32);
     after.fill(0, 0, 460, look.control, look.panel);

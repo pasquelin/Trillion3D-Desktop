@@ -84,9 +84,19 @@ impl NumberSpec {
         Self { letter, ..self }
     }
 
-    /// The frame of a field of this number given `rect` ([`framed`]).
+    /// The frame of a field of this number given `rect`: all of it with no letter, else what the
+    /// slot of the letter and the space after it leave.
     pub(crate) fn framed(&self, look: &Look, rect: Rect) -> Rect {
-        framed(look, rect, self.letter)
+        if self.letter.is_empty() {
+            return rect;
+        }
+        let (slot, space) = look.letter_slot;
+        Rect::new(
+            rect.x + slot + space,
+            rect.y,
+            (rect.w - slot - space).max(0),
+            rect.h,
+        )
     }
 
     /// `value` within the bounds, its decimals rounded: what a drag or an arrow gives.
@@ -646,21 +656,6 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
     };
     let steps = if shift { arrow * fast } else { arrow };
     Some(spec.constrain(value + steps * spec.step))
-}
-
-/// The frame of a field of a number given `rect`, `letter` the letter of its axis: all of it with
-/// no letter, else what the slot of the letter and the space after it leave.
-pub(super) fn framed(look: &Look, rect: Rect, letter: &str) -> Rect {
-    if letter.is_empty() {
-        return rect;
-    }
-    let (slot, space) = look.letter_slot;
-    Rect::new(
-        rect.x + slot + space,
-        rect.y,
-        (rect.w - slot - space).max(0),
-        rect.h,
-    )
 }
 
 /// The room of the text of the field framed at `rect`.
