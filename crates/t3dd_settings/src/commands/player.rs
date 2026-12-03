@@ -32,7 +32,7 @@ use crate::commands::session::{
 };
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, KeptEntries, SettingsFileError, UserFilePlace, parse_player_file,
+    FileLimits, KeptEntries, SettingsFileError, UserFilePlace, parse_player_file_keeping,
     read_settings_text, set_aside_unreadable, stamp_of_today, write_player_file,
 };
 use crate::own::RegistrySettings;
@@ -282,6 +282,9 @@ pub(crate) struct UserWrite {
     generation: u64,
     path: StoragePath,
     source: SourceSnapshot,
+    /// The settings whose list from this file the registry refused for the cap since it last
+    /// loaded it: kept as written, whatever the cap at the write.
+    refused_lists: Vec<crate::index::SettingKey>,
     own: RegistrySettings,
     limits: FileLimits,
     /// `setting.unreadable_user_file_suffix`: what an unreadable file is renamed with.
@@ -292,24 +295,27 @@ pub(crate) struct UserWrite {
 }
 
 /// The copy of the user source of `profile` (`None`: the file of the user), as the registry
-/// holds it now.
+/// holds it now, and the settings whose list from its file it refused for the cap.
 fn user_source(
     service: &SettingsService,
     profile: Option<UserProfileId>,
-) -> Result<SourceSnapshot, CommandError> {
+) -> Result<(SourceSnapshot, Vec<crate::index::SettingKey>), CommandError> {
     let registry = service.registry();
     match profile {
-        None => Ok(SourceSnapshot {
-            values: registry
-                .user
-                .iter()
-                .enumerate()
-                .filter_map(|(at, entry)| {
-                    Some((crate::registry::key_at(at)?, entry.as_ref()?.clone()))
-                })
-                .collect::<Vec<(crate::index::SettingKey, SourceEntry)>>(),
-            ..SourceSnapshot::default()
-        }),
+        None => Ok((
+            SourceSnapshot {
+                values: registry
+                    .user
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, entry)| {
+                        Some((crate::registry::key_at(at)?, entry.as_ref()?.clone()))
+                    })
+                    .collect::<Vec<(crate::index::SettingKey, SourceEntry)>>(),
+                ..SourceSnapshot::default()
+            },
+            registry.user_refused_lists.clone(),
+        )),
         Some(id) => {
             let ctx = registry.context_of(Address::User(id)).ok_or_else(|| {
                 refusal_error(
@@ -319,14 +325,17 @@ fn user_source(
                 )
             })?;
             // The values only: the rest of the own source is not written in the file.
-            let values = registry
+            let (values, refused_lists) = registry
                 .context(ctx)
-                .map(|context| context.own.values.clone())
+                .map(|context| (context.own.values.clone(), context.refused_lists.clone()))
                 .unwrap_or_default();
-            Ok(SourceSnapshot {
-                values,
-                ..SourceSnapshot::default()
-            })
+            Ok((
+                SourceSnapshot {
+                    values,
+                    ..SourceSnapshot::default()
+                },
+                refused_lists,
+            ))
         }
     }
 }
@@ -383,7 +392,7 @@ pub(crate) fn user_save_prepare(
                 if holds && !service.hold_user_file(profile) {
                     return Ok(None);
                 }
-                let source = match user_source(service, profile) {
+                let (source, refused_lists) = match user_source(service, profile) {
                     Ok(source) => source,
                     Err(error) => {
                         if holds {
@@ -397,6 +406,7 @@ pub(crate) fn user_save_prepare(
                     generation,
                     path,
                     source,
+                    refused_lists,
                     own: service.registry().registry_settings().clone(),
                     limits: service.file_settings().file_limits(),
                     suffix: service.file_settings().unreadable_user_file_suffix.clone(),
@@ -467,7 +477,15 @@ pub(crate) fn user_save_run(
                 path: Box::from(path_text.as_str()),
                 content: read.content,
             };
-            parse_player_file(&read.text, origin, index, &write.own, &limits).1
+            parse_player_file_keeping(
+                &read.text,
+                origin,
+                index,
+                &write.own,
+                &limits,
+                &write.refused_lists,
+            )
+            .1
         }
         None => KeptEntries::default(),
     };

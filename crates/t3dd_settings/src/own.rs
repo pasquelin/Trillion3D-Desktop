@@ -6,7 +6,29 @@
 
 use t3dd_reflect::Reflect;
 
-use crate::{SettingChoice, Settings};
+use crate::index::{DeclIndex, Lookup, SettingKey};
+use crate::source::EntryValue;
+use crate::{SettingChoice, SettingValue, Settings};
+
+/// Setting bound (setting.max_list_items): the most items a list of settings may hold. A
+/// reading that may come before the cap is resolved, or may raise it itself, reads at it; the
+/// registry then judges each list at the cap resolved.
+pub(crate) const LIST_ITEMS_MOST: u32 = 1_048_576;
+
+/// Whether `entry`, the value of an entry, holds a list past `cap` items, or a list of lists
+/// one of which is: the one judgment of a list read at the most the cap admits.
+pub(crate) fn entry_past_cap(entry: &EntryValue, cap: u32) -> bool {
+    fn past(value: &SettingValue, cap: u32) -> bool {
+        match value {
+            SettingValue::List(items) => {
+                u32::try_from(items.len()).map_or(true, |len| len > cap)
+                    || items.iter().any(|item| past(item, cap))
+            }
+            _ => false,
+        }
+    }
+    matches!(entry, EntryValue::Value(value) if past(value, cap))
+}
 
 /// What happens to a value of a profile beyond a limit of the device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
@@ -43,7 +65,7 @@ pub struct RegistrySettings {
     pub max_text_bytes: u32,
 
     /// The longest list a setting holds; a longer list is data, not a setting.
-    #[reflect(range(1..=1_048_576), unit = "count(items)")]
+    #[reflect(range(1..=LIST_ITEMS_MOST), unit = "count(items)")]
     #[setting(default = 1_024, machine = none,
               origin = "reasoning: past a thousand items a list is data, not a setting",
               sources = "project", writer = author, admin)]
@@ -113,4 +135,40 @@ pub struct RegistrySettings {
                         again",
               sources = "session", writer = author)]
     pub event_values: bool,
+}
+
+impl RegistrySettings {
+    /// What a launch reads its files and its command line with, before the freeze resolves
+    /// the settings of the registry: the defaults, the cap of every list at the most it admits,
+    /// so that a project that raises it keeps its long lists. The registry judges each list at
+    /// the cap resolved.
+    pub fn reading_at_launch() -> Self {
+        Self {
+            max_list_items: LIST_ITEMS_MOST,
+            ..Self::default()
+        }
+    }
+
+    /// The key of `setting.max_list_items` in `index`: the one way its entry is found in a file
+    /// of the project, by the registry when the file arrives and by a check of the file.
+    pub(crate) fn list_cap_key(index: &DeclIndex) -> Option<SettingKey> {
+        match index.lookup(Self::MAX_LIST_ITEMS.decl()?.name) {
+            Lookup::Found { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
+    /// The cap of every list a file of the project brings, from `admitted`, its entry of
+    /// `setting.max_list_items` once admitted: its number, or the default when it has none.
+    /// The one writing of it, for a reload of the project and for a check of its file; never
+    /// the cap in force, which may come from the entry the file just took away.
+    pub(crate) fn list_cap_brought(admitted: Option<&EntryValue>) -> u32 {
+        let fallback = Self::default().max_list_items;
+        match admitted {
+            Some(EntryValue::Value(SettingValue::Unsigned(cap))) => {
+                u32::try_from(*cap).unwrap_or(fallback)
+            }
+            _ => fallback,
+        }
+    }
 }
