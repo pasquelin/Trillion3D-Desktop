@@ -349,12 +349,7 @@ impl ReferenceWalk {
         self.open.push(address);
         self.seen.insert(address, Seen::Open(rank));
         let mut answer = Answer::waiting(rank);
-        let fields = desc.fields.iter().chain(
-            desc.variants
-                .iter()
-                .flat_map(|variant| variant.fields.iter()),
-        );
-        for field in fields {
+        for field in fields_of(desc) {
             let found = self.visit((field.kind)(), depth + 1);
             answer.earliest = answer.earliest.min(found.earliest);
             if found.holds {
@@ -379,6 +374,17 @@ impl ReferenceWalk {
         }
         answer
     }
+}
+
+/// The fields of `desc`, then those of each of its variants: what the walk for references goes
+/// down to.
+#[inline]
+fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
+    desc.fields.iter().chain(
+        desc.variants
+            .iter()
+            .flat_map(|variant| variant.fields.iter()),
+    )
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
@@ -727,15 +733,6 @@ mod tests {
             ahead.extend(fields_of(desc).map(|field| (field.kind)()));
         }
         seen.len()
-    }
-
-    /// The fields of `desc`, then those of each of its variants: what a walk goes down to.
-    fn fields_of(desc: &'static TypeDesc) -> impl Iterator<Item = &'static FieldDesc> {
-        desc.fields.iter().chain(
-            desc.variants
-                .iter()
-                .flat_map(|variant| variant.fields.iter()),
-        )
     }
 
     /// The levels a walk goes down to answer a value of `desc` without reaching its depth, at
