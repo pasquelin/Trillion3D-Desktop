@@ -6366,10 +6366,8 @@ impl App {
             ));
             running.scrolled();
         } else if running.ui.at(cursor) == Some(Hit::Tree) {
-            // A line of the wheel is the rows its setting says, as the command that scrolls it.
             let rows_per_line = running.session.settings.preview().wheel_rows;
-            let down =
-                command::wheel_rows(lines, rows_per_line) * running.inputs.look.control as f32;
+            let down = tree_rows(delta, lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_tree(running.tick());
             running.give_tree(widgets::Event::Wheel(
@@ -9172,6 +9170,16 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
+/// rows its setting says (`rows_per_line`, `preview.wheel_rows`), as the command that scrolls it;
+/// two fingers on a trackpad follow the fingers, a line a row, as every other list.
+fn tree_rows(delta: MouseScrollDelta, lines: f32, rows_per_line: f32) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(..) => command::wheel_rows(lines, rows_per_line),
+        MouseScrollDelta::PixelDelta(_) => -lines,
+    }
+}
+
 /// What asked what the window of settings does on `event`, as the log tells it: a key for a key
 /// pressed in it (a capture of a shortcut), else one of its buttons (replace, the default).
 fn settings_source(event: widgets::Event<'_>) -> Source {
@@ -10505,6 +10513,18 @@ mod tests {
     /// The most bytes the lines of a flyout of the status bar take, whatever the log keeps: a
     /// reading of the log, not a copy of its lines (a line is the size of two words and more).
     const STATUS_LINES_WEIGHT: usize = 256;
+
+    /// A notch of a wheel scrolls the tree by the rows its setting says; the same scroll by two
+    /// fingers on a trackpad follows the fingers, a line a row, as every other list.
+    #[test]
+    fn the_tree_scrolls_by_its_setting_for_a_wheel_and_follows_the_fingers_on_a_trackpad() {
+        let rows_per_line = 3.0;
+        let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
+        assert_eq!(tree_rows(notch, 1.0, rows_per_line), -3.0);
+        let position = winit::dpi::PhysicalPosition::new(0.0, WHEEL_POINTS_PER_STEP);
+        let fingers = MouseScrollDelta::PixelDelta(position);
+        assert_eq!(tree_rows(fingers, 1.0, rows_per_line), -1.0);
+    }
 
     #[test]
     fn the_flyout_of_the_activity_keeps_the_lines_the_filters_of_the_journal_keep() {
