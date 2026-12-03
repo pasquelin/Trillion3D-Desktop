@@ -768,13 +768,12 @@ impl Running {
     }
 
     /// The pointer gone from the window of the editor at `index`: its point forgotten, its controls
-    /// told as the main window's are ([`left_event`]).
+    /// told the pointer is gone, which puts out what it lit and leaves a field typed in typing.
     fn window_left(&mut self, index: usize, mods: widgets::Mods) {
         if let Some(window) = self.windows.get_mut(index) {
             window.pane.cursor = None;
         }
-        let lost = left_event(self.surface.owner().is_some(), mods);
-        self.give_window(index, lost);
+        self.give_window(index, widgets::pointer_gone(mods));
     }
 
     /// Which window of the editor the window `id` is, if it is one shown.
