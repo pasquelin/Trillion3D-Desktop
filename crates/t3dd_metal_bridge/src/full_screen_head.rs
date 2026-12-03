@@ -2119,7 +2119,8 @@ mod tests {
     /// reference gives its own object, not another object alive, and nothing once its object is
     /// freed. The comparison a part of AppKit is matched with (its gesture `kept_as`), and the one
     /// of the container of the buttons of a window (`TitleBar::holds`). Red if the comparison is
-    /// only whether the reference gives something, or always true.
+    /// only whether the reference gives something, or always true; red if the reference still
+    /// gives an object once its own is freed, the case where the head writes nothing to a part.
     #[test]
     fn weak_reference_still_gives_only_its_object() {
         let object = NSObject::new();
@@ -2129,7 +2130,7 @@ mod tests {
         assert!(!still_gives(&weak, &other), "another object alive given");
         drop(object);
         assert!(
-            !still_gives(&weak, &other),
+            weak.load().is_none(),
             "an object given once its own is freed"
         );
     }
