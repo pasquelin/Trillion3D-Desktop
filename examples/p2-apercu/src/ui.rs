@@ -537,7 +537,8 @@ impl Inputs {
             position_live: false,
             held_axes: Vec::new(),
             shelves: widgets::Shelves::new(crate::panels::PALETTE_CATEGORIES, SEARCH_BYTES),
-            tree: widgets::ScrolledTree::default(),
+            // A double click on an entity renames it.
+            tree: widgets::ScrolledTree::default().renaming_on_double_click(),
             tree_first: 0,
             renaming: None,
             rename: widgets::NameEdit::new(crate::swarm::NAME_BYTES),

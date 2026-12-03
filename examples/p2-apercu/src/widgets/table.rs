@@ -54,7 +54,7 @@ pub(crate) enum TableIntent {
     Sort(Option<(usize, Order)>),
     /// The row at the index is chosen.
     Choose(usize),
-    /// The row at the index is to be opened (Enter, or a second click).
+    /// The row at the index is to be opened (Enter, or a double click on it).
     Open(usize),
 }
 
@@ -323,8 +323,9 @@ impl Table {
     /// Takes `event`, not the head's nor the bar's, for the rows `rows`.
     fn play(&mut self, event: Event<'_>, rows: Rows) -> TableIntent {
         match event {
-            Event::Down(point, _) => match rows.at(point) {
-                Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
+            Event::Down(point, mods) => match rows.at(point) {
+                // The second press of a double click on the row chosen opens it.
+                Some(row) if mods.double && self.chosen == Some(row) => TableIntent::Open(row),
                 Some(row) => {
                     self.chosen = Some(row);
                     TableIntent::Choose(row)

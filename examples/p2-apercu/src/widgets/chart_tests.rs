@@ -1149,7 +1149,8 @@ fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow()
             TableIntent::Sort(None),
         ]
     );
-    // The second row, then a second press on it opens it; the arrows move the choice.
+    // The second row; a press on it again keeps it chosen, a double click on it opens it; the
+    // arrows move the choice.
     let second = (
         50.0,
         (look.control + look.control + look.control / 2) as f32,
@@ -1160,6 +1161,15 @@ fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow()
     );
     assert_eq!(
         play(&mut table, wide, Event::Down(second, NONE)),
+        TableIntent::Choose(1),
+        "a press a minute later opens nothing"
+    );
+    assert_eq!(
+        play(
+            &mut table,
+            wide,
+            Event::Down(second, NONE.with_double(true))
+        ),
         TableIntent::Open(1)
     );
     assert_eq!(

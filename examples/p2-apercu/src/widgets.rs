@@ -267,7 +267,7 @@ impl Rect {
     }
 }
 
-/// The keys of modification held.
+/// The keys of modification held, and what a press carries besides its point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mods {
     /// Shift: steps ten times larger, a selection that grows.
@@ -276,6 +276,9 @@ pub(crate) struct Mods {
     pub(crate) command: bool,
     /// Option on a Mac, Alt elsewhere.
     pub(crate) alt: bool,
+    /// A press that is the second of a double click, as the host counts them by the interval of
+    /// the system: a row renames or opens.
+    pub(crate) double: bool,
 }
 
 impl Mods {
@@ -285,7 +288,13 @@ impl Mods {
         shift: false,
         command: false,
         alt: false,
+        double: false,
     };
+
+    /// The same, the press the second of a double click when `double`.
+    pub(crate) const fn with_double(self, double: bool) -> Self {
+        Self { double, ..self }
+    }
 
     /// The same, Shift held when `held`.
     pub(crate) const fn with_shift(self, held: bool) -> Self {
@@ -639,6 +648,9 @@ pub(crate) struct Look {
     pub(crate) scroll_shown: ScrollShown,
     /// The milliseconds a bar that shows only while scrolling stays after the last scroll.
     pub(crate) scroll_linger: u64,
+    /// The milliseconds within which a second press makes a double click: the setting of the
+    /// computer, given by the host after [`Look::chart`].
+    pub(crate) double_click: u64,
     /// The milliseconds the pointer rests on a line of a list before its submenu opens, or the
     /// submenu open closes for a plain line.
     pub(crate) submenu_delay: u64,
@@ -859,6 +871,9 @@ const DISABLED_OPACITY: u8 = 102;
 /// Default (setting): the milliseconds a bar of scrolling that shows only while scrolling stays
 /// after the last scroll (the chart does not say it).
 const SCROLL_LINGER: u64 = 1000;
+/// Default (setting): the milliseconds within which a second press makes a double click, half a
+/// second, the default of the system where the computer says nothing (the host reads its setting).
+const DOUBLE_CLICK: u64 = 500;
 /// Default (setting): the milliseconds the pointer rests on a line of a list before its submenu
 /// opens, as the web editor waits (short enough to feel at once, long enough that a sweep down the
 /// list opens nothing on its way).
@@ -972,6 +987,7 @@ impl Look {
             scroll_room: px(theme::SCROLL_ROOM),
             scroll_shown: ScrollShown::Always,
             scroll_linger: SCROLL_LINGER,
+            double_click: DOUBLE_CLICK,
             submenu_delay: SUBMENU_DELAY,
             menu_grace: MENU_GRACE,
             drag_threshold: (theme::DRAG_SLACK * scale) as f32,

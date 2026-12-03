@@ -3071,6 +3071,52 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
 }
 
 #[test]
+fn a_double_click_on_a_row_opens_it_or_in_the_tree_of_the_scene_renames_it() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let row = on_row(&look, rect, 1);
+    let double = NONE.with_double(true);
+    let press = |tree: &mut ScrolledTree, mods| {
+        let intent = tree.event(Event::Down(row, mods), &look, rect, &forest);
+        tree.event(Event::Up(row, mods), &look, rect, &forest);
+        intent
+    };
+    for (mut tree, second) in [
+        (ScrolledTree::default(), RowIntent::Open),
+        (
+            ScrolledTree::default().renaming_on_double_click(),
+            RowIntent::Rename,
+        ),
+    ] {
+        assert_eq!(
+            press(&mut tree, NONE),
+            TreeIntent::Row(
+                1,
+                RowIntent::Choose {
+                    extend: false,
+                    add: false
+                }
+            )
+        );
+        assert_eq!(press(&mut tree, double), TreeIntent::Row(1, second));
+    }
+    // On the chevron, a double click folds then unfolds: nothing is opened nor renamed.
+    let mut tree = ScrolledTree::default().renaming_on_double_click();
+    let chevron = TreeRow::parts(
+        &look,
+        tree.row_rect(&look, rect, (forest.count(), 1)),
+        (&forest.row(1), None),
+    )
+    .chevron;
+    let on_chevron = Event::Down(center(chevron), double);
+    assert_eq!(
+        tree.event(on_chevron, &look, rect, &forest),
+        TreeIntent::Row(1, RowIntent::Fold(false))
+    );
+}
+
+#[test]
 fn a_tree_folds_by_a_chevron_scrolls_by_the_wheel_and_asks_its_menu() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);

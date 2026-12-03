@@ -26,6 +26,39 @@ fn shown_of(words: Option<&str>) -> crate::widgets::ScrollShown {
     }
 }
 
+/// The milliseconds within which a second press makes a double click, as the computer is set,
+/// read once at the opening; `default` where it says nothing.
+pub(crate) fn double_click_ms(default: u64) -> u64 {
+    static READ: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    interval_of(*READ.get_or_init(system_double_click), default)
+}
+
+/// The milliseconds of the interval of a double click of `seconds` read from the computer;
+/// `default` for none, or for a value that is no interval.
+fn interval_of(seconds: Option<f64>, default: u64) -> u64 {
+    match seconds {
+        Some(seconds) if seconds.is_finite() && seconds > 0.0 => (seconds * 1000.0).round() as u64,
+        _ => default,
+    }
+}
+
+/// The interval of a double click the computer is set to, in seconds, if it is set.
+#[cfg(target_os = "macos")]
+fn system_double_click() -> Option<f64> {
+    let key = objc2_foundation::NSString::from_str("com.apple.mouse.doubleClickThreshold");
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    defaults
+        .objectForKey(&key)
+        .is_some()
+        .then(|| defaults.doubleForKey(&key))
+}
+
+/// The interval of a double click the computer is set to: none read here.
+#[cfg(not(target_os = "macos"))]
+fn system_double_click() -> Option<f64> {
+    None
+}
+
 /// The setting of the computer that says when the bars of scrolling show, if it is set.
 #[cfg(target_os = "macos")]
 fn system_scroll_setting() -> Option<String> {
@@ -52,6 +85,14 @@ mod tests {
         assert_eq!(shown_of(Some("WhenScrolling")), ScrollShown::WhileScrolling);
         assert_eq!(shown_of(Some("Automatic")), ScrollShown::WhileScrolling);
         assert_eq!(shown_of(None), ScrollShown::WhileScrolling);
+    }
+
+    #[test]
+    fn a_double_click_waits_as_the_computer_is_set_or_the_default_where_it_says_nothing() {
+        assert_eq!(interval_of(Some(0.8), 500), 800);
+        assert_eq!(interval_of(None, 500), 500);
+        assert_eq!(interval_of(Some(0.0), 500), 500, "no interval");
+        assert_eq!(interval_of(Some(f64::NAN), 500), 500);
     }
 
     #[test]

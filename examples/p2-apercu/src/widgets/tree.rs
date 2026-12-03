@@ -10,7 +10,9 @@
 //! button at its end still plays.
 //!
 //! A press on the chevron folds or unfolds at once; on the eye, shows or hides; elsewhere, chooses the row
-//! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
+//! (Shift extends, Command adds), and the second press of a double click there opens it (or, in a
+//! tree that renames on a double click, the tree of the scene, asks to rename it). The key that
+//! renames asks to rename it; Enter opens it.
 //!
 //! The tree ([`ScrolledTree`]) holds those rows in a view that scrolls: the caller gives its rows one
 //! by one (the branches open laid flat, [`Branches`]), and only the rows in view are read and
@@ -226,9 +228,14 @@ impl TreeRow {
                     && !parts.eye.is_some_and(|eye| eye.contains(point))
                     && !parts.action.is_some_and(|button| button.contains(point)) =>
             {
-                RowIntent::Choose {
-                    extend: mods.shift,
-                    add: mods.command,
+                if mods.double {
+                    // The second press of a double click opens it, as Enter does.
+                    RowIntent::Open
+                } else {
+                    RowIntent::Choose {
+                        extend: mods.shift,
+                        add: mods.command,
+                    }
                 }
             }
             Event::Key(Key::Rename, _) => RowIntent::Rename,
@@ -414,9 +421,20 @@ pub(crate) struct ScrolledTree {
     pressed: bool,
     /// The row the keys walk from: the one chosen last.
     lead: Option<usize>,
+    /// Whether a double click on a row asks to rename it rather than to open it.
+    double_renames: bool,
 }
 
 impl ScrolledTree {
+    /// The same, a double click on a row asking to rename it (the tree of the scene), not to
+    /// open it.
+    pub(crate) const fn renaming_on_double_click(self) -> Self {
+        Self {
+            double_renames: true,
+            ..self
+        }
+    }
+
     /// What the pointer looks like at `point` over the tree at `rect` showing `branches`: the
     /// hand over a row, every row being chosen by a click, and over the button at its end; not
     /// allowed over a row greyed; the arrow under the rows.
@@ -621,7 +639,12 @@ impl ScrolledTree {
         };
         let spec = branches.row(index);
         let button = branches.action(index);
-        let intent = row.event_with(event, look, rows.place(index), (&spec, button));
+        let intent = match row.event_with(event, look, rows.place(index), (&spec, button)) {
+            RowIntent::Open if self.double_renames && matches!(event, Event::Down(..)) => {
+                RowIntent::Rename
+            }
+            intent => intent,
+        };
         self.under = Some((index, row));
         if let RowIntent::Choose { .. } = intent {
             self.lead = Some(index);

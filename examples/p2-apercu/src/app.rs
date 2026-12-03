@@ -565,6 +565,9 @@ struct Running {
     gesture: Option<(EntityHandle, Vec3, Vec3)>,
     /// Whether the main button of the mouse is down.
     button_down: bool,
+    /// The last press of the main button that may start a double click: its window, its time and
+    /// its point.
+    last_press: Option<Press>,
     /// The version of the log the layer shows.
     log_painted: u64,
     /// The time of each part of an image while images follow one another (the boundary and the
@@ -739,6 +742,22 @@ impl Running {
         window_apart(&self.detached, self.apart).map_or_else(|| self.window.id(), Window::id)
     }
 
+    /// The keys held for a press of the main button at `point` of the window `window`, the press
+    /// told the second of a double click when it follows the last one there within the interval
+    /// of the system and the slack of a click; the press after a double click starts again.
+    fn press_mods(&mut self, window: WindowId, point: (f32, f32)) -> widgets::Mods {
+        let look = &self.inputs.look;
+        let press = Press {
+            window,
+            at: Instant::now(),
+            point,
+        };
+        let interval = Duration::from_millis(look.double_click);
+        let double = second_of_double(self.last_press, press, (interval, look.drag_threshold));
+        self.last_press = (!double).then_some(press);
+        mods_of(self.modifiers).with_double(double)
+    }
+
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
@@ -870,6 +889,7 @@ impl Running {
         look.decimal = labels::decimal_sign();
         look.right_to_left = self.language.runs_right_to_left();
         look.scroll_shown = input::scroll_bars_shown();
+        look.double_click = input::double_click_ms(look.double_click);
         look.window_grip = theme::px(theme::WINDOW_GRIP, scale);
         look.ghost_hover = theme::GHOST_HOVER;
         // The system's bar is as high at any zoom of the editor: in the pixels of the screen.
@@ -5469,6 +5489,7 @@ impl App {
             over_crumbs: false,
             gesture: None,
             button_down: false,
+            last_press: None,
             fullscreen_asked: false,
             log_painted: 0,
             parts: [Duration::ZERO; 4],
@@ -6262,7 +6283,7 @@ impl App {
                 }
                 let under = running.ui.at(at);
                 let point = (at.0 as f32, at.1 as f32);
-                let mods = mods_of(running.modifiers);
+                let mods = running.press_mods(running.events_window(), point);
                 // A press elsewhere ends the edit of the control that had the focus (it keeps
                 // what was typed).
                 if running.focus.is_some() && running.focus != under {
@@ -6821,13 +6842,18 @@ impl App {
                 ..
             } => {
                 if let Some(point) = at {
-                    running.give_window(
-                        index,
-                        match state {
-                            ElementState::Pressed => widgets::Event::Down(point, mods),
-                            ElementState::Released => widgets::Event::Up(point, mods),
-                        },
-                    );
+                    let event = match state {
+                        ElementState::Pressed => {
+                            let window = running.windows.get(index).map(|one| one.pane.id());
+                            let mods = match window {
+                                Some(window) => running.press_mods(window, point),
+                                None => mods,
+                            };
+                            widgets::Event::Down(point, mods)
+                        }
+                        ElementState::Released => widgets::Event::Up(point, mods),
+                    };
+                    running.give_window(index, event);
                 }
             }
             WindowEvent::MouseInput {
@@ -9006,6 +9032,25 @@ fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
         .with_alt(modifiers.alt_key())
 }
 
+/// A press of the main button: its window, its time, its point.
+#[derive(Clone, Copy, Debug)]
+struct Press {
+    window: WindowId,
+    at: Instant,
+    point: (f32, f32),
+}
+
+/// Whether `press` is the second of a double click after the press `last`, as the system counts
+/// clicks: in the same window, within `interval` of it and no farther from it than `slack`.
+fn second_of_double(last: Option<Press>, press: Press, (interval, slack): (Duration, f32)) -> bool {
+    last.is_some_and(|last| {
+        last.window == press.window
+            && press.at.saturating_duration_since(last.at) <= interval
+            && (press.point.0 - last.point.0).abs() <= slack
+            && (press.point.1 - last.point.1).abs() <= slack
+    })
+}
+
 /// Enter, as the keyboard gives it: a line of text typed by the self-test is left by it.
 const ENTER: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
     winit::keyboard::NamedKey::Enter,
@@ -9372,6 +9417,35 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {
+        let start = Instant::now();
+        let press = |window: u64, after: u64, point| Press {
+            window: WindowId::from(window),
+            at: start + Duration::from_millis(after),
+            point,
+        };
+        let first = Some(press(1, 0, (10.0, 10.0)));
+        let limits = (Duration::from_millis(500), 4.0);
+        assert!(second_of_double(first, press(1, 300, (12.0, 9.0)), limits));
+        assert!(
+            !second_of_double(None, press(1, 300, (10.0, 10.0)), limits),
+            "no first press"
+        );
+        assert!(
+            !second_of_double(first, press(1, 600, (10.0, 10.0)), limits),
+            "too late"
+        );
+        assert!(
+            !second_of_double(first, press(1, 300, (20.0, 10.0)), limits),
+            "too far"
+        );
+        assert!(
+            !second_of_double(first, press(2, 300, (10.0, 10.0)), limits),
+            "another window"
+        );
+    }
 
     #[test]
     fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
