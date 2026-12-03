@@ -811,8 +811,8 @@ impl GpuDevice {
     /// measure the pressure reads plus the footprint of the new buffer stay under the critical
     /// threshold, the old buffer still counted until its return; past it, the size is brought to
     /// the largest that holds, on steps of `align`; not above `current`, nothing grows, the
-    /// point is counted (`upload.growth_held`) and said once per run of such points, and the
-    /// refusal of the upload stays. A footprint the realization refuses is no budget: the
+    /// point is counted (`upload.growth_held`) and said once per run of such points, its size
+    /// wanted consumed, and the refusal of the upload stays. A footprint the realization refuses is no budget: the
     /// change is counted refused ([`UploadRing::switch_refused`]), its size wanted kept. At the
     /// service point: two loads and a comparison, and a footprint or two asked of the
     /// realization.
@@ -836,6 +836,8 @@ impl GpuDevice {
                     self.memory_status().budget_bytes
                 );
             }
+            // Consumed: only a new refusal asks again, never an upload no one asks any more.
+            ring.wanted.store(0, Ordering::Relaxed);
             return;
         }
         ring.growth_held_said.store(false, Ordering::Relaxed);
@@ -1394,6 +1396,28 @@ mod tests {
         assert_eq!(ring.region_bytes(), grown);
         assert_eq!(ring.growth_held(), 1);
         assert!(wanted > grown);
+    }
+
+    #[test]
+    fn a_held_growth_forgets_its_demand() {
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        let device = device_with_budget(&BUDGET);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        // No room for any growth: the point held.
+        wants_four_times(&device);
+        leave_room(&device, &BUDGET, 1);
+        device.serve_upload_ring(false);
+        assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 1));
+        // The budget open again, no upload refused since: the ring does not grow.
+        BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
     }
 
     #[test]
