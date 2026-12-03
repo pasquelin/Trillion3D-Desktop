@@ -427,3 +427,94 @@ fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_mark_is_done_with_on_a_closed_track_and_kept_by_a_full_queue() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let inbound = registry.track(MAIN).ok_or("the track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    let source = crate::ids::SourceId::replay(7, crate::ids::SourceId::live(0));
+    assert!(
+        !crate::boundary::source_ended(&registry, source, MAIN),
+        "a full queue refuses the mark: its owner keeps it"
+    );
+    registry.close_track(MAIN);
+    assert!(
+        crate::boundary::source_ended(&registry, source, MAIN),
+        "a closed track needs no mark"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mark_owed_to_a_closed_track_is_given_up() -> Outcome {
+    let registry = registry()?;
+    let runner = runner_of(&registry);
+    let _track = Track::open(&registry, MAIN)?;
+    // Stopped with its move still in the queue: the mark waits for the move.
+    let pending = start(&registry, &script_of(&[MOVE]), serde_json::json!({}))?;
+    runner.run_once(&registry);
+    cancel(&registry, &pending)?;
+    runner.run_once(&registry);
+    let _ = drain(&registry);
+    assert_eq!(registry.scripts.owed_count(), 1);
+    // The track closes before the move is answered: nothing reads its queue any more.
+    registry.close_track(MAIN);
+    registry.service_storage();
+    assert_eq!(registry.scripts.owed_count(), 0);
+    Ok(())
+}
+
+/// A command played at once, on the caller's thread, whose handler panics.
+fn faulty_now(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    panic!("a handler of the test panics")
+}
+
+static FAULTY_NOW: CommandDecl = CommandDecl::new(
+    "demo.fault.get",
+    "Panic at once.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Observe(faulty_now),
+)
+.phase(Phase::Immediate)
+.examples(ONE);
+
+static FAULTY_NOW_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("demo")),
+    commands: &[&FAULTY_NOW],
+    topics: &[],
+};
+
+#[test]
+fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&FAULTY_NOW_SET).map(|_| ())
+    })?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    // Its move given, then a line whose handler panics in the step of the job.
+    let fault = "{\"call\":\"demo.fault.get\",\"args\":{},\"track\":0}";
+    let pending = start(&registry, &script_of(&[MOVE, fault]), serde_json::json!({}))?;
+    let job = pending.job.ok_or("a job")?;
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(crate::jobs::JobState::Failed)
+    );
+    assert_eq!(
+        registry.scripts.owed_count(),
+        1,
+        "the mark waits for the move"
+    );
+    settle(&registry, &runner, &mut track, 3);
+    assert_eq!(track.world.value, 1);
+    assert_eq!(registry.scripts.owed_count(), 0);
+    assert_eq!(places_taken(&mut track)?, 0);
+    Ok(())
+}
