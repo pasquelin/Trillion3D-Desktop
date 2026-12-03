@@ -2476,9 +2476,9 @@ mod tests {
     /// window, as read, is ours or gone (the order refused, and said), always removes the buttons
     /// and gives the values back, and tells where the content view was. Red if a window is put
     /// away without the order, or if an order on our window or on a window gone is carried out. The
-    /// order carried out after the values given back does not compile, and so cannot be posed (the
-    /// giving back takes the side). The drop of a head goes through no side: a window it would take
-    /// off the screen is seen on the real AppKit, by the shown test
+    /// order carried out after the values given back: the posed fault is refused by the compiler,
+    /// its refusal recorded (the giving back takes the side). The drop of a head goes through no
+    /// side: a window it would take off the screen is seen on the real AppKit, by the shown test
     /// `full_screen_head_dropped_after_the_exit_puts_nothing_away`.
     #[test]
     fn release_follows_the_give_back_order() {
