@@ -444,6 +444,9 @@ pub struct FrameConductor {
     /// The tracks and stages at home whose list of returns is over half full: kept as their
     /// inputs leave and come home, and as the lot of service takes their lists.
     returns_over_half: u32,
+    /// The tracks and stages out whose lot left with its list of returns over half full
+    /// (`left_over_half`): what holds the main service lot back, with a route that waits.
+    out_over_half: u32,
     /// An input at home was lent out of the conductor (`track_lot`, `image_input`): the count
     /// above is made again at the next cycle.
     returns_recount: bool,
@@ -749,6 +752,7 @@ impl FrameConductor {
             waiting: 0,
             blocked: 0,
             returns_over_half: 0,
+            out_over_half: 0,
             returns_recount: false,
             source: None,
             beat_image: None,
@@ -2118,9 +2122,18 @@ impl FrameConductor {
         let blocked = tracks()
             .filter(|entry| entry.blocked != Blocked::No)
             .count();
+        let out = tracks()
+            .filter(|entry| entry.flight.is_some() && entry.left_over_half)
+            .count()
+            + self
+                .stages
+                .iter()
+                .filter(|stage| stage.launched.is_some() && stage.left_over_half)
+                .count();
         usize::try_from(self.waiting).is_ok_and(|kept| kept == waiting)
             && usize::try_from(self.blocked).is_ok_and(|kept| kept == blocked)
             && usize::try_from(self.returns_over_half).is_ok_and(|kept| kept == over_half)
+            && usize::try_from(self.out_over_half).is_ok_and(|kept| kept == out)
     }
 
     /// Serves the images the system asked for, before any stage is asked for its image: the
@@ -2300,6 +2313,8 @@ impl FrameConductor {
         let Some(flight) = entry.flight.take() else {
             return;
         };
+        // Back: counted out by what it left with.
+        count_change(&mut self.out_over_half, entry.left_over_half, false);
         self.touched.track(track);
         let played = steps_played(&flight.plan, &back.report, back.outcome);
         sim.clock.complete_lot(&flight.plan, played);
@@ -2424,6 +2439,11 @@ impl FrameConductor {
         ) else {
             return;
         };
+        count_change(
+            &mut self.out_over_half,
+            entry.flight.is_some() && entry.left_over_half,
+            false,
+        );
         entry.flight = None;
         self.touched.track(track);
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
@@ -2894,6 +2914,11 @@ impl FrameConductor {
             core::mem::swap(&mut input.taken, &mut stage.spare_taken);
         }
         let image = input.image;
+        count_change(
+            &mut self.out_over_half,
+            stage.launched.is_some() && stage.left_over_half,
+            false,
+        );
         let launched = stage.launched.take().unwrap_or(now);
         let load = FrameLoad {
             cpu_ns: now.saturating_since(launched).0,
@@ -3114,18 +3139,13 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         // Whether the main service lot is held back, as the cycle finds it before any lot of this
-        // loop leaves; read only when the main track asks for its service. A track before the
-        // main one in the table may leave in this loop before the main track's turn, and change
-        // what holds it back: then it is read now.
-        let mut held_back = match self.main_track {
-            Some(main) if main.to_raw() > 0 => Some(self.main_service_held_back()),
-            _ => None,
-        };
+        // loop leaves.
+        let held_back = self.main_track.is_some() && self.main_service_held_back();
         self.service_held = false;
         self.main_steps_held = false;
         if let Some(main) = self.main_track
+            && held_back
             && self.lot_home(main).is_some_and(|lot| lot.asks_service())
-            && self.held_back_as_found(&mut held_back)
         {
             // The main track plays no step until its service leaves:
             // a track that waits on its steps is asked again, or both would wait forever.
@@ -3194,11 +3214,11 @@ impl FrameConductor {
                     .as_deref()
                     .is_some_and(|load| !load.entries.is_empty());
                 let other = !demand.is_empty() || wants || due || refused;
-                // Looked at only when no other reason launches the lot: a walk of the tracks and
-                // stages at home, said in the journal only when it is the one reason.
+                // Looked at only when no other reason launches the lot, and said in the journal
+                // only when it is the one reason.
                 let returns_half = !other && self.returns_over_half_at_home();
                 let asked = other || returns_half;
-                let held = asked && self.held_back_as_found(&mut held_back);
+                let held = asked && held_back;
                 if held {
                     self.status.settings_held_back += 1;
                     self.service_held = true;
@@ -3237,30 +3257,10 @@ impl FrameConductor {
         }
     }
 
-    /// Whether the main service lot is held back, `found` keeping what `launch_tracks` read:
-    /// read once, at its first use.
-    #[inline]
-    fn held_back_as_found(&self, found: &mut Option<bool>) -> bool {
-        *found.get_or_insert_with(|| self.main_service_held_back())
-    }
-
-    /// Whether the main service lot is held back: a buffer of the
-    /// route waits for a place, or a track or stage in flight left with its list of returns
-    /// over half full.
+    /// Whether the main service lot is held back: a track or stage in flight left with its list
+    /// of returns over half full (counted), or a buffer of the route waits for a place.
     fn main_service_held_back(&self) -> bool {
-        if self.route_waits() {
-            return true;
-        }
-        let tracks = self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.flight.is_some() && entry.left_over_half);
-        tracks
-            || self
-                .stages
-                .iter()
-                .any(|stage| stage.launched.is_some() && stage.left_over_half)
+        self.out_over_half != 0 || self.route_waits()
     }
 
     /// Whether a track or stage at home, or a list gathered from the master, has its list of
@@ -3778,7 +3778,9 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = over_half;
+                // Its list leaves home: counted out instead, by what it left with.
                 count_change(&mut self.returns_over_half, over_half, false);
+                count_change(&mut self.out_over_half, false, over_half);
                 block(entry, &mut self.blocked, Blocked::No);
                 entry.retry_at = None;
                 // A lot of no step does not spend the step of the image.
@@ -4033,6 +4035,7 @@ impl FrameConductor {
                 stage.system_asked = false;
                 stage.left_over_half = over_half;
                 count_change(&mut self.returns_over_half, over_half, false);
+                count_change(&mut self.out_over_half, false, over_half);
                 stage.next_image += 1;
                 stage.images += 1;
                 self.in_flight += 1;

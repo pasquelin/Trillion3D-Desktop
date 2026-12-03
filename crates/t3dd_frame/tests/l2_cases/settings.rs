@@ -14,8 +14,8 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    locked, main_service, spec, wait_for, within,
+    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
+    image_graph, locked, main_service, spec, wait_for, within,
 };
 
 #[test]
@@ -272,13 +272,14 @@ fn full_mailbox_holds_back_the_main_service() {
 }
 
 /// A track before the main one in the table, home with its list of returns over half full, and
-/// the main track, whose next lot of service is due at the step after `now`.
+/// the main track, whose next lot of service is due at the step after `now` if it was asked.
 struct BeforeOverHalf {
     rig: Rig,
     before: TrackId,
     main: TrackId,
     now: u64,
-    _probes: [Arc<Probe>; 2],
+    /// The probes of the track before and of the main track.
+    probes: [Arc<Probe>; 2],
     _script: Arc<ServiceScript>,
 }
 
@@ -289,8 +290,8 @@ fn services_of(rig: &Rig, track: TrackId) -> u64 {
         .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }
 
-/// Sets up a `BeforeOverHalf`.
-fn before_over_half() -> BeforeOverHalf {
+/// Sets up a `BeforeOverHalf`, its service due at the step after `now` if `due_next`.
+fn before_over_half(due_next: bool) -> BeforeOverHalf {
     let settings = FrameSettings {
         settings_mailbox_slots: 2,
         ..FrameSettings::default()
@@ -316,7 +317,7 @@ fn before_over_half() -> BeforeOverHalf {
     // asks for it there, by its deadline alone.
     let due = Nanos(now + 7 * STEP_120);
     for value in 1..=3 {
-        if value == 3 {
+        if value == 3 && due_next {
             locked(&script.dues).push_back(Some(due));
         }
         script.write("trial.track.weight@before", value);
@@ -342,9 +343,65 @@ fn before_over_half() -> BeforeOverHalf {
         before,
         main,
         now,
-        _probes: [before_probe, main_probe],
+        probes: [before_probe, main_probe],
         _script: script,
     }
+}
+
+/// A track out on a lot that left, at a cycle before, with its list of returns over half full
+/// holds back the service the main track asks for, until the lot is home; the lot of service
+/// that then leaves takes the list.
+#[test]
+fn a_lot_out_with_its_list_over_half_holds_the_main_service() {
+    within(|| {
+        let BeforeOverHalf {
+            mut rig,
+            before,
+            main,
+            mut now,
+            probes,
+            ..
+        } = before_over_half(false);
+        let services = services_of(&rig, main);
+        let held = rig.conductor.status().settings_held_back;
+        {
+            let [before_probe, _] = &probes;
+            let _hold = Lift::holding(&before_probe.hold);
+            // The track before leaves with its list and stays out; nothing asks for the service.
+            now += STEP_120;
+            rig.cycle(Nanos(now));
+            assert!(rig.conductor.in_flight_of(before), "the track before left");
+            assert_eq!(services_of(&rig, main), services);
+            wait_for("the main track home", || {
+                rig.cycle(Nanos(now));
+                !rig.conductor.in_flight_of(main)
+            });
+            // At a later cycle, the main track asks for its service: the lot out holds it back.
+            rig.ask_service(main);
+            rig.cycle(Nanos(now));
+            assert!(
+                rig.conductor.in_flight_of(before),
+                "the track before is out"
+            );
+            assert_eq!(
+                services_of(&rig, main),
+                services,
+                "held back while the lot is out"
+            );
+            assert!(rig.conductor.status().settings_held_back > held);
+        }
+        // Let go: the lot comes home, the service leaves and takes the list.
+        rig.settle(Nanos(now));
+        assert_eq!(
+            services_of(&rig, main),
+            services + 1,
+            "the service left once the lot was home"
+        );
+        assert!(
+            rig.home_lot(before).returns.is_empty(),
+            "the lot of service took the list"
+        );
+    });
 }
 
 /// The hold of the main service lot is read as the cycle finds it before any lot of the cycle
@@ -361,7 +418,7 @@ fn the_hold_of_the_main_service_is_read_before_the_lots_of_the_cycle() {
             main,
             mut now,
             ..
-        } = before_over_half();
+        } = before_over_half(true);
         let services = services_of(&rig, main);
         let held = rig.conductor.status().settings_held_back;
         // One cycle: the track before leaves first, its list over half full; the main track asks
@@ -402,7 +459,7 @@ fn a_list_of_returns_filled_at_home_asks_for_the_main_service() {
             main,
             now,
             ..
-        } = before_over_half();
+        } = before_over_half(false);
         let services = services_of(&rig, main);
         // At the same instant: no step is due, and nothing else asks for the service.
         rig.settle(Nanos(now));
