@@ -743,11 +743,31 @@ mod apple {
             made: &Made,
             inside: impl FnOnce(&mut Self, &mut Option<FullScreenHead>, HeadAnswer) -> Result<T, String>,
         ) -> Result<T, String> {
+            self.with_head_and_originals(made, |session, head, answer, _| {
+                inside(session, head, answer)
+            })
+        }
+
+        /// As [`Session::with_head`], `inside` given also the window's own close, minimize and
+        /// zoom, read in full screen before the first call, while the head holds none of its own:
+        /// once its buttons are in the content view, the search by kind gives one of them
+        /// (presentation.md 16.16 (a), the original buttons kept by the head).
+        fn with_head_and_originals<T>(
+            &mut self,
+            made: &Made,
+            inside: impl FnOnce(
+                &mut Self,
+                &mut Option<FullScreenHead>,
+                HeadAnswer,
+                [Retained<NSButton>; 3],
+            ) -> Result<T, String>,
+        ) -> Result<T, String> {
             self.through_full_screen(made, |session| {
+                let originals = buttons_of(&made.appkit)?;
                 let mut head = None;
                 let ran = session
                     .hold(made, &mut head)
-                    .and_then(|answer| inside(session, &mut head, answer));
+                    .and_then(|answer| inside(session, &mut head, answer, originals));
                 if let Some(head) = head.take() {
                     session.release(head);
                 }
@@ -1972,33 +1992,23 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: the window that holds our close button in full screen is not ours,
-    /// its content view hidden, and it ignores the mouse; the state says `Hidden`. A note says
-    /// whether it existed at the call that follows the entry. Red if one of those is not so (the
-    /// stop of presentation.md 16.12 (a)).
+    /// presentation.md 16.10: the window that holds our close button in full screen (read before
+    /// the first call, while the head holds no button: presentation.md 16.16 (a)) is not ours, its
+    /// content view hidden, and it ignores the mouse; the state says `Hidden`. A note says whether
+    /// it existed at the call that follows the entry. Red if one of those is not so (the stop of
+    /// presentation.md 16.12 (a)).
     fn full_screen_head_hides_the_bar(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
-        session.with_head(&made, |_, _, answer| {
+        session.with_head_and_originals(&made, |_, _, answer, originals| {
             let (_, bar, _) = held(answer)?;
             println!("    note: at the call that follows the entry, the bar is {bar:?}");
             check(bar == BarState::Hidden, || {
                 format!("the state of the bar is {bar:?}")
             })?;
-            let close = made
-                .appkit
-                .standardWindowButton(NSWindowButton::CloseButton)
-                .ok_or("no close button")?;
-            let window = close.window().ok_or("our close button is in no window")?;
-            check(
-                Retained::as_ptr(&window) != Retained::as_ptr(&made.appkit),
-                || "our close button is in our own window".to_owned(),
-            )?;
-            let content = window
-                .contentView()
-                .ok_or("the window of the bar has no content view")?;
+            let (window, content) = bar_of(&made.appkit, &originals[CLOSE])?;
             check(content.isHidden(), || {
                 "the content view of the bar is not hidden".to_owned()
             })?;
@@ -2009,8 +2019,10 @@ mod apple {
         })
     }
 
-    /// presentation.md 16.10: a second call, nothing changed, answers `wrote: false`, and no frame
-    /// of the buttons made moves. Red if it says it wrote, or a frame moved. (Its allocations:
+    /// presentation.md 16.10: a second call, nothing changed, answers `wrote: false`, finds the
+    /// bar and keeps it hidden (`Hidden`), and no frame of the buttons made moves. Red if it says
+    /// it wrote, if the bar is another (the window's own buttons looked for by their kind at every
+    /// call: `InWindow`, presentation.md 16.16 (a)), or a frame moved. (Its allocations:
     /// `full_screen_head_second_call_allocates_nothing`.)
     fn full_screen_head_second_call_writes_nothing(session: &mut Session) -> Ran {
         if !session.shown {
@@ -2022,8 +2034,11 @@ mod apple {
             let _ = held(answer)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
             let first = made_seen(&made.appkit, &buttons);
-            let (_, _, wrote) = held(session.hold(&made, head)?)?;
+            let (_, bar, wrote) = held(session.hold(&made, head)?)?;
             check(!wrote, || "the second call wrote".to_owned())?;
+            check(bar == BarState::Hidden, || {
+                format!("at the second call, the bar is {bar:?}")
+            })?;
             check(made_seen(&made.appkit, &buttons).same(&first), || {
                 "a frame of a button made moved".to_owned()
             })?;
@@ -2119,8 +2134,11 @@ mod apple {
     }
 
     /// presentation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
-    /// allocate nothing. Red if they allocate (a test of allocation, without debug assertions:
-    /// the step `bridge-alloc`, with `--shown`).
+    /// allocate nothing. Before the count is read, the answer measured is checked to be `Held {
+    /// bar: Hidden, wrote: false }`: the path measured is the one of a bar found and compared to
+    /// the one held, the window's own buttons read through the references the head keeps
+    /// (presentation.md 16.16 (a)). Red if the path is another, or if they allocate (a test of
+    /// allocation, without debug assertions: the step `bridge-alloc`, with `--shown`).
     fn full_screen_head_second_call_allocates_nothing(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2138,8 +2156,11 @@ mod apple {
             });
             let (band, answer) = read.ok_or("the measure ran nothing")?;
             band.map_err(|error| format!("read_menu_band refused: {error}"))?;
-            let (_, _, wrote) = held(answer.map_err(|error| format!("hold refused: {error}"))?)?;
+            let (_, bar, wrote) = held(answer.map_err(|error| format!("hold refused: {error}"))?)?;
             check(!wrote, || "the second call wrote".to_owned())?;
+            check(bar == BarState::Hidden, || {
+                format!("the path measured is not the one of a bar found: the bar {bar:?}")
+            })?;
             check(counted.count_total == 0, || {
                 format!("{} allocations", counted.count_total)
             })?;
@@ -2208,28 +2229,30 @@ mod apple {
     }
 
     /// presentation.md 16.10: the head held, the window out of full screen, then the head given
-    /// back and the buttons of the system placed (F35). Red if a button made is still in a window,
-    /// if the content view of the bar given back is still hidden, if a button of the window has
-    /// a hidden ancestor, or if they are not at the row. Notes say whether, out of full screen and
-    /// before the giving back, the hidden view came back with the bar into our window
-    /// (presentation.md 16.12 (f)).
+    /// back and the buttons of the system placed (F35). The window's own close is read in full
+    /// screen before the first call, while the head holds no button, and the bar through it
+    /// (presentation.md 16.16 (a)). Red if the bar is not found while the head holds (what is read
+    /// said, presentation.md 16.12 (a)), if a button made is still in a window, if the content
+    /// view of the bar given back is still hidden, if a button of the window has a hidden
+    /// ancestor, or if they are not at the row. Notes say whether, out of full screen and before
+    /// the giving back, the hidden view came back with the bar into our window (presentation.md
+    /// 16.12 (f)).
     fn full_screen_head_given_back_then_system_buttons_back(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let PlacedWindow { made, system, .. } = placed_window(session)?;
-        let (head, buttons, bar_content) = session.through_full_screen(&made, |session| {
-            let mut head = None;
-            let _ = held(session.hold(&made, &mut head)?)?;
-            let buttons = made_buttons(&made.appkit, system.side())?;
-            let bar_content = detached_bar(&made.appkit).map(|(_, content)| content);
-            Ok((head, buttons, bar_content))
-        })?;
+        let (head, buttons, close, bar_content) =
+            session.through_full_screen(&made, |session| {
+                let [close, ..] = buttons_of(&made.appkit)?;
+                let mut head = None;
+                let _ = held(session.hold(&made, &mut head)?)?;
+                let buttons = made_buttons(&made.appkit, system.side())?;
+                let (_, bar_content) = bar_of(&made.appkit, &close)
+                    .map_err(|read| format!("the head held, the bar not found: {read}"))?;
+                Ok((head, buttons, close, bar_content))
+            })?;
         let head = head.ok_or("no head held")?;
-        let close = made
-            .appkit
-            .standardWindowButton(NSWindowButton::CloseButton)
-            .ok_or("no close button")?;
         let back_in_ours = close
             .window()
             .is_some_and(|window| Retained::as_ptr(&window) == Retained::as_ptr(&made.appkit));
@@ -2237,10 +2260,10 @@ mod apple {
             "    note: out of full screen, before the giving back: close is {} our window; the \
              content view of the bar {}",
             if back_in_ours { "in" } else { "out of" },
-            match &bar_content {
-                Some(content) if content.isHidden() => "still hidden",
-                Some(_) => "shown",
-                None => "not found",
+            if bar_content.isHidden() {
+                "still hidden"
+            } else {
+                "shown"
             }
         );
         let given = session.release(head);
@@ -2250,11 +2273,9 @@ mod apple {
                 format!("button {index} made is still in a window")
             })?;
         }
-        if let Some(content) = &bar_content {
-            check(!content.isHidden(), || {
-                "the content view of the bar given back is still hidden".to_owned()
-            })?;
-        }
+        check(!bar_content.isHidden(), || {
+            "the content view of the bar given back is still hidden".to_owned()
+        })?;
         for (index, button) in buttons_of(&made.appkit)?.iter().enumerate() {
             check(!button.isHiddenOrHasHiddenAncestor(), || {
                 format!("button {index} of the window has a hidden ancestor")
@@ -2352,16 +2373,27 @@ mod apple {
     }
 
     /// The window that holds our close button, if it is not ours (the detached bar of the full
-    /// screen), and its content view.
+    /// screen), and its content view; close looked for by its kind, which gives the window's own
+    /// only while no button of a head is in the content view (presentation.md 16.16 (a)).
     fn detached_bar(window: &NSWindow) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
-        let bar = window
-            .standardWindowButton(NSWindowButton::CloseButton)?
-            .window()?;
+        let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
+        bar_of(window, &close).ok()
+    }
+
+    /// The window that holds `close`, the window's own close, and its content view; what is read
+    /// if it is in no window, in our own window, or in a window without a content view.
+    fn bar_of(
+        window: &NSWindow,
+        close: &NSButton,
+    ) -> Result<(Retained<NSWindow>, Retained<NSView>), String> {
+        let bar = close.window().ok_or("our close button is in no window")?;
         if Retained::as_ptr(&bar) == core::ptr::from_ref(window) {
-            return None;
+            return Err("our close button is in our own window".to_owned());
         }
-        let content = bar.contentView()?;
-        Some((bar, content))
+        let content = bar
+            .contentView()
+            .ok_or("the window of the bar has no content view")?;
+        Ok((bar, content))
     }
 
     /// A head dropped without the giving back (an owner that lets it go, a `?` that returns early)
@@ -2490,18 +2522,27 @@ mod apple {
     /// window answers the action of close and of zoom (without a target, the action goes up from
     /// our view, the first responder, to the window). Notes say the names of the actions, whether
     /// the factory gave a target, and whether each action is the one of the button of the window of
-    /// the same rank. Red if one of those is not so: the stop of presentation.md 16.12 (c). The
-    /// click itself is looked at by hand.
+    /// the same rank, read in full screen before the first call, while the head holds no button
+    /// (presentation.md 16.16 (a)). Red if one of those is not so: the stop of presentation.md
+    /// 16.12 (c); red too if a button of the window so read is one of the head's (compared by
+    /// address). The click itself is looked at by hand.
     fn full_screen_head_buttons_act(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
-        session.with_head(&made, |_, _, answer| {
+        session.with_head_and_originals(&made, |_, _, answer, originals| {
             let _ = held(answer)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
-            let originals = buttons_of(&made.appkit)?;
+            for (rank, original) in originals.iter().enumerate() {
+                check(
+                    buttons
+                        .iter()
+                        .all(|button| Retained::as_ptr(button) != Retained::as_ptr(original)),
+                    || format!("button {rank} of the window read is one of the head's"),
+                )?;
+            }
             for rank in [CLOSE, ZOOM] {
                 let action = buttons[rank]
                     .action()
