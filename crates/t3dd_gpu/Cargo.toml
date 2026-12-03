@@ -18,8 +18,8 @@ design = "docs/design/gpu.md"
 # t3dd_module through the definition of the module `gpu`; t3dd_alloc through the account of
 # the module that asks a resource; t3dd_tasks through the nodes of an image, which the graph of
 # the scheduler runs; t3dd_frame through the handle that wakes the conductor, which `arm_wake`
-# takes.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame"]
+# takes; t3dd_ecs through the world `module_device` reads the device of the module from.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs"]
 
 [features]
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
