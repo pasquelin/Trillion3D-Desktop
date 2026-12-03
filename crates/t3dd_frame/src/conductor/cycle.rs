@@ -432,6 +432,9 @@ pub struct FrameConductor {
     /// The lists of the main service state, reserved while it is out.
     spare_owner_lists: SpareOwnerLists,
     in_flight: usize,
+    /// The tracks whose steps wait on the lot of another track (`TrackEntry::waits_on`): none,
+    /// and no track is looked at for it.
+    waiting: u32,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
     /// the phase master's image leaves at the beat (§3.16).
@@ -486,6 +489,31 @@ fn track_lot(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut TrackLot> {
 #[inline]
 fn mail_waits(seen: &mut Option<bool>, carrier: &mut Option<Box<dyn RunInput>>) -> bool {
     *seen.get_or_insert_with(|| track_lot(carrier).is_some_and(|lot| !lot.mailbox.is_empty()))
+}
+
+/// Sets the track whose lot of steps `entry` waits on, `waiting` counting the tracks that wait
+/// on one.
+#[inline]
+fn wait_on(entry: &mut TrackEntry, waiting: &mut u32, on: Option<TrackId>) {
+    match (entry.waits_on.is_some(), on.is_some()) {
+        (false, true) => *waiting = waiting.saturating_add(1),
+        (true, false) => *waiting = waiting.saturating_sub(1),
+        _ => {}
+    }
+    entry.waits_on = on;
+}
+
+/// Every track of `entries` that waits on the lot of `track` is asked again: a pass over the
+/// tracks only while one waits, `waiting` counting them.
+fn release_waiting_on(entries: &mut [Option<TrackEntry>], waiting: &mut u32, track: TrackId) {
+    if *waiting == 0 {
+        return;
+    }
+    for entry in entries.iter_mut().flatten() {
+        if entry.waits_on == Some(track) {
+            wait_on(entry, waiting, None);
+        }
+    }
 }
 
 /// The input of a stage's images, from its carrier.
@@ -691,6 +719,7 @@ impl FrameConductor {
             gathered_returns: Vec::with_capacity(owners),
             spare_owner_lists: SpareOwnerLists::default(),
             in_flight: 0,
+            waiting: 0,
             source: None,
             beat_image: None,
             markers: None,
@@ -825,9 +854,9 @@ impl FrameConductor {
         hook: Option<Box<dyn TrackHook>>,
     ) -> Result<(), FrameError> {
         self.tracks.find(track)?;
-        if let Some(entry) = self.entry_mut(track) {
+        if let Some(entry) = entry_in(&mut self.entries, track) {
             entry.hook = hook;
-            entry.waits_on = None;
+            wait_on(entry, &mut self.waiting, None);
         }
         Ok(())
     }
@@ -1872,13 +1901,14 @@ impl FrameConductor {
                 kinds = kinds.with(flight.kind);
             }
         }
-        // A lot of steps another track waits on: one pass over the waiting tracks.
-        let waited_on = self
-            .entries
-            .iter()
-            .flatten()
-            .filter_map(|entry| entry.waits_on)
-            .any(|track| self.in_flight_of(track));
+        // A lot of steps another track waits on: one pass over the tracks, only while one waits.
+        let waited_on = self.waiting != 0
+            && self
+                .entries
+                .iter()
+                .flatten()
+                .filter_map(|entry| entry.waits_on)
+                .any(|track| self.in_flight_of(track));
         if waited_on {
             kinds = kinds.with(LotKind::Step);
         }
@@ -2030,7 +2060,23 @@ impl FrameConductor {
             self.touched.clear();
             self.status_board = Some(board);
         }
+        debug_assert!(
+            self.counts_agree(),
+            "a count kept beside the tracks differs from them"
+        );
         Ok(report)
+    }
+
+    /// Whether the counts kept beside the tracks say what a pass over them would say: checked
+    /// after each cycle by the builds that keep their assertions, never by a build shipped.
+    fn counts_agree(&self) -> bool {
+        let waiting = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|entry| entry.waits_on.is_some())
+            .count();
+        usize::try_from(self.waiting).is_ok_and(|kept| kept == waiting)
     }
 
     /// Serves the images the system asked for, before any stage is asked for its image: the
@@ -2282,11 +2328,7 @@ impl FrameConductor {
         self.rest.moved(before, sim.state);
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
-        for other in self.entries.iter_mut().flatten() {
-            if other.waits_on == Some(track) {
-                other.waits_on = None;
-            }
-        }
+        release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if is_main {
             if markers && stepped {
                 let image = self.next_shown();
@@ -3034,11 +3076,7 @@ impl FrameConductor {
             // The main track plays no step until its service leaves:
             // a track that waits on its steps is asked again, or both would wait forever.
             self.main_steps_held = true;
-            for entry in self.entries.iter_mut().flatten() {
-                if entry.waits_on == Some(main) {
-                    entry.waits_on = None;
-                }
-            }
+            release_waiting_on(&mut self.entries, &mut self.waiting, main);
         }
         // Read once for the loop: no port is replaced, and no image leaves, while it runs.
         let port_room = self.port.capacity();
@@ -3568,7 +3606,7 @@ impl FrameConductor {
                     cap = max_ticks.max(1);
                 }
                 LotChoice::NotYet { wake_on } => {
-                    entry.waits_on = Some(wake_on);
+                    wait_on(entry, &mut self.waiting, Some(wake_on));
                     return StepsLaunch::Nothing;
                 }
             }
