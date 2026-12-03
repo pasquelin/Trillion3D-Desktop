@@ -41,7 +41,7 @@ pub(crate) struct ValueError {
     /// Where in the text.
     pub(crate) span: TextSpan,
     /// What, with the path of the field and what it admits.
-    pub(crate) message: String,
+    pub(crate) message: Box<str>,
 }
 
 /// How the syntax of a value is given to the reader.
@@ -70,6 +70,9 @@ pub(crate) struct ValueReader<'i> {
     /// from one value to the next: once the first values have grown them, a reading allocates
     /// nothing for them.
     stacks: ReaderStacks,
+    /// Where the text of each fault is written, emptied for each: the fault receives an exact
+    /// copy, one allocation per text.
+    text: String,
 }
 
 /// A set made for the reading, and the defaults of the host it starts each value from.
@@ -85,6 +88,7 @@ impl<'i> ValueReader<'i> {
             sets: FastMap::default(),
             sorts: Vec::new(),
             stacks: ReaderStacks::new(),
+            text: String::new(),
         }
     }
 
@@ -144,15 +148,16 @@ impl<'i> ValueReader<'i> {
 
     /// The refusal of the value just read at `slot` for the setting per key `key`, declared by
     /// `decl` in `set` and holding `kind`, when it lies out of the bounds of its list, at
-    /// `span`; `None` within them. Only the value read is checked, against the bounds the list
-    /// gives each of its items: a key refused before never refuses this one, and reading N keys
-    /// costs N checks.
+    /// `span`, its text written in `text`; `None` within them. Only the value read is checked,
+    /// against the bounds the list gives each of its items: a key refused before never refuses
+    /// this one, and reading N keys costs N checks.
     fn keyed_bounds(
         &mut self,
         (set, key, decl): (&'static SettingSetDecl, SettingKey, &'static SettingDecl),
         (slot, kind): (usize, Option<SettingKind>),
         span: TextSpan,
         item: &'static TypeDesc,
+        text: &mut String,
     ) -> Option<ValueError> {
         let field = self.field_desc(key)?;
         let range = field.range?;
@@ -171,6 +176,7 @@ impl<'i> ValueReader<'i> {
             item,
             kind,
             None,
+            text,
         ))
     }
 
@@ -219,14 +225,17 @@ impl<'i> ValueReader<'i> {
         let mut sorts = core::mem::take(&mut self.sorts);
         sorts.clear();
         let mut stacks = core::mem::take(&mut self.stacks);
+        let mut text = core::mem::take(&mut self.text);
         let faults = Faults {
             before: errors.len(),
             errors,
             sorts: &mut sorts,
+            text: &mut text,
             lines,
             key,
         };
         let read = self.read_into(key, syntax, faults, &mut stacks, max_list_items);
+        self.text = text;
         self.stacks = stacks;
         self.sorts = sorts;
         read
@@ -265,7 +274,7 @@ impl<'i> ValueReader<'i> {
                         faults.push(ValueError {
                             code: codes::WRONG_TYPE,
                             span: syntax.span,
-                            message: String::from("a setting per key without its list of keys"),
+                            message: Box::from("a setting per key without its list of keys"),
                         });
                         return None;
                     };
@@ -327,7 +336,7 @@ impl<'i> ValueReader<'i> {
             }
             faults.keep(reading, &error, None);
         }
-        if let Some(first) = faults.first_mut() {
+        if faults.any() {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
             // and how it is written (amendment 19, point 45 (c)).
             // Not for a text, where `auto` is a text like another (point 48 (d)).
@@ -336,12 +345,10 @@ impl<'i> ValueReader<'i> {
                     kind.shape == Shape::Optional && kind.scalar != ScalarKind::Text
                 })
             {
-                first.message = format!(
-                    "{}; `auto` is the rule of a derived default, which this setting has not: \
-                     its empty value is written `{{}}` in a file of the author, `null` in JSON",
-                    first.message
-                )
-                .into_boxed_str();
+                faults.complete_first(
+                    "; `auto` is the rule of a derived default, which this setting has not: \
+                     its empty value is written `{}` in a file of the author, `null` in JSON",
+                );
             }
             return None;
         }
@@ -349,8 +356,13 @@ impl<'i> ValueReader<'i> {
         // alone: the value read is checked against them, and put back to its default when
         // refused, so that nothing of it stays in the set of the reading.
         if let Some(at) = slot
-            && let Some(error) =
-                self.keyed_bounds((set, key, decl), (as_index(at), kind), span, root_desc)
+            && let Some(error) = self.keyed_bounds(
+                (set, key, decl),
+                (as_index(at), kind),
+                span,
+                root_desc,
+                faults.text,
+            )
         {
             faults.push(error);
             self.start_from_default(set, field, slot);
@@ -467,14 +479,27 @@ struct Faults<'f, 'l> {
     before: usize,
     /// Each sort met at an item, with the rank of its `FileError` in `errors`.
     sorts: &'f mut Vec<(FaultSort, usize)>,
+    /// Where the text of each fault is written, emptied for each.
+    text: &'f mut String,
     lines: &'f LineIndex<'l>,
     key: SettingKey,
 }
 
 impl Faults<'_, '_> {
-    /// The first error of the entry, when it has one.
-    fn first_mut(&mut self) -> Option<&mut FileError> {
-        self.errors.get_mut(self.before)
+    /// Whether the entry has an error.
+    fn any(&self) -> bool {
+        self.errors.len() > self.before
+    }
+
+    /// Adds `more` to the text of the first error of the entry, when it has one: the whole
+    /// text written in the working text, its copy taken in one allocation.
+    fn complete_first(&mut self, more: &str) {
+        if let Some(first) = self.errors.get_mut(self.before) {
+            self.text.clear();
+            self.text.push_str(&first.message);
+            self.text.push_str(more);
+            first.message = Box::from(self.text.as_str());
+        }
     }
 
     /// Keeps `error`, a fault in its own `FileError`, at no item.
@@ -527,12 +552,14 @@ impl Faults<'_, '_> {
                 );
             }
         }
-        self.push(value_error(
+        let error = value_error(
             &named,
             reading.root,
             reading.kind,
             Some(reading.cap),
-        ));
+            self.text,
+        );
+        self.push(error);
         if let (Some((rank, _)), Some(kept)) = (item, self.errors.last_mut()) {
             kept.element = Some(rank);
         }
@@ -588,12 +615,14 @@ impl ItemCount {
 }
 
 /// An error of the reader, in the codes of the domain `setting`. A list refused at the cap
-/// `cap` of every list (`setting.max_list_items`) names the setting that caps it.
+/// `cap` of every list (`setting.max_list_items`) names the setting that caps it. Its text is
+/// written in `text`, emptied first, and the error takes an exact copy of it: one allocation.
 fn value_error(
     error: &ReadError,
     root: &'static TypeDesc,
     kind: Option<SettingKind>,
     cap: Option<u32>,
+    text: &mut String,
 ) -> ValueError {
     let choice = kind.is_some_and(|kind| {
         matches!(
@@ -613,11 +642,11 @@ fn value_error(
         | ReflectError::PatternMismatch => codes::WRONG_TYPE,
         _ => codes::FILE_INVALID,
     };
-    let mut message = String::new();
-    if error.write_with_names(root, &mut message).is_err() {
+    text.clear();
+    if error.write_with_names(root, text).is_err() {
         // Writing into a `String` cannot fail; the plain form stays.
-        message.clear();
-        let _ = write!(message, "{error}");
+        text.clear();
+        let _ = write!(text, "{error}");
     }
     // A list past the cap of every list says which setting to raise, as a command refusing
     // it does.
@@ -625,12 +654,12 @@ fn value_error(
         && let Some(cap) = cap
         && matches!(error.admitted, Admitted::Length(length) if length.max == cap)
     {
-        let _ = write!(message, "; {}", ListCapText { max: cap });
+        let _ = write!(text, "; {}", ListCapText { max: cap });
     }
     // A text that is no key says the form of a key (amendment 19, point 45 (b)).
     if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {
         let _ = write!(
-            message,
+            text,
             "; a name key is a lowercase letter, then lowercase letters, digits and `_`, \
              {} bytes at most",
             t3dd_base::NAME_KEY_MAX_BYTES
@@ -639,7 +668,7 @@ fn value_error(
     ValueError {
         code,
         span: error.span,
-        message,
+        message: Box::from(text.as_str()),
     }
 }
 
@@ -727,6 +756,22 @@ mod tests {
         });
         assert_eq!(read, Some(EntryValue::Value(SettingValue::Unsigned(100))));
         assert_eq!(counted.count_total, 0, "allocations of a value admitted");
+        let counted = allocation_counter::measure(|| {
+            read = reader.read(key, &refused, (&mut errors, &lines), cap);
+        });
+        assert_eq!(read, None);
+        let [error] = errors.as_slice() else {
+            panic!("one error: {errors:?}");
+        };
+        assert_eq!(error.code, codes::OUT_OF_RANGE);
+        // Its text alone, allocated once at its own length: the reader of the reflection
+        // allocates nothing more for a number out of the bounds of a setting.
+        assert_eq!(
+            (counted.count_total, counted.bytes_total),
+            (1, u64::try_from(error.message.len()).unwrap_or(u64::MAX)),
+            "allocations and bytes of a value refused: {}",
+            error.message
+        );
     }
 
     #[test]
