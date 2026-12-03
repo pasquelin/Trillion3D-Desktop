@@ -686,4 +686,33 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn a_walk_starts_at_the_archetype_of_its_first_chunk() -> Result<(), EcsError> {
+        let mut state = QueryState::<&Gauge0>::new(&types()?)?;
+        // Archetypes of 0, 3, 0, 2, 0, 0, 4 and 0 chunks: empty ones first, between, last.
+        state.ends = vec![0, 3, 3, 5, 5, 5, 9, 9];
+        state.planned_layouts = Some(7);
+        // Each rank (in an archetype, at a border, after empty ones, past the end): the place
+        // of the first archetype that holds a chunk at or after it, and its first chunk.
+        let expected = [
+            (0, (1, 0)),
+            (1, (1, 0)),
+            (2, (1, 0)),
+            (3, (3, 3)),
+            (4, (3, 3)),
+            (5, (6, 5)),
+            (8, (6, 5)),
+            (9, (8, 9)),
+            (100, (8, 9)),
+        ];
+        for (first, start) in expected {
+            assert_eq!(state.walk_start(first, 7), start, "from {first}");
+        }
+        // The layouts changed since the plan, or no plan: from the first archetype.
+        assert_eq!(state.walk_start(4, 8), (0, 0));
+        state.planned_layouts = None;
+        assert_eq!(state.walk_start(4, 7), (0, 0));
+        Ok(())
+    }
 }
