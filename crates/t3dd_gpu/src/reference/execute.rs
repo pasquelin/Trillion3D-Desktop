@@ -1069,40 +1069,7 @@ impl ReferenceExecution {
     fn present_of(&self, case: u32) -> Option<CasePresent> {
         self.case(case).and_then(|mut held| held.present.take())
     }
-}
 
-/// The shape of the rank `rank` of `shapes` while its occupant is of `generation` (see
-/// `ReferenceExecution::shape`).
-fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape> {
-    let cell = shapes.get(widen(rank))?;
-    // Acquire: the words `note_shape` wrote before it published this generation.
-    if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
-        return None;
-    }
-    let sort = match cell.sort.load(Ordering::Relaxed) {
-        1 => Sort::Buffer,
-        2 => Sort::Texture,
-        _ => Sort::None,
-    };
-    let format = cell.format.load(Ordering::Relaxed);
-    let shape = Shape {
-        sort,
-        bytes: cell.bytes.load(Ordering::Relaxed),
-        usage: cell.usage.load(Ordering::Relaxed),
-        width: cell.width.load(Ordering::Relaxed),
-        height: cell.height.load(Ordering::Relaxed),
-        mips: cell.mips.load(Ordering::Relaxed),
-        layers: cell.layers.load(Ordering::Relaxed),
-        samples: cell.samples.load(Ordering::Relaxed),
-        format: TextureFormat::ALL.get(widen(format)).copied()?,
-    };
-    // Acquire: a creation that cleared the generation before rewriting these words is seen
-    // by the reading below.
-    fence(Ordering::Acquire);
-    (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
-}
-
-impl ReferenceExecution {
     /// The content of the rank `rank`, locked, and noted used.
     fn content(&self, rank: u32) -> Option<MutexGuard<'_, Content>> {
         let cell = self.contents.get(widen(rank))?;
@@ -1270,6 +1237,37 @@ impl ReferenceExecution {
         // a later sleep, which every wait admits.
         drop(self.waiter.pop());
     }
+}
+
+/// The shape of the rank `rank` of `shapes` while its occupant is of `generation` (see
+/// `ReferenceExecution::shape`).
+fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape> {
+    let cell = shapes.get(widen(rank))?;
+    // Acquire: the words `note_shape` wrote before it published this generation.
+    if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
+        return None;
+    }
+    let sort = match cell.sort.load(Ordering::Relaxed) {
+        1 => Sort::Buffer,
+        2 => Sort::Texture,
+        _ => Sort::None,
+    };
+    let format = cell.format.load(Ordering::Relaxed);
+    let shape = Shape {
+        sort,
+        bytes: cell.bytes.load(Ordering::Relaxed),
+        usage: cell.usage.load(Ordering::Relaxed),
+        width: cell.width.load(Ordering::Relaxed),
+        height: cell.height.load(Ordering::Relaxed),
+        mips: cell.mips.load(Ordering::Relaxed),
+        layers: cell.layers.load(Ordering::Relaxed),
+        samples: cell.samples.load(Ordering::Relaxed),
+        format: TextureFormat::ALL.get(widen(format)).copied()?,
+    };
+    // Acquire: a creation that cleared the generation before rewriting these words is seen
+    // by the reading below.
+    fence(Ordering::Acquire);
+    (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
 }
 
 /// Why a command is skipped at its encoding, and its refusal.
@@ -1972,7 +1970,6 @@ impl ReferenceDevice {
         form.last = value;
     }
 
-    /// Executes the words of one batch, in order.
     /// Runs `present` at its submission: the bytes of its output, under the lock of their
     /// content, copied into its image; an output released since leaves the image as it was.
     fn run_present(&self, present: &CasePresent) {
@@ -1987,6 +1984,7 @@ impl ReferenceDevice {
         }
     }
 
+    /// Executes the words of one batch, in order.
     fn execute(&self, words: &[AtomicU32]) {
         let mut at = 0;
         while let Some(head) = words.get(at) {

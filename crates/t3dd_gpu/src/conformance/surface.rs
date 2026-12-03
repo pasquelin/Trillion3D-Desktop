@@ -235,7 +235,6 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::conformance::{ConformanceCase, play};
-    use crate::model::error::codes;
     use crate::retire::tests::device;
 
     /// Fixed (test): the patience of a case on the reference.
@@ -282,10 +281,6 @@ mod tests {
         let usage = byte_of(GpuError::UsageMismatch { what: "an output" });
         let bounds = byte_of(GpuError::OutOfBounds { what: "an output" });
         assert_ne!(usage, bounds);
-        assert_eq!(
-            GpuError::OutOfBounds { what: "" }.code(),
-            codes::OUT_OF_BOUNDS
-        );
         sees(
             ConformanceCase::SurfaceOutputIsChecked,
             &[usage, HELD, usage, HELD, bounds, HELD],

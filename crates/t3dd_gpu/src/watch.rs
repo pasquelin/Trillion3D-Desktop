@@ -259,10 +259,12 @@ impl WatchShared {
             .enumerate()
             .any(|(queue, (submitted, service))| {
                 let queue = queue_at(queue);
-                let value = submitted
-                    .load(Ordering::SeqCst)
-                    .max(service.load(Ordering::SeqCst));
-                value > backend.completed(queue) && !armed.iter().any(|wait| wait.queue == queue)
+                // The realization asked only for a queue the watcher does not await.
+                !armed.iter().any(|wait| wait.queue == queue)
+                    && submitted
+                        .load(Ordering::SeqCst)
+                        .max(service.load(Ordering::SeqCst))
+                        > backend.completed(queue)
             })
     }
 

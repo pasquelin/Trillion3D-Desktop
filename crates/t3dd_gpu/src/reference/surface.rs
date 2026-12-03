@@ -8,7 +8,7 @@
 //! are refused by their name until the acquired image is a target. Each surface brings its
 //! background reserves to the reservoir of the main queue, and takes them out at its end.
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -87,6 +87,15 @@ impl ReferenceChain {
     /// The state of the case `case`.
     fn state(&self, case: u32) -> Option<&AtomicU8> {
         self.states.get(widen(case))
+    }
+
+    /// Gives every image `bytes` zeroed bytes: a size or a format changed, off the image.
+    fn resize_images(&self, bytes: usize) {
+        for image in &self.images {
+            let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
+            image.clear();
+            image.resize(bytes, 0);
+        }
     }
 
     /// For the tests: the bytes of the image of the case `case`.
@@ -252,9 +261,7 @@ impl ReferenceDevice {
             generation: AtomicU32::new(1),
             states: (0..cases).map(|_| AtomicU8::new(FREE)).collect(),
             images: (0..cases).map(|_| Mutex::new(vec![0; bytes])).collect(),
-            times: BoundedQueue::new(
-                core::num::NonZeroUsize::new(widen(cases)).unwrap_or(core::num::NonZeroUsize::MIN),
-            ),
+            times: BoundedQueue::new(NonZeroUsize::new(widen(cases)).unwrap_or(NonZeroUsize::MIN)),
             times_lost: AtomicU64::new(0),
             clock: making.clock,
         };
@@ -430,12 +437,8 @@ impl SurfaceBackend for ReferenceSurface {
             });
         }
         if desc.format != self.format {
-            let bytes = image_bytes(self.extent, desc.format);
-            for image in &self.chain.images {
-                let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
-                image.clear();
-                image.resize(bytes, 0);
-            }
+            self.chain
+                .resize_images(image_bytes(self.extent, desc.format));
         }
         self.format = desc.format;
         if let Some(mode) = desc.present_mode {
@@ -464,12 +467,7 @@ impl SurfaceBackend for ReferenceSurface {
             });
         }
         if extent != self.extent {
-            let bytes = image_bytes(extent, self.format);
-            for image in &self.chain.images {
-                let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
-                image.clear();
-                image.resize(bytes, 0);
-            }
+            self.chain.resize_images(image_bytes(extent, self.format));
             self.extent = extent;
         }
         self.new_chain();
