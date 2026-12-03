@@ -271,10 +271,6 @@ fn full_mailbox_holds_back_the_main_service() {
     });
 }
 
-/// The hold of the main service lot is read as the cycle finds it before any lot of the cycle
-/// leaves: a track before the main one in the table, home with its list of returns over half
-/// full, that leaves with it in the same cycle, does not hold back the service the main track
-/// asks for in that cycle; it holds back the next ones while it is out.
 /// A track before the main one in the table, home with its list of returns over half full, and
 /// the main track, whose next lot of service is due at the step after `now`.
 struct BeforeOverHalf {
@@ -286,7 +282,7 @@ struct BeforeOverHalf {
     _script: Arc<ServiceScript>,
 }
 
-/// Its lots of service.
+/// The lots of service `track` launched.
 fn services_of(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor
         .track_lots(track)
@@ -351,6 +347,11 @@ fn before_over_half() -> BeforeOverHalf {
     }
 }
 
+/// The hold of the main service lot is read as the cycle finds it before any lot of the cycle
+/// leaves: a track before the main one in the table, home with its list of returns over half
+/// full, that leaves with it in the same cycle, does not hold back the service the main track
+/// asks for in that cycle. Home again, its list over half full asks for one more lot of service
+/// by itself, which takes it.
 #[test]
 fn the_hold_of_the_main_service_is_read_before_the_lots_of_the_cycle() {
     within(|| {
@@ -361,8 +362,8 @@ fn the_hold_of_the_main_service_is_read_before_the_lots_of_the_cycle() {
             mut now,
             ..
         } = before_over_half();
-        let lots = |rig: &Rig| services_of(rig, main);
-        let (services, held) = (lots(&rig), rig.conductor.status().settings_held_back);
+        let services = services_of(&rig, main);
+        let held = rig.conductor.status().settings_held_back;
         // One cycle: the track before leaves first, its list over half full; the main track asks
         // for its service, due now.
         now += STEP_120;
@@ -372,12 +373,21 @@ fn the_hold_of_the_main_service_is_read_before_the_lots_of_the_cycle() {
             "the track before left first"
         );
         assert_eq!(
-            lots(&rig),
+            services_of(&rig, main),
             services + 1,
             "the service left in the same cycle"
         );
         assert_eq!(rig.conductor.status().settings_held_back, held);
         rig.settle(Nanos(now));
+        assert_eq!(
+            services_of(&rig, main),
+            services + 2,
+            "the list back over half full asked for the service"
+        );
+        assert!(
+            rig.home_lot(before).returns.is_empty(),
+            "the lot of service took the list"
+        );
     });
 }
 
@@ -407,38 +417,6 @@ fn a_list_of_returns_filled_at_home_asks_for_the_main_service() {
         );
         rig.settle(Nanos(now));
         assert_eq!(services_of(&rig, main), services + 1, "and asks no more");
-    });
-}
-
-/// A list of returns that comes home over half full in its lot asks for the service of the
-/// main track by itself, once the lot is home.
-#[test]
-fn a_list_of_returns_back_over_half_asks_for_the_main_service() {
-    within(|| {
-        let BeforeOverHalf {
-            mut rig,
-            before,
-            main,
-            mut now,
-            ..
-        } = before_over_half();
-        let services = services_of(&rig, main);
-        // The track before leaves with its list; the main track's service, due, leaves too.
-        now += STEP_120;
-        rig.cycle(Nanos(now));
-        assert!(rig.conductor.in_flight_of(before));
-        assert_eq!(services_of(&rig, main), services + 1);
-        // Home again, over half full: one more lot of service, which takes it.
-        rig.settle(Nanos(now));
-        assert_eq!(
-            services_of(&rig, main),
-            services + 2,
-            "the list back over half full asked for the service"
-        );
-        assert!(
-            rig.home_lot(before).returns.is_empty(),
-            "the lot of service took the list"
-        );
     });
 }
 

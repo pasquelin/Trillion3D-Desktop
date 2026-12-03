@@ -507,29 +507,22 @@ fn mail_waits(seen: &mut Option<bool>, carrier: &mut Option<Box<dyn RunInput>>) 
 /// on one.
 #[inline]
 fn wait_on(entry: &mut TrackEntry, waiting: &mut u32, on: Option<TrackId>) {
-    match (entry.waits_on.is_some(), on.is_some()) {
-        (false, true) => *waiting = waiting.saturating_add(1),
-        (true, false) => *waiting = waiting.saturating_sub(1),
-        _ => {}
-    }
+    count_change(waiting, entry.waits_on.is_some(), on.is_some());
     entry.waits_on = on;
 }
 
 /// Sets what the steps of `entry` wait for, `blocked` counting the tracks that wait for an image.
 #[inline]
 fn block(entry: &mut TrackEntry, blocked: &mut u32, on: Blocked) {
-    match (entry.blocked != Blocked::No, on != Blocked::No) {
-        (false, true) => *blocked = blocked.saturating_add(1),
-        (true, false) => *blocked = blocked.saturating_sub(1),
-        _ => {}
-    }
+    count_change(blocked, entry.blocked != Blocked::No, on != Blocked::No);
     entry.blocked = on;
 }
 
-/// Moves `count`, the lists of returns at home over half full, as one goes from `was` (over
-/// half full at home before) to `is` (over half full at home now).
+/// Moves `count`, the things counted, as one of them goes from `was` (counted before) to `is`
+/// (counted now): the waiting tracks, the blocked tracks, the lists of returns at home over
+/// half full.
 #[inline]
-fn count_over_half(count: &mut u32, was: bool, is: bool) {
+fn count_change(count: &mut u32, was: bool, is: bool) {
     match (was, is) {
         (false, true) => *count = count.saturating_add(1),
         (true, false) => *count = count.saturating_sub(1),
@@ -2377,7 +2370,7 @@ impl FrameConductor {
             sim.pause(self.last_now);
         }
         self.rest.moved(before, sim.state);
-        count_over_half(&mut self.returns_over_half, false, lot.returns.over_half());
+        count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
@@ -2519,7 +2512,7 @@ impl FrameConductor {
                 (&mut self.status, &mut self.reloaded, &mut self.rest, now),
             );
         }
-        count_over_half(&mut self.returns_over_half, false, lot.returns.over_half());
+        count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
@@ -2937,7 +2930,7 @@ impl FrameConductor {
             core::mem::swap(&mut input.returns, &mut spare);
             self.gathered_returns.push(spare);
         }
-        count_over_half(
+        count_change(
             &mut self.returns_over_half,
             false,
             input.returns.over_half(),
@@ -3451,7 +3444,7 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = false;
-                count_over_half(&mut self.returns_over_half, over_half, false);
+                count_change(&mut self.returns_over_half, over_half, false);
                 entry.retry_at = None;
                 entry.lots[LotKind::Service.rank()] += 1;
                 entry.served_last = true;
@@ -3533,7 +3526,7 @@ impl FrameConductor {
                 && let Some(mut spare) = self.spare_returns.pop()
             {
                 core::mem::swap(&mut lot.returns, &mut spare);
-                count_over_half(
+                count_change(
                     &mut self.returns_over_half,
                     spare.over_half(),
                     lot.returns.over_half(),
@@ -3547,7 +3540,7 @@ impl FrameConductor {
                 && let Some(mut spare) = self.spare_returns.pop()
             {
                 core::mem::swap(&mut input.returns, &mut spare);
-                count_over_half(
+                count_change(
                     &mut self.returns_over_half,
                     spare.over_half(),
                     input.returns.over_half(),
@@ -3785,7 +3778,7 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = over_half;
-                count_over_half(&mut self.returns_over_half, over_half, false);
+                count_change(&mut self.returns_over_half, over_half, false);
                 block(entry, &mut self.blocked, Blocked::No);
                 entry.retry_at = None;
                 // A lot of no step does not spend the step of the image.
@@ -4039,7 +4032,7 @@ impl FrameConductor {
                 // One image answers every request of the system that came before it left.
                 stage.system_asked = false;
                 stage.left_over_half = over_half;
-                count_over_half(&mut self.returns_over_half, over_half, false);
+                count_change(&mut self.returns_over_half, over_half, false);
                 stage.next_image += 1;
                 stage.images += 1;
                 self.in_flight += 1;
