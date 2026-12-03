@@ -1274,7 +1274,9 @@ impl EditorWindow {
                 bar,
                 ..
             } => {
-                if search.event(event, layout.field, look, text) == Intent::Edited {
+                if let Some(event) = to_field(event)
+                    && search.event(event, layout.field, look, text) == Intent::Edited
+                {
                     find_modules(shown, search.text(), language);
                     *offset = 0;
                 }
@@ -1358,7 +1360,9 @@ impl EditorWindow {
                     *walking = has_place && layout.folders.contains(point);
                 }
                 let typed = matches!(event, Event::Key(..) | Event::Text(_));
-                if !(*walking && typed) {
+                if !(*walking && typed)
+                    && let Some(event) = to_field(event)
+                {
                     name.event(event, (text, look), layout.field, page_of(*kind).extension);
                 }
                 if has_place
@@ -1815,6 +1819,13 @@ fn sort_licences(order: &mut [usize], chosen: &mut Option<usize>, sort: Option<(
         None => a.cmp(b),
     });
     *chosen = licence.and_then(|licence| order.iter().position(|place| *place == licence));
+}
+
+/// What the field typed in of a window takes of `event`: all but the loss of the focus of the
+/// window, after which it keeps the keys; the window back, it holds them again, all its text
+/// selected (`docs/specs/editeur.md` 18.15).
+fn to_field(event: Event<'_>) -> Option<Event<'_>> {
+    (event != Event::FocusLost).then_some(event)
 }
 
 /// Whether `event`, from the pointer, is inside `rect`.
@@ -2279,8 +2290,13 @@ mod tests {
             Event::Down(inside, Mods::NONE),
             Event::Up(inside, Mods::NONE),
             Event::Text("land"),
+            // The window loses the focus (another application, an alert over it): the field
+            // keeps the keys.
+            Event::FocusLost,
         ] {
-            let _ = search.event(event, rect, &look, &text);
+            if let Some(event) = super::to_field(event) {
+                let _ = search.event(event, rect, &look, &text);
+            }
         }
         let mut content = Content::Modules {
             search,
