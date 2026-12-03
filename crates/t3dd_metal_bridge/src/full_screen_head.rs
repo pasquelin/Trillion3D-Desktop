@@ -1297,7 +1297,8 @@ impl HeadSide for AppKitHead<'_> {
     }
 
     /// One pass over the children of the content view, the view before each kept as the one below
-    /// it; the buttons compared by address.
+    /// it; the buttons compared by address. The three buttons are three views: a child is one of
+    /// them at most, so the view below it is handed over, not retained once more.
     fn ranks(
         &self,
         buttons: &[Retained<NSButton>; BUTTONS],
@@ -1311,7 +1312,7 @@ impl HeadSide for AppKitHead<'_> {
                 if flagged && core::ptr::eq::<NSView>(&*child, button) {
                     *rank = Some(Rank {
                         index,
-                        below: below.clone(),
+                        below: below.take(),
                     });
                 }
             }
