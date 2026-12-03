@@ -217,6 +217,11 @@ pub(crate) struct LaneLog {
     pub(crate) filled_values: Vec<ComponentKey>,
     /// The same, for the queues of events.
     pub(crate) filled_events: Vec<EventKey>,
+    /// The queues of values made in the lane, kept by a trim, counted again at a rekey: the
+    /// list `filled_values` always has a place for each.
+    made_values: usize,
+    /// The same, for the queues of events and `filled_events`.
+    made_events: usize,
 }
 
 impl LaneLog {
@@ -235,17 +240,28 @@ impl LaneLog {
         }
     }
 
-    /// Notes `made` queues of values just made in the lane: its list of the queues filled
-    /// takes a place for each, where the queue itself allocates. A list names a queue made
-    /// once at most, so its room, never less than the queues made, is never short: naming a
-    /// queue filled never allocates in the task of a system.
+    /// Notes `made` queues of values just made in the lane, where the queue itself allocates:
+    /// its list of the queues filled has room for every queue made, grown as the other lists
+    /// of the lane grow (by doubling, a few times for many queues). A list names a queue made
+    /// once at most, so its room is never short: naming a queue filled never allocates in the
+    /// task of a system.
     pub(crate) fn made_value_queues(&mut self, made: usize) {
-        room_for_more(&mut self.filled_values, made);
+        self.made_values = self.made_values.saturating_add(made);
+        room_for(&mut self.filled_values, self.made_values);
     }
 
     /// The same, for a queue of events just made.
     pub(crate) fn made_event_queue(&mut self) {
-        room_for_more(&mut self.filled_events, 1);
+        self.made_events = self.made_events.saturating_add(1);
+        room_for(&mut self.filled_events, self.made_events);
+    }
+
+    /// Counts again the queues made in the lane, `values` and `events`, after a rekey kept
+    /// some and forgot the others: the room of the lists stays, at least their count, and the
+    /// queues made after it take the places the forgotten ones left.
+    fn made_kept(&mut self, values: usize, events: usize) {
+        self.made_values = values;
+        self.made_events = events;
     }
 
     /// Empties the lane but its queues of values and of events (`Lane::clear_filled`), its
@@ -291,8 +307,9 @@ impl LaneLog {
     }
 
     /// Gives back the room of the records, the items, the paths and the arguments of the
-    /// commands; the list of the queues of commands stays. Returns the bytes given back: what
-    /// it held before less what it holds after, never what it keeps.
+    /// commands, and that of the lists of the queues filled past a place per queue made; the
+    /// list of the queues of commands stays. Returns the bytes given back: what it held before
+    /// less what it holds after, never what it keeps.
     fn trim(&mut self) -> u64 {
         let before = self.held();
         self.records = Vec::new();
@@ -302,18 +319,19 @@ impl LaneLog {
             queue.trim();
         }
         // The lists of the queues filled keep a place per queue made, as the cells keep the
-        // queues made (`DeferredCells::trim`).
+        // queues made (`DeferredCells::trim`); the room past it is given back.
+        let values = self.made_values.max(self.filled_values.len());
+        self.filled_values.shrink_to(values);
+        let events = self.made_events.max(self.filled_events.len());
+        self.filled_events.shrink_to(events);
         before.saturating_sub(self.held())
     }
 }
 
-/// Makes the room of `list` `more` places larger than it is, exactly: kept, it stays at least
-/// the count of the queues made.
-fn room_for_more<T>(list: &mut Vec<T>, more: usize) {
-    if more > 0 {
-        let spare = list.capacity().saturating_sub(list.len());
-        list.reserve_exact(spare.saturating_add(more));
-    }
+/// Gives `list` room for `count` entries, growing it as `Vec::reserve` does: nothing when it
+/// has that room.
+fn room_for<T>(list: &mut Vec<T>, count: usize) {
+    list.reserve(count.saturating_sub(list.len()));
 }
 
 /// The queue of the values of one type in a lane, made at its first use.
@@ -334,8 +352,9 @@ pub(crate) struct Lane {
 
 impl Lane {
     /// An empty lane for `types` types of components and `events` types of events. Its lists
-    /// of the queues filled take a place as each queue is made (`LaneLog::made_value_queues`):
-    /// two bytes per queue made, none per type left unused.
+    /// of the queues filled have no room yet: they take it as queues are made
+    /// (`LaneLog::made_value_queues`), two bytes per queue made and the slack of a growing
+    /// list, none per type left unused.
     fn new(types: usize, events: usize) -> Self {
         let LaneCells { values, events } = LaneCells::new(types, events);
         Self {
@@ -758,8 +777,20 @@ impl DeferredCells {
             map.take_events(&mut lane.events, made.events);
             // The lists of the queues filled name the queues they still name at their new keys,
             // in place. Their room stays: a rekey keeps or forgets the queues made, never
-            // makes one, so it stays at least their count.
+            // makes one, so it stays at least their count, counted again here, so that the
+            // queues made after it take the places of those forgotten.
+            let values = lane
+                .values
+                .iter_mut()
+                .filter_map(|cell| cell.get_mut().as_ref())
+                .count();
+            let events = lane
+                .events
+                .iter_mut()
+                .filter_map(|cell| cell.get_mut().as_ref())
+                .count();
             let log = lane.log.get_mut();
+            log.made_kept(values, events);
             log.filled_values
                 .retain_mut(|key| match map.component(*key) {
                     Some(new) => {
