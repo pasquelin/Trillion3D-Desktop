@@ -606,8 +606,8 @@ struct Running {
     details: DetailTexts,
     /// How far the panel of the game mode is scrolled down.
     game_scroll: panels::Scroll,
-    /// How far the panel of the quality of the rendering is scrolled.
-    quality_scroll: panels::Scroll,
+    /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
+    quality: panels::QualityTexts,
     texts: Texts,
     project: Project,
     log: Log,
@@ -3478,7 +3478,7 @@ impl Running {
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             details: &mut self.details,
-            scrolls: (&mut self.quality_scroll, &mut self.game_scroll),
+            scrolls: (&mut self.quality, &mut self.game_scroll),
             items,
             view: (self.zones.view.width, self.zones.view.height),
         };
@@ -5146,7 +5146,7 @@ impl Running {
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             details: &mut self.details,
-            scrolls: (&mut self.quality_scroll, &mut self.game_scroll),
+            scrolls: (&mut self.quality, &mut self.game_scroll),
             items: &mut items,
             view: (zones.view.width, zones.view.height),
         };
@@ -5189,8 +5189,8 @@ struct PanelSources<'a> {
     log: &'a Log,
     tree_rows: &'a mut TreeRows,
     details: &'a mut DetailTexts,
-    /// How far the quality and the game mode are scrolled.
-    scrolls: (&'a mut panels::Scroll, &'a mut panels::Scroll),
+    /// How far the quality (with the room of its words) and the game mode are scrolled.
+    scrolls: (&'a mut panels::QualityTexts, &'a mut panels::Scroll),
     items: &'a mut String,
     /// The size of the view, in pixels.
     view: (i64, i64),
@@ -5438,7 +5438,7 @@ impl App {
             file_rows: panels::FileRows::default(),
             details: DetailTexts::new(),
             game_scroll: panels::Scroll::default(),
-            quality_scroll: panels::Scroll::default(),
+            quality: panels::QualityTexts::default(),
             texts: Texts {
                 readout: readout::Words::with_room(READOUT_BYTES),
                 counts: text_bytes(),
@@ -6137,7 +6137,7 @@ impl App {
             // The properties, the game mode or the quality scroll, no further down than their end.
             let scroll = match under {
                 Some(PanelId::GameMode) => &mut running.game_scroll,
-                Some(PanelId::Quality) => &mut running.quality_scroll,
+                Some(PanelId::Quality) => &mut running.quality.scroll,
                 _ => &mut running.details.scroll,
             };
             if scroll.by(step) {

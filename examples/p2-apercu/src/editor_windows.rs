@@ -79,6 +79,8 @@ struct Places {
     root: std::path::PathBuf,
     columns: Vec<Vec<String>>,
     walk: Vec<usize>,
+    /// Where a document goes, written when the walk changes: drawn as it is.
+    path: String,
     reader: Reader,
     reading: Option<Reading>,
 }
@@ -101,6 +103,7 @@ impl Places {
             root: project.root.clone(),
             columns: vec![project.folders.clone()],
             walk: Vec::new(),
+            path: String::new(),
             reader,
             reading: None,
         };
@@ -159,8 +162,9 @@ impl Places {
             .columns
             .first()
             .and_then(|folders| folders.iter().position(|name| name == home));
-        if let Some(index) = home {
-            self.choose(0, index);
+        match home {
+            Some(index) => self.choose(0, index),
+            None => self.write_path(),
         }
     }
 
@@ -183,6 +187,7 @@ impl Places {
         }
         self.columns.push(Vec::new());
         self.read(column + 1, path);
+        self.write_path();
     }
 
     /// The names of the folders walked down, from the project's.
@@ -193,14 +198,22 @@ impl Places {
             .filter_map(|(index, folders)| folders.get(*index).map(String::as_str))
     }
 
-    /// Where a document goes: the project, then each folder chosen, a slash between two.
-    fn path(&self) -> String {
-        let mut path = self.project.clone();
+    /// Writes where a document goes: the project, then each folder chosen, a slash between two.
+    /// When the walk changes, never at a drawing.
+    fn write_path(&mut self) {
+        let mut path = std::mem::take(&mut self.path);
+        path.clear();
+        path.push_str(&self.project);
         for name in self.walked() {
             path.push_str(" / ");
             path.push_str(name);
         }
-        path
+        self.path = path;
+    }
+
+    /// Where a document goes, as the walk last wrote it.
+    fn path(&self) -> &str {
+        &self.path
     }
 }
 
@@ -1628,7 +1641,7 @@ impl EditorWindow {
                         layout.folders,
                         (
                             &**places,
-                            &places.path(),
+                            places.path(),
                             (
                                 Label::DocFolderEmpty.text(language),
                                 Label::DocFolderReading.text(language),
@@ -1902,6 +1915,9 @@ mod tests {
         assert_eq!(places.columns(), 2, "the folder chosen opens its column");
         assert_eq!(places.count(1), 2);
         assert_eq!(places.path(), "sample-project / Materials");
+        // Written when the walk changes: read at each drawing with no allocation.
+        let counted = allocation_counter::measure(|| assert!(!places.path().is_empty()));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
         places.choose(1, 0);
         settle(&mut places);
         assert_eq!(places.columns(), 3);
@@ -1929,10 +1945,7 @@ mod tests {
         assert_eq!(places.path(), "sample-project / Audio");
         // A kind whose folder the project does not hold opens on the project alone.
         places.go_home("Scripts");
-        assert_eq!(
-            (places.columns(), places.path().as_str()),
-            (1, "sample-project")
-        );
+        assert_eq!((places.columns(), places.path()), (1, "sample-project"));
     }
 
     #[test]

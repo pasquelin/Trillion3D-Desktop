@@ -25,7 +25,8 @@ use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
-    FormValue, LogWords, Look, Models, Order, ScrolledTree, TileLay, TileSpec, ToolHost, TreeSpec,
+    FormValue, LogWords, Look, Models, Order, ScrolledTree, Small, TileLay, TileSpec, ToolHost,
+    TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -494,7 +495,7 @@ fn quality_settings(section: u8) -> std::ops::Range<u8> {
 }
 
 /// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »), scrolled by
-/// `scroll`: its sections that fold, its button that folds them all. The preset and the level of
+/// the scroll of `texts`: its sections that fold, its button that folds them all. The preset and the level of
 /// each group, as the settings of example hold them, a choice written by the command of the
 /// settings. What the engine does not hold yet is drawn as the editor of the style draws it, its
 /// defaults shown, and does nothing: where the settings are written, the measure of the graphics
@@ -504,16 +505,16 @@ fn quality_settings(section: u8) -> std::ops::Range<u8> {
 pub(crate) fn quality(
     paint: &mut Paint<'_>,
     rect: Rect,
-    (samples, folds, scroll): (&crate::sample_data::Samples, &Folds, &mut Scroll),
+    (samples, folds, texts): (&crate::sample_data::Samples, &Folds, &mut QualityTexts),
     drawn: Option<(i64, i64)>,
 ) {
     let panel = PanelId::Quality;
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelQuality), Some(shown), None);
     let area = lines_area(paint, body);
+    let QualityTexts { scroll, value } = texts;
     scroll.end_seen = false;
     let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
-    let mut value = String::new();
     for (section, title) in (0..).zip(QUALITY_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
@@ -543,19 +544,19 @@ pub(crate) fn quality(
             }
             QUALITY_RESOLUTION => {
                 value.clear();
-                mode_words(paint, &mut value);
-                lines.list(paint, Label::QualityMode, LIST_QUALITY_MODE, &value);
+                mode_words(paint, value);
+                lines.list(paint, Label::QualityMode, LIST_QUALITY_MODE, value);
                 let ended = lines.form(paint, FORM_RESOLUTION);
                 value.clear();
                 match drawn {
                     Some((width, height)) => crate::labels::fill(
-                        &mut value,
+                        value,
                         paint.word(Label::QualityDrawnValue),
-                        &[&width.to_string(), &height.to_string()],
+                        &[Small::of(width).as_str(), Small::of(height).as_str()],
                     ),
                     None => value.push_str(paint.word(Label::QualityDrawnNone)),
                 }
-                lines.text(paint, Label::QualityDrawn, &value, false);
+                lines.text(paint, Label::QualityDrawn, value, false);
                 ended
             }
             QUALITY_DIAGNOSTIC => lines.form(paint, FORM_DIAGNOSTIC),
@@ -607,15 +608,21 @@ fn write_mode_words(
         (Some(_), Some(scale), None) => crate::labels::fill(
             out,
             share_words,
-            &[Label::QualityModeCustom.text(language), &scale.to_string()],
+            &[
+                Label::QualityModeCustom.text(language),
+                Small::of(scale).as_str(),
+            ],
         ),
         (Some(_), Some(scale), Some(at)) => crate::labels::fill(
             out,
             share_words,
-            &[words.get(at).copied().unwrap_or(mode), &scale.to_string()],
+            &[
+                words.get(at).copied().unwrap_or(mode),
+                Small::of(scale).as_str(),
+            ],
         ),
         (Some(share), None, _) => {
-            crate::labels::fill(out, share_words, &[mode, &share.to_string()]);
+            crate::labels::fill(out, share_words, &[mode, Small::of(share).as_str()]);
         }
         (None, ..) => out.push_str(mode),
     }
@@ -1757,6 +1764,15 @@ fn greyed() -> ButtonState {
 pub(crate) struct Scroll {
     pub(crate) offset: i64,
     pub(crate) end_seen: bool,
+}
+
+/// What the quality keeps from one painting to the next: how far it is scrolled, and the room of
+/// the words of a value it writes (the mode of the resolution, the size drawn), written again at
+/// each painting without an allocation once grown.
+#[derive(Debug, Default)]
+pub(crate) struct QualityTexts {
+    pub(crate) scroll: Scroll,
+    value: String,
 }
 
 impl Scroll {
@@ -4151,7 +4167,7 @@ pub(crate) fn files(
     } else {
         Label::Items
     });
-    labels::fill(count, template, &[&total.to_string()]);
+    labels::fill(count, template, &[Small::of(total).as_str()]);
     paint.write_right(
         (foot_rect.right() - inset * 2, foot_rect.y, foot),
         Style::Label,
@@ -4933,6 +4949,11 @@ mod tests {
         session: Session,
         folds: Folds,
         texts: DetailTexts,
+        quality: QualityTexts,
+        /// The size of the view the quality says is drawn, if it is shown.
+        drawn: Option<(i64, i64)>,
+        /// The project the content browser shows, its rows, and the words of its count.
+        files: (Project, FileRows, String),
         scroll: Scroll,
         rows: TreeRows,
         /// The width of the panel, in pixels (the room's, unless a test narrows it).
@@ -4969,6 +4990,17 @@ mod tests {
                 session,
                 folds: Folds::OPENING,
                 texts: DetailTexts::new(),
+                quality: QualityTexts::default(),
+                drawn: None,
+                files: (
+                    Project {
+                        name: "sample-project".to_owned(),
+                        root: std::path::PathBuf::from("/sample-project"),
+                        folders: vec!["Audio".to_owned(), "Materials".to_owned()],
+                    },
+                    FileRows::default(),
+                    String::new(),
+                ),
                 scroll: Scroll::default(),
                 rows: TreeRows::new(),
                 width: i64::from(BENCH.0),
@@ -4978,10 +5010,10 @@ mod tests {
 
         /// How far `panel` is scrolled.
         fn scroll_of(&mut self, panel: PanelId) -> &mut Scroll {
-            if panel == PanelId::Properties {
-                &mut self.texts.scroll
-            } else {
-                &mut self.scroll
+            match panel {
+                PanelId::Properties => &mut self.texts.scroll,
+                PanelId::Quality => &mut self.quality.scroll,
+                _ => &mut self.scroll,
             }
         }
 
@@ -5024,10 +5056,14 @@ mod tests {
                     }
                 }
                 PanelId::Quality => {
-                    let state = (&self.session.samples, &self.folds, &mut self.scroll);
-                    quality(&mut paint, rect, state, None);
+                    let state = (&self.session.samples, &self.folds, &mut self.quality);
+                    quality(&mut paint, rect, state, self.drawn);
                 }
                 PanelId::Generation => generation(&mut paint, rect, &self.folds),
+                PanelId::Files => {
+                    let (project, rows, count) = &mut self.files;
+                    files(&mut paint, rect, (project, rows), &self.session, count);
+                }
                 PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
                 _ => details(
                     &mut paint,
@@ -5514,6 +5550,35 @@ mod tests {
 
     /// Every field not developed yet is listed by its panel and its section, and a form of them
     /// shown in its panel takes nothing.
+    /// The quality painted again writes its values (the mode of the resolution, the size drawn)
+    /// in the room it keeps: no allocation, the size drawn changing between two paintings (once
+    /// each size was written: the text keeps what it laid out).
+    #[test]
+    fn the_quality_painted_again_allocates_nothing() {
+        let mut bench = FoldBench::new();
+        let sizes = [Some((3840, 2160)), Some((1280, 720)), None];
+        for drawn in sizes {
+            bench.drawn = drawn;
+            bench.paint(PanelId::Quality);
+        }
+        for drawn in sizes {
+            bench.drawn = drawn;
+            let counted = allocation_counter::measure(|| bench.paint(PanelId::Quality));
+            assert_eq!(counted.count_total, 0, "{drawn:?}: {counted:?}");
+        }
+    }
+
+    /// The content browser painted again writes its count of items in the room it keeps: no
+    /// allocation.
+    #[test]
+    fn the_content_browser_painted_again_allocates_nothing() {
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Files);
+        assert!(bench.files.2.contains('2'), "{}", bench.files.2);
+        let counted = allocation_counter::measure(|| bench.paint(PanelId::Files));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
     /// A click on the switch of a part of the scene (its sun, its light of the sky, its fog…)
     /// plays the command that switches it, never the fold of its section; the rest of its head
     /// folds or unfolds it.
@@ -6195,7 +6260,7 @@ mod tests {
         let lowest = lists.iter().map(|(_, at)| at.y).max();
         assert!(lowest.is_some(), "lists in {panel:?}");
         for offset in (1..lowest.unwrap_or(0)).step_by(7) {
-            bench.scroll.offset = offset;
+            bench.scroll_of(panel).offset = offset;
             bench.paint(panel);
             for &(place, at) in &lists {
                 if let Some(now) = bench.ui.rect_of(Hit::List(place)) {
@@ -6231,7 +6296,7 @@ mod tests {
                 .collect()
         };
         let head = head_of(&bench.canvas);
-        bench.scroll.offset = top + height / 2 - area;
+        bench.scroll_of(panel).offset = top + height / 2 - area;
         bench.paint(panel);
         let kept = head == head_of(&bench.canvas);
         assert!(kept, "nothing of the note over the head");

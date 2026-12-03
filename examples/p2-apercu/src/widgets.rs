@@ -1095,6 +1095,15 @@ impl Small {
         }
     }
 
+    /// `value` written whole (a count, a size): one longer than its room is cut at its end.
+    pub(crate) fn of(value: impl std::fmt::Display) -> Self {
+        use std::fmt::Write as _;
+        let mut small = Self::new();
+        // A number never outgrows the room: an error would only cut it.
+        let _ = write!(small, "{value}");
+        small
+    }
+
     /// The text.
     pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
