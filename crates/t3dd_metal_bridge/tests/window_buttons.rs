@@ -27,10 +27,11 @@
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
 //! nothing on the screen of the person working on the machine. The place of the buttons, their
 //! frames, the hit test, a resizing, the answer of the head out of full screen and what the search
-//! of AppKit for a button by its kind gives are read on a hidden window. The tests that need a window on the screen (the focus, a sheet, full screen, so
-//! every test of the head held) say "skipped" then; `--shown` shows the windows and
-//! runs them, a pass to make when the person at the machine expects it. Each window lives only for
-//! its test; every wait has its bound, and the bound is a failure.
+//! of AppKit for a button by its kind gives are read on a hidden window. The tests that need a
+//! window on the screen (the focus, a sheet, full screen, so every test of the head held) say
+//! "skipped" then; `--shown` shows the windows and runs them, a pass to make when the person at the
+//! machine expects it. Each window lives only for its test; every wait has its bound, and the bound
+//! is a failure.
 
 /// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
 #[cfg(target_os = "macos")]

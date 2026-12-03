@@ -1067,9 +1067,7 @@ impl HeadSide for AppKitHead<'_> {
     /// Three weak references: three boxes of `objc2`, on the one call that makes the head's
     /// buttons and holds.
     fn keep(&self) -> [Weak<NSButton>; BUTTONS] {
-        self.originals
-            .each_ref()
-            .map(|button| Weak::<NSButton>::new(button))
+        self.originals.each_ref().map(Weak::from_retained)
     }
 
     fn window_pt(&self) -> [f64; PAIR_PARTS] {
@@ -1430,12 +1428,13 @@ mod tests {
 
         fn bar_held(&self) -> HeldBarRead {
             self.read();
+            let found = self.found_bar();
             self.state
                 .held
                 .map_or(HeldBarRead::None, |(window, content, kept)| {
                     HeldBarRead::Held {
-                        same_window: self.found_bar().is_some_and(|found| found.0 == window),
-                        same_content: self.found_bar().is_some_and(|found| found.1 == content),
+                        same_window: found.is_some_and(|found| found.0 == window),
+                        same_content: found.is_some_and(|found| found.1 == content),
                         kept,
                     }
                 })
