@@ -552,12 +552,27 @@ pub(crate) struct Session {
     pub(crate) settings: EngineSettings,
     /// The values of the lines of example of the window of settings.
     pub(crate) samples: Samples,
+    /// The keys of each action a key plays, as the person set them.
+    pub(crate) shortcuts: command::Shortcuts,
     reads: BoundaryReads,
     players: PlayerTable,
     documents: OpenDocuments,
 }
 
 impl Session {
+    /// The action of the key `logical` (its meaning under the layout of the keyboard),
+    /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key in
+    /// the shortcuts of the session; a step of the camera as its settings make it.
+    pub(crate) fn key_action(
+        &self,
+        logical: &winit::keyboard::Key,
+        physical: winit::keyboard::PhysicalKey,
+        modifiers: winit::keyboard::ModifiersState,
+    ) -> Option<command::Action> {
+        let action = self.shortcuts.action_of(logical, physical, modifiers)?;
+        Some(action.stepped(&self.settings.preview()))
+    }
+
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the
     /// engine read as its kind holds it.
     pub(crate) fn set_setting(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
@@ -678,6 +693,7 @@ impl Host {
             editor: Editor::new(depth),
             settings: EngineSettings::open()?,
             samples: Samples::new(),
+            shortcuts: command::Shortcuts::new(),
             reads: BoundaryReads::new(&track),
             players,
             documents: OpenDocuments::default(),

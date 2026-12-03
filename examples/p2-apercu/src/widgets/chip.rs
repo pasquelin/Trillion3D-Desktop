@@ -1,5 +1,5 @@
 //! Short words on a ground: the chip (a button of filter, on or off), which plays through the one
-//! [`ButtonState`], and the keys of a shortcut (each key in a small frame).
+//! [`ButtonState`].
 
 use super::{ButtonState, Look, Rect, paint};
 use crate::canvas::Canvas;
@@ -47,37 +47,4 @@ impl Chip {
             Cut::End,
         );
     }
-}
-
-/// Draws the keys of a shortcut, each of `keys` in a small frame, with their left at `x` and
-/// centred in `row`; gives the width drawn.
-pub(crate) fn draw_keys(
-    canvas: &mut Canvas,
-    (text, look): (&Text, &Look),
-    (x, row): (i64, Rect),
-    keys: &[&str],
-) -> i64 {
-    let style = look.key_style;
-    let (across, between) = look.key_padding;
-    let height = text.line_height(style) + 2 * look.edge;
-    let top = row.y + (row.h - height) / 2;
-    let mut left = x;
-    for (index, key) in keys.iter().enumerate() {
-        if index > 0 {
-            left += between;
-        }
-        let inner = text.width(style, key);
-        let width = (inner + 2 * across).max(height);
-        let cap = Rect::new(left, top, width, height);
-        paint::field_frame(canvas, look, cap, false, None);
-        text.draw(
-            canvas,
-            (left + (width - inner) / 2, top + look.edge),
-            style,
-            look.text,
-            key,
-        );
-        left += width;
-    }
-    left - x
 }

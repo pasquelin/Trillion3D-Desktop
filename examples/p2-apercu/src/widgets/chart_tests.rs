@@ -2523,9 +2523,6 @@ fn draw_small(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut SmallSt
         x += width + look.gap / 2;
     }
     y += unit + look.gap;
-    let keys = Rect::new(6 * unit, y, 6 * unit, unit);
-    draw_keys(canvas, (text, look), (keys.x, keys), &["⌘", "⇧", "Z"]);
-    y += unit + look.gap;
     draw_task(
         canvas,
         (text, look),

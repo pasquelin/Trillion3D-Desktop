@@ -6,8 +6,9 @@
 //! the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
 //! preview opens those surfaces.
 //!
-//! Here too: the keys that play an action ([`key_action`]), the words of each action
-//! ([`Action::label`]), and the log of the commands played ([`Log`]).
+//! Here too: the keys that play an action and the session's shortcuts that change them
+//! ([`Shortcuts`], `preview.shortcut.set`), the words of each action ([`Action::label`]), and the
+//! log of the commands played ([`Log`]).
 
 use std::fmt::Write as _;
 
@@ -245,6 +246,20 @@ pub struct SettingNameArgs {
     pub name: String,
 }
 
+/// An action a key plays, by its number on the page of the shortcuts, a place of its shortcut,
+/// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
+/// none).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.shortcut_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShortcutArgs {
+    #[reflect(range(0..=LAST_BOUND))]
+    pub action: u32,
+    #[reflect(range(0..=LAST_SLOT))]
+    pub slot: u32,
+    pub keys: String,
+}
+
 /// A field the preview shows but cannot apply yet (`unbuilt`).
 #[t3dd_command::command_result]
 #[reflect(name = "preview.unbuilt_field", default)]
@@ -328,6 +343,11 @@ pub(crate) mod codes {
         pub BAD_FRAME = "preview.bad_frame"
     );
 
+    t3dd_base::error_code!(
+        /// The keys given write no combination.
+        pub BAD_KEYS = "preview.bad_keys"
+    );
+
     /// The codes a write of a setting answers with: unknown, set elsewhere, a value that does not
     /// fit.
     pub(crate) static SETTING: &[&t3dd_base::ErrorCode] =
@@ -335,7 +355,8 @@ pub(crate) mod codes {
 }
 
 /// Every code of the preview and the words the log writes for it.
-static REFUSALS: [(&t3dd_base::ErrorCode, Label); 13] = [
+static REFUSALS: [(&t3dd_base::ErrorCode, Label); 14] = [
+    (&codes::BAD_KEYS, Label::RefusedKeys),
     (&codes::AT_BOUND, Label::RefusedMost),
     (&codes::MAKING, Label::RefusedMaking),
     (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
@@ -361,8 +382,8 @@ pub mod preview {
     use super::{
         BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
         MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs,
-        SettingArgs, SettingNameArgs, ShowArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs,
-        codes,
+        SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SwitchArgs, UnbuiltField,
+        UnbuiltList, WindowArgs, codes,
     };
     use crate::engine_settings::{PreviewSettings, Refusal};
     use crate::history::Edit;
@@ -1450,6 +1471,42 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Give a place of the shortcut of an action a combination of keys, or empty it.
+    ///
+    /// The action by its number on the page of the shortcuts, the place 0 or 1, the keys as the
+    /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none). The keys pressed play it from the
+    /// next press, and the menus write them; its keys by default again are its default.
+    #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
+              example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
+    fn shortcut_set(
+        args: &ShortcutArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let keys = args.keys.trim();
+        let combination = if keys.is_empty() {
+            None
+        } else {
+            Some(super::read_combination(keys).ok_or_else(|| {
+                refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!("these keys write no combination"),
+                )
+            })?)
+        };
+        let action = usize::try_from(args.action)
+            .ok()
+            .and_then(|rank| super::BOUND.get(rank).copied());
+        let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
+        if let Some(action) = action {
+            session(ctx)?.shortcuts.set(action, slot, combination);
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn shortcut_set_plan(args: &ShortcutArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made
     /// again has a new handle). The entity chosen follows what is played.
     fn play_back(session: &mut Session, edit: Edit, undo: bool) -> Result<Edit, CommandError> {
@@ -1520,10 +1577,6 @@ pub mod preview {
 pub(crate) fn wheel_lines(rows: i64, rows_per_line: f32) -> f32 {
     -(rows as f32) / rows_per_line
 }
-
-/// The turn of a key that turns the camera, in radians; the steps closer of a key.
-const KEY_TURN: f32 = 0.1;
-const KEY_STEPS: f32 = 1.0;
 
 /// What the window asks of the registry: a command and its arguments, named the window's way.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1611,6 +1664,9 @@ pub(crate) enum Action {
     ClearLog,
     /// Every step of undo and redo forgotten.
     ClearHistory,
+    /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
+    /// [`SLOTS`]) given a combination, or emptied.
+    Shortcut(u32, u32, Option<Combination>),
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
@@ -1758,6 +1814,14 @@ impl Action {
             ),
             Self::ClearLog => ("preview.log.clear", none()),
             Self::ClearHistory => ("preview.history.clear", none()),
+            Self::Shortcut(action, slot, combination) => (
+                "preview.shortcut.set",
+                Box::new(ShortcutArgs {
+                    action,
+                    slot,
+                    keys: combination.map(combination_words).unwrap_or_default(),
+                }),
+            ),
         }
     }
 
@@ -1807,6 +1871,23 @@ impl Action {
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
+            Self::Shortcut(action, ..) => usize::try_from(action)
+                .ok()
+                .and_then(|rank| BOUND.get(rank))
+                .map_or(Label::PageShortcuts, |bound| bound.label()),
+        }
+    }
+
+    /// The action as a key plays it: a step of the camera turned by `preview.key_turn` and
+    /// brought closer by `preview.key_steps`; any other as it is.
+    pub(crate) fn stepped(self, preview: &crate::engine_settings::PreviewSettings) -> Self {
+        match self {
+            Self::Camera(across, up, closer) => Self::Camera(
+                across * preview.key_turn,
+                up * preview.key_turn,
+                closer * preview.key_steps,
+            ),
+            other => other,
         }
     }
 }
@@ -1881,92 +1962,335 @@ impl KeyMatch {
     }
 }
 
-/// The keys and their actions, read in this order (charte §5.4: Escape chooses nothing, Cmd+Q
-/// closes, Cmd+Z and Cmd+Shift+Z undo and redo, Delete removes; F frames what is chosen, as the
-/// menu of a row of the tree says).
-const KEYS: [(KeyMatch, Action); 28] = [
-    (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit),
+/// A combination of keys, as a capture reads it and as a shortcut keeps it.
+pub(crate) type Combination = (crate::widgets::Key, crate::widgets::Mods);
+
+/// The places of the shortcut of an action, side by side on the page of the shortcuts.
+pub(crate) const SLOTS: usize = 2;
+
+/// A step of the camera a key plays, each way: one `preview.key_turn` across or up, one
+/// `preview.key_steps` closer ([`Action::stepped`]).
+const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
+const TURN_RIGHT: Action = Action::Camera(-1.0, 0.0, 0.0);
+const TURN_UP: Action = Action::Camera(0.0, 1.0, 0.0);
+const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
+const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
+const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
+
+/// The keys of each action by default, and the place of its shortcut each fills, read in this
+/// order (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo and redo,
+/// Delete removes; F frames what is chosen, as the menu of a row of the tree says). A key and its
+/// other forms (the same key named, or at its place, or on the keypad) fill one place: a place
+/// given another combination drops them all.
+const KEYS: [(KeyMatch, Action, usize); 28] = [
+    (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
         Action::Settings(true),
+        0,
     ),
-    (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo),
-    (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo),
-    (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone),
-    (KeyMatch::Named(NamedKey::Delete), Action::Remove),
-    (KeyMatch::Named(NamedKey::Backspace), Action::Remove),
-    (KeyMatch::Place(KeyCode::Delete), Action::Remove),
-    (KeyMatch::Place(KeyCode::Backspace), Action::Remove),
-    (KeyMatch::Place(KeyCode::KeyP), Action::TogglePause),
-    (KeyMatch::Sign("+"), Action::MoreBoxes),
-    (KeyMatch::Sign("="), Action::MoreBoxes),
-    (KeyMatch::Place(KeyCode::NumpadAdd), Action::MoreBoxes),
-    (KeyMatch::Sign("-"), Action::FewerBoxes),
-    (KeyMatch::Place(KeyCode::NumpadSubtract), Action::FewerBoxes),
-    (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen),
-    (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack),
-    (KeyMatch::Named(NamedKey::Home), Action::CameraBack),
+    (KeyMatch::CommandShiftPlace(KeyCode::KeyZ), Action::Redo, 0),
+    (KeyMatch::CommandPlace(KeyCode::KeyZ), Action::Undo, 0),
+    (KeyMatch::Named(NamedKey::Escape), Action::ChooseNone, 0),
+    (KeyMatch::Named(NamedKey::Delete), Action::Remove, 0),
+    (KeyMatch::Named(NamedKey::Backspace), Action::Remove, 1),
+    (KeyMatch::Place(KeyCode::Delete), Action::Remove, 0),
+    (KeyMatch::Place(KeyCode::Backspace), Action::Remove, 1),
+    (KeyMatch::Place(KeyCode::KeyP), Action::TogglePause, 0),
+    (KeyMatch::Sign("+"), Action::MoreBoxes, 0),
+    (KeyMatch::Sign("="), Action::MoreBoxes, 1),
+    (KeyMatch::Place(KeyCode::NumpadAdd), Action::MoreBoxes, 0),
+    (KeyMatch::Sign("-"), Action::FewerBoxes, 0),
     (
-        KeyMatch::Place(KeyCode::KeyA),
-        Action::Camera(KEY_TURN, 0.0, 0.0),
+        KeyMatch::Place(KeyCode::NumpadSubtract),
+        Action::FewerBoxes,
+        0,
     ),
+    (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen, 0),
+    (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack, 0),
+    (KeyMatch::Named(NamedKey::Home), Action::CameraBack, 1),
+    (KeyMatch::Place(KeyCode::KeyA), TURN_LEFT, 0),
+    (KeyMatch::Place(KeyCode::KeyD), TURN_RIGHT, 0),
+    (KeyMatch::Place(KeyCode::KeyW), TURN_UP, 0),
+    (KeyMatch::Place(KeyCode::KeyS), TURN_DOWN, 0),
+    (KeyMatch::Place(KeyCode::KeyZ), CLOSER, 0),
+    (KeyMatch::Place(KeyCode::KeyX), FARTHER, 0),
+    (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox, 0),
+    (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect, 0),
+    (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove, 0),
     (
-        KeyMatch::Place(KeyCode::KeyD),
-        Action::Camera(-KEY_TURN, 0.0, 0.0),
+        KeyMatch::ShiftPlace(KeyCode::Space),
+        Action::ToggleMaximize,
+        0,
     ),
-    (
-        KeyMatch::Place(KeyCode::KeyW),
-        Action::Camera(0.0, KEY_TURN, 0.0),
-    ),
-    (
-        KeyMatch::Place(KeyCode::KeyS),
-        Action::Camera(0.0, -KEY_TURN, 0.0),
-    ),
-    (
-        KeyMatch::Place(KeyCode::KeyZ),
-        Action::Camera(0.0, 0.0, KEY_STEPS),
-    ),
-    (
-        KeyMatch::Place(KeyCode::KeyX),
-        Action::Camera(0.0, 0.0, -KEY_STEPS),
-    ),
-    (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox),
-    (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect),
-    (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove),
-    (KeyMatch::ShiftPlace(KeyCode::Space), Action::ToggleMaximize),
 ];
 
-impl KeyMatch {
-    /// The keys pressed together, as a list of shortcuts writes them (`⌘`, `Z`).
-    fn keys(self) -> Vec<String> {
-        let place = |code: KeyCode| {
-            let name = format!("{code:?}");
-            ["Key", "Digit", "Numpad"]
-                .iter()
-                .find_map(|prefix| name.strip_prefix(prefix).map(str::to_owned))
-                .unwrap_or(name)
+/// How many actions a key plays.
+const BOUND_COUNT: usize = 21;
+
+/// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
+/// arguments of `preview.shortcut.set`.
+const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
+const LAST_SLOT: u64 = SLOTS as u64 - 1;
+
+/// Every action a key plays, each once, in the order its first key comes in [`KEYS`]: the lines
+/// of the page of the shortcuts, and the numbers `preview.shortcut.set` names them by.
+pub(crate) const BOUND: [Action; BOUND_COUNT] = [
+    Action::Quit,
+    Action::Settings(true),
+    Action::Redo,
+    Action::Undo,
+    Action::ChooseNone,
+    Action::Remove,
+    Action::TogglePause,
+    Action::MoreBoxes,
+    Action::FewerBoxes,
+    Action::FrameChosen,
+    Action::CameraBack,
+    TURN_LEFT,
+    TURN_RIGHT,
+    TURN_UP,
+    TURN_DOWN,
+    CLOSER,
+    FARTHER,
+    Action::CreateBox,
+    Action::ToolSelect,
+    Action::ToolMove,
+    Action::ToggleMaximize,
+];
+
+/// The place of `action` among [`BOUND`], if a key plays it.
+pub(crate) fn bound_rank(action: Action) -> Option<usize> {
+    BOUND.iter().position(|known| *known == action)
+}
+
+/// The combinations by default of the places of the shortcut of `action`: for each place, the
+/// first of its keys a capture reads.
+pub(crate) fn defaults(action: Action) -> [Option<Combination>; SLOTS] {
+    std::array::from_fn(|slot| {
+        KEYS.iter()
+            .filter(|(_, known, place)| *known == action && *place == slot)
+            .find_map(|(key, ..)| key.combination())
+    })
+}
+
+/// What a place of the shortcut of an action holds: its keys by default, or a combination given
+/// (none: the place is empty).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Held {
+    Default,
+    Given(Option<Combination>),
+}
+
+/// The shortcuts of the session: what each place of each action a key plays holds, the keys
+/// read in that order, and the words a menu writes for each, written again only when a place
+/// changes (`preview.shortcut.set`).
+pub(crate) struct Shortcuts {
+    held: [[Held; SLOTS]; BOUND_COUNT],
+    words: [crate::widgets::Small; BOUND_COUNT],
+    /// How many times a place changed: what shows them reads them again only when it moved.
+    version: u64,
+}
+
+impl Shortcuts {
+    /// Every action with its keys by default.
+    pub(crate) fn new() -> Self {
+        let mut shortcuts = Self {
+            held: [[Held::Default; SLOTS]; BOUND_COUNT],
+            words: [crate::widgets::Small::new(); BOUND_COUNT],
+            version: 0,
         };
-        let named = |name: NamedKey| match name {
-            NamedKey::Escape => "Esc".to_owned(),
-            NamedKey::Delete => "⌦".to_owned(),
-            NamedKey::Backspace => "⌫".to_owned(),
-            NamedKey::Home => "↖".to_owned(),
-            other => format!("{other:?}"),
-        };
-        match self {
-            Self::Named(name) => vec![named(name)],
-            Self::Sign(sign) => vec![sign.to_owned()],
-            Self::Place(code) => vec![place(code)],
-            Self::CommandPlace(KeyCode::Comma) => vec!["⌘".to_owned(), ",".to_owned()],
-            Self::CommandPlace(code) => vec!["⌘".to_owned(), place(code)],
-            Self::CommandShiftPlace(code) => {
-                vec!["⇧".to_owned(), "⌘".to_owned(), place(code)]
-            }
-            Self::ShiftPlace(KeyCode::Space) => vec!["⇧".to_owned(), "␣".to_owned()],
-            Self::ShiftPlace(code) => vec!["⇧".to_owned(), place(code)],
+        for rank in 0..BOUND_COUNT {
+            shortcuts.write_words(rank);
         }
+        shortcuts
     }
 
+    /// How many times a place changed.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The combination each place of the shortcut of `action` holds.
+    pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
+        let Some(rank) = bound_rank(action) else {
+            return [None; SLOTS];
+        };
+        let defaults = defaults(action);
+        std::array::from_fn(|slot| match self.held[rank][slot] {
+            Held::Default => defaults[slot],
+            Held::Given(combination) => combination,
+        })
+    }
+
+    /// Gives the place `slot` of the shortcut of `action` the combination `combination` (none:
+    /// empty); its default again is its keys by default. Whether it changed.
+    pub(crate) fn set(
+        &mut self,
+        action: Action,
+        slot: usize,
+        combination: Option<Combination>,
+    ) -> bool {
+        let Some(rank) = bound_rank(action) else {
+            return false;
+        };
+        let held = if defaults(action).get(slot) == Some(&combination) {
+            Held::Default
+        } else {
+            Held::Given(combination)
+        };
+        let Some(place) = self.held[rank].get_mut(slot) else {
+            return false;
+        };
+        if *place == held {
+            return false;
+        }
+        *place = held;
+        self.write_words(rank);
+        self.version += 1;
+        true
+    }
+
+    /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
+    /// plays it.
+    pub(crate) fn words(&self, action: Action) -> Option<&str> {
+        let words = self.words.get(bound_rank(action)?)?.as_str();
+        (!words.is_empty()).then_some(words)
+    }
+
+    /// Writes again the words of the action of place `rank`.
+    fn write_words(&mut self, rank: usize) {
+        let mut words = crate::widgets::Small::new();
+        if let Some(combination) = self.combinations(BOUND[rank]).into_iter().flatten().next() {
+            crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+        }
+        self.words[rank] = words;
+    }
+
+    /// The action of the key `logical` (its meaning under the layout of the keyboard),
+    /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key: a
+    /// combination given first, then the keys by default of the places that keep them, in their
+    /// order. A step of the camera is one step each way ([`Action::stepped`]).
+    pub(crate) fn action_of(
+        &self,
+        logical: &Key,
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Action> {
+        if let Some(pressed) = pressed(logical, modifiers) {
+            for (rank, places) in self.held.iter().enumerate() {
+                if places.contains(&Held::Given(Some(pressed))) {
+                    return Some(BOUND[rank]);
+                }
+            }
+        }
+        KEYS.iter()
+            .find(|(key, action, slot)| {
+                let kept =
+                    bound_rank(*action).is_some_and(|rank| self.held[rank][*slot] == Held::Default);
+                kept && key.matches(logical, physical, modifiers)
+            })
+            .map(|(_, action, _)| *action)
+    }
+}
+
+/// The combination a key pressed makes, as a capture reads it: a key a control reads, with the
+/// keys held; else the sign it types, alone or with Shift. None with Control held, which no
+/// combination holds.
+fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
+    if modifiers.control_key() {
+        return None;
+    }
+    let mods = mods_of(modifiers);
+    if let Some(key) = control_key(logical, mods) {
+        return Some((key, mods));
+    }
+    match logical {
+        Key::Character(text) if !mods.command => crate::widgets::single_key(text),
+        _ => None,
+    }
+}
+
+/// The modifiers as the controls read them.
+pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
+    crate::widgets::Mods::NONE
+        .with_shift(modifiers.shift_key())
+        .with_command(modifiers.super_key())
+        .with_alt(modifiers.alt_key())
+}
+
+/// The key `logical` as a control reads it, if it is one it reads.
+pub(crate) fn control_key(
+    logical: &Key,
+    mods: crate::widgets::Mods,
+) -> Option<crate::widgets::Key> {
+    use crate::widgets::Key as Read;
+    Some(match logical {
+        Key::Named(NamedKey::Enter) => Read::Enter,
+        Key::Named(NamedKey::Escape) => Read::Escape,
+        Key::Named(NamedKey::Tab) => Read::Tab,
+        Key::Named(NamedKey::Backspace) => Read::Backspace,
+        Key::Named(NamedKey::Delete) => Read::Delete,
+        Key::Named(NamedKey::ArrowLeft) => Read::Left,
+        Key::Named(NamedKey::ArrowRight) => Read::Right,
+        Key::Named(NamedKey::ArrowUp) => Read::Up,
+        Key::Named(NamedKey::ArrowDown) => Read::Down,
+        Key::Named(NamedKey::Home) => Read::Home,
+        Key::Named(NamedKey::End) => Read::End,
+        Key::Named(NamedKey::PageUp) => Read::PageUp,
+        Key::Named(NamedKey::PageDown) => Read::PageDown,
+        Key::Named(NamedKey::F2) => Read::Rename,
+        Key::Character(text) if mods.command => Read::Letter(text.chars().next()?),
+        _ => return None,
+    })
+}
+
+/// The combination the words `words` write, as the page of the shortcuts writes one: the signs
+/// of the keys held, then the key, its name or its letter ([`KEY_WORDS`]); none for words that
+/// write none.
+pub(crate) fn read_combination(words: &str) -> Option<Combination> {
+    let [shift, command, option] = KEY_WORDS.mods;
+    let mut mods = crate::widgets::Mods::NONE;
+    let mut rest = words;
+    loop {
+        if let Some(after) = rest.strip_prefix(option) {
+            mods = mods.with_alt(true);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(shift) {
+            mods = mods.with_shift(true);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(command) {
+            mods = mods.with_command(true);
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    if let Some((key, _)) = KEY_WORDS.keys.iter().find(|(_, name)| *name == rest) {
+        return Some((*key, mods));
+    }
+    let mut letters = rest.chars();
+    let letter = letters.next()?;
+    if letters.next().is_some() {
+        return None;
+    }
+    let mut small = letter.to_lowercase();
+    let letter = match (small.next(), small.next()) {
+        (Some(small), None) => small,
+        _ => letter,
+    };
+    Some((crate::widgets::Key::Letter(letter), mods))
+}
+
+/// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
+/// reads them back).
+pub(crate) fn combination_words(combination: Combination) -> String {
+    let mut words = crate::widgets::Small::new();
+    crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+    words.as_str().to_owned()
+}
+
+impl KeyMatch {
     /// The combination of this key as a control reads it (a letter or a sign, a named key, the
     /// keys held), if it has one: what the capture of a shortcut shows.
     fn combination(self) -> Option<(crate::widgets::Key, crate::widgets::Mods)> {
@@ -1985,18 +2309,7 @@ impl KeyMatch {
             other => letter(other),
         };
         let (key, mods) = match self {
-            Self::Named(name) => (
-                match name {
-                    NamedKey::Escape => Pressed::Escape,
-                    NamedKey::Delete => Pressed::Delete,
-                    NamedKey::Backspace => Pressed::Backspace,
-                    NamedKey::Home => Pressed::Home,
-                    NamedKey::End => Pressed::End,
-                    NamedKey::Enter => Pressed::Enter,
-                    _ => return None,
-                },
-                Mods::default(),
-            ),
+            Self::Named(name) => (control_key(&Key::Named(name), Mods::NONE)?, Mods::NONE),
             Self::Sign(sign) => (Pressed::Letter(sign.chars().next()?), Mods::default()),
             Self::Place(code) => (Pressed::Letter(place(code)?), Mods::default()),
             Self::CommandPlace(code) => {
@@ -2029,58 +2342,12 @@ pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::
         (crate::widgets::Key::Right, "→"),
         (crate::widgets::Key::Up, "↑"),
         (crate::widgets::Key::Down, "↓"),
+        (crate::widgets::Key::PageUp, "⇞"),
+        (crate::widgets::Key::PageDown, "⇟"),
+        (crate::widgets::Key::Rename, "F2"),
         (crate::widgets::Key::Space, "␣"),
     ],
 };
-
-/// The combinations by default of the two places of the shortcut of `action`: the first two of
-/// its keys a control reads, each once, in the order of the list of keys.
-pub(crate) fn combinations_of(
-    action: Action,
-) -> [Option<(crate::widgets::Key, crate::widgets::Mods)>; 2] {
-    let mut places = [None; 2];
-    let mut count = 0;
-    for combination in KEYS
-        .iter()
-        .filter(|(_, known)| *known == action)
-        .filter_map(|(key, _)| key.combination())
-    {
-        if places.contains(&Some(combination)) {
-            continue;
-        }
-        let Some(place) = places.get_mut(count) else {
-            break;
-        };
-        *place = Some(combination);
-        count += 1;
-    }
-    places
-}
-
-/// Every action a key plays, once each, with the first of its keys (`⌘`, `Z`), in the order of
-/// the list of keys: what the page of the shortcuts of the window of settings shows. Read once,
-/// when the window opens.
-pub(crate) fn bindings() -> Vec<(Action, Vec<String>)> {
-    let mut bound: Vec<(Action, Vec<String>)> = Vec::new();
-    for (key, action) in &KEYS {
-        if !bound.iter().any(|(known, _)| known == action) {
-            bound.push((*action, key.keys()));
-        }
-    }
-    bound
-}
-
-/// The action of the key `logical` (its meaning under the layout of the keyboard), `physical` (its
-/// place on the keyboard), pressed with `modifiers`, if one has that key.
-pub(crate) fn key_action(
-    logical: &Key,
-    physical: PhysicalKey,
-    modifiers: ModifiersState,
-) -> Option<Action> {
-    KEYS.iter()
-        .find(|(key, _)| key.matches(logical, physical, modifiers))
-        .map(|(_, action)| *action)
-}
 
 /// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
 /// in the editor (its parent).
@@ -2155,27 +2422,6 @@ impl Action {
             other => other,
         }
     }
-}
-
-/// The shortcut a menu writes beside `action`, if it has one.
-pub(crate) fn shortcut(action: Action) -> Option<&'static str> {
-    Some(match action {
-        Action::Quit => "⌘Q",
-        Action::Undo => "⌘Z",
-        Action::Redo => "⇧⌘Z",
-        Action::Remove => "⌫",
-        Action::ChooseNone => "Échap",
-        Action::TogglePause => "P",
-        Action::MoreBoxes => "+",
-        Action::FewerBoxes => "−",
-        Action::CameraBack => "C",
-        Action::CreateBox => "N",
-        Action::ToolSelect => "V",
-        Action::ToolMove => "M",
-        Action::ToggleMaximize => "⇧␣",
-        Action::Settings(true) => "⌘,",
-        _ => return None,
-    })
 }
 
 /// What played a command.
@@ -2450,6 +2696,15 @@ mod tests {
     /// The boxes of the swarm of a test that wants one.
     const BASE_ENTITIES_OF_TEST: u64 = crate::swarm::BASE_ENTITIES;
 
+    /// The action of a key by the shortcuts by default.
+    fn key_action(
+        logical: &Key,
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Action> {
+        Shortcuts::new().action_of(logical, physical, modifiers)
+    }
+
     /// The registry and the session of the preview over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
         let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
@@ -2488,10 +2743,71 @@ mod tests {
             key_action(&z, z_place, ModifiersState::SUPER | ModifiersState::SHIFT),
             Some(Action::Redo)
         );
+        assert_eq!(key_action(&z, z_place, none), Some(CLOSER));
+    }
+
+    /// A key that moves the camera moves it by the steps its settings give, as the session plays
+    /// it.
+    #[test]
+    fn a_key_of_the_camera_turns_and_brings_closer_by_its_settings() {
+        let (mut host, mut session) = opened();
+        for (name, value) in [("preview.key_turn", "0.25"), ("preview.key_steps", "2")] {
+            let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.setting.set", &json),
+                None
+            );
+        }
+        let press = |letter: &str, code| {
+            let logical = Key::Character(letter.into());
+            session.key_action(&logical, PhysicalKey::Code(code), ModifiersState::empty())
+        };
         assert_eq!(
-            key_action(&z, z_place, none),
-            Some(Action::Camera(0.0, 0.0, KEY_STEPS))
+            press("a", KeyCode::KeyA),
+            Some(Action::Camera(0.25, 0.0, 0.0))
         );
+        assert_eq!(
+            press("s", KeyCode::KeyS),
+            Some(Action::Camera(0.0, -0.25, 0.0))
+        );
+        assert_eq!(
+            press("x", KeyCode::KeyX),
+            Some(Action::Camera(0.0, 0.0, -2.0))
+        );
+        assert_eq!(press("n", KeyCode::KeyN), Some(Action::CreateBox));
+    }
+
+    /// A shortcut changed by its command plays from the next press, as the window plays it after
+    /// a capture; keys that write no combination are refused.
+    #[test]
+    fn a_shortcut_set_by_its_command_plays_and_keys_that_write_none_are_refused() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo).and_then(|rank| u32::try_from(rank).ok()) else {
+            panic!("a key plays undo");
+        };
+        let combination = (
+            crate::widgets::Key::Letter('u'),
+            crate::widgets::Mods::NONE.with_command(true),
+        );
+        let (name, args) = Action::Shortcut(undo, 0, Some(combination)).request(false);
+        assert!(host.call(name, args).is_none(), "{name} taken");
+        host.boundary(&mut session);
+        let status = host.answer().map(|envelope| envelope.status);
+        assert_eq!(status, Some(Status::Done));
+        let u = Key::Character("u".into());
+        let u_place = PhysicalKey::Code(KeyCode::KeyU);
+        assert_eq!(
+            session.key_action(&u, u_place, ModifiersState::SUPER),
+            Some(Action::Undo)
+        );
+        assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
+        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘⌘?!"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            Some(codes::BAD_KEYS)
+        );
+        let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
+        assert!(host.call_json("preview.shortcut.set", &past).is_some());
     }
 
     /// A sign that makes more or fewer boxes plays alone or with Shift; with Command, Control or
@@ -2586,7 +2902,7 @@ mod tests {
     #[test]
     fn a_key_of_the_view_is_heard_only_on_the_scene_as_the_page_of_the_shortcuts_says() {
         // Every command a key plays on the view, those on what is chosen among them.
-        for (action, _) in bindings() {
+        for action in BOUND {
             let heard_off_the_scene = action.key_heard(false, true);
             match action.context() {
                 KeyContext::View => assert!(!heard_off_the_scene, "{action:?}"),
@@ -2646,11 +2962,12 @@ mod tests {
             Action::LogFilter(..) => 40,
             Action::ClearLog => 41,
             Action::ClearHistory => 42,
+            Action::Shortcut(..) => 43,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 43;
+    const ACTION_KINDS: usize = 44;
 
     #[test]
     fn every_action_names_a_command_of_the_set() {
@@ -2708,6 +3025,7 @@ mod tests {
             Action::LogFilter(0b100, 0b1),
             Action::ClearLog,
             Action::ClearHistory,
+            Action::Shortcut(0, 0, None),
         ] {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
@@ -3659,22 +3977,25 @@ mod tests {
 
 #[cfg(test)]
 mod capture_tests {
-    use super::{Action, combinations_of};
+    use super::{
+        Action, BOUND, KEYS, Shortcuts, bound_rank, combination_words, defaults, read_combination,
+    };
     use crate::widgets::{Key, Mods};
+    use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
     #[test]
     fn a_shortcut_is_read_as_the_capture_shows_it() {
         let command = Mods::NONE.with_command(true);
         assert_eq!(
-            combinations_of(Action::Quit),
+            defaults(Action::Quit),
             [Some((Key::Letter('q'), command)), None]
         );
         assert_eq!(
-            combinations_of(Action::Redo),
+            defaults(Action::Redo),
             [Some((Key::Letter('z'), command.with_shift(true))), None]
         );
         assert_eq!(
-            combinations_of(Action::ChooseNone),
+            defaults(Action::ChooseNone),
             [Some((Key::Escape, Mods::NONE)), None]
         );
     }
@@ -3683,11 +4004,102 @@ mod capture_tests {
     fn a_command_of_two_keys_has_both_places_filled_each_once() {
         // Delete and Backspace both remove; their places on the keyboard are not read twice.
         assert_eq!(
-            combinations_of(Action::Remove),
+            defaults(Action::Remove),
             [
                 Some((Key::Delete, Mods::NONE)),
                 Some((Key::Backspace, Mods::NONE))
             ]
         );
+    }
+
+    /// The list of the actions a key plays is that of the keys, each once in its order, and
+    /// each has a combination the page of the shortcuts captures.
+    #[test]
+    fn every_action_a_key_plays_is_listed_once_in_the_order_of_its_keys_with_a_combination() {
+        let mut seen: Vec<Action> = Vec::new();
+        for (_, action, _) in &KEYS {
+            if !seen.contains(action) {
+                seen.push(*action);
+            }
+        }
+        assert_eq!(seen, BOUND);
+        for action in BOUND {
+            assert_ne!(defaults(action), [None, None], "{action:?}");
+        }
+    }
+
+    /// Every combination the page captures is written in its words and read back the same: the
+    /// arguments of `preview.shortcut.set`.
+    #[test]
+    fn a_combination_written_in_its_words_reads_back_the_same() {
+        for action in BOUND {
+            for combination in defaults(action).into_iter().flatten() {
+                let words = combination_words(combination);
+                assert_eq!(read_combination(&words), Some(combination), "{words}");
+            }
+        }
+        let held = Mods::NONE.with_command(true).with_alt(true);
+        assert_eq!(read_combination("⌥⌘U"), Some((Key::Letter('u'), held)));
+        assert_eq!(read_combination("Esc"), Some((Key::Escape, Mods::NONE)));
+        assert_eq!(read_combination("⌘"), None, "keys held alone");
+        assert_eq!(read_combination("two"), None);
+    }
+
+    /// A combination given plays its action, and the keys it replaces no longer do; given back
+    /// its default, the keys by default play again (Delete in each of its forms). The words of
+    /// the menus follow, written once from the signs of the page.
+    #[test]
+    fn a_shortcut_given_plays_from_the_next_press_and_its_old_keys_no_longer() {
+        let mut shortcuts = Shortcuts::new();
+        let u = Logical::Character("u".into());
+        let z = Logical::Character("z".into());
+        let (u_place, z_place) = (
+            PhysicalKey::Code(KeyCode::KeyU),
+            PhysicalKey::Code(KeyCode::KeyZ),
+        );
+        let command = ModifiersState::SUPER;
+        assert_eq!(
+            shortcuts.action_of(&z, z_place, command),
+            Some(Action::Undo)
+        );
+        assert_eq!(shortcuts.words(Action::Undo), Some("⌘Z"));
+        let version = shortcuts.version();
+        let undo_u = (Key::Letter('u'), Mods::NONE.with_command(true));
+        assert!(shortcuts.set(Action::Undo, 0, Some(undo_u)));
+        assert!(
+            shortcuts.version() > version,
+            "what shows them reads them again"
+        );
+        assert_eq!(
+            shortcuts.action_of(&u, u_place, command),
+            Some(Action::Undo)
+        );
+        assert_eq!(shortcuts.action_of(&z, z_place, command), None);
+        assert_eq!(shortcuts.words(Action::Undo), Some("⌘U"));
+        // Delete emptied: neither its name nor its place removes any more.
+        let delete = Logical::Named(NamedKey::Delete);
+        let delete_place = PhysicalKey::Code(KeyCode::Delete);
+        let none = ModifiersState::empty();
+        assert!(shortcuts.set(Action::Remove, 0, None));
+        assert_eq!(shortcuts.action_of(&delete, delete_place, none), None);
+        assert_eq!(
+            shortcuts.words(Action::Remove),
+            Some("⌫"),
+            "its other place"
+        );
+        // Its default again: every form of the key plays.
+        assert!(shortcuts.set(Action::Remove, 0, defaults(Action::Remove)[0]));
+        assert_eq!(
+            shortcuts.action_of(&delete, delete_place, none),
+            Some(Action::Remove)
+        );
+        assert!(
+            !shortcuts.set(Action::Remove, 0, defaults(Action::Remove)[0]),
+            "as it stands: no change"
+        );
+        // The escape key is written by the signs of the page, in every language.
+        assert_eq!(shortcuts.words(Action::ChooseNone), Some("Esc"));
+        assert!(bound_rank(Action::ClearLog).is_none());
+        assert_eq!(shortcuts.words(Action::ClearLog), None);
     }
 }

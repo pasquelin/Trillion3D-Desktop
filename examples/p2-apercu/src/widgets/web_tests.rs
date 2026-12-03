@@ -67,13 +67,8 @@ fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme()
     assert_eq!((look.progress, look.status_progress), ((4, 160), 48));
     assert_eq!((look.empty_width, look.setting_padding), (224, 12));
     assert_eq!(
-        (
-            look.modified_mark,
-            look.chip_padding,
-            look.tag_padding,
-            look.key_padding.0
-        ),
-        (6, 8, (8, 4), 4)
+        (look.modified_mark, look.chip_padding, look.tag_padding),
+        (6, 8, (8, 4))
     );
     assert_eq!(
         (

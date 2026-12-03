@@ -165,12 +165,13 @@ pub(crate) fn views(chosen: bool) -> usize {
     column(chosen).len() - 1
 }
 
-/// What the tooltip of an item of a bar says: its name, what it does, its shortcut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the tooltip of an item of a bar says: its name, what it does, and the action whose
+/// shortcut it writes (the session's shortcuts give its words).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ToolTip {
     pub(crate) name: Label,
     pub(crate) explains: Option<Label>,
-    pub(crate) shortcut: Option<&'static str>,
+    pub(crate) action: Option<Action>,
 }
 /// In the bar: the list of the mode, each list of numbers, the list of the surface, and the items
 /// that always end the bar (the rule, play, stop).
@@ -780,7 +781,7 @@ impl ViewTools {
         let acts = |name, explains, action: Option<Action>| ToolTip {
             name,
             explains: Some(explains),
-            shortcut: action.and_then(crate::command::shortcut),
+            action,
         };
         let name = match (bar, index) {
             (Bar::Column, _) => match column(chosen).get(index) {
@@ -810,7 +811,7 @@ impl ViewTools {
         ToolTip {
             name,
             explains: None,
-            shortcut: None,
+            action: None,
         }
     }
 
@@ -1220,7 +1221,7 @@ mod tests {
                 Some("Retirer de la scène ce qui est sélectionné")
             )
         );
-        assert_eq!(delete.shortcut, crate::command::shortcut(Action::Remove));
+        assert_eq!(delete.action, Some(Action::Remove));
         let frame = tip(Slot::Frame);
         assert_eq!(
             (frame.name.text(Language::French), french(frame.explains)),

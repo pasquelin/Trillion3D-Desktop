@@ -31,7 +31,7 @@ use t3dd_math::Vec3;
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
 use crate::canvas::{Canvas, pixel_count};
-use crate::command::{self, Action, Log, LogLevel, LogTopic, Source};
+use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
 use crate::editor::{self, Zones};
@@ -3252,6 +3252,7 @@ impl Running {
     fn tip_sources(&self) -> TipSources<'_> {
         TipSources {
             config: self.config.as_ref(),
+            shortcuts: &self.session.shortcuts,
             over_settings: self
                 .settings_pane
                 .as_ref()
@@ -3748,6 +3749,15 @@ impl Running {
             }
             ConfigIntent::Ask(words) => {
                 self.asked = Some((Question::of(words), Asker::Settings));
+            }
+            ConfigIntent::Shortcuts(places) => {
+                for (action, slot, combination) in places {
+                    let rank =
+                        command::bound_rank(action).and_then(|rank| u32::try_from(rank).ok());
+                    if let (Some(rank), Ok(slot)) = (rank, u32::try_from(slot)) {
+                        self.call(Action::Shortcut(rank, slot, combination), Source::Key);
+                    }
+                }
             }
         }
     }
@@ -6044,7 +6054,9 @@ impl App {
                     if let Some(text) = typed.filter(|text| !mods.command && !text.is_empty()) {
                         running.give_settings(widgets::Event::Text(text));
                     } else if let Some(action @ Action::Quit) =
-                        command::key_action(logical, physical, running.modifiers)
+                        running
+                            .session
+                            .key_action(logical, physical, running.modifiers)
                     {
                         running.call(action, Source::Key);
                     }
@@ -6091,7 +6103,10 @@ impl App {
                 return;
             }
         }
-        if let Some(action) = command::key_action(logical, physical, running.modifiers) {
+        let action = running
+            .session
+            .key_action(logical, physical, running.modifiers);
+        if let Some(action) = action {
             running.call_key(action);
         }
     }
@@ -8275,6 +8290,8 @@ impl App {
 /// is over it, the pieces of the main window, its zones, the language.
 struct TipSources<'a> {
     config: Option<&'a Config>,
+    /// The shortcuts of the session, whose words a tooltip writes.
+    shortcuts: &'a command::Shortcuts,
     over_settings: bool,
     ui: &'a Ui,
     zones: &'a Zones,
@@ -8332,7 +8349,10 @@ fn tip_asked(
         let language = sources.language;
         let tip = widgets::Tip {
             name: said.name.text(language),
-            shortcut: said.shortcut.unwrap_or_default(),
+            shortcut: said
+                .action
+                .and_then(|action| sources.shortcuts.words(action))
+                .unwrap_or_default(),
             explains: said.explains.map_or("", |label| label.text(language)),
         };
         return Some((anchor, widgets::Placement::Bottom, tip, false));
@@ -8401,7 +8421,9 @@ fn tip_asked(
     let language = sources.language;
     let tip = widgets::Tip {
         name: name.text(language),
-        shortcut: shortcut.unwrap_or_default(),
+        shortcut: shortcut
+            .and_then(|action| sources.shortcuts.words(action))
+            .unwrap_or_default(),
         explains: explains.map_or("", |label| label.text(language)),
     };
     Some((
@@ -8476,22 +8498,20 @@ fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Curso
         .then(widgets::StatusFlyout::cursor)
 }
 
-/// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it
-/// cannot.
-fn tip_of(hit: Hit) -> Option<(Label, Option<&'static str>, Option<Label>)> {
+/// What the tooltip of the piece `hit` says: its name, the action whose shortcut it writes, and
+/// what it does or why it cannot.
+fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
     Some(match hit {
-        Hit::Act(action @ Action::Settings(true)) => (
-            action.label(),
-            command::shortcut(action),
-            Some(Label::SetHelp),
-        ),
+        Hit::Act(action @ Action::Settings(true)) => {
+            (action.label(), Some(action), Some(Label::SetHelp))
+        }
         Hit::Act(action @ Action::ClearLog) => (action.label(), None, Some(Label::LogClearHelp)),
         Hit::Act(action @ Action::ClearHistory) => {
             (action.label(), None, Some(Label::HistoryClearHelp))
         }
         // The chooser of the project: what its menu offers.
         Hit::Project => (Label::ProjectSwitchHint, None, None),
-        Hit::Act(action) => (action.label(), command::shortcut(action), None),
+        Hit::Act(action) => (action.label(), Some(action), None),
         Hit::Inert(_) => (Label::NotYet, None, None),
         // A line greyed: why first, then what the setting does.
         Hit::Unbuilt(_, help) => (Label::NotYet, None, help),
@@ -9239,14 +9259,6 @@ fn tell_event(
     }
 }
 
-/// The modifiers as the controls read them.
-fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
-    widgets::Mods::NONE
-        .with_shift(modifiers.shift_key())
-        .with_command(modifiers.super_key())
-        .with_alt(modifiers.alt_key())
-}
-
 /// A press of the main button: its window, its time, its point.
 #[derive(Clone, Copy, Debug)]
 struct Press {
@@ -9288,29 +9300,6 @@ fn ends_edit(logical: &Key, breaks_line: bool) -> bool {
         Key::Named(NamedKey::Enter) => !breaks_line,
         _ => false,
     }
-}
-
-/// The key `logical` as a control reads it, if it is one it reads.
-fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
-    use winit::keyboard::NamedKey;
-    Some(match logical {
-        Key::Named(NamedKey::Enter) => widgets::Key::Enter,
-        Key::Named(NamedKey::Escape) => widgets::Key::Escape,
-        Key::Named(NamedKey::Tab) => widgets::Key::Tab,
-        Key::Named(NamedKey::Backspace) => widgets::Key::Backspace,
-        Key::Named(NamedKey::Delete) => widgets::Key::Delete,
-        Key::Named(NamedKey::ArrowLeft) => widgets::Key::Left,
-        Key::Named(NamedKey::ArrowRight) => widgets::Key::Right,
-        Key::Named(NamedKey::ArrowUp) => widgets::Key::Up,
-        Key::Named(NamedKey::ArrowDown) => widgets::Key::Down,
-        Key::Named(NamedKey::Home) => widgets::Key::Home,
-        Key::Named(NamedKey::End) => widgets::Key::End,
-        Key::Named(NamedKey::PageUp) => widgets::Key::PageUp,
-        Key::Named(NamedKey::PageDown) => widgets::Key::PageDown,
-        Key::Named(NamedKey::F2) => widgets::Key::Rename,
-        Key::Character(text) if mods.command => widgets::Key::Letter(text.chars().next()?),
-        _ => return None,
-    })
 }
 
 /// Whether the loop asks an image now (EX-2, EX-3): when an event asked one, or something asks

@@ -50,8 +50,8 @@
 //! | `Shelves` (with `Catalog`) | things to add by category: a search, the list of categories at its end, sections, lines, greyed lines | `event_listed` → `ShelfIntent` (`None` when nothing seen changed, `Changed` to draw again); `draw_listed`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `TileCard` | the card of a thing chosen among tiles: its picture, its title, a line, its button | drawn only; gives where its button lies |
-//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` |
-//! | `Chip`, `draw_keys` | a filter, the keys of a shortcut | `ButtonState` for the first |
+//! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` writes a combination, `single_key` reads one typed |
+//! | `Chip` | a filter | `ButtonState` |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
@@ -153,9 +153,9 @@ pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use axis_mark::{AxisMark, AxisMarkLook};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
-pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords};
+pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, shortcut_words, single_key};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
-pub(crate) use chip::{Chip, draw_keys};
+pub(crate) use chip::Chip;
 pub(crate) use choice::{Answer, RadioList, Round};
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
@@ -806,14 +806,10 @@ pub(crate) struct Look {
     pub(crate) chip_padding: i64,
     /// The space across and down inside a tag.
     pub(crate) tag_padding: (i64, i64),
-    /// The space across inside a key of a shortcut, and between two keys.
-    pub(crate) key_padding: (i64, i64),
     /// The style of the word of a chip.
     pub(crate) chip_style: Style,
     /// The style of the word of a tag.
     pub(crate) tag_style: Style,
-    /// The style of a key of a shortcut.
-    pub(crate) key_style: Style,
     /// The style of the keys on the button of a shortcut.
     pub(crate) shortcut_style: Style,
     /// A quiet button under the pointer (its ground at rest the panel's).
@@ -1097,10 +1093,8 @@ impl Look {
             modified_mark: px(theme::MODIFIED_MARK),
             chip_padding: px(theme::CHIP_PADDING),
             tag_padding: (px(theme::TAG_PADDING.0), px(theme::TAG_PADDING.1)),
-            key_padding: (px(theme::KEY_PADDING), px(theme::GAP / 2.0)),
             chip_style: Style::Row,
             tag_style: Style::Label,
-            key_style: Style::Readout,
             shortcut_style: Style::Shortcut,
             quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
             danger_hover: DANGER_HOVER,

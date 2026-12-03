@@ -187,7 +187,7 @@ pub(crate) fn shortcut_words(out: &mut Small, (key, mods): (Key, Mods), words: &
 
 /// The key `typed` stands for, if it is one character that is not a space nor a control: the
 /// letter in its small case, Shift held when it was typed in capitals.
-fn single_key(typed: &str) -> Option<(Key, Mods)> {
+pub(crate) fn single_key(typed: &str) -> Option<(Key, Mods)> {
     let mut characters = typed.chars();
     let character = characters.next()?;
     if characters.next().is_some() || character.is_whitespace() || character.is_control() {

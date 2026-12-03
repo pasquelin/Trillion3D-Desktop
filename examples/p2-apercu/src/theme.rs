@@ -610,11 +610,9 @@ pub(crate) const EMPTY_WIDTH: f64 = 224.0;
 pub(crate) const SETTING_PADDING: f64 = 12.0;
 /// The diameter of the mark of a value changed from its default.
 pub(crate) const MODIFIED_MARK: f64 = 6.0;
-/// The space at each end of a chip; across and down inside a tag; across inside a key of a
-/// shortcut.
+/// The space at each end of a chip; across and down inside a tag.
 pub(crate) const CHIP_PADDING: f64 = 8.0;
 pub(crate) const TAG_PADDING: (f64, f64) = (8.0, 4.0);
-pub(crate) const KEY_PADDING: f64 = 4.0;
 /// The widest the legend of a page runs before it wraps.
 pub(crate) const LEGEND_WIDTH: f64 = 512.0;
 /// A dialog: its width, and the space inside it.
