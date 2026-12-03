@@ -38,9 +38,21 @@ impl Choice {
         event: Event<'_>,
         (count, place): (usize, impl Fn(usize) -> Rect),
         chosen: usize,
-        (next, back): (Key, Key),
+        keys: (Key, Key),
     ) -> Intent {
         let under = |point| (0..count).find(|index| place(*index).contains(point));
+        self.event_under(event, (count, under), chosen, keys)
+    }
+
+    /// Takes `event` as [`Self::event`] does, `under` giving the answer under a point: for
+    /// answers whose places are found together, in one pass.
+    pub(crate) fn event_under(
+        &mut self,
+        event: Event<'_>,
+        (count, under): (usize, impl Fn((f32, f32)) -> Option<usize>),
+        chosen: usize,
+        (next, back): (Key, Key),
+    ) -> Intent {
         match event {
             Event::Move(point, _) => {
                 self.hover = under(point);
@@ -92,6 +104,8 @@ impl RadioList {
 
     /// The height of the line of `round` in a list `width` wide.
     fn line_height(text: &Text, look: &Look, width: i64, (_, about): Round<'_>) -> i64 {
+        #[cfg(test)]
+        LAID.with(|laid| laid.set(laid.get() + 1));
         let (_, words) = Self::words(look, Rect::new(0, 0, width, 0));
         let style = look.caption.1;
         let help = lines_height(text, style, about, words.min(look.legend_width));
@@ -106,13 +120,37 @@ impl RadioList {
             .sum()
     }
 
-    /// The line of the answer `index` of the list of `rounds` at `rect`.
-    fn place(text: &Text, look: &Look, rect: Rect, rounds: &[Round<'_>], index: usize) -> Rect {
-        let above = Self::height(text, look, rect.w, &rounds[..index.min(rounds.len())]);
-        let height = rounds
-            .get(index)
-            .map_or(0, |round| Self::line_height(text, look, rect.w, *round));
-        Rect::new(rect.x, rect.y + above, rect.w, height)
+    /// The lines of the list of `rounds` at `rect`, one under the other, each laid once: the one
+    /// walk of the drawing, the hits and the pointer.
+    fn lines<'a>(
+        (text, look): (&'a Text, &'a Look),
+        rect: Rect,
+        rounds: &'a [Round<'a>],
+    ) -> impl Iterator<Item = (Rect, Round<'a>)> + 'a {
+        rounds.iter().scan(rect.y, move |top, round| {
+            let line = Rect::new(
+                rect.x,
+                *top,
+                rect.w,
+                Self::line_height(text, look, rect.w, *round),
+            );
+            *top = line.bottom();
+            Some((line, *round))
+        })
+    }
+
+    /// The answer of the list of `rounds` at `rect` whose part `part` of its line holds `point`:
+    /// the lines above it laid once each, none under it.
+    fn under(
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        rounds: &[Round<'_>],
+        point: (f32, f32),
+        part: fn(&Look, Rect) -> Rect,
+    ) -> Option<usize> {
+        Self::lines((text, look), rect, rounds)
+            .take_while(|(line, _)| line.y as f32 <= point.1)
+            .position(|(line, _)| part(look, line).contains(point))
     }
 
     /// The round of the line at `line`.
@@ -129,10 +167,7 @@ impl RadioList {
         rounds: &[Round<'_>],
         point: (f32, f32),
     ) -> Cursor {
-        let over = (0..rounds.len()).any(|index| {
-            Self::round(look, Self::place(text, look, rect, rounds, index)).contains(point)
-        });
-        if over {
+        if Self::under((text, look), rect, rounds, point, Self::round).is_some() {
             Cursor::Pointer
         } else {
             Cursor::Default
@@ -148,9 +183,9 @@ impl RadioList {
         rect: Rect,
         (rounds, chosen): (&[Round<'_>], usize),
     ) -> Intent {
-        let place = |index| Self::place(text, look, rect, rounds, index);
+        let under = |point| Self::under((text, look), rect, rounds, point, |_, line| line);
         self.choice
-            .event(event, (rounds.len(), place), chosen, (Key::Down, Key::Up))
+            .event_under(event, (rounds.len(), under), chosen, (Key::Down, Key::Up))
     }
 
     /// Draws the list of `rounds` at `rect`, `chosen` filled: its edge and its dot in the color of
@@ -164,16 +199,7 @@ impl RadioList {
     ) {
         let style = look.caption.1;
         let (_, dot, rest) = look.round;
-        let mut y = rect.y;
-        for (index, round) in rounds.iter().enumerate() {
-            let (name, about) = *round;
-            let line = Rect::new(
-                rect.x,
-                y,
-                rect.w,
-                Self::line_height(text, look, rect.w, *round),
-            );
-            y = line.bottom();
+        for (index, (line, (name, about))) in Self::lines((text, look), rect, rounds).enumerate() {
             let at = Self::round(look, line);
             let filled = index == chosen;
             let edge = if filled { look.text } else { rest };
@@ -209,5 +235,41 @@ impl RadioList {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lines of a list of rounds laid on this thread.
+    static LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::{self, NONE};
+    use super::*;
+
+    #[test]
+    fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rounds: [Round<'_>; 6] = [("Une", "La première"); 6];
+        let width = 400;
+        let rect = Rect::new(0, 0, width, RadioList::height(&text, &look, width, &rounds));
+        let last = (20.0, (rect.bottom() - 2) as f32);
+        let laid = |play: &mut dyn FnMut()| {
+            let before = LAID.with(std::cell::Cell::get);
+            play();
+            LAID.with(std::cell::Cell::get) - before
+        };
+        let mut list = RadioList::default();
+        let moved = laid(&mut || {
+            list.event(Event::Move(last, NONE), (&text, &look), rect, (&rounds, 0));
+        });
+        assert_eq!(list.choice.hover(), Some(5));
+        assert!(moved <= rounds.len(), "{moved} lines laid");
+        let pointed = laid(&mut || {
+            RadioList::cursor_at((&text, &look), rect, &rounds, last);
+        });
+        assert!(pointed <= rounds.len(), "{pointed} lines laid");
     }
 }
