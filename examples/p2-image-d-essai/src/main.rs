@@ -28,7 +28,9 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES;
-use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, declare_account, read_machine_memory_facts};
+use t3dd_alloc::{
+    CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, declare_account, read_machine_memory_facts,
+};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration,
     SessionSeed, TickIndex,
@@ -297,6 +299,21 @@ struct Session {
     scheduler: Scheduler,
 }
 
+/// The scheduler of the example on the topology of this machine, `memory` read of it, told that
+/// its host is a tool: a host of an unknown kind is read as one that plays images, whose service
+/// workers take the idle class on a processor of more than one level under macOS, and every job
+/// the example waits for (the preparation of the module, `gpu.texture.export`) would then wait
+/// behind every other program of a loaded machine.
+fn start_scheduler(memory: &MachineMemoryFacts) -> Outcome<Scheduler> {
+    let config = SchedulerConfig {
+        host_kind: Some(HostKind::Tool),
+        ..SchedulerConfig::default()
+    };
+    let line = memory.cache_line_bytes.unwrap_or(CACHE_ALIGNMENT_BYTES);
+    let topology = read_topology(line, memory.page_bytes, config.same_level_ratio)?;
+    Ok(Scheduler::start(&config, &topology)?)
+}
+
 impl Session {
     /// The scheduler on the topology of this machine, the module `gpu` declared, prepared on the
     /// reference backend and installed in a world, the registry of its commands storing its files
@@ -304,10 +321,7 @@ impl Session {
     /// the upload ring opened.
     fn start(project: PathBuf, backup: PathBuf) -> Outcome<Self> {
         let memory = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
-        let line = memory.cache_line_bytes.unwrap_or(CACHE_ALIGNMENT_BYTES);
-        let config = SchedulerConfig::default();
-        let topology = read_topology(line, memory.page_bytes, config.same_level_ratio)?;
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = start_scheduler(&memory)?;
         let clock = MonotonicClock::start();
         let declared = ModuleStateSettings::default();
         let values = ModuleHostValues {
@@ -461,7 +475,6 @@ impl Session {
     fn draw(&mut self, size: [u32; 2], wait: Duration) -> Outcome<TextureId> {
         let pattern = test_pattern(size);
         for _ in 0..LEASE_ATTEMPTS {
-            // The device held for the step alone, let go before the point.
             // The device held for the step alone, let go before the point.
             let drawn = draw_step(&*self.device()?, &pattern, size, wait)?;
             self.serve();

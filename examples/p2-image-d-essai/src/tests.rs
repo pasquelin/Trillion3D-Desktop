@@ -2,6 +2,8 @@
 //! back.
 
 use super::*;
+use t3dd_tasks::{Family, ThreadKind};
+use t3dd_topology::ThreadClass;
 
 /// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more
 /// than one cell of the checker each.
@@ -54,6 +56,25 @@ fn the_example_writes_its_test_pattern() -> Outcome {
     // the host the reference it took no longer upgrades.
     assert_eq!(report.most_owners_at_service, 1);
     assert!(report.closed_after_stop);
+    Ok(())
+}
+
+#[test]
+fn the_service_of_the_example_is_never_left_idle() -> Outcome {
+    let scheduler = start_scheduler(&read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES))?;
+    let service: Vec<ThreadClass> = scheduler
+        .thread_list()
+        .iter()
+        .filter(|record| record.kind == ThreadKind::Worker(Family::Service))
+        .map(|record| record.requested)
+        .collect();
+    scheduler.stop();
+    // The jobs the example waits for run there: the class of a tool, never the idle one.
+    assert!(!service.is_empty(), "the scheduler has service workers");
+    assert!(
+        !service.contains(&ThreadClass::Idle),
+        "the service workers of the example ask {service:?}"
+    );
     Ok(())
 }
 
