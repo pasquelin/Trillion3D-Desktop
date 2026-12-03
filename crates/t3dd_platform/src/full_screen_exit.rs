@@ -7,7 +7,7 @@
 //! every target, so its test runs everywhere.
 
 /// The window of the bar the head holds, as read at the giving back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarWindowReading {
     /// The window still exists (the head's weak reference still gives it).
     pub exists: bool,

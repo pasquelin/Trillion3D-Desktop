@@ -1185,17 +1185,20 @@ mod apple {
         window.styleMask().contains(NSWindowStyleMask::FullScreen)
     }
 
+    /// Whether each pair of numbers of two rectangles is the same within [`TOLERANCE`].
+    fn all_near(pairs: [(f64, f64); 4]) -> bool {
+        pairs.iter().all(|(a, b)| (a - b).abs() <= TOLERANCE)
+    }
+
     /// Whether two frames of a window, in the coordinates of the screens, are the same within
     /// [`TOLERANCE`].
     fn same_frame(one: NSRect, other: NSRect) -> bool {
-        [
+        all_near([
             (one.origin.x, other.origin.x),
             (one.origin.y, other.origin.y),
             (one.size.width, other.size.width),
             (one.size.height, other.size.height),
-        ]
-        .iter()
-        .all(|(a, b)| (a - b).abs() <= TOLERANCE)
+        ])
     }
 
     /// The attributes of a window of the editor's options (a transparent title bar, the title
@@ -1258,14 +1261,12 @@ mod apple {
         }
 
         fn near(&self, other: &Frame) -> bool {
-            [
+            all_near([
                 (self.left, other.left),
                 (self.top, other.top),
                 (self.width, other.width),
                 (self.height, other.height),
-            ]
-            .iter()
-            .all(|(a, b)| (a - b).abs() <= TOLERANCE)
+            ])
         }
     }
 

@@ -263,7 +263,7 @@ pub trait HeadPlan {
 }
 
 /// The window of the bar a head holds, as [`release_full_screen_head`] read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarWindowSeen {
     /// The window still exists (the head's weak reference still gives it).
     pub exists: bool,
@@ -802,13 +802,6 @@ fn give_back_planned<S: GiveBackSide>(mut side: S, plan: &mut dyn GiveBackPlan) 
     }
 }
 
-/// The giving back of a head dropped without [`release_full_screen_head`]: no plan, no read, no
-/// window off the screen; the buttons removed and the values given back.
-#[cfg(target_os = "macos")]
-fn give_back_unplanned<S: GiveBack>(side: S) -> bool {
-    side.give_back()
-}
-
 /// A head given back by [`release_full_screen_head`]: the head, and the window of its bar as read.
 #[cfg(target_os = "macos")]
 struct AppKitGiveBack {
@@ -837,25 +830,19 @@ impl GiveBackSide for AppKitGiveBack {
     /// order, within this one call.
     fn read(&mut self) -> GiveBackRead {
         let ours = self.head.held.buttons[CLOSE].window();
-        let is_ours = |window: &NSWindow| {
-            ours.as_deref()
-                .is_some_and(|our| core::ptr::eq(our, window))
-        };
         let bar = self.head.bar.as_ref();
         let bar_window = bar.and_then(|bar| bar.window.load());
+        // Whether `window` is the one read, compared by address.
+        let is = |read: Option<&NSWindow>, window: &NSWindow| {
+            read.is_some_and(|read| core::ptr::eq(read, window))
+        };
         let content_window = bar
             .and_then(|bar| bar.content.load())
             .and_then(|content| content.window());
         let content_in = match content_window {
             None => ContentIn::Gone,
-            Some(window) if is_ours(&window) => ContentIn::OurWindow,
-            Some(window)
-                if bar_window
-                    .as_deref()
-                    .is_some_and(|bar| core::ptr::eq(bar, &*window)) =>
-            {
-                ContentIn::BarWindow
-            }
+            Some(window) if is(ours.as_deref(), &window) => ContentIn::OurWindow,
+            Some(window) if is(bar_window.as_deref(), &window) => ContentIn::BarWindow,
             Some(window) => ContentIn::Another {
                 on_screen: window.isVisible(),
             },
@@ -867,7 +854,9 @@ impl GiveBackSide for AppKitGiveBack {
                 .is_some_and(|our| our.styleMask().contains(NSWindowStyleMask::FullScreen)),
             bar_window: BarWindowSeen {
                 exists: bar_window.is_some(),
-                ours: bar_window.as_deref().is_some_and(is_ours),
+                ours: bar_window
+                    .as_deref()
+                    .is_some_and(|bar| is(ours.as_deref(), bar)),
                 on_screen: bar_window.as_ref().is_some_and(|bar| bar.isVisible()),
             },
             content_in,
@@ -883,7 +872,8 @@ impl GiveBackSide for AppKitGiveBack {
     }
 }
 
-/// What a head dropped gives back: its buttons, and its bar taken out of it.
+/// What a head dropped gives back: its buttons, and its bar taken out of it. It has no
+/// [`GiveBackSide`]: no plan, no read, no window off the screen.
 #[cfg(target_os = "macos")]
 struct AppKitDropped<'h> {
     buttons: &'h [Retained<NSButton>; BUTTONS],
@@ -908,10 +898,11 @@ impl GiveBack for AppKitDropped<'_> {
 #[cfg(target_os = "macos")]
 impl Drop for FullScreenHead {
     fn drop(&mut self) {
-        give_back_unplanned(AppKitDropped {
+        AppKitDropped {
             buttons: &self.held.buttons,
             bar: self.bar.take(),
-        });
+        }
+        .give_back();
     }
 }
 
@@ -2453,12 +2444,12 @@ mod tests {
     /// presentation.md 16.17 (d), (f) 6: the giving back reads everything first, puts the window
     /// of the bar away only on the plan's order, before anything else is written, never when that
     /// window, as read, is ours or gone (the order refused, and said), always removes the buttons
-    /// and gives the values back, and tells where the content view was; a head dropped, without a
-    /// plan, puts nothing away. Red if a window is put away without the order, if an order on our
-    /// window or on a window gone is carried out, or if the drop reads or puts a window away. Two
+    /// and gives the values back, and tells where the content view was. Red if a window is put
+    /// away without the order, or if an order on our window or on a window gone is carried out. Two
     /// faults do not compile, and so cannot be posed: the order carried out after the values given
-    /// back (the giving back takes the side), and the drop of a head of AppKit putting a window
-    /// away (its side gives back only).
+    /// back (the giving back takes the side), and the drop of a head of AppKit going through the
+    /// read or the putting away of a side (its side, [`AppKitDropped`], has no [`GiveBackSide`]);
+    /// an `orderOut` written in the drop itself is seen by no test of the double.
     #[test]
     fn release_follows_the_give_back_order() {
         let (answer, done) = given_back(LEFT_ON_SCREEN, true);
@@ -2502,14 +2493,6 @@ mod tests {
             );
             assert_eq!(answer.content_in, ContentIn::OurWindow);
         }
-
-        let mut done = Vec::new();
-        let given = give_back_unplanned(DoubleGiveBack {
-            read: LEFT_ON_SCREEN,
-            done: &mut done,
-        });
-        assert!(given);
-        assert_eq!(done, ["given back"], "the drop read or put away");
     }
 
     /// The factory refuses: `Unheld { FactoryRefused }`, the plan never asked, nothing written.
