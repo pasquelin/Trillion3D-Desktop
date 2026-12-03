@@ -336,7 +336,9 @@ impl LatenessWindow {
             *slot = late_ns;
         }
         self.counts.count_in(class_of(late_ns));
-        self.next = (self.next + 1) % window;
+        // Back to the start past the end: a comparison, not a division per wake.
+        let next = self.next + 1;
+        self.next = if next == window { 0 } else { next };
     }
 
     /// The precision the window gives, for a waiter that waits by `method`: the centiles 99
@@ -515,5 +517,26 @@ mod tests {
         assert_eq!(precision.samples, 100);
         // Its reader reads the same.
         assert_eq!(window.reader(WaitMethod::Park).precision(), precision);
+    }
+
+    /// The ring goes back to its start at its end, never past it nor before: each wake past
+    /// the window takes the place of the oldest, and the last of the first round leaves with
+    /// the last wake of the second.
+    #[test]
+    fn window_wraps_at_its_end() {
+        let Some(wakes) = NonZeroUsize::new(3) else {
+            panic!("a window of wakes");
+        };
+        let mut window = LatenessWindow::new(wakes);
+        for _ in 0..3 {
+            window.record(1_000);
+        }
+        for round in 1..=3 {
+            window.record(1);
+            let precision = window.precision(WaitMethod::Park);
+            assert_eq!(precision.samples, 3);
+            // The largest of the three, at the 99.9th centile.
+            assert_eq!(precision.p999_ns >= 1_000, round < 3, "round {round}");
+        }
     }
 }
