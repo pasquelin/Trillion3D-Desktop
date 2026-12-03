@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::commands::StatusBoard;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
@@ -170,7 +171,7 @@ fn many_tracks_and_stages_allocate_nothing() {
 }
 
 /// C-2 for a conductor a host drives (§3.17 point 9): an image asked for at each call, the
-/// deadline it computes only for a board, allocate nothing.
+/// deadline it computes only for a board and the board it writes, allocate nothing.
 #[test]
 fn host_driven_images_allocate_nothing() {
     within(|| {
@@ -179,6 +180,9 @@ fn host_driven_images_allocate_nothing() {
             &FrameSettings::default(),
             ConductorDrive::Host,
         );
+        // A board: each image computes its deadline and writes it there.
+        let (board, _reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
         let probe = Arc::new(Probe::default());
         let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
