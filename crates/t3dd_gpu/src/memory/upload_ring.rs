@@ -819,7 +819,12 @@ impl GpuDevice {
     fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
-        let size = match self.growth_under(wanted, current, room, align.max(1)) {
+        let size = self.growth_under(wanted, current, room, align.max(1));
+        if !matches!(size, Ok(size) if size <= current) {
+            // A point the budget did not hold ends the run of the held ones.
+            ring.growth_held_said.store(false, Ordering::Relaxed);
+        }
+        let size = match size {
             Ok(size) => size,
             Err((bytes, error)) => return ring.note_switch_refused(bytes, &error),
         };
@@ -840,7 +845,6 @@ impl GpuDevice {
             ring.wanted.store(0, Ordering::Relaxed);
             return;
         }
-        ring.growth_held_said.store(false, Ordering::Relaxed);
         self.switch_upload_buffer(size, align);
     }
 
@@ -997,8 +1001,9 @@ impl GpuDevice {
         // The size wanted is consumed by the change: the refusals of the new buffer raise it.
         ring.wanted.store(0, Ordering::Relaxed);
         ring.switched.fetch_add(1, Ordering::Relaxed);
-        // A refusal after this change is said again.
+        // A refusal, and a growth held, after this change are said again.
         ring.switch_refusal_said.store(false, Ordering::Relaxed);
+        ring.growth_held_said.store(false, Ordering::Relaxed);
         ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true
     }
@@ -1418,6 +1423,67 @@ mod tests {
         device.serve_objects();
         device.serve_upload_ring(false);
         assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
+    }
+
+    #[test]
+    fn a_change_reopens_the_held_growth_journal() {
+        use crate::module::GPU_CHANNEL;
+        use crate::module::tests::journal_lines_after;
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        let device = device_with_budget(&BUDGET);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        // A region refused `bytes`, then the budget leaves no room: the growth held.
+        let refused = |bytes: u64| {
+            let Ok(lease) = device.begin_background_region() else {
+                panic!("a background region leased");
+            };
+            assert!(matches!(
+                upload_by(&device, lease.pass_region(), bytes),
+                Err(GpuError::UploadFull { .. })
+            ));
+        };
+        // Grown once, its old buffer given back.
+        refused(set * 2);
+        device.serve_upload_ring(false);
+        device.serve_upload_ring(false);
+        let grown = ring.region_bytes();
+        assert!(grown > set);
+        // A size of this test alone, which the line of each held growth names.
+        let past = grown * 3;
+        let wanted = wanted_region_bytes(0, past, 1, align, UPLOAD_BYTES_HIGHEST);
+        let said = format!("the upload ring did not grow to regions of {wanted} bytes");
+        let before = t3dd_journal::newest_sequence();
+        let held = || {
+            refused(past);
+            // The memory read again first: a buffer given back since leaves the measure.
+            device.serve_objects();
+            leave_room(&device, &BUDGET, 1);
+            device.serve_upload_ring(false);
+        };
+        held();
+        assert_eq!((ring.growth_held(), ring.region_bytes()), (1, grown));
+        // A return to the size of its setting ends the run: the next held growth is said again.
+        BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+        device.serve_objects();
+        device.serve_upload_ring(true);
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        device.serve_upload_ring(false);
+        held();
+        assert_eq!(
+            (ring.region_bytes(), ring.switched(), ring.growth_held()),
+            (set, 2, 2)
+        );
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, &said)
+                .unwrap_or_else(|error| panic!("the journal read: {error}")),
+            2
+        );
     }
 
     #[test]
