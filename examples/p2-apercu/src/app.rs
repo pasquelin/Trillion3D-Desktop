@@ -1690,7 +1690,7 @@ impl Running {
             pane.stale = true;
         }
         self.woken = true;
-        self.play_settings(intent);
+        self.play_settings(intent, Source::Button);
     }
 
     /// The content of the window of settings, in its own pixels.
@@ -3730,12 +3730,13 @@ impl Running {
         {
             picker.pane.stale = true;
         }
-        self.play_settings(intent);
+        self.play_settings(intent, settings_source(event));
         true
     }
 
-    /// Does what the window of settings asked: close, play calls, ask a question.
-    fn play_settings(&mut self, intent: ConfigIntent) {
+    /// Does what the window of settings asked, `source` having asked it: close, play calls, ask
+    /// a question.
+    fn play_settings(&mut self, intent: ConfigIntent, source: Source) {
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -3751,9 +3752,9 @@ impl Running {
                 self.asked = Some((Question::of(words), Asker::Settings));
             }
             ConfigIntent::Shortcuts(places) => {
-                for (action, slot, combination) in places {
-                    if let Some(call) = Action::shortcut_of(action, slot, combination) {
-                        self.call(call, Source::Key);
+                for (action, slot, held) in places {
+                    if let Some(call) = Action::shortcut_of(action, slot, held) {
+                        self.call(call, source);
                     }
                 }
             }
@@ -9153,6 +9154,15 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// What asked what the window of settings does on `event`, as the log tells it: a key for a key
+/// pressed in it (a capture of a shortcut), else one of its buttons (replace, the default).
+fn settings_source(event: widgets::Event<'_>) -> Source {
+    match event {
+        widgets::Event::Key(..) | widgets::Event::Text(_) => Source::Key,
+        _ => Source::Button,
+    }
+}
+
 /// The lines of the flyout of the face `place` of the status bar, and their count: the generation
 /// of example under way (the operation chosen in the panel of generation, its share); or the
 /// activity, the lines of `log` the levels and the subjects of `filter` keep (those of the
@@ -10336,6 +10346,24 @@ mod tests {
             tip_of(Hit::Name(Label::FieldBackgroundColour)),
             Some((Label::FieldBackgroundColour, None, None))
         );
+    }
+
+    /// A shortcut changed in the window of settings is logged as what changed it: a key for a
+    /// capture, a button for replace or the default (a press, then the release).
+    #[test]
+    fn a_change_in_the_window_of_settings_is_logged_as_the_key_or_the_button_that_made_it() {
+        let none = widgets::Mods::NONE;
+        assert_eq!(
+            settings_source(widgets::Event::Key(widgets::Key::Escape, none)),
+            Source::Key
+        );
+        assert_eq!(settings_source(widgets::Event::Text("p")), Source::Key);
+        for pointer in [
+            widgets::Event::Down((1.0, 1.0), none),
+            widgets::Event::Up((1.0, 1.0), none),
+        ] {
+            assert_eq!(settings_source(pointer), Source::Button);
+        }
     }
 
     #[test]
