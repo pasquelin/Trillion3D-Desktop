@@ -244,11 +244,18 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
         }
     }
     assert_eq!(registry.scripts.owed_count(), 0);
-    for round in 2..=places(&track) + 1 {
-        let report = replay(&registry, &runner, &mut track, &script)?;
-        assert_eq!(report.status, "done", "replay {round}: {report:?}");
-        assert_eq!(track.world.value, i64::try_from(round)?, "replay {round}");
+    assert_eq!(places_taken(&mut track)?, 1, "the place of the replay is held");
+    // Node 1 reads the mark deposited again, after what fills its queue still: the place goes.
+    let inbound = registry.track(MAIN).ok_or("the track")?;
+    for _ in 0..64 {
+        if inbound.inbound.is_empty() {
+            break;
+        }
+        track.step(&registry);
+        let _ = drain(&registry);
     }
+    assert!(inbound.inbound.is_empty(), "the queue read to its end");
+    assert_eq!(places_taken(&mut track)?, 0, "the mark gave the place back");
     Ok(())
 }
 
