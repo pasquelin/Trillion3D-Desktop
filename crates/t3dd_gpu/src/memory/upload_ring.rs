@@ -815,11 +815,11 @@ impl GpuDevice {
     /// measure the pressure reads plus the footprint of the new buffer stay under the critical
     /// threshold, the old buffer still counted until its return; past it, the size is brought to
     /// the largest that holds, on steps of `align`; not above `current`, nothing grows, the
-    /// point is counted (`upload.growth_held`) and said once per run of such points, its size
-    /// wanted consumed, and the refusal of the upload stays. A footprint the realization refuses is no budget: the
-    /// change is counted refused ([`UploadRing::switch_refused`]), its size wanted kept. At the
-    /// service point: two loads and a comparison, and a footprint or two asked of the
-    /// realization.
+    /// point is counted (`upload.growth_held`) and said once per run of such points (the size
+    /// wanted, the size permitted, the budget), its size wanted consumed, and the refusal of the
+    /// upload stays. A footprint the realization refuses is no budget: the change is counted
+    /// refused ([`UploadRing::switch_refused`]), its size wanted kept. At the service point: two
+    /// loads and a comparison, and a few footprints asked of the realization.
     fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
@@ -839,10 +839,11 @@ impl GpuDevice {
                 journal!(
                     warn,
                     GPU_CHANNEL,
-                    "the upload ring did not grow to regions of {} bytes: {} bytes are left under the critical threshold of the budget ({} bytes); an upload past a region stays refused (gpu.upload_full)",
+                    "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (gpu.upload_full)",
                     wanted,
-                    room,
-                    self.memory_status().budget_bytes
+                    self.memory_status().budget_bytes,
+                    size,
+                    current
                 );
             }
             // Consumed: only a new refusal asks again, never an upload no one asks any more.
@@ -856,7 +857,8 @@ impl GpuDevice {
     /// bytes left under the critical threshold: `wanted` when its buffer holds there, else the
     /// largest that holds on steps of `step` — the room shared by the regions, then, when the
     /// realization adds to the bytes of that buffer (a page, a header), once more less what it
-    /// added; 0 when none above `current` holds.
+    /// added. When none above `current` holds, a size not above it: the largest the room lets a
+    /// region take, the size the journal says permitted.
     ///
     /// # Errors
     ///
@@ -893,7 +895,7 @@ impl GpuDevice {
             }
             size = most(taken.saturating_sub(size.saturating_mul(regions)));
         }
-        Ok(0)
+        Ok(size.min(current))
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
@@ -1441,6 +1443,47 @@ mod tests {
         let grown = ring.region_bytes();
         assert!(grown > set && grown < set * 2, "{set} grew to {grown}");
         assert_eq!(ring.growth_held(), 0);
+    }
+
+    #[test]
+    fn a_held_growth_says_the_size_permitted() {
+        use crate::module::GPU_CHANNEL;
+        use crate::module::tests::journal_lines_after;
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        let device = device_with_budget(&BUDGET);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let regions = u64::from(ring.regions() + ring.background_regions());
+        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        // A size of this test alone, then room for regions of half their size: held.
+        let past = set * 5;
+        let Ok(lease) = device.begin_background_region() else {
+            panic!("a background region leased");
+        };
+        assert!(upload_by(&device, lease.pass_region(), past).is_err());
+        drop(lease);
+        leave_room(&device, &BUDGET, regions * set / 2);
+        let room = device.objects.budget.room_under_critical();
+        let before = t3dd_journal::newest_sequence();
+        device.serve_upload_ring(false);
+        assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 1));
+        // The line names the size wanted and the largest the budget permits.
+        let wanted = wanted_region_bytes(0, past, 1, align, UPLOAD_BYTES_HIGHEST);
+        let permitted = (room - 1) / regions / align * align;
+        assert!(permitted > 0 && permitted < set);
+        let said = format!(
+            "did not grow to regions of {wanted} bytes: under the critical threshold of the budget ({} bytes), regions of {permitted} bytes at most hold",
+            BUDGET.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, &said)
+                .unwrap_or_else(|error| panic!("the journal read: {error}")),
+            1
+        );
     }
 
     #[test]
