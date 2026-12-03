@@ -19,7 +19,9 @@ use crate::registry::decl::{BundleValue, OnTargetDestroyed, RelationTargets};
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
 
-/// One pair, and its places in the two rings.
+/// One pair, and its places in the two rings. A pair kept with a dangling target is out of the
+/// ring of its target: its links of that ring are stale and never read (`in_target_ring`
+/// guards each walk of it).
 #[derive(Clone, Copy, Debug)]
 struct Pair {
     source: EntityHandle,
