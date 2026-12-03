@@ -403,17 +403,19 @@ impl TrackBoundary {
         ))
     }
 
-    /// Node 1, after step (b): the deadline of the reads written for node 2
-    /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
-    /// before left in the table still wait; whether reads wait. A step without reads writes
-    /// nothing: one test of a flag, and one read of the length of the table on the step after
-    /// one that wrote it.
+    /// Node 1, after step (b): whether reads wait — step (b) ranged reads, or reads a deadline
+    /// before left in the table still wait — and, in a lot that opens the step, the deadline of
+    /// those reads written for node 2 (`BoundaryReport::reads_deadline`). A lot without a step
+    /// runs no node 2 and writes no deadline: it plays the reads itself, by that deadline. A step
+    /// without reads writes nothing: one test of a flag, and one read of the length of the table
+    /// on the step after one that wrote it.
     #[inline]
     pub(super) fn hand_deadline(
         &mut self,
         world: &mut World,
         keys: ReadsKeys,
         report: &BoundaryReport,
+        opens_step: bool,
     ) -> bool {
         if report.reads == 0 {
             if self.reads_left.is_none() {
@@ -424,7 +426,9 @@ impl TrackBoundary {
                 return false;
             }
         }
-        if let Ok(mut held) = world.resource_mut_at::<BoundaryDeadline>(keys.deadline) {
+        if !opens_step {
+            self.reads_left = Some(keys);
+        } else if let Ok(mut held) = world.resource_mut_at::<BoundaryDeadline>(keys.deadline) {
             held.at = report.reads_deadline;
             self.reads_left = Some(keys);
         }
