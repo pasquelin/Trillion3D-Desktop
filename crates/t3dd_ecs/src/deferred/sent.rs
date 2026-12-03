@@ -129,17 +129,20 @@ impl World {
     /// mark of each writer: the point of application already put those writers at rest.
     /// Allocates nothing of its own.
     ///
-    /// The table of the writers stays in the world, borrowed, while the commands run: a command
-    /// that would change the writers (`add_writer`, `set_lanes`, a preparation of the systems)
-    /// is refused as `Busy`. Whatever way the drain ends, a command that panics included, the
-    /// marks of the round are cleared and the lanes applied emptied: the commands not run yet
-    /// are dropped, none runs twice, and every writer starts its next round.
+    /// The table of the writers stays in the world, borrowed for writing, while the commands
+    /// run: any call of a command that reads or changes that table is refused as `Busy`.
+    /// Whatever way the drain ends, a command that panics included, the mark `sent` of every
+    /// writer is cleared, and each writer whose changes are applied has its lanes emptied and
+    /// is at rest; a writer whose changes still wait keeps its lanes for its point of
+    /// application. The commands not run yet are dropped, and none runs twice.
     pub fn drain_sent_commands(
         &mut self,
         sink: &mut dyn SentCommandSink,
     ) -> Result<bool, EcsError> {
-        // One borrow of the table, an atomic exchange no one contends: the table is shared with
-        // the nodes bound to the world, so `&mut self` does not reach it without one.
+        // The table is shared with the nodes bound to the world, so `&mut self` does not reach
+        // it without a borrow. A shared borrow reads the marks first: a step without a command
+        // sent ends there, without the second handle of the cells below and its count. When a
+        // system sent one, a second borrow, for writing, follows.
         match self.cells.deferred.writers.try_borrow() {
             Ok(table) if !any_sent(&table) => return Ok(false),
             Ok(_) => {}
