@@ -15,7 +15,8 @@
 //! and the discard follow the chain, each link read before the state of its case changes.
 //! A free case may carry, in its word of state, the mark of a case never written: put when the
 //! encoding skips a read back whose case is free (or abandoned by a writer that is done, freed
-//! first), and when a discard takes a case from writing to free; taken off once, by a
+//! first), when a discard takes a case from writing to free, and when a submission ends a case
+//! whose copy its execution skipped (its source released since the encoding); taken off once, by a
 //! compare-exchange, by the reading or the abandon that says it, or by a new writer (the filet).
 //! A reading borrows a written case once its queue reached its value, lends its bytes, then
 //! frees it by a guard that runs even when the reader panics; a callback that submits on the
@@ -85,6 +86,9 @@ struct Case {
     queue: AtomicU32,
     value: AtomicU64,
     next: AtomicU64,
+    /// Whether the execution of its read back copied its source: set by the copy, taken by the
+    /// end of its chain, both on the thread of the submission.
+    copied: AtomicBool,
     bytes: Mutex<Box<[u8]>>,
 }
 
@@ -109,7 +113,7 @@ impl ReadRing {
     }
 
     /// Copies what `write` writes into the bytes of the case `slot`, under its lock: what the
-    /// execution of a read back does.
+    /// execution of a read back does. A copy done marks the case copied.
     pub(super) fn write(
         &self,
         slot: u32,
@@ -117,7 +121,10 @@ impl ReadRing {
     ) -> Option<()> {
         let case = self.cases.get(widen(slot))?;
         let mut bytes = case.bytes.lock().unwrap_or_else(PoisonError::into_inner);
-        write(&mut bytes)
+        write(&mut bytes)?;
+        // Relaxed: read by the end of its chain, after, on this thread.
+        case.copied.store(true, Ordering::Relaxed);
+        Some(())
     }
 }
 
@@ -242,6 +249,7 @@ impl ReferenceReadback {
                 queue: AtomicU32::new(0),
                 value: AtomicU64::new(0),
                 next: AtomicU64::new(CHAIN_END),
+                copied: AtomicBool::new(false),
                 bytes: Mutex::new(vec![0; case_bytes].into_boxed_slice()),
             })
             .collect();
@@ -404,8 +412,9 @@ impl ReferenceReadback {
 
     /// Ends the chain that starts at `head`: each case passes to written, or abandoned once
     /// submitted, with `submitted`, the queue and the value of its batch; to free when the
-    /// batch ends without a submission (`None`). Each link is read before its case changes.
-    pub(super) fn end_chain(&self, mut head: u64, submitted: Option<(NativeQueue, u64)>) {
+    /// batch ends without a submission (`None`), or when its execution skipped its copy. Each
+    /// link is read before its case changes.
+    pub(super) fn end_chain(&self, mut head: u64, batch: Option<(NativeQueue, u64)>) {
         while head != CHAIN_END {
             let (rank, slot) = unlink(head);
             let Some(ring) = self.ring(rank) else {
@@ -417,6 +426,10 @@ impl ReferenceReadback {
             // Read before the state changes: once the case leaves writing, another batch may
             // take it and write its link.
             head = case.next.swap(CHAIN_END, Ordering::Relaxed);
+            // Relaxed: set by the execution of the submission, before, on this thread. A copy
+            // skipped ends the case as a batch never submitted: never written.
+            let copied = case.copied.swap(false, Ordering::Relaxed);
+            let submitted = batch.filter(|_| copied);
             if let Some((queue, value)) = submitted {
                 // Relaxed: published by the release exchange of the state below.
                 case.queue.store(queue.0, Ordering::Relaxed);

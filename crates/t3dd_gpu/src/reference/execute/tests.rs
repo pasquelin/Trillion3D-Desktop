@@ -580,6 +580,51 @@ fn an_object_released_after_encoding_is_skipped_at_submit() {
     ));
 }
 
+#[test]
+fn a_read_back_of_an_object_released_after_encoding_is_never_said_ready() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let source = buffer(&device, 16);
+    let ring = device
+        .create_readback_ring(1, 16)
+        .unwrap_or_else(|error| panic!("a ring: {error}"));
+    // The case written once with the source, so that old bytes would read as a copy.
+    let seed = tape(&device, |pass| pass.fill_buffer(whole(source, 16), 5));
+    run(&device, &[&seed]);
+    let mut ticket = None;
+    let read = tape(&device, |pass| {
+        ticket = pass
+            .read_back(&ring, ReadSource::Buffer(whole(source, 16)))
+            .ok();
+    });
+    run(&device, &[&read]);
+    let first = ticket.take().unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, first, &mut |_| ()),
+        Ok(ReadOutcome::Ready)
+    );
+    let read = tape(&device, |pass| {
+        ticket = pass
+            .read_back(&ring, ReadSource::Buffer(whole(source, 16)))
+            .ok();
+    });
+    let (batch, report) = encoded(&device, &[&read], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // The source destroyed, then given back at a service point, before the submission.
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    let value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, value);
+    device.serve_objects();
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    let second = ticket.unwrap_or_else(|| panic!("a ticket"));
+    assert_eq!(
+        ring.try_take(&device, second, &mut |_| ()),
+        Ok(ReadOutcome::Unwritten),
+        "its copy never happened: never ready with the bytes before it"
+    );
+}
+
 /// A texture of 4 × 4 texels of `usage` on `device`.
 fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
     let desc = TextureDesc {
