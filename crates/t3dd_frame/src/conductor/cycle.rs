@@ -558,7 +558,7 @@ fn block(entry: &mut TrackEntry, blocked: &mut u32, on: Blocked) {
 
 /// Moves `count`, the things counted, as one of them goes from `was` (counted before) to `is`
 /// (counted now): the waiting tracks, the blocked tracks, the lists of returns at home over
-/// half full.
+/// half full, the tracks and stages in flight that left with their list over half full.
 #[inline]
 fn count_change(count: &mut u32, was: bool, is: bool) {
     match (was, is) {
