@@ -1033,9 +1033,10 @@ mod tests {
     /// Rule R: off the target, the place read first is put back into the container as it is read
     /// now (its left, top and width; the window was resized meanwhile), on both sides; the frames
     /// read back at it, the container's edges those of the first reading, are as before; at it but
-    /// in a container whose edges moved, they are not. A putting back of a place kept follows the
-    /// same rule. Red if the edges are taken from the first reading instead of the reading of now,
-    /// or if `as_before` does not compare the edges.
+    /// in a container whose edges moved, they are not; nor with a button AppKit moved during the
+    /// putting back, the edges untouched. A putting back of a place kept follows the same rule. Red
+    /// if the edges are taken from the first reading instead of the reading of now, if `as_before`
+    /// does not compare the edges, or if it does not compare the place of the buttons.
     #[test]
     fn title_bar_put_back_follows_rule_r() {
         for from_right in [false, true] {
@@ -1054,6 +1055,14 @@ mod tests {
             assert!(
                 plan.as_before(&back),
                 "{from_right}: the place read first not as before"
+            );
+            // `system_buttons_relaid_by_appkit_says_so`: AppKit moved a button during the putting
+            // back, the edges of the container untouched: not as before.
+            let mut relaid = back;
+            relaid.buttons_pt[MINIMIZE][0] += 2.0 * TOLERANCE;
+            assert!(
+                !plan.as_before(&relaid),
+                "{from_right}: a button moved by AppKit said as before"
             );
 
             // AppKit laid the bar out meanwhile, wider, lower and further right.
