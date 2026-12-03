@@ -490,6 +490,38 @@ fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
 }
 
 #[test]
+fn the_cases_of_the_images_refused_say_their_own_capacity() {
+    let mut options = DeviceOptions::default();
+    options.tapes.pools.max_per_queue = 1;
+    let device = device(&options);
+    let target = buffer(&device, 16);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(target, 16), 7));
+    let mut held = Vec::new();
+    let refused = loop {
+        let (batch, report) = encoded(&device, &[&fill], BatchKind::Image);
+        if let Some(refused) = report.refused {
+            break refused;
+        }
+        held.push(batch);
+    };
+    let taken = u32::try_from(held.len()).unwrap_or(u32::MAX);
+    assert!(taken > 1, "a case per image in flight");
+    assert!(
+        matches!(
+            refused,
+            GpuError::TableFull { capacity, setting, .. }
+                if capacity == taken && setting.contains("gpu.images_in_flight_capacity")
+        ),
+        "{refused:?}"
+    );
+    let mut list = BatchList::with_capacity(held.len());
+    for batch in held {
+        assert!(list.push(batch).is_ok());
+    }
+    assert_eq!(reference(&device).discard(&mut list), Ok(()));
+}
+
+#[test]
 fn a_discarded_batch_frees_its_case() {
     let mut options = DeviceOptions::default();
     options.tapes.pools.max_per_queue = 1;

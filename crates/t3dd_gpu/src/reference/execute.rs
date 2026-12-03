@@ -946,10 +946,14 @@ impl ReferenceExecution {
             let free = self.free_of(queue, kind).ok_or(GpuError::OutOfBounds {
                 what: "a native queue",
             })?;
+            // The cases of its own kind: those of the images count every image in flight.
             let case = free.pop().ok_or(GpuError::TableFull {
                 table: "batch cases of a native queue",
-                capacity: self.background_cases,
-                setting: "gpu.pools.max_per_queue",
+                capacity: u32::try_from(free.capacity()).unwrap_or(u32::MAX),
+                setting: match kind {
+                    BatchKind::Background => "gpu.pools.max_per_queue",
+                    BatchKind::Image => "gpu.pools.max_per_queue, gpu.images_in_flight_capacity",
+                },
             })?;
             let mut held = self.case(case).ok_or(GpuError::OutOfBounds {
                 what: "a batch case",
