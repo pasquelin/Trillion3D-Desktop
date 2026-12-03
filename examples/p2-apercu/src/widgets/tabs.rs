@@ -652,10 +652,18 @@ impl NavList {
     ) -> NavIntent {
         let count = pages.count();
         let content = self.rows(look, rect, count).content();
+        let keys = (Key::Down, Key::Up);
         if self
             .scroll
             .event(event, look, Self::view(look, rect), content)
         {
+            // Scrolled under a pointer that stays: the page under it is another one.
+            if let Event::Wheel(point, _) = event {
+                let rows = self.rows(look, rect, count);
+                let under = |point| Self::under(&rows, look, point);
+                let moved = Event::Move(point, super::Mods::NONE);
+                self.choice.event_under(moved, (count, under), chosen, keys);
+            }
             return NavIntent::None;
         }
         let rows = self.rows(look, rect, count);
@@ -691,13 +699,15 @@ impl NavList {
             self.choice.let_go();
             return NavIntent::None;
         }
-        match self
-            .choice
-            .event_under(event, (count, under), chosen, (Key::Down, Key::Up))
-        {
+        match self.choice.event_under(event, (count, under), chosen, keys) {
             Intent::Chosen(index) => {
                 if matches!(event, Event::Key(..)) {
-                    self.scroll.offset = rows.reveal(index);
+                    let offset = rows.reveal(index);
+                    if offset != rows.offset {
+                        // Scrolled under a pointer the keys do not know: no page stays lit.
+                        self.choice.put_out();
+                    }
+                    self.scroll.offset = offset;
                 }
                 NavIntent::Chosen(index)
             }
@@ -876,6 +886,37 @@ mod tests {
         assert_eq!(play(Event::Up(at, NONE)), NavIntent::Fold(0, false));
         assert_eq!(nav.choice.pressed(), None, "the press let go");
         assert_eq!(nav.choice.hover(), Some(0), "still lit under the pointer");
+    }
+
+    #[test]
+    fn a_list_of_pages_scrolled_lights_the_page_under_the_pointer_or_none_by_the_keys() {
+        let look = Look::chart(1.0);
+        let pitch = look.control + look.menu_gap;
+        let rect = Rect::new(0, 0, 224, 5 * pitch);
+        let page = NavPage {
+            answer: (None, "Page"),
+            depth: 0,
+            fold: None,
+        };
+        let pages = [page; 20];
+        let mut nav = NavList::default();
+        let second = nav.line_rect(&look, rect, (20, 1));
+        let at = (40.0, (second.y + second.h / 2) as f32);
+        nav.event_pages(Event::Move(at, NONE), &look, rect, (&pages, 0));
+        assert_eq!(nav.choice.hover(), Some(1));
+        // The wheel scrolls a page down under the pointer that stays: the next page is lit.
+        nav.event_pages(Event::Wheel(at, pitch as f32), &look, rect, (&pages, 0));
+        assert_eq!(nav.scroll.offset, pitch);
+        assert_eq!(nav.choice.hover(), Some(2), "after the wheel");
+        // The keys walk past the end of the view: it scrolls, and no page stays lit.
+        let mut chosen = 0;
+        while nav.scroll.offset == pitch {
+            let down = Event::Key(Key::Down, NONE);
+            if let NavIntent::Chosen(to) = nav.event_pages(down, &look, rect, (&pages, chosen)) {
+                chosen = to;
+            }
+        }
+        assert_eq!(nav.choice.hover(), None, "after the keys");
     }
 
     #[test]
