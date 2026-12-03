@@ -26,6 +26,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
 | `prep-temps-rationnel` | `core.md`, lu aussi par `frame.md` | écrit, pas encore mesuré (`resultats/P1/prep-temps-rationnel.json` à venir) |
 | `prep-pistes` | `scene.md` | écrit, pas encore mesuré (`resultats/P1/prep-pistes.json` à venir) |
+| `ordonnanceur` (partie « tir » ; banc du moteur, pas préparatoire : `ordonnanceur.md` amendement 34 point 30) | `ordonnanceur.md` | écrit, pas encore mesuré (`resultats/P1/ordonnanceur-tir.json` à venir) |
 
 Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc, et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
