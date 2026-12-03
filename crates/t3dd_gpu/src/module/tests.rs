@@ -1905,6 +1905,7 @@ mod objects_served {
         DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
     };
     use crate::model::handles::BufferId;
+    use crate::module_device;
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
     use crate::retire::tests::{
@@ -3965,6 +3966,14 @@ mod objects_served {
         }
     }
 
+    /// The device of the module in `world` as a tool reaches it, `module_device`, and a strong
+    /// reference to it held on another thread.
+    fn held_by_a_tool(world: &World) -> Outcome<(Weak<GpuDevice>, HeldElsewhere)> {
+        let weak = module_device(world).ok_or("the state names the device")?;
+        let device = weak.upgrade().ok_or("the device of the module is open")?;
+        Ok((weak, HeldElsewhere::hold(device)))
+    }
+
     /// Checks one end of the module while `held`, another thread, holds its device, `weak` naming
     /// it: once the module and its watcher let it go, nothing has ended; let go, the realization
     /// ends, then the system, on that thread.
@@ -3994,8 +4003,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let weak = weak_device(ctx.world)?;
-        let held = HeldElsewhere::hold(device_of(ctx.world)?);
+        let (weak, held) = held_by_a_tool(ctx.world)?;
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         ends_after_its_holder(held, &weak, "at the stop")?;
         // A panic at the service point: the module dropped, then its state taken out.
@@ -4007,8 +4015,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
-        let weak = weak_device(ctx.world)?;
-        let held = HeldElsewhere::hold(device_of(ctx.world)?);
+        let (weak, held) = held_by_a_tool(ctx.world)?;
         HELD_ENDS.panic_at_next_service();
         requester_of(ctx.world)?.request();
         serve_point(&mut host, &mut ctx);
@@ -4023,8 +4030,7 @@ mod objects_served {
         )?;
         let mut world = new_world(&host)?;
         installed(&mut host, &mut world)?;
-        let weak = weak_device(&world)?;
-        let held = HeldElsewhere::hold(device_of(&world)?);
+        let (weak, held) = held_by_a_tool(&world)?;
         drop(host);
         ends_after_its_holder(held, &weak, "at the drop of the host")?;
         scheduler.stop();
@@ -4072,6 +4078,34 @@ mod objects_served {
         assert_ne!(on, std::thread::current().id(), "on the thread of the step");
         assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
         assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_tool_reaches_the_device_of_the_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        // Running on the reference: the reference upgrades to the very device the state holds.
+        let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = module_device(ctx.world).ok_or("a running module names its device")?;
+        let reached = weak.upgrade().ok_or("the device of the module is open")?;
+        assert!(Arc::ptr_eq(&reached, &device_of(ctx.world)?));
+        drop(reached);
+        // Stopped: the reference taken before no longer upgrades, and the world, without the
+        // state, names no device.
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(held_in_time(&weak, 0), "closed by its watcher");
+        assert!(weak.upgrade().is_none());
+        assert!(module_device(&world).is_none(), "the state taken out");
+        // A host that opens no device.
+        let mut host = host_of(&P_OPENS, &Start::headless_none(), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        assert!(module_device(ctx.world).is_none(), "gpu.headless = none");
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
         scheduler.stop();
         Ok(())
     }

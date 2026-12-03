@@ -6,7 +6,7 @@
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -368,6 +368,23 @@ pub(crate) struct GpuState {
     /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
     #[reflect(skip)]
     device: Option<Weak<GpuDevice>>,
+}
+
+/// The device of the module `gpu` in `world`, for code outside the layer that needs it off the
+/// frame (a tool, an editor, what builds the graph of an image): a copy of the weak reference the
+/// state of the module holds. `None` when `world` holds no state of the module (not installed,
+/// or stopped) or when the host opens no device (`gpu.headless = none`); `gpu.status` says why.
+/// One read of a resource of the world and one copy of a weak reference; never on the path of an
+/// image.
+///
+/// The module alone owns the device, and this reference keeps nothing alive. A tool upgrades it
+/// for one step of its work and lets the strong reference go at the end of that step; it lets it
+/// go before every service point it serves and before the stop of the host, then upgrades it
+/// again: a service point may take the module down (a panic), and a device the tool still held
+/// would stay open past the end of its module, closed on the tool's thread instead of its
+/// watcher's. A reference that no longer upgrades says the device closed.
+pub fn module_device(world: &World) -> Option<Weak<GpuDevice>> {
+    world.resource::<GpuState>().ok()?.device.clone()
 }
 
 /// Why the state reaches no device.
