@@ -51,21 +51,23 @@ pub(crate) struct Tapes {
 
 impl Tapes {
     /// The tapes of a device opened with `options` for `images_in_flight` images in flight:
-    /// the reservoir and the queue of the forms in retreat reserved now.
+    /// the reservoir and the queue of the forms in retreat reserved now, once every value is
+    /// checked.
     ///
     /// # Errors
     ///
-    /// `gpu.setting_out_of_range` for a value of `options` outside its range.
+    /// `gpu.setting_out_of_range` for a value of `options` outside its range: nothing is
+    /// reserved.
     pub(crate) fn new(options: &TapeOptions, images_in_flight: u32) -> Result<Self, GpuError> {
         let sizes = options.sizes()?;
         let kept_tapes = options.kept_tapes()?;
+        let kept_service_budget =
+            Duration::from_micros(u64::from(options.kept_service_budget_us()?));
         Ok(Self {
             pool: Arc::new(ChunkPool::new(&sizes, kept_tapes)),
             push_words: sizes.push_words,
             retreat: Arc::new(KeptRetreat::new(kept_tapes, images_in_flight)),
-            kept_service_budget: Duration::from_micros(u64::from(
-                options.kept_service_budget_us()?,
-            )),
+            kept_service_budget,
         })
     }
 }
@@ -321,5 +323,21 @@ mod tests {
         assert_eq!((pool.chunks(), pool.grown()), (4, 1));
         assert_eq!(pool.take(), None);
         assert_eq!(pool.refused(), 3);
+    }
+
+    #[test]
+    fn a_value_out_of_range_is_refused_before_the_reservoir_is_made() {
+        let mut options = TapeOptions::default();
+        options.kept.service_budget_us = 0;
+        let counted = allocation_counter::measure(|| {
+            assert!(matches!(
+                Tapes::new(&options, 1),
+                Err(GpuError::SettingOutOfRange { .. })
+            ));
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "refused before any chunk is reserved"
+        );
     }
 }
