@@ -414,8 +414,9 @@ impl Stores {
         self.chunks_made.load(Ordering::Relaxed)
     }
 
-    /// The changes of structure that wrote the layouts, ever. Read while the layouts are borrowed (`read_layouts`),
-    /// which orders it after the last change: the weakest order suffices.
+    /// The changes of structure that wrote the layouts, ever. Read while the layouts are
+    /// borrowed (`read_layouts`), which orders it after the last change: the weakest order
+    /// suffices.
     pub(crate) fn layout_changes(&self) -> u64 {
         self.layout_changes.load(Ordering::Relaxed)
     }
@@ -1166,16 +1167,18 @@ impl Change<'_> {
         } = self;
         let mut given_back = 0_u64;
         for (archetype, described) in archetypes.iter() {
-            let columns = described.columns();
+            if *limit == 0 {
+                break;
+            }
             // Read first: a layout is taken to write only when it has something to give back,
             // so that a trim that gives nothing does not count as a change of the layouts.
-            let worth = *limit > 0
-                && layouts
-                    .get(archetype.index())
-                    .is_some_and(|layout| layout.has_spare(keep_per_column));
-            if !worth {
+            if !layouts
+                .get(archetype.index())
+                .is_some_and(|layout| layout.has_spare(keep_per_column))
+            {
                 continue;
             }
+            let columns = described.columns();
             let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
@@ -1735,10 +1738,14 @@ mod tests {
             1
         );
         let mut rows = Vec::new();
+        // The row of `two` a move lands in, taken here: the change of the move writes by the
+        // move alone.
+        let mut into_two = None;
         assert_eq!(
             counted(&stores, |change| {
                 rows.push(change.allocate_row(one, &[], 0, entity)?);
                 rows.push(change.allocate_held_row(one, &[], 0, entity)?);
+                into_two = Some(change.allocate_row(two, &[], 0, entity)?);
                 Ok(())
             })?,
             1,
@@ -1771,7 +1778,7 @@ mod tests {
         );
         assert_eq!(
             counted(&stores, |change| {
-                let to = change.allocate_row(two, &[], 0, entity)?;
+                let to = into_two.ok_or(EcsError::NoSuchRow)?;
                 let row = *rows.first().ok_or(EcsError::NoSuchRow)?;
                 let from = RowAt {
                     archetype: one,
