@@ -320,7 +320,8 @@ pub enum Control {
     },
 }
 
-/// What the control of a measure is judged against: the measure, as its result writes it.
+/// What the control of a measure is judged against: the measure, read in clear; the rule hides
+/// its personal folders as its result writes them (`as_written`).
 pub struct Measure<'a> {
     /// The commit of the bench the measure runs at: the control must have run at it.
     pub commit: &'a str,

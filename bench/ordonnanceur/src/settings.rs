@@ -500,9 +500,9 @@ fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop
 
 /// The control of a measure: the result file `named` (relative to the current folder, as
 /// `--output`), read and judged against the measure: the commit of the bench `bench_commit`, its
-/// settings `by_variable`, those of the machine side in force and the day of today (UTC), all as
-/// a result writes them, the personal folders hidden. Missing, unread, or not serving: the
-/// measure decides nothing.
+/// settings `by_variable`, those of the machine side in force, the machine it runs on and the day
+/// of today (UTC), read in clear: the rule hides their personal folders as a result writes them.
+/// Missing, unread, or not serving: the measure decides nothing.
 fn read_control(
     named: Option<&str>,
     bench_commit: &str,
