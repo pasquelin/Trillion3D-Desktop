@@ -739,14 +739,25 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let mut bodies: Vec<EntityHandle> = Vec::new();
+    // Three archetypes every query walks, one of them grouped in three cells.
     for rank in 0..2000_u16 {
         bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0).moving())?);
     }
+    for rank in 0..600_u16 {
+        let moving = Bundle::at(f32::from(rank)).velocity(1.0).moving();
+        world.create_now(&mut moving.heading(0.0))?;
+    }
+    for rank in 0..300_u32 {
+        let moving = Bundle::at(1.0).velocity(1.0).moving();
+        world.create_now(&mut moving.cell(rank % 3))?;
+    }
+    let rows = 2900_u64;
     bodies.truncate(100);
     let mut integrate = QueryState::<(&mut Position, &Velocity)>::new(world.types())?;
     let mut changed = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
     let mut enabled = QueryState::<&mut Velocity, Enabled<Moving>>::new(world.types())?;
     let mut reader = QueryState::<(&Position, &Velocity)>::new(world.types())?;
+    let mut cells = QueryState::<(&Cell, &Position)>::new(world.types())?;
     let ran = executed(&[1, 2]);
     let mut base = 10_u64;
     let mut frame = |world: &mut World, base: u64| -> Result<u64, EcsError> {
@@ -772,12 +783,24 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
             .changed_rows(position, WorldVersion(base))
             .for_each(&mut |_, _| seen += 1)?;
         world.log_since(WorldVersion(base), &mut |_, _| seen += 1)?;
-        // Rows read by their handles: the table of the entities borrowed once.
+        // Rows read by their handles: the table of the entities borrowed once; then the rows
+        // whose types changed since the node before.
         {
-            let query = world.query(&mut reader, WorldVersion(base))?;
+            let mut query = world.query(&mut reader, WorldVersion(base))?;
             for &body in &bodies {
                 let (row, _) = query.get(body)?;
                 seen += u64::from(row.x >= 0.0);
+            }
+            query.for_each_changed(WorldVersion(base), |_| seen += 1)?;
+        }
+        // The groups, then the chunks of one of them.
+        {
+            let mut query = world.query(&mut cells, WorldVersion(base))?;
+            for group in query.groups() {
+                seen += u64::from(group.rows);
+            }
+            if let Some(mut group) = query.group(1) {
+                group.for_each_chunk(|view| seen += u64::try_from(view.len()).unwrap_or(0))?;
             }
         }
         world.written_in(nodes(base), &ran);
@@ -787,9 +810,19 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
         frame(&mut world, base)?;
         base += STRIDE;
     }
+    // An archetype none of the queries matches, made between two frames: the plans of the
+    // frame after it test it, and keep nothing.
+    world.create_now(&mut Bundle::default().heading(0.0))?;
+    // The counter counts: an allocation made on purpose is seen.
+    let witness =
+        allocation_counter::measure(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))))
+            .count_total;
+    assert_eq!(witness, 1);
     let mut outcome = Ok(0);
     let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
-    assert_eq!(outcome?, 4100);
+    // The rows changed, three times (by the filter, by their marks, by the walk of changes),
+    // the rows read by handle, the rows of the groups, then those of the cell 1.
+    assert_eq!(outcome?, 3 * rows + 100 + 300 + 100);
     assert_eq!(allocations, 0);
     Ok(())
 }
