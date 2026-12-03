@@ -15,8 +15,8 @@ use crate::text::Text;
 use crate::theme;
 use crate::ui::{Hit, LibraryPlace, LibraryView, Paint, Rect};
 use crate::widgets::{
-    self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabKind, TabStrip, TileLay,
-    TileSpec, Tiles,
+    self, EmptyState, Event, Look, PanelHead, Surface, Tab, TabIntent, TabStrip, TileLay, TileSpec,
+    Tiles,
 };
 
 /// The place of the scene the view shows among the documents of example.
@@ -300,7 +300,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect)) {
         paint.canvas,
         paint.text,
         &look,
-        (band.control(), TabKind::Documents { focused: true }),
+        (band.control(), true),
         (&tabs[..count], documents.chosen),
     );
     if documents.scene_shown() {

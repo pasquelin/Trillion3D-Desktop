@@ -193,7 +193,7 @@ pub(crate) use slider::{Slider, SliderSpec};
 pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
-pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabKind, TabStrip};
+pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub(crate) use tick::Toggle;
 pub(crate) use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};

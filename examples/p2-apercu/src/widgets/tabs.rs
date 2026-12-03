@@ -1,15 +1,12 @@
-//! A band of tabs, written once for the tabs of documents and the tabs of a window.
+//! A band of tabs of documents, written once.
 //!
-//! Tabs of documents: a band 40 points high on the panel, a gutter at its start; only the visible
+//! A band 40 points high on the panel, a gutter at its start; only the visible
 //! tab has a ground (raised in the group that has the focus, the surface in another), the others
 //! are clear and take the surface under the pointer; its text in the color of text, the others
 //! muted; corners of 6, a margin of 6 down and 2 across, a padding of 4. Its button that closes is
 //! always there, the one button of a glyph ([`ToolButton`]) at the size of a tab, 16 with a cross
 //! of 12, 4 before the padding: clear and muted at rest, raised under the pointer; a document not
 //! saved shows its mark after its name, the one mark of a name not saved.
-//!
-//! Tabs of a window: the chosen one filled with the accent, its ink the color on it; the others
-//! take the surface under the pointer.
 //!
 //! A press on a tab chooses it; a click on its button closes it; a right click asks for its menu.
 //! Tabs that do not all fit stay within their band: as many as fit, the one chosen always among
@@ -37,16 +34,6 @@ pub(crate) struct Tab<'a> {
     pub(crate) unsaved: bool,
     /// Whether it can be closed.
     pub(crate) closable: bool,
-}
-
-/// The kind of a band of tabs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TabKind {
-    /// The tabs of documents, of a group that has the focus or not.
-    Documents {
-        /// Whether its group has the focus.
-        focused: bool,
-    },
 }
 
 /// What a band of tabs means.
@@ -394,19 +381,18 @@ impl TabStrip {
             .draw_surface((Level::List, canvas), (text, look), &lines, size);
     }
 
-    /// Draws the band at `band` of `tabs` of `kind`, the tab `chosen` visible: those that fit,
-    /// within the band, then the button of the overflow if some do not.
+    /// Draws the band at `band` of `tabs`, of a group that has the focus if `focused`, the tab
+    /// `chosen` visible: those that fit, within the band, then the button of the overflow if some
+    /// do not.
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
         text: &Text,
         look: &Look,
-        (band, kind): (Rect, TabKind),
+        (band, focused): (Rect, bool),
         (tabs, chosen): (&[Tab<'_>], usize),
     ) {
-        if matches!(kind, TabKind::Documents { .. }) {
-            canvas.fill(band.x, band.y, band.w, band.h, look.panel);
-        }
+        canvas.fill(band.x, band.y, band.w, band.h, look.panel);
         let lay = Self::lay(text, look, band, (tabs, chosen));
         if let Some(button) = lay.overflow {
             self.more.draw_glyph(
@@ -417,28 +403,27 @@ impl TabStrip {
             );
         }
         let before = paint::clip(canvas, band);
-        self.draw_tabs(canvas, (text, look), (band, lay, kind), (tabs, chosen));
+        self.draw_tabs(canvas, (text, look), (band, lay, focused), (tabs, chosen));
         canvas.restore(before);
     }
 
-    /// Draws the tabs shown of `tabs` of `kind` in the band at `band` laid as `lay`.
+    /// Draws the tabs shown of `tabs` in the band at `band` laid as `lay`, of a group that has the
+    /// focus if `focused`.
     fn draw_tabs(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
-        (band, lay, kind): (Rect, Lay, TabKind),
+        (band, lay, focused): (Rect, Lay, bool),
         (tabs, chosen): (&[Tab<'_>], usize),
     ) {
         for (index, place) in Self::places(text, look, (band, lay), (tabs, chosen)) {
             let tab = &tabs[index];
-            let is_chosen = index == chosen;
             let hovered = self.hover.is_some_and(|(over, _)| over == index);
-            let (ground, ink) = match (kind, is_chosen) {
-                (TabKind::Documents { focused }, true) => (
-                    Some(if focused { look.elevated } else { look.surface }),
-                    look.text,
-                ),
-                (_, false) => (hovered.then_some(look.surface), look.muted),
+            let (ground, ink) = if index == chosen {
+                let ground = if focused { look.elevated } else { look.surface };
+                (Some(ground), look.text)
+            } else {
+                (hovered.then_some(look.surface), look.muted)
             };
             if let Some(ground) = ground {
                 paint::rounded(canvas, place.tab, look.radius_middle, Some(ground), None);

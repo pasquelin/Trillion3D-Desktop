@@ -702,13 +702,7 @@ fn the_cross_of_a_tab_shows_without_the_pointer_and_its_mark_not_saved_follows_i
     let band = Rect::new(0, 0, 600, look.tab_band);
     let mut canvas = canvas(600, look.tab_band as u32);
     // The second tab chosen: the first, not saved, is neither chosen nor under the pointer.
-    TabStrip::default().draw(
-        &mut canvas,
-        &text,
-        &look,
-        (band, TabKind::Documents { focused: true }),
-        (&TABS, 1),
-    );
+    TabStrip::default().draw(&mut canvas, &text, &look, (band, true), (&TABS, 1));
     let (down, across) = look.tab_margin;
     let width = 2 * look.tab_padding
         + look.glyph_row
@@ -746,13 +740,7 @@ fn tabs_that_do_not_fit_stay_in_their_band_the_chosen_shown_the_rest_in_the_menu
     wide.fill(0, 0, 600, look.tab_band, crate::theme::CHASSIS);
     let mut strip = TabStrip::default();
     // The last tab chosen: it is shown, nothing is drawn past the band.
-    strip.draw(
-        &mut wide,
-        &text,
-        &look,
-        (band, TabKind::Documents { focused: true }),
-        (&TABS, 2),
-    );
+    strip.draw(&mut wide, &text, &look, (band, true), (&TABS, 2));
     let past = (band.right()..600)
         .any(|x| (0..look.tab_band).any(|y| wide.pixel(x, y) != Some(crate::theme::CHASSIS)));
     assert!(!past, "nothing past the band");
@@ -1825,18 +1813,14 @@ fn columns_for(look: &Look) -> [Column<'static>; 3] {
 fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelState) {
     let unit = look.control;
     let band = Rect::new(0, 0, 24 * unit, look.title_bar);
-    let documents = TabKind::Documents { focused: true };
     state
         .tabs
-        .draw(canvas, text, look, (band, documents), (&TABS, 0));
+        .draw(canvas, text, look, (band, true), (&TABS, 0));
+    // The same tabs in a group without the focus.
     let window_tabs = Rect::new(0, band.bottom() + unit / 2, 24 * unit, look.title_bar);
-    state.tabs.draw(
-        canvas,
-        text,
-        look,
-        (window_tabs, TabKind::Documents { focused: false }),
-        (&TABS, 1),
-    );
+    state
+        .tabs
+        .draw(canvas, text, look, (window_tabs, false), (&TABS, 1));
     let nav = Rect::new(0, window_tabs.bottom() + unit / 2, look.nav.0, 10 * unit);
     let items: [(Option<Icon>, &str); 3] = [
         (Some(Icon::Settings), "Apparence"),
