@@ -3,9 +3,11 @@
 //! kind), its name (12, cut with an ellipsis; renamed in place by the one field of text) and the
 //! glyph 8 points apart, a suffix in monospace muted right after the name, and the eye that shows
 //! or hides it at the end. The row chosen is on the soft accent, small corners, a point clear of
-//! the rows above and under; a row takes no ground under the pointer; a row hidden is muted. A row
-//! greyed (a group with nothing in it) has its name and its glyph muted, the pointer not allowed
-//! over it, and a press on it chooses nothing; the button at its end still plays.
+//! the rows above and under; a row takes no ground under the pointer. A row hidden keeps the tint
+//! of its glyph, its name muted and struck through, in the color of text when the row is chosen. A
+//! row greyed (a group with nothing in it, a step undone) is drawn whole at the opacity of what
+//! cannot be played, the pointer not allowed over it, and a press on it chooses nothing; the
+//! button at its end still plays.
 //!
 //! A press on the chevron folds or unfolds at once; on the eye, shows or hides; elsewhere, chooses the row
 //! (Shift extends, Command adds). The key that renames asks to rename it; Enter opens it.
@@ -265,9 +267,15 @@ impl TreeRow {
         if spec.chosen {
             paint::chosen_line(canvas, look, rect);
         }
+        // A row greyed is drawn whole at the opacity of what cannot be played.
+        let fade = |color| look.faded(color, spec.greyed);
+        // A row hidden keeps its glyph; its name is quiet, unless the row is chosen.
         let hidden = spec.shown == Some(false);
-        let quiet = hidden || spec.greyed;
-        let ink = if quiet { look.muted } else { look.text };
+        let ink = fade(if hidden && !spec.chosen {
+            look.muted
+        } else {
+            look.text
+        });
         if let Some(open) = spec.branch {
             let side = look.glyph_small;
             text.icon(
@@ -276,22 +284,17 @@ impl TreeRow {
                 parts.chevron.x,
                 rect.y + (rect.h - side) / 2,
                 side,
-                look.text,
+                fade(look.text),
             );
         }
         if let Some((icon, tint)) = spec.icon {
-            let tint = if quiet {
-                look.muted
-            } else {
-                tint.unwrap_or(look.muted)
-            };
             text.icon(
                 canvas,
                 icon,
                 parts.glyph.x,
                 parts.glyph.y,
                 parts.glyph.w,
-                tint,
+                fade(tint.unwrap_or(look.muted)),
             );
         }
         let (room, suffix) = Self::name_room(text, look, parts.name, spec);
@@ -329,7 +332,7 @@ impl TreeRow {
                 canvas,
                 (named + look.gap / 2, top),
                 Style::Value,
-                quiet,
+                fade(quiet),
                 spec.suffix,
             );
         }

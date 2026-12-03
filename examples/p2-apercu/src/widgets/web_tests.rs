@@ -1345,6 +1345,66 @@ fn a_page_under_the_pointer_takes_the_ground_of_a_panel_and_a_page_under_another
 }
 
 #[test]
+fn a_row_hidden_keeps_its_glyph_and_a_row_greyed_is_drawn_whole_at_40_percent() {
+    // `05-lignes-des-listes.md` §3: a row hidden has its title alone quiet and struck through, in
+    // the color of text when chosen; a row greyed (« Collections », « Favoris » empty) stands at
+    // 40 % of opacity, every part of it.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let tint = crate::canvas::rgb(80, 200, 120);
+    let rect = Rect::new(0, 0, 300, look.control);
+    let spec = TreeSpec {
+        depth: 0,
+        branch: Some(true),
+        icon: Some((crate::icons::Icon::Cube, Some(tint))),
+        name: "Arbre",
+        suffix: "",
+        chosen: false,
+        shown: None,
+        greyed: false,
+    };
+    let inks = |spec: &TreeSpec<'_>| {
+        let mut drawn = canvas(300, look.control as u32);
+        drawn.fill(0, 0, 300, look.control, look.panel);
+        TreeRow::default().draw(&mut drawn, (&text, &look), rect, spec, None);
+        let parts = TreeRow::parts(&look, rect, (spec, None));
+        let of = |part: Rect| -> Vec<_> { seen(&drawn, part).into_iter().flatten().collect() };
+        let name = Rect::new(parts.name.x, rect.y, 40, rect.h);
+        (of(parts.chevron), of(parts.glyph), of(name))
+    };
+    let hidden = TreeSpec {
+        shown: Some(false),
+        ..spec
+    };
+    let (_, glyph, name) = inks(&hidden);
+    assert!(glyph.contains(&tint), "its glyph keeps its tint");
+    assert!(name.contains(&look.muted) && !name.contains(&look.text));
+    let (_, _, name) = inks(&TreeSpec {
+        chosen: true,
+        ..hidden
+    });
+    assert!(
+        name.contains(&look.text),
+        "chosen: its name in the color of text"
+    );
+    let greyed = TreeSpec {
+        greyed: true,
+        ..spec
+    };
+    // The chevron's thin strokes cover no whole pixel: its brightest is read.
+    let brightest = |pixels: &[crate::canvas::Pixel]| pixels.iter().map(|pixel| pixel[1]).max();
+    let (chevron, glyph, name) = inks(&greyed);
+    let faded_text = look.faded(look.text, true)[1];
+    assert!(brightest(&chevron) <= Some(faded_text), "its chevron");
+    assert!(
+        brightest(&inks(&spec).0) > Some(faded_text),
+        "against one not greyed"
+    );
+    assert!(glyph.contains(&look.faded(tint, true)), "its glyph");
+    assert!(name.contains(&look.faded(look.text, true)), "its name");
+    assert!(!name.contains(&look.muted), "not merely muted");
+}
+
+#[test]
 fn the_page_chosen_is_on_the_soft_accent_across_its_whole_line_of_28() {
     // `10-reglages-et-clic-droit.md`: a line of a page 28 high, corners of 4; chosen, its ground
     // the accent at 55 %, from its top to its bottom.
