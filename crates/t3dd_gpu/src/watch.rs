@@ -191,12 +191,13 @@ impl WatchShared {
         }
     }
 
-    /// Wakes the watcher for a wait just pushed into a box (`SeqCst` fence passed): asleep
-    /// without a deadline, by `nudge`; in a wait, through the realization (`wake_wait`, not
-    /// final) when `value` on `queue` is lower than what it published for that queue, or when
-    /// `until` (the deadline of a tool) is nearer than its own. Nothing more otherwise: two or
-    /// three atomic loads. The watcher publishes before it reads the boxes again, so one of the
-    /// two sees the other.
+    /// Wakes the watcher for a wait just pushed into a box (`SeqCst` fence passed), or a value
+    /// just armed (`SeqCst` write): asleep without a deadline, by `nudge`; in a wait, through
+    /// the realization (`wake_wait`, not final) when `value` on `queue` is lower than what it
+    /// published for that queue (`u64::MAX` for a queue it does not await), or when `until`
+    /// (the deadline of a tool) is nearer than its own. Nothing more otherwise: two or three
+    /// atomic loads. The watcher publishes before it reads the boxes and the values armed
+    /// again, so one of the two sees the other.
     fn wake_if_sooner(
         &self,
         backend: &dyn DeviceBackend,
@@ -246,6 +247,23 @@ impl WatchShared {
     /// tools).
     fn boxes_hold_a_wait(&self, room: (bool, bool)) -> bool {
         (room.0 && !self.wakes.is_empty()) || (room.1 && !self.tools.values.is_empty())
+    }
+
+    /// Whether a value was submitted, or armed for the service, on a native queue `armed` does
+    /// not name, and the card has not reached it: armed after the watcher looked, by a thread
+    /// that may have read what was published before. Read after the publication.
+    fn armed_unawaited(&self, backend: &dyn DeviceBackend, armed: &[NativeWait]) -> bool {
+        self.submitted
+            .iter()
+            .zip(&self.service)
+            .enumerate()
+            .any(|(queue, (submitted, service))| {
+                let queue = queue_at(queue);
+                let value = submitted
+                    .load(Ordering::SeqCst)
+                    .max(service.load(Ordering::SeqCst));
+                value > backend.completed(queue) && !armed.iter().any(|wait| wait.queue == queue)
+            })
     }
 
     /// Says a hang: a deadline of `gpu.watch.hang_ms` passed without a value reached. The
@@ -668,14 +686,17 @@ impl GpuDevice {
     }
 
     /// Arms `value`, submitted on `queue` by an image or a deposit: the watcher watches it.
-    /// On the path of an image: one atomic maximum, one load, and a wake of the watcher only
-    /// when it sleeps without a deadline.
+    /// On the path of an image: one atomic maximum, two loads, and a wake of the watcher only
+    /// when it sleeps without a deadline, or when it waits without awaiting `queue` (a queue
+    /// with nothing in flight as its wait began) or awaits it higher: at most once per queue
+    /// that goes from nothing in flight to work in flight (§3.11).
     pub(crate) fn arm_submitted(&self, queue: NativeQueue, value: u64) {
-        let Some(submitted) = self.watch.shared.submitted.get(widen(queue.0)) else {
+        let shared = &self.watch.shared;
+        let Some(submitted) = shared.submitted.get(widen(queue.0)) else {
             return;
         };
         submitted.fetch_max(value, Ordering::SeqCst);
-        self.watch.shared.nudge();
+        shared.wake_if_sooner(self.backend_ref(), queue, value, None);
     }
 
     /// The highest value the layer submitted on `queue` since the opening; 0 for none.
@@ -690,22 +711,22 @@ impl GpuDevice {
     /// Arms on the watcher, for each native queue, the last value submitted that the GPU has
     /// not reached: once one is reached, the watcher asks the service of the module. What a
     /// service point calls when requests wait only for the card, so that the next service point
-    /// comes when the card moves, and never in a loop before. Returns whether a value was armed:
-    /// none when the card reached every value submitted. Off the frame.
+    /// comes when the card moves, and never in a loop before. Each value armed wakes the
+    /// watcher as `arm_submitted` does. Returns whether a value was armed: none when the card
+    /// reached every value submitted. Off the frame.
     pub(crate) fn arm_service_on_submitted(&self) -> bool {
         let shared = &self.watch.shared;
         let mut armed = false;
         for (queue, (submitted, service)) in
             shared.submitted.iter().zip(&shared.service).enumerate()
         {
+            let queue = queue_at(queue);
             let value = submitted.load(Ordering::SeqCst);
-            if value > self.backend_ref().completed(queue_at(queue)) {
+            if value > self.backend_ref().completed(queue) {
                 service.fetch_max(value, Ordering::SeqCst);
+                shared.wake_if_sooner(self.backend_ref(), queue, value, None);
                 armed = true;
             }
-        }
-        if armed {
-            shared.nudge();
         }
         armed
     }
@@ -1022,14 +1043,14 @@ fn watch(
         // its deadline, never later.
         let until = nearest.map_or(deadline, |nearest| nearest.min(deadline));
         shared.publish(&armed, until);
-        // A handle or a tool pushed before the publication, which the watcher has room to take:
-        // its pusher may have read what was published before, so the watcher takes it now,
-        // without waiting.
+        // A handle or a tool pushed before the publication, which the watcher has room to take,
+        // or a value armed on a queue it does not await: its pusher may have read what was
+        // published before, so the watcher takes it now, without waiting.
         let room = (
             wakes.len() < wakes.capacity(),
             tools.len() < tools.capacity(),
         );
-        if shared.boxes_hold_a_wait(room) {
+        if shared.boxes_hold_a_wait(room) || shared.armed_unawaited(backend, &armed) {
             continue;
         }
         let timeout = NanoDuration(nanos_of(until.saturating_duration_since(now)));
@@ -1887,6 +1908,118 @@ mod tests {
         reach(&device, never);
         drop(device);
         scheduler.stop();
+        Ok(())
+    }
+
+    /// A value submitted on the main queue and held, the watcher in its wait for it alone: the
+    /// queue of copies, which the reference keeps apart, is not awaited.
+    fn main_held_alone(device: &GpuDevice) -> TimelinePoint {
+        let held = submitted(device);
+        let copy = device.queues().native(QueueRole::Copy);
+        assert_ne!(copy, device.queues().native(QueueRole::Main));
+        let awaits_main_alone = until(|| {
+            reference(device).is_waiting()
+                && publishes(device, held)
+                && device
+                    .watch
+                    .shared
+                    .awaited
+                    .get(widen(copy.0))
+                    .is_some_and(|awaited| awaited.load(Ordering::SeqCst) == u64::MAX)
+        });
+        assert!(awaits_main_alone, "the watcher awaits the main queue alone");
+        held
+    }
+
+    #[test]
+    fn a_submission_on_a_queue_not_awaited_is_watched_at_once() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let held = main_held_alone(&device);
+        // A submission on the queue of copies, held too: the watcher takes it long before a
+        // hang.
+        let copy = device.queues().native(QueueRole::Copy);
+        let point = TimelinePoint {
+            role: QueueRole::Copy,
+            value: reference(&device).simulate_submission(copy),
+        };
+        device.arm_submitted(copy, point.value);
+        assert!(
+            until(|| publishes(&device, point)),
+            "the watcher awaits the queue of copies, before a hang"
+        );
+        reach(&device, held);
+        reference(&device).simulate_progress(copy, point.value);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_service_armed_on_a_queue_not_awaited_is_asked_once_reached() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let held = main_held_alone(&device);
+        // A value of the queue of copies that a retirement waits for, written as submitted
+        // without a wake: only the service point that arms it tells the watcher.
+        let copy = device.queues().native(QueueRole::Copy);
+        let value = reference(&device).simulate_submission(copy);
+        let shared = &device.watch.shared;
+        let service = shared
+            .service
+            .get(widen(copy.0))
+            .ok_or("a queue of copies")?;
+        shared
+            .submitted
+            .get(widen(copy.0))
+            .ok_or("a queue of copies")?
+            .fetch_max(value, Ordering::SeqCst);
+        assert!(device.arm_service_on_submitted(), "a value armed");
+        assert_eq!(service.load(Ordering::SeqCst), value);
+        // The queue of copies let go: the service is asked, its value taken, before a hang.
+        reference(&device).simulate_progress(copy, value);
+        assert!(
+            until(|| service.load(Ordering::SeqCst) == 0),
+            "the service is asked once the value is reached, before a hang"
+        );
+        reach(&device, held);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_armed_after_the_look_is_seen_after_the_publication() -> Outcome {
+        let device = device_of_one_waiter();
+        let shared = &device.watch.shared;
+        let backend = device.backend_ref();
+        let (main, copy) = (
+            device.queues().native(QueueRole::Main),
+            device.queues().native(QueueRole::Copy),
+        );
+        let held = submitted(&device);
+        let awaited = [NativeWait {
+            queue: main,
+            value: held.value,
+        }];
+        assert!(!shared.armed_unawaited(backend, &awaited), "nothing else");
+        // A submission on the queue of copies, armed after the watcher looked.
+        let value = reference(&device).simulate_submission(copy);
+        device.arm_submitted(copy, value);
+        assert!(shared.armed_unawaited(backend, &awaited));
+        let both = [awaited[0], NativeWait { queue: copy, value }];
+        assert!(!shared.armed_unawaited(backend, &both), "awaited already");
+        // Reached, it is nothing to take.
+        reference(&device).simulate_progress(copy, value);
+        assert!(!shared.armed_unawaited(backend, &awaited));
+        // A value armed for the service alone, not reached.
+        let value = reference(&device).simulate_submission(copy);
+        shared
+            .service
+            .get(widen(copy.0))
+            .ok_or("a queue of copies")?
+            .store(value, Ordering::SeqCst);
+        assert!(shared.armed_unawaited(backend, &awaited));
         Ok(())
     }
 
