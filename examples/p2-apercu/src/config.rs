@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use t3dd_settings::{ScalarKind, SettingKey, SettingValue, Shape};
 
 use crate::canvas::{Canvas, Pixel};
-use crate::command::{self, Action, Combination, KeyContext, SLOTS};
+use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::EngineSettings;
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
@@ -128,12 +128,13 @@ enum Control {
 #[derive(Debug)]
 struct Shortcut {
     captures: [KeyCapture; SLOTS],
-    /// The combination of each place, if it has one.
-    slots: [Option<Combination>; SLOTS],
+    /// What each place holds: its keys by default, or a combination given (none: empty).
+    slots: [Held; SLOTS],
     /// What the shortcuts of the session hold, as last read or told: a place that differs is
     /// told by its command.
-    told: [Option<Combination>; SLOTS],
-    /// What the button of the line that puts the default back gives both places.
+    told: [Held; SLOTS],
+    /// The combinations of the keys by default of both places, which the button of the line that
+    /// puts the default back gives them.
     defaults: [Option<Combination>; SLOTS],
     /// Where it plays.
     context: KeyContext,
@@ -150,10 +151,15 @@ impl Shortcut {
         self.captures.iter().position(KeyCapture::is_waiting)
     }
 
-    /// Whether a place holds another combination than its default: the button of the line that
-    /// puts the defaults back plays.
+    /// Whether a place holds other than its keys by default: the button of the line that puts the
+    /// defaults back plays.
     fn changed(&self) -> bool {
-        self.slots != self.defaults
+        self.slots != [Held::Default; SLOTS]
+    }
+
+    /// The combination each place shows (none: empty).
+    fn shown(&self) -> [Option<Combination>; SLOTS] {
+        command::held_combinations(self.slots, self.defaults)
     }
 }
 
@@ -290,8 +296,8 @@ pub(crate) enum ConfigIntent {
     /// back by [`Config::answer`].
     Ask(DialogWords<'static>),
     /// Play these calls of `preview.shortcut.set`: a place of the shortcut of an action given a
-    /// combination, or emptied (none).
-    Shortcuts(Vec<(Action, usize, Option<Combination>)>),
+    /// combination, emptied, or given back its keys by default.
+    Shortcuts(Vec<(Action, usize, Held)>),
 }
 
 /// The parts of the window, in pixels.
@@ -768,16 +774,15 @@ impl Config {
                 KeyContext::View => Label::ScopeScene,
                 KeyContext::Everywhere => Label::ScopeGlobal,
             };
-            let defaults = command::defaults(action);
             shown(
                 PageId::Shortcuts,
                 Cow::Borrowed(action.label().text(language)),
                 scope.text(language),
                 Control::Capture(Box::new(Shortcut {
                     captures: [KeyCapture::default(); SLOTS],
-                    slots: defaults,
-                    told: defaults,
-                    defaults,
+                    slots: [Held::Default; SLOTS],
+                    told: [Held::Default; SLOTS],
+                    defaults: command::defaults(action),
                     context,
                     action,
                     clash: [false; SLOTS],
@@ -1483,9 +1488,10 @@ impl Config {
             .get_mut(conflict.holder)
             .map(|row| &mut row.control)
         {
-            for slot in &mut holder.slots {
-                if *slot == Some(conflict.combination) {
-                    *slot = None;
+            let shown = holder.shown();
+            for (slot, combination) in holder.slots.iter_mut().zip(shown) {
+                if combination == Some(conflict.combination) {
+                    *slot = Held::Given(None);
                 }
             }
         }
@@ -1493,7 +1499,7 @@ impl Config {
             self.rows.get_mut(conflict.row).map(|row| &mut row.control)
             && let Some(slot) = shortcut.slots.get_mut(conflict.slot)
         {
-            *slot = Some(conflict.combination);
+            *slot = Held::Given(Some(conflict.combination));
         }
         self.untold = true;
         self.find_clashes();
@@ -1564,12 +1570,14 @@ impl Config {
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
             shortcut.captures = captures;
-            // A combination its other place holds already: the capture ends, nothing changes.
+            // A combination its other place holds already: the capture ends, nothing changes. Its
+            // own place showing it by default takes it given: the key that types it.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
-                && !shortcut.slots.contains(&Some((key, mods)))
+                && !(0..SLOTS)
+                    .any(|other| other != slot && shortcut.shown()[other] == Some((key, mods)))
                 && let Some(place) = shortcut.slots.get_mut(slot)
             {
-                *place = Some((key, mods));
+                *place = Held::Given(Some((key, mods)));
                 self.untold = true;
                 self.find_clashes();
             }
@@ -1587,7 +1595,7 @@ impl Config {
         else {
             return;
         };
-        shortcut.slots = shortcut.defaults;
+        shortcut.slots = [Held::Default; SLOTS];
         let (defaults, context) = (shortcut.defaults, shortcut.context);
         self.untold = true;
         self.find_clashes();
@@ -1620,7 +1628,7 @@ impl Config {
     fn find_clashes(&mut self) {
         for index in 0..self.rows.len() {
             let clash = match &self.rows[index].control {
-                Control::Capture(shortcut) => shortcut.slots.map(|slot| {
+                Control::Capture(shortcut) => shortcut.shown().map(|slot| {
                     slot.is_some_and(|combination| {
                         holder_of(&self.rows, index, shortcut.context, combination).is_some()
                     })
@@ -1650,7 +1658,7 @@ impl Config {
         } else if self.conflict.as_ref().is_some_and(|held| held.row == rank) {
             CaptureSeen::Conflict
         } else {
-            CaptureSeen::Shows(shortcut.slots)
+            CaptureSeen::Shows(shortcut.shown())
         })
     }
 
@@ -2737,7 +2745,7 @@ impl Config {
                 for (((capture, slot), rect), clashing) in shortcut
                     .captures
                     .iter()
-                    .zip(shortcut.slots)
+                    .zip(shortcut.shown())
                     .zip(rects)
                     .zip(clashing)
                 {
@@ -2789,7 +2797,7 @@ fn holder_of(
                 Control::Capture(shortcut)
                     if rank != editing
                         && shortcut.context == wanted
-                        && shortcut.slots.contains(&Some(combination)) =>
+                        && shortcut.shown().contains(&Some(combination)) =>
                 {
                     Some(rank)
                 }
@@ -2916,7 +2924,7 @@ fn read_row(row: &mut Row, session: &Session) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
         if shortcut.waiting().is_none() {
-            let held = session.shortcuts.combinations(shortcut.action);
+            let held = session.shortcuts.places(shortcut.action);
             shortcut.slots = held;
             shortcut.told = held;
         }
@@ -3589,7 +3597,7 @@ mod tests {
         let ConfigIntent::Shortcuts(places) = intent else {
             panic!("the capture is told to the session: {intent:?}");
         };
-        assert_eq!(places, [(Action::Undo, 0, Some(undo_u))]);
+        assert_eq!(places, [(Action::Undo, 0, Held::Given(Some(undo_u)))]);
         // A place of a shortcut given by its command, as the window plays what it tells.
         let mut play = |session: &mut Session, action: Action, slot: usize, combination| {
             let Some(call) = Action::shortcut_of(action, slot, combination) else {
@@ -3611,7 +3619,7 @@ mod tests {
         assert!(!matches!(quiet, ConfigIntent::Shortcuts(_)), "{quiet:?}");
         // Set by its command elsewhere: the page follows.
         let redo_y = (Key::Letter('y'), command);
-        play(&mut session, Action::Redo, 1, Some(redo_y));
+        play(&mut session, Action::Redo, 1, Held::Given(Some(redo_y)));
         assert!(config.follow(&session));
         assert_eq!(
             config.capture_seen(Action::Redo),
@@ -3619,6 +3627,28 @@ mod tests {
                 command::defaults(Action::Redo)[0],
                 Some(redo_y)
             ]))
+        );
+        // A capture in its place of the sign its default writes is a combination given (the key
+        // that types it, on any layout): the line can be put back to its keys by default, and
+        // that button tells the session so.
+        let Some(line) = config.shortcut_row(Action::TogglePause) else {
+            panic!("a line of the pause");
+        };
+        assert_eq!(config.rows[line].reset_differs(), Some(false));
+        assert!(config.press_shortcut((Action::TogglePause, 0), setup, &session));
+        let captured = config.event(Event::Text("p"), setup, &session);
+        let typed = crate::widgets::single_key("p");
+        assert_eq!(typed, command::defaults(Action::TogglePause)[0]);
+        assert_eq!(
+            captured,
+            ConfigIntent::Shortcuts(vec![(Action::TogglePause, 0, Held::Given(typed))])
+        );
+        assert_eq!(config.rows[line].reset_differs(), Some(true));
+        assert!(config.press_shortcut_reset(Action::TogglePause, setup, &session));
+        let reset = config.event(Event::FocusLost, setup, &session);
+        assert_eq!(
+            reset,
+            ConfigIntent::Shortcuts(vec![(Action::TogglePause, 0, Held::Default)])
         );
     }
 

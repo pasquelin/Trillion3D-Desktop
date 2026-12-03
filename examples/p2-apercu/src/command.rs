@@ -248,7 +248,7 @@ pub struct SettingNameArgs {
 
 /// An action a key plays, by its number on the page of the shortcuts, a place of its shortcut,
 /// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
-/// none).
+/// none); or, `default`, its keys by default given back (the keys then unread).
 #[t3dd_command::command_args]
 #[reflect(name = "preview.shortcut_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -258,6 +258,7 @@ pub struct ShortcutArgs {
     #[reflect(range(0..=LAST_SLOT))]
     pub slot: u32,
     pub keys: String,
+    pub default: bool,
 }
 
 /// A field the preview shows but cannot apply yet (`unbuilt`).
@@ -1474,8 +1475,10 @@ pub mod preview {
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
     ///
     /// The action by its number on the page of the shortcuts, the place 0 or 1, the keys as the
-    /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none). The keys pressed play it from the
-    /// next press, and the menus write them; its keys by default again are its default.
+    /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none), or `default` to give the place back its
+    /// keys by default (keys the same as those by default are a combination given, read by the
+    /// sign its key types). The keys pressed play it from the next press, and the menus write
+    /// them.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
@@ -1483,22 +1486,24 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let keys = args.keys.trim();
-        let combination = if keys.is_empty() {
-            None
+        let held = if args.default {
+            super::Held::Default
+        } else if keys.is_empty() {
+            super::Held::Given(None)
         } else {
-            Some(super::read_combination(keys).ok_or_else(|| {
+            super::Held::Given(Some(super::read_combination(keys).ok_or_else(|| {
                 refuse(
                     &codes::BAD_KEYS,
                     t3dd_base::message!("these keys write no combination"),
                 )
-            })?)
+            })?))
         };
         let action = usize::try_from(args.action)
             .ok()
             .and_then(|rank| super::BOUND.get(rank).copied());
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
         if let Some(action) = action {
-            session(ctx)?.shortcuts.set(action, slot, combination);
+            session(ctx)?.shortcuts.set(action, slot, held);
         }
         Ok(NoResult::default())
     }
@@ -1665,8 +1670,8 @@ pub(crate) enum Action {
     /// Every step of undo and redo forgotten.
     ClearHistory,
     /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
-    /// [`SLOTS`]) given a combination, or emptied.
-    Shortcut(u32, u32, Option<Combination>),
+    /// [`SLOTS`]) given a combination, emptied, or given back its keys by default.
+    Shortcut(u32, u32, Held),
 }
 
 /// The arguments of `entity` and of the colour of red, green and blue `colour`.
@@ -1814,12 +1819,16 @@ impl Action {
             ),
             Self::ClearLog => ("preview.log.clear", none()),
             Self::ClearHistory => ("preview.history.clear", none()),
-            Self::Shortcut(action, slot, combination) => (
+            Self::Shortcut(action, slot, held) => (
                 "preview.shortcut.set",
                 Box::new(ShortcutArgs {
                     action,
                     slot,
-                    keys: combination.map(combination_words).unwrap_or_default(),
+                    keys: match held {
+                        Held::Given(Some(combination)) => combination_words(combination),
+                        Held::Given(None) | Held::Default => String::new(),
+                    },
+                    default: held == Held::Default,
                 }),
             ),
         }
@@ -1891,15 +1900,11 @@ impl Action {
         }
     }
 
-    /// The call that gives the place `slot` of the shortcut of `action` the combination
-    /// `combination` (none: empties it), by their numbers; none for an action no key plays.
-    pub(crate) fn shortcut_of(
-        action: Self,
-        slot: usize,
-        combination: Option<Combination>,
-    ) -> Option<Self> {
+    /// The call that gives the place `slot` of the shortcut of `action` what `held` says, by
+    /// their numbers; none for an action no key plays.
+    pub(crate) fn shortcut_of(action: Self, slot: usize, held: Held) -> Option<Self> {
         let rank = u32::try_from(bound_rank(action)?).ok()?;
-        Some(Self::Shortcut(rank, u32::try_from(slot).ok()?, combination))
+        Some(Self::Shortcut(rank, u32::try_from(slot).ok()?, held))
     }
 }
 
@@ -2085,10 +2090,23 @@ pub(crate) fn defaults(action: Action) -> [Option<Combination>; SLOTS] {
     })
 }
 
+/// The combination of each place of `places`, those at their default reading `defaults`.
+pub(crate) fn held_combinations(
+    places: [Held; SLOTS],
+    defaults: [Option<Combination>; SLOTS],
+) -> [Option<Combination>; SLOTS] {
+    std::array::from_fn(|slot| match places[slot] {
+        Held::Default => defaults[slot],
+        Held::Given(combination) => combination,
+    })
+}
+
 /// What a place of the shortcut of an action holds: its keys by default, or a combination given
-/// (none: the place is empty).
+/// (none: the place is empty). A combination given is never taken for the default, even when it
+/// writes the same: the keys by default are read at their places on the keyboard, a combination
+/// captured by the sign its key types, and on another layout the two are different keys.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Held {
+pub(crate) enum Held {
     Default,
     Given(Option<Combination>),
 }
@@ -2122,33 +2140,21 @@ impl Shortcuts {
         self.version
     }
 
-    /// The combination each place of the shortcut of `action` holds.
-    pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
-        let Some(rank) = bound_rank(action) else {
-            return [None; SLOTS];
-        };
-        let defaults = defaults(action);
-        std::array::from_fn(|slot| match self.held[rank][slot] {
-            Held::Default => defaults[slot],
-            Held::Given(combination) => combination,
-        })
+    /// What each place of the shortcut of `action` holds.
+    pub(crate) fn places(&self, action: Action) -> [Held; SLOTS] {
+        bound_rank(action).map_or([Held::Default; SLOTS], |rank| self.held[rank])
     }
 
-    /// Gives the place `slot` of the shortcut of `action` the combination `combination` (none:
-    /// empty); its default again is its keys by default. Whether it changed.
-    pub(crate) fn set(
-        &mut self,
-        action: Action,
-        slot: usize,
-        combination: Option<Combination>,
-    ) -> bool {
+    /// The combination each place of the shortcut of `action` holds.
+    pub(crate) fn combinations(&self, action: Action) -> [Option<Combination>; SLOTS] {
+        held_combinations(self.places(action), defaults(action))
+    }
+
+    /// Gives the place `slot` of the shortcut of `action` what `held` says: its keys by default,
+    /// or a combination (none: empty). Whether it changed.
+    pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
         let Some(rank) = bound_rank(action) else {
             return false;
-        };
-        let held = if defaults(action).get(slot) == Some(&combination) {
-            Held::Default
-        } else {
-            Held::Given(combination)
         };
         let Some(place) = self.held[rank].get_mut(slot) else {
             return false;
@@ -2802,7 +2808,7 @@ mod tests {
             crate::widgets::Key::Letter('u'),
             crate::widgets::Mods::NONE.with_command(true),
         );
-        let (name, args) = Action::Shortcut(undo, 0, Some(combination)).request(false);
+        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
         assert!(host.call(name, args).is_none(), "{name} taken");
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
@@ -3038,7 +3044,7 @@ mod tests {
             Action::LogFilter(0b100, 0b1),
             Action::ClearLog,
             Action::ClearHistory,
-            Action::Shortcut(0, 0, None),
+            Action::Shortcut(0, 0, Held::Default),
         ] {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
@@ -3977,7 +3983,7 @@ mod tests {
 #[cfg(test)]
 mod capture_tests {
     use super::{
-        Action, BOUND, KEYS, Shortcuts, bound_rank, combination_words, control_key, defaults,
+        Action, BOUND, Held, KEYS, Shortcuts, bound_rank, combination_words, control_key, defaults,
         mods_of, read_combination,
     };
     use crate::widgets::{Key, Mods};
@@ -4068,7 +4074,7 @@ mod capture_tests {
         let Some(undo) = read_combination("⇧⌘U") else {
             panic!("⇧⌘U writes a combination");
         };
-        assert!(shortcuts.set(Action::Undo, 0, Some(undo)));
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(undo))));
         let capital = Logical::Character("U".into());
         let held = ModifiersState::SUPER | ModifiersState::SHIFT;
         assert_eq!(
@@ -4104,7 +4110,7 @@ mod capture_tests {
         assert_eq!(shortcuts.words(Action::Undo), Some("⌘Z"));
         let version = shortcuts.version();
         let undo_u = (Key::Letter('u'), Mods::NONE.with_command(true));
-        assert!(shortcuts.set(Action::Undo, 0, Some(undo_u)));
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(undo_u))));
         assert!(
             shortcuts.version() > version,
             "what shows them reads them again"
@@ -4119,7 +4125,7 @@ mod capture_tests {
         let delete = Logical::Named(NamedKey::Delete);
         let delete_place = PhysicalKey::Code(KeyCode::Delete);
         let none = ModifiersState::empty();
-        assert!(shortcuts.set(Action::Remove, 0, None));
+        assert!(shortcuts.set(Action::Remove, 0, Held::Given(None)));
         assert_eq!(shortcuts.action_of(&delete, delete_place, none), None);
         assert_eq!(
             shortcuts.words(Action::Remove),
@@ -4127,18 +4133,49 @@ mod capture_tests {
             "its other place"
         );
         // Its default again: every form of the key plays.
-        assert!(shortcuts.set(Action::Remove, 0, defaults(Action::Remove)[0]));
+        assert!(shortcuts.set(Action::Remove, 0, Held::Default));
         assert_eq!(
             shortcuts.action_of(&delete, delete_place, none),
             Some(Action::Remove)
         );
         assert!(
-            !shortcuts.set(Action::Remove, 0, defaults(Action::Remove)[0]),
+            !shortcuts.set(Action::Remove, 0, Held::Default),
             "as it stands: no change"
         );
         // The escape key is written by the signs of the page, in every language.
         assert_eq!(shortcuts.words(Action::ChooseNone), Some("Esc"));
         assert!(bound_rank(Action::ClearLog).is_none());
         assert_eq!(shortcuts.words(Action::ClearLog), None);
+    }
+
+    /// A letter captured is the sign its key types, never taken for the key by default at a
+    /// place that writes the same: on a French keyboard, « closer » captured on the key marked Z
+    /// (the place of W) plays on that key, and no longer on the place of Z, marked W.
+    #[test]
+    fn a_letter_captured_like_its_default_plays_on_the_key_that_types_it() {
+        let mut shortcuts = Shortcuts::new();
+        let closer = super::CLOSER;
+        let Some(typed) = crate::widgets::single_key("z") else {
+            panic!("z is one key");
+        };
+        assert_eq!(Some(typed), defaults(closer)[0], "the same words");
+        assert!(shortcuts.set(closer, 0, Held::Given(Some(typed))));
+        assert_eq!(shortcuts.places(closer)[0], Held::Given(Some(typed)));
+        let none = ModifiersState::empty();
+        // The key marked Z, at the place of W, types z.
+        let marked_z = (
+            Logical::Character("z".into()),
+            PhysicalKey::Code(KeyCode::KeyW),
+        );
+        assert_eq!(
+            shortcuts.action_of(&marked_z.0, marked_z.1, none),
+            Some(closer)
+        );
+        // The key marked W, at the place of Z, which brought closer by default: no longer.
+        let marked_w = (
+            Logical::Character("w".into()),
+            PhysicalKey::Code(KeyCode::KeyZ),
+        );
+        assert_eq!(shortcuts.action_of(&marked_w.0, marked_w.1, none), None);
     }
 }
