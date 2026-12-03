@@ -3331,8 +3331,8 @@ mod apple {
     /// command does, inside the loop; at the first turn that follows, an exit asked; the binary,
     /// as the caller ([`KeptExit`]), keeps it while the window is in the transition (winit says
     /// full screen, the mask not yet) and sends it by `leave_full_screen` at the first turn winit
-    /// and the mask both say full screen ((d), « Une sortie demandée pendant une transition »);
-    /// a kept request is served without sending if winit says the window out first. At the next
+    /// and the mask both say full screen ((d), the exit asked during a transition); a kept
+    /// request is served without sending if winit says the window out first. At the next
     /// turn, if the transition lasts, the exit is asked again, and must not be added (a second
     /// request, kept or sent, is red; noted if the transition was over). Red if the window is not
     /// out of the full screen (the « out » of winit, then the frame still for

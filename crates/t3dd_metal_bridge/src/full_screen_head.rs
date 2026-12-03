@@ -697,12 +697,12 @@ pub fn release_full_screen_head(
 }
 
 /// Leaves the full screen of the system of `window` by the message of the menu and of the keys of
-/// AppKit (presentation.md 16.17 (d), « Quand »): if the style of the window has the full screen,
-/// `toggleFullScreen` sent to it, and `true`; otherwise nothing, and `false` (sent out of the full
-/// screen, the message would enter it). An exit so asked is one of AppKit: winit says the window
-/// out of the full screen only at the end of its animation. A view without a window, and a view of
-/// UIKit, answer `false`, touching nothing. Three messages (the window of the view, its style, the
-/// message), no allocation.
+/// AppKit (presentation.md 16.17 (d), when an exit ends): if the style of the window has the full
+/// screen, `toggleFullScreen` sent to it, and `true`; otherwise nothing, and `false` (sent out of
+/// the full screen, the message would enter it). An exit so asked is one of AppKit: winit says the
+/// window out of the full screen only at the end of its animation. A view without a window, and a
+/// view of UIKit, answer `false`, touching nothing. Three messages (the window of the view, its
+/// style, the message), no allocation.
 ///
 /// Refused, before any message: a handle of another kind than AppKit or UIKit, or a view of
 /// another class (`gpu.surface.window_kind_unsupported`).
