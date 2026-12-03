@@ -14,8 +14,9 @@ const LABELS: &str = "src/labels.rs";
 /// The head of each line of that table: `(Language::French, "fr"),`.
 const ROW_HEAD: &str = "(Language::";
 
-/// The language of development: the editor's fallback, English (`labels.rs`, `FALLBACK`).
-const DEVELOPMENT_LANGUAGE: &str = "en";
+/// The head of the line of the editor's fallback, the language of development:
+/// `const FALLBACK: Language = Language::English;`.
+const FALLBACK_HEAD: &str = "const FALLBACK: Language = Language::";
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed={LABELS}");
@@ -24,14 +25,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let table = fs::read_to_string(LABELS)?;
-    let codes: Vec<&str> = table
+    // Each row: its language's name and its code.
+    let rows: Vec<(&str, &str)> = table
         .lines()
         .filter_map(|line| line.trim().strip_prefix(ROW_HEAD))
-        .filter_map(|rest| rest.split('"').nth(1))
+        .filter_map(|rest| Some((rest.split(',').next()?, rest.split('"').nth(1)?)))
         .collect();
-    if !codes.contains(&DEVELOPMENT_LANGUAGE) {
-        return Err(format!("{LABELS}: no row for the language {DEVELOPMENT_LANGUAGE}").into());
-    }
+    let fallback = table
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(FALLBACK_HEAD))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .ok_or_else(|| format!("{LABELS}: no line `{FALLBACK_HEAD}…;`"))?;
+    let development_language = rows
+        .iter()
+        .find(|(name, _)| *name == fallback)
+        .map(|(_, code)| *code)
+        .ok_or_else(|| format!("{LABELS}: no row for the fallback {fallback}"))?;
+    let codes: Vec<&str> = rows.iter().map(|(_, code)| *code).collect();
     let entries: String = codes
         .iter()
         .map(|code| format!("\t\t<string>{code}</string>\n"))
@@ -42,7 +52,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          <plist version=\"1.0\">\n\
          <dict>\n\
          \t<key>CFBundleDevelopmentRegion</key>\n\
-         \t<string>{DEVELOPMENT_LANGUAGE}</string>\n\
+         \t<string>{development_language}</string>\n\
          \t<key>CFBundleLocalizations</key>\n\
          \t<array>\n\
          {entries}\

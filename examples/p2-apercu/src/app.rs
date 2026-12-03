@@ -1583,9 +1583,15 @@ impl Running {
                 self.system_buttons.entry_asked(&mut self.events);
                 self.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
-            } else {
-                self.system_buttons
-                    .leave_asked(&self.window, Instant::now(), &mut self.events);
+            } else if self.system_buttons.leave_asked(
+                &self.window,
+                Instant::now(),
+                &mut self.events,
+            ) {
+                // Refused: the window keeps the full screen, and so does the flag.
+                let filled = self.window.fullscreen().is_some();
+                editor.fullscreen = filled;
+                self.fullscreen_asked = filled;
             }
         }
         if let Some(asked) = editor.asked_world.take() {

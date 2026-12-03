@@ -580,33 +580,39 @@ impl Follow {
     /// (ii), (n)): the exit kept sent once winit and the style both say the full screen; the exit
     /// sent and not taken at its bound sent again, while resends are left; none left, the style
     /// read, and the exit given up if it keeps the full screen. The guard of the bridge answering
-    /// that the style lost the full screen, the exit is under way: nothing more is sent.
+    /// that the style lost the full screen, the exit is under way: nothing more is sent. Whether
+    /// the exit was given up with the window still in full screen, so that the editor reads its
+    /// flag again (a next command starts over, 16.17 (n)).
     pub(crate) fn exit_turn(
         &mut self,
         bridge: &mut impl Bridge,
         (window_full, now): (bool, Instant),
         events: &mut EventsLog,
-    ) {
+    ) -> bool {
         if !self.exit_waits(now) {
-            return;
+            return false;
         }
         if !window_full {
             self.exit_ends(events);
-            return;
+            return false;
         }
         match self.exit {
-            ExitState::Idle => {}
+            ExitState::Idle => false,
             ExitState::Kept => {
                 if !self.transition && self.full_screen {
                     events.fact(format_args!(
                         "full screen exit: the entry posed, the exit kept sent"
                     ));
-                    self.send_exit(bridge, now, (self.settings.resends(), 1), events);
+                    let sent = self.send_exit(bridge, now, (self.settings.resends(), 1), events);
+                    matches!(sent, ExitAnswer::Failed(_))
+                } else {
+                    false
                 }
             }
             ExitState::Sent(sent) if sent.resends_left == 0 => {
                 self.exit = ExitState::Idle;
-                if bridge.band().is_some_and(|band| band.full_screen) {
+                let kept_full = bridge.band().is_some_and(|band| band.full_screen);
+                if kept_full {
                     events.fact(format_args!(
                         "full screen exit: given up after {} sends, the style still full screen",
                         sent.sends
@@ -614,10 +620,13 @@ impl Follow {
                 } else {
                     events.fact(format_args!("full screen exit: under way, the style lost"));
                 }
+                kept_full
             }
             // Ignored by the system: sent again.
             ExitState::Sent(sent) => {
-                self.send_exit(bridge, now, (sent.resends_left - 1, sent.sends + 1), events);
+                let again =
+                    self.send_exit(bridge, now, (sent.resends_left - 1, sent.sends + 1), events);
+                matches!(again, ExitAnswer::Failed(_))
             }
         }
     }
@@ -634,7 +643,13 @@ impl Follow {
         events: &mut EventsLog,
     ) -> ExitAnswer {
         let answer = if window_full {
+            let was_in_transition = self.transition;
             self.read_style(bridge, window_full, events);
+            // The transition ended here, before the wait that would have held the head: that
+            // wait looks again at once.
+            if was_in_transition && !self.transition {
+                self.settle_due = Some(now);
+            }
             if matches!(self.exit, ExitState::Sent(_)) || (self.transition && self.full_screen) {
                 ExitAnswer::UnderWay
             } else if self.transition {
@@ -682,7 +697,8 @@ impl Follow {
                 ExitAnswer::UnderWay
             }
             Err(code) => {
-                self.failed(code, events);
+                // Its own line on the error output: the exit refused, not the buttons.
+                eprintln!("p2-apercu: the exit from the full screen refused: {code}");
                 ExitAnswer::Failed(code)
             }
         }
@@ -1119,7 +1135,9 @@ impl SystemButtons {
             if settles {
                 changed = follow.settle(bridge, (window_full, now), (scale, events));
             }
-            follow.exit_turn(bridge, (window_full, now), events);
+            // An exit given up or refused leaves the window in full screen: the editor's flag
+            // is read again, so that a next command starts over.
+            changed |= follow.exit_turn(bridge, (window_full, now), events);
         });
         changed
     }
@@ -1137,12 +1155,23 @@ impl SystemButtons {
     }
 
     /// An exit from the full screen of `window` asked by a command at `now`: see
-    /// [`Follow::leave_asked`].
-    pub(crate) fn leave_asked(&mut self, window: &Window, now: Instant, events: &mut EventsLog) {
+    /// [`Follow::leave_asked`]. Whether the exit was refused: the window then stays in full
+    /// screen, and the editor reads its flag again.
+    pub(crate) fn leave_asked(
+        &mut self,
+        window: &Window,
+        now: Instant,
+        events: &mut EventsLog,
+    ) -> bool {
         let window_full = window.fullscreen().is_some();
+        let mut refused = false;
         self.with_bridge(window, events, |follow, bridge, events| {
-            follow.leave_asked(bridge, (window_full, now), events);
+            refused = matches!(
+                follow.leave_asked(bridge, (window_full, now), events),
+                ExitAnswer::Failed(_)
+            );
         });
+        refused
     }
 
     /// An entry into the full screen asked by a command: see [`Follow::exit_ends`].
