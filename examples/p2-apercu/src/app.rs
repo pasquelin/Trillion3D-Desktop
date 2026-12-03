@@ -3534,9 +3534,10 @@ impl Running {
         let Some(window) = self.windows.get_mut(index) else {
             return;
         };
-        self.woken = true;
         let look = &self.inputs.look;
         let asked = window.event(event, (&self.text, look), &self.session.editor.modules);
+        // Time passing that changed nothing it shows asks no image.
+        self.woken |= !matches!(event, widgets::Event::Tick(_)) || window.pane.stale;
         // The pointer as the control under it says, after what the event changed.
         if let Some(at) = window.pane.cursor {
             let shape = window.cursor_at((&self.text, look), (at.0 as f32, at.1 as f32));
@@ -3664,13 +3665,16 @@ impl Running {
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
     /// took it (an open window takes every event: it is modal).
     fn give_settings(&mut self, event: widgets::Event<'_>) -> bool {
-        if let Some(pane) = self.settings_pane.as_mut() {
-            pane.stale = true;
-        }
         let Some(config) = self.config.as_mut() else {
             return false;
         };
+        let bars = config.bars();
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
+        // Time passing alone draws it again only when one of its bars shows or hides.
+        let drawn = !matches!(event, widgets::Event::Tick(_)) || config.bars() != bars;
+        if let Some(pane) = self.settings_pane.as_mut().filter(|_| drawn) {
+            pane.stale = true;
+        }
         // The pointer as the piece under it says, after what the event changed.
         if let Some(pane) = self.settings_pane.as_mut()
             && let Some(at) = pane.cursor
@@ -3678,8 +3682,10 @@ impl Running {
             let point = (at.0 as f32, at.1 as f32);
             pane.follow_pointer(config.cursor_at((&self.text, &self.inputs.look), point));
         }
-        self.woken = true;
-        self.surface.touch();
+        if drawn {
+            self.woken = true;
+            self.surface.touch();
+        }
         // A value of a line typed while the picker of its colour is open: the picker shows it.
         let typed = matches!(event, widgets::Event::Key(..) | widgets::Event::Text(_));
         if let Some(picker) = self
@@ -4772,16 +4778,24 @@ impl Running {
         }
         self.bars_due = None;
         let tick = self.tick();
+        // Each list draws itself again only if its bar hides (the tree, the folders, the list of
+        // files, the settings and the windows of the editor say so themselves): no image when
+        // no bar was showing.
+        let shelves = self.inputs.shelves.bar();
         self.give_shelves(tick);
+        if self.inputs.shelves.bar() != shelves {
+            self.layer_stale = true;
+            self.woken = true;
+        }
         self.give_tree(tick);
+        self.give_folders(tick);
+        self.give_file_list(tick);
         if self.config.is_some() {
             self.give_settings(tick);
         }
         for index in 0..self.windows.len() {
             self.give_window(index, tick);
         }
-        self.layer_stale = true;
-        self.woken = true;
     }
 
     /// Whether the axis `axis` of the position of `entity` is held: nothing moves it.

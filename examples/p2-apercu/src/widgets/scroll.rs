@@ -23,8 +23,10 @@ pub(crate) enum ScrollShown {
     WhileScrolling,
 }
 
-/// The state of a bar of scrolling, kept by the caller with the place of its view.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The state of a bar of scrolling, kept by the caller with the place of its view. Two states are
+/// equal when they draw the same: the clock alone moving, the bar neither hidden nor shown by it,
+/// changes nothing, so that time passing redraws nothing (see the `PartialEq` below).
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ScrollBar {
     /// While the thumb is dragged: where it was grabbed, from its top, in pixels.
     grab: Option<f32>,
@@ -47,7 +49,20 @@ struct Thumb {
     length: f32,
 }
 
+impl PartialEq for ScrollBar {
+    /// Equal when they draw the same: the thumb held at the same place, the track lit alike, and
+    /// both still showing after a scroll or both past it, whatever their clocks.
+    fn eq(&self, other: &Self) -> bool {
+        self.grab == other.grab && self.track == other.track && self.lingers() == other.lingers()
+    }
+}
+
 impl ScrollBar {
+    /// Whether it still shows after its last scroll, on its clock.
+    fn lingers(&self) -> bool {
+        self.clock < self.shown_until
+    }
+
     /// Whether its thumb is held: the pointer then belongs to the bar, not to the view.
     pub(crate) fn holds(&self) -> bool {
         self.grab.is_some()
@@ -98,7 +113,7 @@ impl ScrollBar {
         look.scroll_shown == ScrollShown::Always
             || self.track.hover()
             || self.grab.is_some()
-            || self.clock < self.shown_until
+            || self.lingers()
     }
 
     /// Takes `event` for the view at `view` showing `content` pixels from `offset`; gives

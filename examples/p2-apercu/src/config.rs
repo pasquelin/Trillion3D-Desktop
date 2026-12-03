@@ -1808,6 +1808,12 @@ impl Config {
         ConfigIntent::None
     }
 
+    /// What time passing may change of what it shows: the bars of its list of pages and of its
+    /// lines, which hide a moment after a scroll. Two equal draw the same.
+    pub(crate) fn bars(&self) -> (ScrollBar, NavList) {
+        (self.scroll, self.nav)
+    }
+
     /// The window got the focus back, after an alert or from another application: the field that
     /// held the keys keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
     pub(crate) fn focus_back(&mut self) {

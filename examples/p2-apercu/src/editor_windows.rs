@@ -512,9 +512,10 @@ enum Face {
 }
 
 /// Whether a window that took `event` draws again, its face `before` it and `after`: a pointer
-/// moved only when the face of a control changed; anything else (a press, a key, the wheel) always.
+/// moved or time passing (a bar due to hide) only when the face of a control changed; anything
+/// else (a press, a key, the wheel) always.
 fn draws_again(event: Event<'_>, before: Face, after: Face) -> bool {
-    !matches!(event, Event::Move(..)) || before != after
+    !matches!(event, Event::Move(..) | Event::Tick(_)) || before != after
 }
 
 impl Content {
@@ -1878,6 +1879,45 @@ mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn time_passing_draws_a_window_again_only_when_its_bar_hides() {
+        use super::{Column, Content, Event, LICENCES, Licences, Look, Rect, Table, draws_again};
+        let mut look = Look::chart(1.0);
+        look.scroll_shown = crate::widgets::ScrollShown::WhileScrolling;
+        let linger = look.scroll_linger;
+        // The head and two rows of the licences: they scroll.
+        let rect = Rect::new(0, 0, 300, 3 * look.control);
+        let columns = [Column {
+            title: "Nom",
+            width: 0,
+            drops: 0,
+            numeric: false,
+        }];
+        let mut content = Content::Licences {
+            table: Table::default(),
+            order: (0..LICENCES.len()).collect(),
+        };
+        let over = (50.0, (2 * look.control) as f32);
+        let mut drawn = 0;
+        for event in [
+            Event::Tick(0),
+            Event::Wheel(over, 30.0),
+            Event::Tick(linger / 4),
+            Event::Tick(linger / 2),
+            Event::Tick(linger + 1),
+            Event::Tick(2 * linger),
+        ] {
+            let before = content.face();
+            if let Content::Licences { table, order } = &mut content {
+                table.event(event, &look, rect, (&columns, &Licences(order)));
+            }
+            if draws_again(event, before, content.face()) {
+                drawn += 1;
+            }
+        }
+        assert_eq!(drawn, 2, "the wheel, then the bar hiding; nothing else");
+    }
 
     #[test]
     fn the_greyed_new_folder_and_create_of_a_new_document_say_why_in_their_bubble() {
