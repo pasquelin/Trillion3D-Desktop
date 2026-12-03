@@ -62,7 +62,6 @@ use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
 use crate::retire::widen;
-use crate::settings::memory::ObjectSizes;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
     PLACE_FIELDS, ReadKind, WordSink, header, read_header,
@@ -73,9 +72,6 @@ use crate::tape::recorder::CommandTape;
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
 /// Fixed (format): why the reference skips a render pass on a target of several samples.
 const SINGLE_SAMPLE: &str = "the reference executes single-sample targets";
-/// Fixed (structure): the buffers of the upload ring of a device, one, that the table of the
-/// native objects holds beside the tables of the layer.
-const UPLOAD_RING_BUFFERS: u32 = 1;
 /// Fixed (format): the word a fill repeats is aligned on its bytes.
 const FILL_ALIGN: u64 = 4;
 /// Fixed (format): the most a channel of eight bits holds.
@@ -581,31 +577,21 @@ impl LastWaits {
 static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
 
 impl ReferenceExecution {
-    /// The execution of a device of `queues` native queues, sized by `sizes`, of
-    /// `max_per_queue` cases per kind of batch and image in flight, and of `kept_tapes` cases of
-    /// kept forms: every shape, content and case reserved now, off the frame, no content
-    /// allocated.
+    /// The execution of a device of `queues` native queues, of `ranks` native objects (the
+    /// capacity of its table of native objects, rank for rank), of `max_per_queue` cases per
+    /// kind of batch and per each of `images_in_flight` images in flight, and of `kept_tapes`
+    /// cases of kept forms: every shape, content and case reserved now, off the frame, no
+    /// content allocated.
     pub(super) fn new(
         queues: u32,
-        sizes: &ObjectSizes,
+        ranks: u32,
+        images_in_flight: u32,
         max_per_queue: NonZeroU32,
         kept_tapes: u32,
     ) -> Self {
-        // One rank per object every table of the layer holds, and the buffer of the upload
-        // ring, as the table of the native objects counts them.
-        let ranks = [
-            sizes.max_buffers,
-            sizes.max_textures,
-            sizes.max_heaps,
-            sizes.resource_slots,
-            sizes.sampler_slots,
-            UPLOAD_RING_BUFFERS,
-        ]
-        .into_iter()
-        .fold(0_u32, u32::saturating_add);
         let queues = queues.max(1);
         let background_cases = max_per_queue.get();
-        let image_cases = background_cases.saturating_mul(sizes.images_in_flight.max(1));
+        let image_cases = background_cases.saturating_mul(images_in_flight.max(1));
         let per_queue = background_cases.saturating_add(image_cases);
         let cases = per_queue.saturating_mul(queues);
         let free = (0..queues)

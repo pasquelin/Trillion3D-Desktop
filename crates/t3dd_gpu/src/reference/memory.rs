@@ -16,6 +16,7 @@
 //! writes only initialized bytes, so that they read back as bytes. The reference backend alone
 //! takes it, never a shipped game (option `reference-backend`).
 
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -350,11 +351,14 @@ impl ReferenceRing {
     }
 }
 
-/// The objects and the upload ring of a device opened with `capabilities` and `options`.
+/// The objects and the upload ring of a device opened with `capabilities` and `options`, its
+/// table of native objects holding `max_rings` rings of reading back too; and the sizes they
+/// were made of.
 pub(super) fn objects_of(
     capabilities: &GpuCapabilities,
     options: &ObjectOptions,
-) -> Result<(ReferenceObjects, ReferenceRing), GpuError> {
+    max_rings: NonZeroU32,
+) -> Result<(ReferenceObjects, ReferenceRing, ObjectSizes), GpuError> {
     let profile = capabilities.profile();
     let sizes = options.sizes(profile)?;
     Ok((
@@ -362,9 +366,11 @@ pub(super) fn objects_of(
             NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
             QueueMap::of(capabilities).native_count(),
             &sizes,
+            max_rings,
             profile.memory.budget_bytes,
         ),
         ReferenceRing::new(&sizes, profile.limits.upload_align_bytes),
+        sizes,
     ))
 }
 

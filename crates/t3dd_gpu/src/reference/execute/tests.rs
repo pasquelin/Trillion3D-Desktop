@@ -989,6 +989,63 @@ fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
 const RANKS_TRIED: usize = 4_096;
 
 #[test]
+fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
+    let mut options = DeviceOptions::default();
+    options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
+    options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
+    let handles = &mut options.objects.objects;
+    handles.max_buffers = Some(OBJECTS_LOWEST);
+    handles.max_textures = Some(OBJECTS_LOWEST);
+    handles.max_heaps = Some(OBJECTS_LOWEST);
+    let device = device(&options);
+    let reference = reference(&device);
+    let objects = &device.objects;
+    let room = [
+        (objects.buffers.capacity(), objects.buffers.held_count()),
+        (objects.textures.capacity(), objects.textures.held_count()),
+        (objects.heaps.capacity(), objects.heaps.held_count()),
+        (objects.views.capacity(), objects.views.held_count()),
+        (objects.samplers.capacity(), objects.samplers.held_count()),
+    ]
+    .into_iter()
+    .map(|(capacity, held)| capacity - held)
+    .sum::<u32>();
+    // The tables of the layer filled, each object a native one.
+    let desc = buffer_desc(16);
+    let native = || {
+        reference.create(&CreateRequest::Buffer {
+            desc: &desc,
+            at: None,
+            upload_ring: false,
+        })
+    };
+    for _ in 0..room {
+        assert!(native().is_ok());
+    }
+    // Every ring of reading back still has its native object, and so has the buffer a change
+    // of size of the upload ring makes while the first lives.
+    let rings = options
+        .watch
+        .max_rings()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let made: Vec<_> = (0..rings.get())
+        .map(|_| device.create_readback_ring(1, 16))
+        .collect();
+    let refused = made.iter().filter(|ring| ring.is_err()).count();
+    assert_eq!(refused, 0, "rings refused");
+    assert!(native().is_ok(), "the second buffer of the upload ring");
+    assert!(
+        matches!(native(), Err(GpuError::TableFull { .. })),
+        "nothing more"
+    );
+    assert_eq!(
+        reference.execution.kept_base,
+        reference.objects.capacity(),
+        "the ranks of the shapes are those of the native table"
+    );
+}
+
+#[test]
 fn kept_tape_after_destroy_is_not_resubmitted() {
     // The smallest tables, so that the native ranks, taken in turn, come round soon.
     let mut options = DeviceOptions::default();

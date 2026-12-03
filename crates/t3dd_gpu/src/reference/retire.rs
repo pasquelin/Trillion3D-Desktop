@@ -8,7 +8,7 @@
 //! Every slot is a few atomics reserved at the opening; nothing allocates afterwards and no
 //! lock is taken.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
@@ -144,8 +144,9 @@ pub enum CaseContent {
     },
 }
 
-/// Fixed (structure): the buffers of the upload ring of a device, one.
-const UPLOAD_RING_BUFFERS: u32 = 1;
+/// Fixed (structure): the buffers of the upload ring of a device: its own, and the one a
+/// change of its size makes while the first still lives.
+const UPLOAD_RING_BUFFERS: u32 = 2;
 
 /// The table of native objects of a device of the reference backend, its counters and its
 /// cases.
@@ -193,11 +194,19 @@ fn atomics32(count: usize) -> Box<[AtomicU32]> {
 }
 
 impl ReferenceObjects {
-    /// The table of device `device`, of `queues` native queues, sized by `sizes`, its budget
-    /// `budget`: every slot and every case reserved now.
-    pub(super) fn new(device: u32, queues: u32, sizes: &ObjectSizes, budget: u64) -> Self {
-        // One slot per object every table of the layer holds, and the one of the buffer of the
-        // upload ring, which no table counts: a table of the layer is full before this one.
+    /// The table of device `device`, of `queues` native queues, sized by `sizes` and by
+    /// `max_rings` rings of reading back, its budget `budget`: every slot and every case
+    /// reserved now.
+    pub(super) fn new(
+        device: u32,
+        queues: u32,
+        sizes: &ObjectSizes,
+        max_rings: NonZeroU32,
+        budget: u64,
+    ) -> Self {
+        // One slot per object every table of the layer holds, and those no table counts: the
+        // buffers of the upload ring and the rings of reading back. A table of the layer is
+        // full before this one.
         let capacity = [
             sizes.max_buffers,
             sizes.max_textures,
@@ -205,6 +214,7 @@ impl ReferenceObjects {
             sizes.resource_slots,
             sizes.sampler_slots,
             UPLOAD_RING_BUFFERS,
+            max_rings.get(),
         ]
         .into_iter()
         .fold(0_u32, u32::saturating_add);
@@ -241,6 +251,11 @@ impl ReferenceObjects {
             budget: AtomicU64::new(budget),
             used: AtomicU64::new(0),
         }
+    }
+
+    /// Its slots: the ranks the shapes and the contents of the execution count too.
+    pub(super) fn capacity(&self) -> u32 {
+        u32::try_from(self.words.len()).unwrap_or(u32::MAX)
     }
 
     /// What `slot` names in this table: its rank and its word when it is of this device and

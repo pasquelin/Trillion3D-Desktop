@@ -63,10 +63,13 @@ pub(super) fn open(
     options: &DeviceOptions,
 ) -> Result<Box<dyn DeviceBackend>, GpuError> {
     find_adapter(adapters, adapter)?;
-    let (objects, ring) = objects_of(capabilities, &options.objects)?;
+    let max_rings = options.watch.max_rings()?;
+    let (objects, ring, sizes) = objects_of(capabilities, &options.objects, max_rings)?;
+    // The ranks of the execution are those of the table of native objects, one writing.
     let execution = ReferenceExecution::new(
         QueueMap::of(capabilities).native_count(),
-        &options.objects.sizes(capabilities.profile())?,
+        objects.capacity(),
+        sizes.images_in_flight,
         options.tapes.max_per_queue()?,
         options.tapes.kept_tapes()?,
     );
@@ -74,7 +77,7 @@ pub(super) fn open(
         objects,
         ring,
         execution,
-        readback: ReferenceReadback::new(options.watch.max_rings()?),
+        readback: ReferenceReadback::new(max_rings),
         adapter,
         capabilities: *capabilities,
         runtime: options.runtime.clone(),
