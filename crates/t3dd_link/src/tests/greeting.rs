@@ -310,6 +310,39 @@ fn a_client_back_in_a_burst_takes_its_source_back() -> Outcome {
     Ok(())
 }
 
+/// A client that asks back the source of a connection still living — its client not gone —
+/// does not take it: it is welcomed on a new source, and the living connection keeps its own
+/// and still answers.
+#[test]
+fn a_source_held_by_a_living_connection_is_not_taken() -> Outcome {
+    let mut stepped = Stepped::open(LinkSettings::default())?;
+    let start = Instant::now();
+    let mut first = greet_raw(&stepped)?;
+    stepped.turn_until(start, |endpoint| endpoint.greeted() == 1)?;
+    let (number, _) = welcomed(&mut first)?;
+    let mut back = stepped.raw()?;
+    send_raw(&mut back, &hello_with(&stepped.token, Some(number)))?;
+    // Both accepted, and every connection open greeted: the second greeting was read, whether
+    // the first connection stayed or not.
+    stepped.turn_until(start, |endpoint| {
+        let status = endpoint.handle().status();
+        status.accepted == 2 && u64::try_from(endpoint.greeted()) == Ok(status.open)
+    })?;
+    let (given, resumed) = welcomed(&mut back)?;
+    assert!(!resumed);
+    assert_ne!(given, number);
+    let mut call = Vec::new();
+    push_call(&mut call, 1, "command.status", "{}");
+    let said = while_turning(&mut stepped, &first, start, move |raw| {
+        send_raw(raw, &call)?;
+        read_raw(raw)
+    })?;
+    let (id, envelope) = answer_of(&said)?;
+    assert_eq!(id, Some(1));
+    assert!(envelope.contains(r#""status":"done""#), "{envelope}");
+    Ok(())
+}
+
 /// The loop of a doorbell is lent to one life of the endpoint at a time and comes back as the
 /// life ends, whatever ends it: an opening that fails, a life served and stopped. Its waker is
 /// installed once in a registry; a registry that holds another refuses it.
