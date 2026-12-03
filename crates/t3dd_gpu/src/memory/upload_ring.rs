@@ -394,8 +394,9 @@ impl UploadRing {
 
     /// What the sealed region `region` took in its turn, read before its opening sets it back
     /// to zero, and kept for [`UploadRing::high_bytes`]: one indirect call. A region that
-    /// refused slices raises, before its refusals are forgotten, the size the ring wants: what
-    /// would have held its turn, on steps of `align`, kept until the ring changes.
+    /// refused slices raises the size the ring wants, once, its refusals taken out: what would
+    /// have held its turn, on steps of `align`, kept until the ring changes or a growth held
+    /// consumes it.
     fn note_turn(
         &self,
         backend: &dyn DeviceBackend,
@@ -408,11 +409,14 @@ impl UploadRing {
         let Some(held) = self.regions.get(widen(region)) else {
             return Ok(());
         };
-        let slices = held.refused_slices.load(Ordering::Relaxed);
+        // Taken out, never only read: a refusal raises the size wanted once, so that a demand
+        // consumed (a growth held) comes back only with a new refusal, never from a region
+        // still sealed. Nothing counts a refusal into a sealed region.
+        let slices = held.refused_slices.swap(0, Ordering::Relaxed);
         if slices != 0 {
             let wanted = wanted_region_bytes(
                 taken,
-                held.refused_bytes.load(Ordering::Relaxed),
+                held.refused_bytes.swap(0, Ordering::Relaxed),
                 slices,
                 align,
                 UPLOAD_BYTES_HIGHEST,
@@ -1526,24 +1530,53 @@ mod tests {
 
     #[test]
     fn a_held_growth_forgets_its_demand() {
-        use crate::retire::tests::device_with_budget;
+        use crate::retire::tests::{device_with_budget, reference};
 
         static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
-        let device = device_with_budget(&BUDGET);
-        device.serve_objects();
-        device.serve_upload_ring(false);
-        let ring = device.upload_ring();
-        let set = ring.region_bytes();
-        // No room for any growth: the point held.
-        wants_four_times(&device);
-        leave_room(&device, &BUDGET, 1);
-        device.serve_upload_ring(false);
-        assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 1));
-        // The budget open again, no upload refused since: the ring does not grow.
-        BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
-        device.serve_objects();
-        device.serve_upload_ring(false);
-        assert_eq!((ring.region_bytes(), ring.switched()), (set, 0));
+        // The refusal in a background region, opened again at once; then in an image region
+        // sealed at a value the card does not reach, which stays sealed.
+        for sealed in [false, true] {
+            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+            let device = device_with_budget(&BUDGET);
+            device.serve_objects();
+            device.serve_upload_ring(false);
+            let ring = device.upload_ring();
+            let set = ring.region_bytes();
+            if sealed {
+                let main = device.queues().native(QueueRole::Main);
+                assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+                assert!(matches!(
+                    device.take_upload_chunk(0, set * 4, &mut |_| {}),
+                    Err(GpuError::UploadFull { .. })
+                ));
+                let value = reference(&device).simulate_submission(main);
+                let point = TimelinePoint {
+                    role: QueueRole::Main,
+                    value,
+                };
+                assert_eq!(ring.seal(0, point), Ok(()));
+            } else {
+                wants_four_times(&device);
+            }
+            // No room for any growth: the point held.
+            leave_room(&device, &BUDGET, 1);
+            device.serve_upload_ring(false);
+            assert_eq!(
+                (ring.region_bytes(), ring.growth_held()),
+                (set, 1),
+                "sealed {sealed}"
+            );
+            // The budget open again, no upload refused since, the region maybe still sealed:
+            // the ring does not grow.
+            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+            device.serve_objects();
+            device.serve_upload_ring(false);
+            assert_eq!(
+                (ring.region_bytes(), ring.switched()),
+                (set, 0),
+                "sealed {sealed}"
+            );
+        }
     }
 
     #[test]
