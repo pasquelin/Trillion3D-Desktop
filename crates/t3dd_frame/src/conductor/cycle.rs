@@ -3004,12 +3004,19 @@ impl FrameConductor {
         now: Nanos,
         report: &mut CycleReport,
     ) {
-        let held_back = self.main_service_held_back();
+        // Whether the main service lot is held back, as the cycle finds it before any lot of this
+        // loop leaves; read only when the main track asks for its service. A track before the
+        // main one in the table may leave in this loop before the main track's turn, and change
+        // what holds it back: then it is read now.
+        let mut held_back = match self.main_track {
+            Some(main) if main.to_raw() > 0 => Some(self.main_service_held_back()),
+            _ => None,
+        };
         self.service_held = false;
         self.main_steps_held = false;
-        if held_back
-            && let Some(main) = self.main_track
+        if let Some(main) = self.main_track
             && self.track_lot(main).is_some_and(|lot| lot.asks_service())
+            && self.held_back_as_found(&mut held_back)
         {
             // The main track plays no step until its service leaves:
             // a track that waits on its steps is asked again, or both would wait forever.
@@ -3080,11 +3087,12 @@ impl FrameConductor {
                 // stages at home, said in the journal only when it is the one reason.
                 let returns_half = !other && self.returns_over_half_at_home();
                 let asked = other || returns_half;
-                if asked && held_back {
+                let held = asked && self.held_back_as_found(&mut held_back);
+                if held {
                     self.status.settings_held_back += 1;
                     self.service_held = true;
                 }
-                if asked && !held_back {
+                if asked && !held {
                     reasons = ServiceReasons {
                         asked: asks,
                         retry,
@@ -3094,7 +3102,7 @@ impl FrameConductor {
                         ..self.main_reasons_of(demand, due, now)
                     };
                 }
-                asked && !held_back
+                asked && !held
             } else {
                 !demand.is_empty() || wants
             };
@@ -3117,6 +3125,13 @@ impl FrameConductor {
                 self.launch_steps(track, now, report);
             }
         }
+    }
+
+    /// Whether the main service lot is held back, `found` keeping what `launch_tracks` read:
+    /// read once, at its first use.
+    #[inline]
+    fn held_back_as_found(&self, found: &mut Option<bool>) -> bool {
+        *found.get_or_insert_with(|| self.main_service_held_back())
     }
 
     /// Whether the main service lot is held back: a buffer of the
