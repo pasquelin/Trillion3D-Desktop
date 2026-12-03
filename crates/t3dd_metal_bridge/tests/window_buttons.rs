@@ -66,8 +66,8 @@ mod apple {
         GiveBackOrder, GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan,
         HeadRead, HeadStep, HeadWrite, HeldBarRead, MainThreadMarker, PlaceNumbers, TitleBarPlace,
         TitleBarPlan, TitleBarRead, TitleBarStep, TitleBarWrite, UnheldWhy, hold_full_screen_head,
-        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
-        show_full_screen_signs,
+        leave_full_screen, place_system_buttons, read_menu_band, release_full_screen_head,
+        restore_system_buttons, show_full_screen_signs,
     };
     use t3dd_platform::{
         BarWindowReading, ButtonsOnRow, ContentPlace, DetachedBarReading, DetachedBarValues,
@@ -633,6 +633,29 @@ mod apple {
         }
     }
 
+    /// The handler of a turn: the one of the windows, then `call` at the wait of the loop, inside
+    /// it, as a service calls the bridge from its own handler (a change asked outside the loop
+    /// gives its events while winit has no handler, [`Windows::to_toggle_full_screen`]).
+    struct Calling<'w, F: FnMut()> {
+        windows: &'w mut Windows,
+        call: F,
+    }
+
+    impl<F: FnMut()> ApplicationHandler for Calling<'_, F> {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            self.windows.resumed(event_loop);
+        }
+
+        fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            self.windows.window_event(event_loop, id, event);
+        }
+
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            self.windows.about_to_wait(event_loop);
+            (self.call)();
+        }
+    }
+
     /// The loop of events of the binary (one per process) and the marker of the main thread.
     struct Session {
         main: MainThreadMarker,
@@ -661,7 +684,17 @@ mod apple {
 
         /// One slice of the loop of events.
         fn turn(&mut self) -> Result<(), String> {
-            match self.events.pump_app_events(Some(SLICE), &mut self.windows) {
+            self.turn_calling(|| {})
+        }
+
+        /// One slice of the loop of events, `call` run inside it, at its wait, after the windows
+        /// are handled ([`Calling`]): where a service calls the bridge from.
+        fn turn_calling(&mut self, call: impl FnMut()) -> Result<(), String> {
+            let mut calling = Calling {
+                windows: &mut self.windows,
+                call,
+            };
+            match self.events.pump_app_events(Some(SLICE), &mut calling) {
                 PumpStatus::Continue => Ok(()),
                 PumpStatus::Exit(code) => Err(format!("the loop of events ended ({code})")),
             }
@@ -994,8 +1027,12 @@ mod apple {
                     self.click(made, &zoom)?;
                 }
                 Exit::Toggle => self.windows.to_toggle_full_screen = Some(made.appkit.clone()),
-                Exit::Winit => made.window.set_fullscreen(None),
+                Exit::Command => {}
             }
+            let handle = handle_of(&made.window)?;
+            let main = self.main;
+            let mut command = exit == Exit::Command;
+            let mut commanded = None;
             let start = Instant::now();
             let mut exit_seen = ExitSeen::default();
             let mut events = self.windows.layout_events;
@@ -1010,7 +1047,19 @@ mod apple {
                         format!("never settled: the exit by {exit:?}")
                     });
                 }
-                self.turn()?;
+                self.turn_calling(|| {
+                    if command {
+                        command = false;
+                        commanded = Some(leave_full_screen(&handle, main));
+                    }
+                })?;
+                match commanded.take() {
+                    None | Some(Ok(true)) => {}
+                    Some(Ok(false)) => {
+                        return Err("leave_full_screen sent nothing: not in full screen".to_owned());
+                    }
+                    Some(Err(error)) => return Err(format!("leave_full_screen refused: {error}")),
+                }
                 turn += 1;
                 let now = start.elapsed();
                 let winit_full = made.window.fullscreen().is_some();
@@ -1052,9 +1101,10 @@ mod apple {
         Click,
         /// `toggleFullScreen`, the message of the menu and of the keys of AppKit.
         Toggle,
-        /// `set_fullscreen(None)` of winit, the way of the commands: winit says the window out of
-        /// the full screen at once.
-        Winit,
+        /// The command: `leave_full_screen` of the bridge, the way of `window.set { mode: windowed }`
+        /// and of the editor's command under macOS, called inside the loop as a service does: an
+        /// exit of AppKit, whose end winit says at the end of its animation.
+        Command,
     }
 
     /// Where a window of the tests of the exit starts from (presentation.md 16.17 (f)).
@@ -2767,9 +2817,9 @@ mod apple {
     /// between its reading and the asking of the entry, read again after the loop has run until the
     /// frame stood still; (e) the full screen was not left by the way asked; (f) the head was given
     /// back, F35 called or `hold` called at a turn of the transition (winit still saying the window
-    /// in full screen, the mask no longer); and, in an exit of AppKit, if the mask still said full
-    /// screen at the « out » of winit, or if that « out » came at the turn the mask lost the full
-    /// screen (the stop of 16.17 (h) (5)). Every case runs; their faults are given together.
+    /// in full screen, the mask no longer); and, in every exit, if the mask still said full screen
+    /// at the « out » of winit, or if that « out » came at the turn the mask lost the full screen
+    /// (the stop of 16.17 (h) (5)). Every case runs; their faults are given together.
     /// Notes: what the giving back answered, each `Unheld` of the exit, the turns of winit and of
     /// the mask, and their times.
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
@@ -2778,7 +2828,7 @@ mod apple {
         }
         let mut faults = Vec::new();
         for start in [Start::Smaller, Start::Maximized] {
-            for exit in [Exit::Click, Exit::Toggle, Exit::Winit] {
+            for exit in [Exit::Click, Exit::Toggle, Exit::Command] {
                 if let Err(fault) = exit_case(session, start, exit) {
                     faults.push(format!("{start:?}, by {exit:?}: {fault}"));
                 }
@@ -2844,9 +2894,7 @@ mod apple {
                 exit_seen.in_transition
             )
         })?;
-        if exit != Exit::Winit {
-            exit_seen.out_after_the_mask()?;
-        }
+        exit_seen.out_after_the_mask()?;
         let seen = actions.map(|action| seen_acting_as(main, action, &made.appkit));
         check(
             seen.iter()
