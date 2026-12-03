@@ -3625,7 +3625,7 @@ impl Running {
         for window in &mut self.windows {
             window.set_language(asked);
         }
-        if let Some(config) = self.config.as_ref() {
+        if let Some(config) = self.config.take() {
             self.config = Some(config.in_language(
                 &self.session,
                 (asked, &self.inputs.look, &self.text),

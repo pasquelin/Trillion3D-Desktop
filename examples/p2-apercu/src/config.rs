@@ -1134,18 +1134,58 @@ impl Config {
         self.scope
     }
 
-    /// The same window in `language`, at the same place, on the same page, its values read
-    /// again from `session`: what Apply on the line of the language leads to. Off the images.
+    /// The same window in `language`, at the same place: the values waiting for Apply and the
+    /// shortcuts captured kept and shown, the same page, search, sections, scroll and question;
+    /// the rest read again from `session`. What the language changed by Apply on its line, or by
+    /// a command, leads to. Off the images.
     pub(crate) fn in_language(
-        &self,
+        mut self,
         session: &Session,
         (language, look, text): (Language, &Look, &Text),
         bounds: Rect,
     ) -> Self {
-        let mut config = Self::open(session, (language, look, text), bounds, self.page_id());
-        config.scope = self.scope;
-        config.show(text, look);
+        // An edit under way ends as a press away ends it: what was typed waits.
+        self.lose_focus(text, look);
+        let mut config = Self::open(session, (language, look, text), bounds, None);
+        config.keep_from(self, (text, look));
         config
+    }
+
+    /// Takes from `before`, the same window in another language, what the person did in it and
+    /// did not apply. Its lines are made from the same session, in the same order.
+    fn keep_from(&mut self, before: Self, (text, look): (&Text, &Look)) {
+        for (row, was) in self.rows.iter_mut().zip(before.rows) {
+            if row.name != was.name || row.source != was.source {
+                continue;
+            }
+            if let Some(value) = was.staged {
+                show_value(&mut row.control, &value);
+                row.staged = Some(value);
+            }
+            if let (Control::Capture(now), Control::Capture(then)) = (&mut row.control, was.control)
+            {
+                now.slots = then.slots;
+            }
+        }
+        for (section, was) in self.sections.iter_mut().zip(&before.sections) {
+            section.head = was.head;
+        }
+        self.groups_open = before.groups_open;
+        self.list_pages();
+        self.page = before.page;
+        self.search.set(before.search.text());
+        self.scope = before.scope;
+        self.asking = before.asking;
+        (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
+        self.show(text, look);
+        if let Some(held) = before.conflict {
+            self.warn_held(
+                (held.row, held.slot),
+                held.holder,
+                held.combination,
+                (text, look),
+            );
+        }
     }
 
     /// Its window of the system is now `bounds` large: the page is laid out again. Nothing when
@@ -3273,8 +3313,9 @@ mod tests {
             Label::SetFixedByProject.text(Language::French)
         );
         // The same window in another language: same place, same page, same choice, its words.
+        let room = world.room;
         let english = world.in_language(&session, (Language::English, &look, &text), bounds);
-        assert_eq!(english.room, world.room);
+        assert_eq!(english.room, room);
         assert_eq!(english.page_id(), Some(PageId::World));
         assert_eq!(english.scope(), 1);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
@@ -3771,6 +3812,59 @@ mod tests {
         assert!(config.nav_intent(NavIntent::Fold(rendering, false), &text, &look));
         assert_eq!(config.page, rendering);
         assert_ne!(config.nav_chosen(), usize::MAX, "a line of the list chosen");
+    }
+
+    #[test]
+    fn another_language_keeps_what_waits_and_where_the_window_stands() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        // A shortcut captured, not applied.
+        assert!(config.press_shortcut((Action::Remove, 1), setup, &session));
+        let _ = config.event(Event::Text("j"), setup, &session);
+        let Some(CaptureSeen::Shows(captured)) = config.capture_seen(Action::Remove) else {
+            panic!("the shortcut of removing shown");
+        };
+        // A switch changed, not applied, its section folded; then a search typed.
+        let is_switch = |row: &Row| {
+            row.settable
+                && matches!(row.source, Source::Sample(_))
+                && matches!(row.control, Control::Toggle(..))
+        };
+        let (index, control) = shown_line(&mut config, PageId::Debug, &is_switch, setup);
+        let switch = middle_of(Toggle::at_end(&look, control, 0));
+        let _ = click(&mut config, switch, setup, &session);
+        let waiting = config.rows[index].staged.clone();
+        assert!(waiting.is_some(), "the switch waits");
+        let folded = config.sections.iter().position(|section| section.head.open);
+        if let Some(section) = folded {
+            config.sections[section].head.open = false;
+        }
+        let search = middle_of(config.layout(&text, &look).search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("stats"), setup, &session);
+        let (page, items) = (config.page, config.items.clone());
+        // The window in English: the same values waiting, shown; the same capture, search, page
+        // and sections.
+        let english = config.in_language(&session, (Language::English, &look, &text), bounds);
+        assert_eq!(english.words[2], Label::SetOk.text(Language::English));
+        assert_eq!(english.rows[index].staged, waiting);
+        assert!(matches!(
+            (&english.rows[index].control, &waiting),
+            (Control::Toggle(_, on), Some(Value::Bool(wanted))) if on == wanted
+        ));
+        assert_eq!(
+            english.capture_seen(Action::Remove),
+            Some(CaptureSeen::Shows(captured))
+        );
+        assert_eq!(english.search.text(), "stats");
+        assert_eq!((english.page, &english.items), (page, &items));
+        if let Some(section) = folded {
+            assert!(!english.sections[section].head.open, "folded still");
+        }
     }
 
     #[test]
