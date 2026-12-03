@@ -435,8 +435,20 @@ const F16_EXPONENT_BIAS: i32 = 15;
 /// Fixed (format): the exponent of an infinity or a NaN of 16 bits, all its bits set.
 const F16_EXPONENT_FULL: u16 = 0x1f;
 
-/// The bits of `value` as a float of 16 bits, rounded toward zero; past its range, the
-/// infinity of its sign.
+/// `value` shifted right by `shift` bits (1 to 31), rounded to the nearest, to even at a tie.
+fn shifted_to_nearest(value: u32, shift: u32) -> u32 {
+    let kept = value >> shift;
+    let rest = value & ((1 << shift) - 1);
+    let tie = 1 << (shift - 1);
+    if rest > tie || (rest == tie && kept & 1 != 0) {
+        kept + 1
+    } else {
+        kept
+    }
+}
+
+/// The bits of `value` as a float of 16 bits, rounded to the nearest, to even at a tie, as a
+/// card converts; past its range, the infinity of its sign.
 fn half_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     // The sign moves from the top bit of 32 to the top bit of 16.
@@ -455,12 +467,16 @@ fn half_bits(value: f32) -> u16 {
     // The bits of the mantissa a float of 16 bits drops.
     let dropped = F32_MANTISSA_BITS - F16_MANTISSA_BITS;
     if exponent <= 0 {
-        // Too small for a normal number: a subnormal, its implicit bit shifted in, or zero.
+        // Too small for a normal number: a subnormal, its implicit bit shifted in, or zero; a
+        // carry gives the smallest normal number.
         let shift = (dropped as i32 + 1 - exponent).min(u32::BITS as i32 - 1) as u32;
-        let shifted = (mantissa | 1 << F32_MANTISSA_BITS) >> shift;
+        let shifted = shifted_to_nearest(mantissa | 1 << F32_MANTISSA_BITS, shift);
         return sign | shifted as u16;
     }
-    sign | (exponent as u16) << F16_MANTISSA_BITS | (mantissa >> dropped) as u16
+    // The exponent and the mantissa rounded together: a carry moves the exponent, and past
+    // the largest number gives the infinity (the exponent below its full value here).
+    let rounded = shifted_to_nearest((exponent as u32) << F32_MANTISSA_BITS | mantissa, dropped);
+    sign | rounded as u16
 }
 
 /// The part of a device of the reference backend that executes: its shapes, the contents of
