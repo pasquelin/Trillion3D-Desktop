@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed, TrackId};
+use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    Capabilities, CommandSettingsValues, HostFacts, MAIN_TRACK, Registry, RegistryBuilder,
+    ShippedOutput,
 };
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_module::{RunningModule, ServiceContext};
@@ -54,9 +55,6 @@ const EVENTS_OF_A_TURN: usize = 16;
 /// The number of the next folder of a test.
 static FOLDERS: AtomicU32 = AtomicU32::new(0);
 
-/// The track of the tests.
-const TRACK: TrackId = TrackId::from_raw(0);
-
 /// A world of the main track, empty.
 fn world() -> Result<World, Box<dyn Error>> {
     let rules = EcsRules::with_rules(EcsFacts {
@@ -93,7 +91,7 @@ impl Told {
     /// Tells the module that `link.*` holds `settings`, every field marked.
     fn tell(&mut self, settings: &LinkSettings) {
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: MAIN_TRACK,
             world: &mut self.world,
         };
         self.running

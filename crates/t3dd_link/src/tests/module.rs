@@ -115,7 +115,7 @@ pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService),
     let compiler = registry.profile_compiler();
     let mut settings =
         SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id());
-    world.install_settings(settings.registry_mut().track_born(TRACK, None, None))?;
+    world.install_settings(settings.registry_mut().track_born(MAIN_TRACK, None, None))?;
     Ok((world, settings))
 }
 
@@ -330,7 +330,7 @@ impl Hosted {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: MAIN_TRACK,
             world: &mut self.world,
         };
         self.host.serve(
@@ -421,7 +421,7 @@ impl Hosted {
     /// Stops the host, then the scheduler.
     pub(super) fn end(mut self) -> Outcome {
         let mut ctx = ServiceContext {
-            track: TRACK,
+            track: MAIN_TRACK,
             world: &mut self.world,
         };
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
