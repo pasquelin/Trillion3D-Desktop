@@ -1857,23 +1857,11 @@ fn scroll_list(
     (view, content): (Rect, i64),
     (offset, bar): (&mut i64, &mut ScrollBar),
 ) {
-    match event {
-        Event::Wheel(point, down) if view.contains(point) => {
-            *offset = within(*offset + down as i64, content, view.h);
-        }
-        _ => {
-            if let Intent::Scrolled(place) =
-                bar.event(event, look, view, (content as f64, *offset as f64))
-            {
-                *offset = place as i64;
-            }
-        }
+    // The wheel too goes through the bar, which bounds the place and shows a moment after.
+    if let Intent::Scrolled(place) = bar.event(event, look, view, (content as f64, *offset as f64))
+    {
+        *offset = place as i64;
     }
-}
-
-/// `offset` kept within a view `height` high of `content` pixels.
-fn within(offset: i64, content: i64, height: i64) -> i64 {
-    offset.min((content - height).max(0)).max(0)
 }
 
 /// The words of the line of the module at `place` in `language`: its name, its sentence, what it
@@ -1899,6 +1887,22 @@ mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn the_wheel_over_the_list_of_the_modules_shows_its_bar() {
+        use super::{Event, Look, Rect, ScrollBar, scroll_list};
+        let look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 300, 100);
+        let (mut offset, mut bar) = (0, ScrollBar::default());
+        scroll_list(Event::Tick(0), &look, (view, 1000), (&mut offset, &mut bar));
+        let wheel = Event::Wheel((50.0, 50.0), 30.0);
+        scroll_list(wheel, &look, (view, 1000), (&mut offset, &mut bar));
+        assert_eq!(offset, 30);
+        assert!(bar.lingers(), "its bar shows a moment after the wheel");
+        let far = Event::Wheel((50.0, 50.0), 1_000_000.0);
+        scroll_list(far, &look, (view, 1000), (&mut offset, &mut bar));
+        assert_eq!(offset, 900, "kept within its content");
+    }
 
     #[test]
     fn time_passing_draws_a_window_again_only_when_its_bar_hides() {
