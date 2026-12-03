@@ -255,14 +255,14 @@ impl Registry {
             return;
         };
         let Some((at, rank)) = marks.iter().enumerate().find_map(|(at, mark)| {
-            (mark.run == run && mark.track == track)
-                .then(|| {
-                    mark.awaited
-                        .iter()
-                        .position(|awaited| *awaited == invocation)
-                })
-                .flatten()
-                .map(|rank| (at, rank))
+            if mark.run != run || mark.track != track {
+                return None;
+            }
+            let rank = mark
+                .awaited
+                .iter()
+                .position(|awaited| *awaited == invocation)?;
+            Some((at, rank))
         }) else {
             return;
         };
@@ -276,8 +276,7 @@ impl Registry {
     /// Deposits the marks owed whose game actions are all answered; one whose queue is full
     /// stays, deposited again at a later pass of the service (`service_storage`). A mark owed
     /// to a track closed goes: nothing reads its queue any more, and a track opened again drops
-    /// the marks its queue held. Nothing but one
-    /// atomic read when no mark is owed.
+    /// the marks its queue held. Nothing but one atomic read when no mark is owed.
     pub(crate) fn deposit_owed_marks(&self) {
         if self.scripts.owed.load(Ordering::Acquire) == 0 {
             return;
