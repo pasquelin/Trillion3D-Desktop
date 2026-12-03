@@ -351,9 +351,10 @@ fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
 }
 
 /// What the preparation checks of the reservoir on `facts` and the values set, before anything
-/// is made: R past the memory allowed is refused; `gpu.tape.chunks` brought under the ceiling
-/// at a chunk set by hand above its rule is said in the journal, once. `images` is
-/// `gpu.images_in_flight_capacity`.
+/// is made: R past the memory allowed is refused; the rule of `gpu.tape.chunks` brought under
+/// the ceiling, when it is the value in force, is said in the journal, once, with what lowered
+/// it: a chunk set by hand above its rule, or a ceiling below the reservoir of the rules.
+/// `images` is `gpu.images_in_flight_capacity`.
 ///
 /// # Errors
 ///
@@ -388,7 +389,11 @@ pub(crate) fn check_reservoir(
     }
     let wanted = chunks_rule(worst, tape.chunk_bytes, kept);
     let kept_to = chunks_under(wanted, tape.chunk_bytes, tape.reservoir_max_bytes);
-    if tape.chunk_bytes > chunk_rule && kept_to < wanted {
+    // Said only for the value in force: a count of chunks set by hand is judged by `sizes`.
+    if kept_to >= wanted || tape.chunks != kept_to {
+        return Ok(());
+    }
+    if tape.chunk_bytes > chunk_rule {
         journal!(
             warn,
             GPU_CHANNEL,
@@ -398,6 +403,16 @@ pub(crate) fn check_reservoir(
             tape.chunk_bytes,
             chunk_rule,
             tape.reservoir_max_bytes
+        );
+    } else {
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.reservoir_max_bytes ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (gpu.tape_full): raise gpu.tape.reservoir_max_bytes",
+            wanted,
+            kept_to,
+            tape.reservoir_max_bytes,
+            rule_bytes
         );
     }
     Ok(())
@@ -1140,12 +1155,36 @@ mod tests {
         let lines = journal_lines_after(before, GPU_CHANNEL, said)
             .unwrap_or_else(|error| panic!("the journal read: {error}"));
         assert_eq!(lines, 0);
-        // A chunk of 4 MiB set by hand: said once, with its values.
+        // A chunk of 4 MiB set by hand, the count of chunks its derived default: said once,
+        // with its values.
+        let rules = options.tape.chunks;
         options.tape.chunk_bytes = CHUNK_BYTES_HIGHEST;
+        options.tape.chunks = 512;
         let before = t3dd_journal::newest_sequence();
         assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
-        let full = "gpu.tape.chunks lowered from 2051 to 512 chunks";
+        let full = "gpu.tape.chunks lowered from 2051 to 512 chunks: gpu.tape.chunk_bytes";
         let lines = journal_lines_after(before, GPU_CHANNEL, full)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"));
+        assert_eq!(lines, 1);
+        // The same chunk, the count of chunks set by hand: the value in force is not the one
+        // lowered, nothing said (`sizes` judges it).
+        options.tape.chunks = 2051;
+        let before = t3dd_journal::newest_sequence();
+        assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
+        let lines = journal_lines_after(before, GPU_CHANNEL, "lowered from 2051 to 512")
+            .unwrap_or_else(|error| panic!("the journal read: {error}"));
+        assert_eq!(lines, 0);
+        // The chunk of the rule, the ceiling set by hand under the reservoir of the rules: the
+        // derived count lowered is said once, naming the ceiling.
+        options.tape.chunk_bytes = chunk;
+        options.tape.reservoir_max_bytes = u64::from(chunk) * 256;
+        options.tape.chunks = 256;
+        let before = t3dd_journal::newest_sequence();
+        assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
+        let below = format!(
+            "gpu.tape.chunks lowered from {rules} to 256 chunks: gpu.tape.reservoir_max_bytes"
+        );
+        let lines = journal_lines_after(before, GPU_CHANNEL, &below)
             .unwrap_or_else(|error| panic!("the journal read: {error}"));
         assert_eq!(lines, 1);
         // The worst image past the memory allowed: refused, naming its setting.
