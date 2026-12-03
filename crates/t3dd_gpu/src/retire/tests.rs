@@ -128,6 +128,8 @@ pub(crate) enum SurfaceProbe {
     WithoutChoices,
     /// Its surfaces take no delay of acquisition: the layer of the API bounds the wait.
     BoundByTheLayer,
+    /// Its surfaces refuse every acquisition: their window became unavailable.
+    AcquireRefused,
 }
 
 /// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
@@ -438,7 +440,7 @@ impl DeviceSurfaceBackend for ProbeDevice {
         Ok(Box::new(CountedSurface {
             inner,
             calls: Arc::clone(&self.surface_calls),
-            bound_by_the_layer: self.surfaces == SurfaceProbe::BoundByTheLayer,
+            probe: self.surfaces,
         }))
     }
 
@@ -451,8 +453,8 @@ impl DeviceSurfaceBackend for ProbeDevice {
 struct CountedSurface {
     inner: Box<dyn SurfaceBackend>,
     calls: Arc<AtomicU32>,
-    /// Whether it says it takes no delay of acquisition.
-    bound_by_the_layer: bool,
+    /// What it changes: no delay of acquisition taken, or every acquisition refused.
+    probe: SurfaceProbe,
 }
 
 impl CountedSurface {
@@ -488,7 +490,7 @@ impl SurfaceBackend for CountedSurface {
     }
     fn takes_acquire_timeout(&self) -> bool {
         self.called();
-        !self.bound_by_the_layer && self.inner.takes_acquire_timeout()
+        self.probe != SurfaceProbe::BoundByTheLayer && self.inner.takes_acquire_timeout()
     }
     fn case_bound(&self) -> u32 {
         self.called();
@@ -500,6 +502,9 @@ impl SurfaceBackend for CountedSurface {
         timeout: NanoDuration,
     ) -> Result<Option<ChainImage>, GpuError> {
         self.called();
+        if self.probe == SurfaceProbe::AcquireRefused {
+            return Err(GpuError::SurfaceWindowUnavailable);
+        }
         self.inner.acquire(lent, timeout)
     }
     fn abandon(&mut self, image: ChainImage) {

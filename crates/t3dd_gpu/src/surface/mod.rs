@@ -429,7 +429,7 @@ impl GpuSurface {
         }
         self.check_device(device)?;
         self.take_marks();
-        let acquired = self.backend.acquire(&self.target, timeout)?;
+        // Its bound, written at each acquisition asked of the realization, refused or not.
         let bound = if self.takes_timeout {
             AcquireBound::Given(timeout)
         } else {
@@ -439,6 +439,7 @@ impl GpuSurface {
             self.table.write_acquire(self.record, bound);
             self.acquire_bound = bound;
         }
+        let acquired = self.backend.acquire(&self.target, timeout)?;
         Ok(acquired.map(|image| SurfaceImage {
             image,
             marks: Arc::clone(&self.marks),
@@ -560,7 +561,7 @@ pub(crate) mod tests {
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
     };
-    use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos};
+    use t3dd_base::{FrameIndex, HasErrorCode, NS_PER_MS, NanoDuration, Nanos};
     use t3dd_collections::intern;
 
     use super::*;
@@ -1053,6 +1054,26 @@ pub(crate) mod tests {
         let mut bounded = surface(&layer);
         drop(acquired(&mut bounded, &layer));
         assert_eq!(bound(&bounded), Some(AcquireBound::OfTheLayer));
+    }
+
+    #[test]
+    fn an_acquisition_refused_says_its_bound() {
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::AcquireRefused, &DeviceOptions::default());
+        let mut made = surface(&device);
+        let given = NanoDuration(NS_PER_MS);
+        let refused = made.acquire(&device, given);
+        assert_eq!(
+            refused
+                .map(|image| image.is_some())
+                .map_err(|error| error.code()),
+            Err(codes::SURFACE_WINDOW_UNAVAILABLE)
+        );
+        assert_eq!(
+            made.snapshot().map(|record| record.acquire_bound),
+            Some(AcquireBound::Given(given)),
+            "the bound is written at each acquisition, refused or not"
+        );
     }
 
     #[test]
