@@ -363,12 +363,10 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     } else {
         read_control(control_named.as_deref(), &bench_commit, &by_variable)?
     };
-    if let Control::Missing { file, why } = &control {
+    if let Some(because) = control.missing_because() {
         eprintln!(
-            "ordonnanceur: warning: no passed control « A against A » ({}): {}; this measure \
-             will decide nothing (issue 3)",
-            file.as_deref().unwrap_or("unset"),
-            why.join("; ")
+            "ordonnanceur: warning: no passed control « A against A » ({because}); this measure \
+             will decide nothing (issue 3)"
         );
     }
     let written = json!({
@@ -444,12 +442,7 @@ fn read_control(
     by_variable: &Value,
 ) -> Result<Control, Stop> {
     let Some(named) = named else {
-        return Ok(Control::Missing {
-            file: None,
-            why: vec![format!(
-                "{CONTROL} unset: name the result of the control « A against A » of this session"
-            )],
-        });
+        return Ok(Control::unset());
     };
     let file = std::env::current_dir()
         .map_err(|e| Stop::Usage(e.to_string()))?

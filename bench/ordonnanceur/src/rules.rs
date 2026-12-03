@@ -302,6 +302,29 @@ pub struct Measure<'a> {
 }
 
 impl Control {
+    /// The control of a measure that names no file of a control.
+    pub fn unset() -> Control {
+        Control::Missing {
+            file: None,
+            why: vec![format!(
+                "{CONTROL} unset: name the result of the control « A against A » of this session"
+            )],
+        }
+    }
+
+    /// Why a measure has no passed control, the file named first when one was: none for a
+    /// control passed or for the control itself.
+    pub fn missing_because(&self) -> Option<String> {
+        let Control::Missing { file, why } = self else {
+            return None;
+        };
+        let why = why.join("; ");
+        Some(match file {
+            Some(file) => format!("{file}: {why}"),
+            None => why,
+        })
+    }
+
     /// The control of a measure from the result file `file` of a control, as read
     /// (`envelope`), against the `measure`.
     pub fn judged(file: &str, envelope: &Value, measure: &Measure) -> Control {
@@ -405,14 +428,40 @@ fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
         ));
     }
     let its = &envelope["bench_settings"]["settings_by_variable"];
+    if its.as_object().is_none() {
+        // Neither its reference nor any setting can be read: one reason, not one per setting.
+        why.push("it writes no settings by variable".to_owned());
+    } else {
+        why.extend(settings_refusals(its, settings));
+    }
+    if envelope["settings"] != *machine {
+        why.push(format!(
+            "the settings of its machine side differ from the measure's: {} (the measure: \
+             {machine})",
+            envelope["settings"]
+        ));
+    }
+    let its_day = envelope["date_utc"].as_str().and_then(day_of);
+    if day.is_none() || its_day != day {
+        why.push(format!(
+            "it is of {}, not of the measure's day {} (UTC)",
+            envelope["date_utc"],
+            day.unwrap_or("unread")
+        ));
+    }
+    why
+}
+
+/// Why the settings by variable of a control, `its`, do not serve the measure's, `settings`:
+/// its reference is not its head; a setting differs, but those of [`NOT_COMPARED`] (its head
+/// among them: another head).
+fn settings_refusals(its: &Value, settings: &Value) -> Vec<String> {
+    let mut why = Vec::new();
     if its[REFERENCE].is_null() || its[REFERENCE] != its[HEAD] {
         why.push(format!(
             "its reference {} is not its head {}",
             its[REFERENCE], its[HEAD]
         ));
-    }
-    if its.as_object().is_none() {
-        why.push("it writes no settings by variable".to_owned());
     }
     let mut names: Vec<&str> = its
         .as_object()
@@ -432,21 +481,6 @@ fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
         why.push(format!(
             "its settings differ from the measure's: {}",
             differing.join(", ")
-        ));
-    }
-    if envelope["settings"] != *machine {
-        why.push(format!(
-            "the settings of its machine side differ from the measure's: {} (the measure: \
-             {machine})",
-            envelope["settings"]
-        ));
-    }
-    let its_day = envelope["date_utc"].as_str().and_then(day_of);
-    if day.is_none() || its_day != day {
-        why.push(format!(
-            "it is of {}, not of the measure's day {} (UTC)",
-            envelope["date_utc"],
-            day.unwrap_or("unread")
         ));
     }
     why
@@ -542,14 +576,12 @@ pub fn decide(paths: &[Value], launches: &[Launch], control: &Control) -> Value 
                  against A », which compares nothing; {read} (point 30 (e))"
             ),
         )
-    } else if let Control::Missing { file, why } = control {
+    } else if let Some(because) = control.missing_because() {
         (
             UNDECIDED,
             format!(
-                "issue {UNDECIDED}: no passed control « A against A » of this session ({}: {}); \
-                 the measure decides only after one (point 30 (e))",
-                file.as_deref().unwrap_or("T3DD_ORDONNANCEUR_CONTROL unset"),
-                why.join("; ")
+                "issue {UNDECIDED}: no passed control « A against A » of this session \
+                 ({because}); the measure decides only after one (point 30 (e))"
             ),
         )
     } else if !slower.is_empty() {
@@ -814,11 +846,10 @@ mod tests {
     #[test]
     fn a_measure_without_a_passed_control_does_not_decide() {
         let loss = loss();
-        let unset = Control::Missing {
-            file: None,
-            why: vec!["unset".to_owned()],
-        };
-        assert_eq!(decision(&loss, &unset)["issue"], json!(UNDECIDED));
+        assert_eq!(
+            decision(&loss, &Control::unset())["issue"],
+            json!(UNDECIDED)
+        );
         let failed = judged(&control_file("h", false, "2026-12-03T08:00:00Z"));
         assert_eq!(decision(&loss, &failed)["issue"], json!(UNDECIDED));
         let other_head = judged(&control_file("g", true, "2026-12-03T08:00:00Z"));
@@ -829,6 +860,24 @@ mod tests {
         assert!(matches!(good, Control::Passed { .. }), "{good:?}");
         let decided = decision(&loss, &good);
         assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
+    }
+
+    /// Why a control is missing is said once: the variable unset named once in the decision;
+    /// a file without settings by variable gives one reason, not one per setting.
+    #[test]
+    fn a_missing_control_is_said_once() {
+        let words = decision(&loss(), &Control::unset())["words"].to_string();
+        assert_eq!(
+            words.matches("T3DD_ORDONNANCEUR_CONTROL").count(),
+            1,
+            "{words}"
+        );
+        let mut bare = control_file("h", true, "2026-12-03T08:00:00Z");
+        bare["bench_settings"] = json!({});
+        let Control::Missing { why, .. } = judged(&bare) else {
+            panic!("a control without settings by variable served");
+        };
+        assert_eq!(why, ["it writes no settings by variable"]);
     }
 
     /// A measure's result holds what its control said, not only the name of a file that goes
