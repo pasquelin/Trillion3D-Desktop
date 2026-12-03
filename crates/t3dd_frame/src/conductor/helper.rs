@@ -280,7 +280,7 @@ impl HelperSleepWaiter {
     }
 
     /// Asks the helpers to stop, as the drop of the waiter does: each ends within a slice, or
-    /// at once where it parks.
+    /// at once where it parks. A wait after it keeps its deadline on the conductor's thread.
     pub fn stop(&self) {
         stop(&self.shared, &self.threads);
     }
@@ -361,7 +361,10 @@ impl ConductorWaiter for HelperSleepWaiter {
         let word = deadline.map_or(NO_DEADLINE, |deadline| deadline.0.min(NO_DEADLINE - 1));
         shared.deadline.store(word, Ordering::Release);
         let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let handed = deadline.is_some() && self.hand_over();
+        // Once the helpers were asked to stop, the one handed the wait could leave without
+        // ending it: the conductor keeps its deadline itself.
+        let handed =
+            deadline.is_some() && !shared.stopping.load(Ordering::Acquire) && self.hand_over();
         // It loops on its flag and on the clock: a token left by anyone costs one turn.
         let cause = loop {
             if shared.woken.swap(false, Ordering::SeqCst) {

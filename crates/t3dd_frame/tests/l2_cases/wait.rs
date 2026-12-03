@@ -12,7 +12,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_tasks::Scheduler;
 
-use crate::l2_common::{MS, config, one_level, wait_for, wakes, within};
+use crate::l2_common::{INNER_LIMIT, MS, config, one_level, wait_for, wakes, within};
 
 /// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
 fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
@@ -219,6 +219,46 @@ fn wake_before_wait_returns_at_once() {
             assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
             assert!(started.elapsed() < Duration::from_secs(10));
             assert_eq!(waiter.precision().samples, 0, "no wake at a deadline");
+        }
+    });
+}
+
+/// The waits played after the helpers were asked to stop, each on a new waiter: a helper woken
+/// by the stop leaves before or after the next wait looks at it.
+const WAITS_AFTER_STOP: usize = 20;
+
+/// A wait after the helpers were asked to stop keeps its deadline on the conductor's thread:
+/// it hands it to no helper, which would leave without ending it and let the conductor sleep
+/// for ever.
+#[test]
+fn a_wait_after_the_stop_keeps_its_deadline() {
+    within(|| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // The conductor's thread, which the helpers wake: watched from here, as it may never
+        // return.
+        std::thread::spawn(move || {
+            let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+                Ok(scheduler) => scheduler,
+                Err(error) => panic!("{error}"),
+            };
+            let clock = scheduler.clock();
+            for _ in 0..WAITS_AFTER_STOP {
+                let mut waiter = helpers(&scheduler, 2, 16);
+                wait_for("both helpers free", || waiter.helpers_idle() == 2);
+                waiter.stop();
+                wait_to(&mut waiter, clock, Nanos(clock.now().0 + MS));
+                wait_for("the helpers ended", || waiter.helpers_ended());
+            }
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(INNER_LIMIT) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("a wait after the stop never ended")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the conductor's thread failed")
+            }
         }
     });
 }
