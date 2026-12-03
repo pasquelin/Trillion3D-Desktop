@@ -153,7 +153,9 @@ pub(crate) use asset::{AssetField, AssetIntent, AssetSpec};
 pub(crate) use axis_mark::{AxisMark, AxisMarkLook};
 pub(crate) use browser_bar::{BarIntent, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar};
 pub(crate) use button::{Button, ButtonKind, ButtonState, ToolButton, ToolHost};
-pub(crate) use capture::{CaptureIntent, KeyCapture, KeyWords, shortcut_words, single_key};
+pub(crate) use capture::{
+    CaptureIntent, KeyCapture, KeyWords, shortcut_words, single_key, small_letter,
+};
 pub(crate) use category::{Catalog, ShelfIntent, Shelves};
 pub(crate) use chip::Chip;
 pub(crate) use choice::{Answer, RadioList, Round};

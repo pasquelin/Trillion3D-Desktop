@@ -3081,6 +3081,20 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
         tree.event(Event::Key(Key::Letter('d'), COMMAND), &look, rect, &forest),
         TreeIntent::Duplicate
     );
+    // With Shift too, another shortcut: neither chooses all nor duplicates.
+    let shifted = COMMAND.with_shift(true);
+    for letter in ['a', 'd'] {
+        let intent = tree.event(
+            Event::Key(Key::Letter(letter), shifted),
+            &look,
+            rect,
+            &forest,
+        );
+        assert!(
+            !matches!(intent, TreeIntent::ChooseAll | TreeIntent::Duplicate),
+            "{letter}: {intent:?}"
+        );
+    }
 }
 
 #[test]

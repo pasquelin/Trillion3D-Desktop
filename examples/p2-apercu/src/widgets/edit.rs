@@ -229,7 +229,8 @@ impl Edit {
                 self.place(self.text.len(), extend);
                 Edited::Nothing
             }
-            Key::Letter(letter) if mods.command => match letter.to_ascii_lowercase() {
+            // The letter in its small case, as the host reads every key ([`super::small_letter`]).
+            Key::Letter(letter) if mods.command => match letter {
                 'a' => {
                     self.select_all();
                     Edited::Nothing

@@ -2251,7 +2251,10 @@ pub(crate) fn control_key(
         Key::Named(NamedKey::PageUp) => Read::PageUp,
         Key::Named(NamedKey::PageDown) => Read::PageDown,
         Key::Named(NamedKey::F2) => Read::Rename,
-        Key::Character(text) if mods.command => Read::Letter(text.chars().next()?),
+        // Shift held writes the letter in capitals: its small case, as a capture keeps it.
+        Key::Character(text) if mods.command => {
+            Read::Letter(crate::widgets::small_letter(text.chars().next()?))
+        }
         _ => return None,
     })
 }
@@ -2285,11 +2288,7 @@ fn read_combination(words: &str) -> Option<Combination> {
     if letters.next().is_some() {
         return None;
     }
-    let mut small = letter.to_lowercase();
-    let letter = match (small.next(), small.next()) {
-        (Some(small), None) => small,
-        _ => letter,
-    };
+    let letter = crate::widgets::small_letter(letter);
     Some((crate::widgets::Key::Letter(letter), mods))
 }
 
@@ -3978,7 +3977,8 @@ mod tests {
 #[cfg(test)]
 mod capture_tests {
     use super::{
-        Action, BOUND, KEYS, Shortcuts, bound_rank, combination_words, defaults, read_combination,
+        Action, BOUND, KEYS, Shortcuts, bound_rank, combination_words, control_key, defaults,
+        mods_of, read_combination,
     };
     use crate::widgets::{Key, Mods};
     use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
@@ -4043,6 +4043,45 @@ mod capture_tests {
         assert_eq!(read_combination("Esc"), Some((Key::Escape, Mods::NONE)));
         assert_eq!(read_combination("⌘"), None, "keys held alone");
         assert_eq!(read_combination("two"), None);
+        // A letter whose capitals are not one letter that gives it back (German, Turkish, Greek)
+        // is written as it is, and reads back the same.
+        for typed in ["ß", "ı", "ς", "é", "U", "!"] {
+            let Some(captured) = crate::widgets::single_key(typed) else {
+                panic!("{typed} is one key");
+            };
+            for combination in [captured, (captured.0, Mods::NONE.with_command(true))] {
+                let words = combination_words(combination);
+                assert_eq!(
+                    read_combination(&words),
+                    Some(combination),
+                    "{typed}: {words}"
+                );
+            }
+        }
+    }
+
+    /// A letter held with Command and Shift comes in capitals: its shortcut captured as the page
+    /// writes it plays, and the capture reads it in its small case, the case the words read back.
+    #[test]
+    fn a_letter_held_with_command_and_shift_plays_the_shortcut_given_it() {
+        let mut shortcuts = Shortcuts::new();
+        let Some(undo) = read_combination("⇧⌘U") else {
+            panic!("⇧⌘U writes a combination");
+        };
+        assert!(shortcuts.set(Action::Undo, 0, Some(undo)));
+        let capital = Logical::Character("U".into());
+        let held = ModifiersState::SUPER | ModifiersState::SHIFT;
+        assert_eq!(
+            shortcuts.action_of(&capital, PhysicalKey::Code(KeyCode::KeyU), held),
+            Some(Action::Undo)
+        );
+        assert_eq!(control_key(&capital, mods_of(held)), Some(undo.0));
+        // Redo, held by default with Command and Shift, is the one a capture of ⇧⌘Z meets.
+        let redo = control_key(&Logical::Character("Z".into()), mods_of(held));
+        assert_eq!(
+            redo.map(|key| (key, mods_of(held))),
+            defaults(Action::Redo)[0]
+        );
     }
 
     /// A combination given plays its action, and the keys it replaces no longer do; given back

@@ -576,8 +576,9 @@ impl ScrolledTree {
         };
         match key {
             Key::Delete | Key::Backspace => return TreeIntent::Remove,
-            Key::Letter('a') if mods.command => return TreeIntent::ChooseAll,
-            Key::Letter('d') if mods.command => return TreeIntent::Duplicate,
+            // With Shift too, another shortcut (the same kind, the descendants).
+            Key::Letter('a') if mods.command && !mods.shift => return TreeIntent::ChooseAll,
+            Key::Letter('d') if mods.command && !mods.shift => return TreeIntent::Duplicate,
             _ => {}
         }
         if let Some(lead) = self.lead {

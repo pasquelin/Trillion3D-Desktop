@@ -170,9 +170,7 @@ pub(crate) fn shortcut_words(out: &mut Small, (key, mods): (Key, Mods), words: &
     }
     match key {
         Key::Letter(typed) => {
-            for upper in typed.to_uppercase() {
-                let _ = out.write_char(upper);
-            }
+            let _ = out.write_char(capital_letter(typed));
         }
         other => {
             let name = words
@@ -186,18 +184,39 @@ pub(crate) fn shortcut_words(out: &mut Small, (key, mods): (Key, Mods), words: &
 }
 
 /// The key `typed` stands for, if it is one character that is not a space nor a control: the
-/// letter in its small case, Shift held when it was typed in capitals.
+/// letter in its small case ([`small_letter`]), Shift held when it was typed in capitals.
 pub(crate) fn single_key(typed: &str) -> Option<(Key, Mods)> {
-    let mut characters = typed.chars();
-    let character = characters.next()?;
-    if characters.next().is_some() || character.is_whitespace() || character.is_control() {
+    let character = one_character(typed.chars())?;
+    if character.is_whitespace() || character.is_control() {
         return None;
     }
-    let mut small = character.to_lowercase();
-    let letter = match (small.next(), small.next()) {
-        (Some(letter), None) => letter,
-        _ => character,
-    };
+    let letter = small_letter(character);
     let mods = Mods::NONE.with_shift(letter != character);
     Some((Key::Letter(letter), mods))
+}
+
+/// The one rule of case of a combination, with [`capital_letter`]: a capture, a key pressed and
+/// the words of a shortcut read back all keep a letter in its small case, `U` as `u`, when that
+/// small case gives it back in capitals; any other (`ß`, `ı`, `ς`, a sign) stays as it is. So the
+/// words of a combination always read back the same letter.
+pub(crate) fn small_letter(letter: char) -> char {
+    match one_character(letter.to_lowercase()) {
+        Some(small) if one_character(small.to_uppercase()) == Some(letter) => small,
+        _ => letter,
+    }
+}
+
+/// How the words of a shortcut write `letter`: in capitals, when they give it back in its small
+/// case ([`small_letter`]); else as it is.
+pub(crate) fn capital_letter(letter: char) -> char {
+    match one_character(letter.to_uppercase()) {
+        Some(capital) if one_character(capital.to_lowercase()) == Some(letter) => capital,
+        _ => letter,
+    }
+}
+
+/// The character `characters` hold, if they hold exactly one.
+fn one_character(mut characters: impl Iterator<Item = char>) -> Option<char> {
+    let first = characters.next()?;
+    characters.next().is_none().then_some(first)
 }
