@@ -171,6 +171,9 @@ pub struct UploadRing {
     refused: AtomicU64,
     /// The most bytes a region took in one turn since the opening, read before it reopens.
     high: AtomicU64,
+    /// The bytes of a region the refusals read since the last change want, raised before the
+    /// refusals of a region are forgotten, consumed by the change.
+    wanted: AtomicU64,
     /// The times the ring changed its buffer since the opening.
     switched: AtomicU64,
     /// The service points where a change waited for a background region leased.
@@ -244,6 +247,7 @@ impl UploadRing {
             },
             refused: AtomicU64::new(0),
             high: AtomicU64::new(0),
+            wanted: AtomicU64::new(0),
             switched: AtomicU64::new(0),
             switch_waiting: AtomicU64::new(0),
         })
@@ -271,7 +275,7 @@ impl UploadRing {
     /// in the queue of the ready ones; one the realization did not open waits for the next
     /// service point. What a sealed one took in its turn is read for
     /// [`UploadRing::high_bytes`]. At the service point, by one thread.
-    fn open_background(&self, backend: &dyn DeviceBackend, main: NativeQueue) {
+    fn open_background(&self, backend: &dyn DeviceBackend, main: NativeQueue, align: u64) {
         for (index, held) in self.regions.iter().enumerate().skip(widen(self.images)) {
             let Ok(region) = u32::try_from(index) else {
                 break;
@@ -280,9 +284,9 @@ impl UploadRing {
             let after = match held.state.load(Ordering::Acquire) {
                 IDLE => None,
                 SEALED => {
-                    // What its turn took, before the opening sets it back to zero; unread,
-                    // only the highest misses it.
-                    let _ = self.note_turn(backend, region);
+                    // What its turn took and wanted, before the opening sets it back to zero
+                    // and forgets its refusals; unread, only the highest misses it.
+                    let _ = self.note_turn(backend, region, align);
                     Some(held.seal_wait(main))
                 }
                 _ => continue,
@@ -299,39 +303,53 @@ impl UploadRing {
     }
 
     /// What the sealed region `region` took in its turn, read before its opening sets it back
-    /// to zero, and kept for [`UploadRing::high_bytes`]: one indirect call.
-    fn note_turn(&self, backend: &dyn DeviceBackend, region: u32) -> Result<u64, GpuError> {
+    /// to zero, and kept for [`UploadRing::high_bytes`]: one indirect call. A region that
+    /// refused slices raises, before its refusals are forgotten, the size the ring wants: what
+    /// would have held its turn, on steps of `align`, kept until the ring changes.
+    fn note_turn(
+        &self,
+        backend: &dyn DeviceBackend,
+        region: u32,
+        align: u64,
+    ) -> Result<u64, GpuError> {
         let taken = backend.upload_taken(region)?;
         // Relaxed: a count read at the service point and by the commands.
         self.high.fetch_max(taken, Ordering::Relaxed);
+        if let Some(held) = self.regions.get(widen(region))
+            && held.refused_slices.load(Ordering::Relaxed) != 0
+        {
+            let wanted = wanted_region_bytes(
+                taken,
+                held.refused_bytes.load(Ordering::Relaxed),
+                held.refused_slices.load(Ordering::Relaxed),
+                align,
+                UPLOAD_BYTES_HIGHEST,
+            );
+            // Relaxed: read and consumed by the service point.
+            self.wanted.fetch_max(wanted, Ordering::Relaxed);
+        }
         Ok(taken)
     }
 
-    /// The bytes of a region that would have held what each sealed region took and refused
-    /// in its turn; 0 when none refused. `None` while an image region is open: the ring does
-    /// not change under it. What each sealed region that refused took is read for
-    /// [`UploadRing::high_bytes`] too. At the service point, by one thread.
+    /// The bytes of a region that would have held what each region that refused took and
+    /// refused in its turn, kept since the last change of the ring; 0 when none refused. The
+    /// sealed regions that refused are read first. `None` while an image region is open: the
+    /// ring does not change under it. At the service point, by one thread.
     fn wanted_bytes(&self, backend: &dyn DeviceBackend, align: u64) -> Option<u64> {
-        let mut wanted = 0;
         for (index, held) in self.regions.iter().enumerate() {
             // Acquire: a seal read shows the refusals counted before it.
             match held.state.load(Ordering::Acquire) {
                 OPEN => return None,
                 SEALED if held.refused_slices.load(Ordering::Relaxed) != 0 => {
                     let region = u32::try_from(index).ok()?;
-                    let taken = self.note_turn(backend, region).ok()?;
-                    wanted = wanted.max(wanted_region_bytes(
-                        taken,
-                        held.refused_bytes.load(Ordering::Relaxed),
-                        held.refused_slices.load(Ordering::Relaxed),
-                        align,
-                        UPLOAD_BYTES_HIGHEST,
-                    ));
+                    self.note_turn(backend, region, align).ok()?;
                 }
                 _ => {}
             }
         }
-        Some(wanted)
+        // Relaxed: written by the service point and by the opening of an image region, both
+        // before this load in the order of the service.
+        Some(self.wanted.load(Ordering::Relaxed))
     }
 
     /// Its regions, one per image in flight.
@@ -487,7 +505,8 @@ impl GpuDevice {
             // Open for this image already: its position and its slices stay.
             OPEN => return Ok(RegionOutcome::Opened),
             SEALED => {
-                objects.upload.note_turn(backend, region)?;
+                let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+                objects.upload.note_turn(backend, region, align)?;
                 // An image region is sealed on the main queue only.
                 Some(held.seal_wait(objects.queues.native(QueueRole::Main)))
             }
@@ -595,10 +614,10 @@ impl GpuDevice {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
         let none_leaving = self.give_back_left_buffer();
-        ring.open_background(backend, self.objects.queues.native(QueueRole::Main));
+        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+        ring.open_background(backend, self.objects.queues.native(QueueRole::Main), align);
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
-        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
         let shrink_left = match none_leaving
             .then(|| ring.wanted_bytes(backend, align))
             .flatten()
@@ -729,8 +748,11 @@ impl GpuDevice {
             // Release: published after the size and the buffer above.
             held.state.store(IDLE, Ordering::Release);
         }
+        // The size wanted is consumed by the change: the refusals of the new buffer raise it.
+        ring.wanted.store(0, Ordering::Relaxed);
         ring.switched.fetch_add(1, Ordering::Relaxed);
-        ring.open_background(backend, objects.queues.native(QueueRole::Main));
+        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+        ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true
     }
 }
@@ -953,6 +975,28 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_background_region_that_refused_grows_the_ring() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let Ok(lease) = device.begin_background_region() else {
+            panic!("a background region leased");
+        };
+        let past = set.saturating_mul(2);
+        assert!(matches!(
+            device.take_upload_slice(lease.region, LEASED, past, past, &mut write_nothing),
+            Err(GpuError::UploadFull { .. })
+        ));
+        // Sealed by its drop at a value reached already: the next service point opens it
+        // again, and grows the ring for what it refused.
+        drop(lease);
+        device.serve_upload_ring(false);
+        assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
+        assert_eq!(ring.switched(), 1);
     }
 
     #[test]
