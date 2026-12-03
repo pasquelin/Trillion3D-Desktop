@@ -9533,9 +9533,22 @@ fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut Event
     }
 }
 
+/// What a file of the person's preferences that cannot be read is renamed to, beside it: its
+/// name, then this. The next close writes the file again, never over it.
+const UNREAD_AFTER: &str = ".unread";
+
+/// Where the file at `path` is put when it cannot be read: beside it ([`UNREAD_AFTER`]).
+fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(UNREAD_AFTER);
+    std::path::PathBuf::from(name)
+}
+
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No
 /// file: none, said nowhere. A file that cannot be read, of another version or wrong: none too,
-/// and the log says it in the words of `unread` (the events log says why).
+/// the file put aside ([`put_aside`]), so that the close does not write over what the person
+/// kept, and the log says it in the words of `unread`, where it now lies (the events log says
+/// why).
 fn read_kept<T>(
     path: &std::path::Path,
     read: impl FnOnce(&str) -> Result<T, String>,
@@ -9555,7 +9568,18 @@ fn read_kept<T>(
         }
         Err(why) => {
             events.fact(format_args!("{what} of {} unread: {why}", path.display()));
-            let shown = path.display().to_string();
+            let aside = put_aside(path);
+            let lies = match std::fs::rename(path, &aside) {
+                Ok(()) => {
+                    events.fact(format_args!("{what} put aside at {}", aside.display()));
+                    aside.as_path()
+                }
+                Err(error) => {
+                    eprintln!("p2-apercu: {what} not put aside: {error}");
+                    path
+                }
+            };
+            let shown = lies.display().to_string();
             log.noted(
                 [unread.text(language), &why, &shown],
                 (command::LogLevel::Warning, command::LogTopic::Shell),
@@ -9806,7 +9830,8 @@ mod tests {
         assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
         let quiet = log.version;
         // Unreadable: the keys by default, and a line of the log.
-        let written = std::fs::write(&path, "trillion3d-editor-shortcuts 9\n");
+        let later = "trillion3d-editor-shortcuts 9\nplace 3 0 ⌘U\n";
+        let written = std::fs::write(&path, later);
         assert!(written.is_ok(), "{written:?}");
         let mut shortcuts = command::Shortcuts::new();
         restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
@@ -9815,6 +9840,12 @@ mod tests {
             command::defaults(Action::Undo)
         );
         assert_eq!(log.version, quiet + 1, "the log says it");
+        // Put aside, whole: the close writes the file again, never over what the person kept.
+        let aside = put_aside(&path);
+        assert!(!path.exists(), "moved");
+        keep_file(&path, &shortcuts.written(), "the shortcuts", &mut events);
+        let kept = std::fs::read_to_string(&aside);
+        assert_eq!(kept.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.
         let _ = std::fs::remove_dir_all(&folder);
         restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
