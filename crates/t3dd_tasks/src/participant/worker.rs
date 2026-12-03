@@ -352,7 +352,7 @@ pub(crate) fn spawn_worker(
 /// The body of a worker.
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Its thread never waits nor is attached (§3.10): marked once, for its life.
-    let _worker = super::caller::WorkerThread::mark();
+    let _worker = super::caller::WorkerThread::mark(start.family, shared, start.place);
     let place = start.place;
     let slot = &shared.slots[place];
     put_cell(&slot.thread, Some(std::thread::current()));

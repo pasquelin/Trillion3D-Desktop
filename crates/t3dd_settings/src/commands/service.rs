@@ -1031,6 +1031,8 @@ mod tests {
                 at: FilePosition { line: 3, column: 1 },
                 message: Box::from(message),
                 key: None,
+                element: None,
+                further: Vec::new(),
             },
         )
     }

@@ -85,6 +85,7 @@ pub use pattern_tables::{
     DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
     PATTERN_PROGRAM_CAPACITY_MIN, PATTERN_TABLE_ENTRIES_MOST,
 };
+pub use provided::ChosenVariant;
 pub use reader::{
     NameRule, ReadError, ReaderStacks, ReflectReader, TextSpan, UnknownFields, UnknownSink,
     ValueEvent,
