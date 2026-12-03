@@ -570,3 +570,58 @@ pub(crate) const SEARCH_INSET: f64 = 28.0;
 pub(crate) const FIELD_EDGE: (Pixel, u8) = (rgb(0xe1, 0xe1, 0xe6), 51);
 /// A column of folders (`--sc-folder-column`), and the least height of their frame.
 pub(crate) const FOLDER_COLUMNS: (f64, f64) = (160.0, 192.0);
+
+// The other measures of the controls, the lists, the tabs and the windows, in points.
+
+/// The space between the edge of a field and its text.
+pub(crate) const FIELD_PADDING: f64 = 8.0;
+/// The space between two lines of a menu.
+pub(crate) const MENU_GAP: f64 = 2.0;
+/// A slider: the height of its rail, the diameter of its thumb.
+pub(crate) const SLIDER: (f64, f64) = (4.0, 14.0);
+/// The room a list that scrolls keeps at its end, for the bar drawn over it.
+pub(crate) const SCROLL_ROOM: f64 = 8.0;
+/// The shadow of a bar of tools: its blur and its drop (the chart's `0 1px 2px`).
+pub(crate) const FURNITURE_SHADOW_BLUR: f64 = 2.0;
+pub(crate) const FURNITURE_SHADOW_DROP: f64 = 1.0;
+/// A tab of a document: the space around it, down and across, and inside it, across.
+pub(crate) const TAB_MARGIN: (f64, f64) = (6.0, 2.0);
+pub(crate) const TAB_PADDING: f64 = 4.0;
+/// The space inside a line of a list across, and around the tile of a line.
+pub(crate) const ROW_PADDING: f64 = 4.0;
+/// The width of a readout at the end of a line.
+pub(crate) const READOUT_WIDTH: f64 = 56.0;
+/// The swatch of a color: its width, and the space inside it.
+pub(crate) const SWATCH: (f64, f64) = (32.0, 2.0);
+/// The picker of a color: its width, the height of its square, the height of its band of hues.
+pub(crate) const PICKER: (f64, f64, f64) = (224.0, 140.0, 12.0);
+/// A bar of progress: its height, and its width in an empty panel; the width of the bar of a task
+/// in the status bar.
+pub(crate) const PROGRESS: (f64, f64) = (4.0, 160.0);
+pub(crate) const STATUS_PROGRESS: f64 = 48.0;
+/// The widest a sentence of an empty panel runs.
+pub(crate) const EMPTY_WIDTH: f64 = 224.0;
+/// The space above and under a line of a setting.
+pub(crate) const SETTING_PADDING: f64 = 12.0;
+/// The diameter of the mark of a value changed from its default.
+pub(crate) const MODIFIED_MARK: f64 = 6.0;
+/// The space at each end of a chip; across and down inside a tag; across inside a key of a
+/// shortcut.
+pub(crate) const CHIP_PADDING: f64 = 8.0;
+pub(crate) const TAG_PADDING: (f64, f64) = (8.0, 4.0);
+pub(crate) const KEY_PADDING: f64 = 4.0;
+/// The widest the legend of a page runs before it wraps.
+pub(crate) const LEGEND_WIDTH: f64 = 512.0;
+/// A dialog: its width, and the space inside it.
+pub(crate) const DIALOG: (f64, f64) = (420.0, 16.0);
+/// The side of a swatch of a palette.
+pub(crate) const PALETTE_SWATCH: f64 = 20.0;
+/// A tile of a grid: its side, its least and its greatest, and the step a press on smaller or
+/// larger changes it by.
+pub(crate) const TILE: (f64, f64, f64) = (96.0, 64.0, 208.0);
+pub(crate) const TILE_STEP: f64 = 24.0;
+/// The search in the title of a panel: its width, and the least it shrinks to.
+pub(crate) const PANEL_SEARCH: (f64, f64) = (280.0, 140.0);
+/// The outline of a zone of a list a drag is over (also the rule of insertion), besides the edge of
+/// a place.
+pub(crate) const DROP_EDGE: f64 = 2.0;

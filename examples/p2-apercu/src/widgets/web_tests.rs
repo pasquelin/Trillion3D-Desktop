@@ -33,6 +33,50 @@ fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player
     assert_eq!(theme::TINT_LIGHT, look.warning);
 }
 
+/// The measures of the controls, the lists, the tabs and the windows the chart reads from the
+/// theme, at one pixel a point: each its value of the chart.
+#[test]
+fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme() {
+    let look = Look::chart(1.0);
+    assert_eq!((look.field_padding, look.menu_gap), (8, 2));
+    assert_eq!(
+        (look.slider_rail, look.slider_thumb, look.scroll_room),
+        (4, 14, 8)
+    );
+    assert_eq!((look.furniture_shadow.1, look.furniture_shadow.2), (2, 1));
+    assert_eq!(
+        (look.tab_band, look.tab_margin, look.tab_padding),
+        (40, (6, 2), 4)
+    );
+    assert_eq!((look.row_padding, look.readout_width), (4, 56));
+    assert_eq!((look.swatch, look.picker), ((32, 2), (224, 140, 12)));
+    assert_eq!((look.progress, look.status_progress), ((4, 160), 48));
+    assert_eq!((look.empty_width, look.setting_padding), (224, 12));
+    assert_eq!(
+        (
+            look.modified_mark,
+            look.chip_padding,
+            look.tag_padding,
+            look.key_padding.0
+        ),
+        (6, 8, (8, 4), 4)
+    );
+    assert_eq!(
+        (
+            look.legend_width,
+            look.dialog_width,
+            look.dialog_padding,
+            look.palette_swatch
+        ),
+        (512, 420, 16, 20)
+    );
+    assert_eq!(
+        (look.tile, look.tile_step, look.header_search),
+        ((96, 64, 208), 24, (280, 140))
+    );
+    assert_eq!(look.drop_edge, (1, 2));
+}
+
 #[test]
 fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_theme() {
     let look = Look::chart(2.0);
