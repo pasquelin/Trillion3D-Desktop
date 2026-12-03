@@ -2596,6 +2596,49 @@ mod objects_served {
         Ok(())
     }
 
+    #[test]
+    fn a_tool_woken_by_a_service_point_finds_the_reservoir_grown() -> Outcome {
+        use crate::settings::tape::{CHUNKS_LOWEST, GpuTapeSettings};
+        use crate::tape::recorder::{PassHeader, PassRegion};
+
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let tapes = GpuTapeSettings {
+            chunks: CHUNKS_LOWEST,
+            ..GpuTapeSettings::default()
+        };
+        let mut host = host_of(
+            &P_OPENS,
+            &Start::on(vec![Box::new(tapes)]),
+            &scheduler,
+            &commands,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let device = device_of(ctx.world)?;
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        // Every chunk held: a pass is refused, and the next service point grows the reservoir.
+        let holders = (0..device.tape_chunks().free)
+            .map(|_| device.begin_copy(&header))
+            .collect::<Result<Vec<_>, _>>()?;
+        let refused = device.begin_copy(&header)?.finish();
+        assert!(matches!(refused, Err(GpuError::TapeFull { .. })));
+        requester_of(ctx.world)?.request();
+        serve_point(&mut host, &mut ctx);
+        // The end of the service point, which wakes the tools, comes after the growth.
+        assert_eq!(device.grown_at_end_of_service(), 1);
+        drop(holders);
+        drop(device);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
     /// What the ends of the devices of `late_ends_noted` and of their systems say.
     static LATE_ENDS: EndLog = EndLog::new();
 

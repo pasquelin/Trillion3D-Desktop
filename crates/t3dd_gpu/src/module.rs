@@ -769,8 +769,10 @@ impl RunningModule for Running {
         // The state, found once per service point: what the objects and the reading of the
         // adapters take, each marking it written only when it writes.
         let mut state = ctx.world.resource_mut::<GpuState>().ok();
-        live.objects.serve(device, state.as_mut());
+        // Before the objects, whose service ends the service point and wakes the tools that
+        // wait for it: they find the reservoir grown.
         device.serve_tapes();
+        live.objects.serve(device, state.as_mut());
         if let Some(state) = &mut state
             && let Some(number) = state.reread_due()
         {

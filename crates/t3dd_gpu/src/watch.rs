@@ -88,6 +88,10 @@ struct ToolWaits {
     services_refused: AtomicU64,
     /// `gpu.wait.max_ms`: the longest delay of a wait.
     max_ms: AtomicU32,
+    /// For the tests: the growths of the reservoir of chunks the last end of a service point
+    /// found done, as a tool it wakes reads them.
+    #[cfg(test)]
+    grown_at_end: AtomicU32,
 }
 
 impl ToolWaits {
@@ -270,6 +274,8 @@ impl DeviceWatch {
                     services: BoundedQueue::new(places),
                     services_refused: AtomicU64::new(0),
                     max_ms: AtomicU32::new(wait_max_ms),
+                    #[cfg(test)]
+                    grown_at_end: AtomicU32::new(0),
                 },
                 hang_ms: AtomicU32::new(hang_ms),
                 idle: AtomicBool::new(false),
@@ -694,12 +700,23 @@ impl GpuDevice {
     /// thread that waits for it. At the service point only, off the image.
     pub(crate) fn end_service_point(&self) {
         let tools = &self.watch.shared.tools;
+        #[cfg(test)]
+        tools
+            .grown_at_end
+            .store(self.tape_chunks().grown, Ordering::SeqCst);
         tools.service_points.fetch_add(1, Ordering::SeqCst);
         // SeqCst: a waiter put its thread in the box before it reads the count again.
         fence(Ordering::SeqCst);
         while let Some(thread) = tools.services.pop() {
             thread.unpark();
         }
+    }
+
+    /// For the tests: the growths of the reservoir of chunks the last end of a service point
+    /// found done.
+    #[cfg(test)]
+    pub(crate) fn grown_at_end_of_service(&self) -> u32 {
+        self.watch.shared.tools.grown_at_end.load(Ordering::SeqCst)
     }
 
     /// The waits for a value refused since the opening because every place was taken.
