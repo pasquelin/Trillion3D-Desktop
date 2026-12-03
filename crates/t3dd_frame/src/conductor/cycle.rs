@@ -437,6 +437,12 @@ pub struct FrameConductor {
     waiting: u32,
     /// The tracks whose steps wait for an image (`TrackEntry::blocked`).
     blocked: u32,
+    /// The tracks and stages at home whose list of returns is over half full: kept as their
+    /// inputs leave and come home, and as the lot of service takes their lists.
+    returns_over_half: u32,
+    /// An input at home was lent out of the conductor (`track_lot`, `image_input`): the count
+    /// above is made again at the next cycle.
+    returns_recount: bool,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
     /// the phase master's image leaves at the beat (§3.16).
@@ -514,6 +520,17 @@ fn block(entry: &mut TrackEntry, blocked: &mut u32, on: Blocked) {
         _ => {}
     }
     entry.blocked = on;
+}
+
+/// Moves `count`, the lists of returns at home over half full, as one goes from `was` (over
+/// half full at home before) to `is` (over half full at home now).
+#[inline]
+fn count_over_half(count: &mut u32, was: bool, is: bool) {
+    match (was, is) {
+        (false, true) => *count = count.saturating_add(1),
+        (true, false) => *count = count.saturating_sub(1),
+        _ => {}
+    }
 }
 
 /// Every track of `entries` that waits on the lot of `track` is asked again: a pass over the
@@ -734,6 +751,8 @@ impl FrameConductor {
             in_flight: 0,
             waiting: 0,
             blocked: 0,
+            returns_over_half: 0,
+            returns_recount: false,
             source: None,
             beat_image: None,
             markers: None,
@@ -934,12 +953,21 @@ impl FrameConductor {
 
     /// The input of `track`'s lots, when it is home.
     pub fn track_lot(&mut self, track: TrackId) -> Option<&mut TrackLot> {
-        track_lot(&mut self.entry_mut(track)?.carrier)
+        // What is done with it is not known here: the lists of returns are counted again.
+        self.returns_recount = true;
+        self.lot_home(track)
     }
 
     /// The input of `output`'s images, when it is home.
     pub fn image_input(&mut self, output: OutputId) -> Option<&mut ImageInput> {
+        self.returns_recount = true;
         image_input(&mut self.stages.get_mut(usize::from(output.0))?.carrier)
+    }
+
+    /// The input of `track`'s lots, when it is home, for the conductor itself: what it does
+    /// with it keeps the count of the lists of returns over half full.
+    fn lot_home(&mut self, track: TrackId) -> Option<&mut TrackLot> {
+        track_lot(&mut self.entry_mut(track)?.carrier)
     }
 
     /// The lots of steps and of service launched for `track`, and those refused.
@@ -2012,6 +2040,11 @@ impl FrameConductor {
         {
             return Err(errors::lockstep_needs_output());
         }
+        if self.returns_recount {
+            self.returns_recount = false;
+            self.returns_over_half =
+                u32::try_from(self.returns_over_half_counted()).unwrap_or(u32::MAX);
+        }
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
@@ -2080,7 +2113,8 @@ impl FrameConductor {
 
     /// Whether the counts kept beside the tracks say what a pass over them would say: checked
     /// after each cycle by the builds that keep their assertions, never by a build shipped.
-    fn counts_agree(&self) -> bool {
+    fn counts_agree(&mut self) -> bool {
+        let over_half = self.returns_over_half_counted();
         let tracks = || self.entries.iter().flatten();
         let waiting = tracks().filter(|entry| entry.waits_on.is_some()).count();
         let blocked = tracks()
@@ -2088,6 +2122,7 @@ impl FrameConductor {
             .count();
         usize::try_from(self.waiting).is_ok_and(|kept| kept == waiting)
             && usize::try_from(self.blocked).is_ok_and(|kept| kept == blocked)
+            && usize::try_from(self.returns_over_half).is_ok_and(|kept| kept == over_half)
     }
 
     /// Serves the images the system asked for, before any stage is asked for its image: the
@@ -2169,7 +2204,7 @@ impl FrameConductor {
     fn steps_rule(&mut self, track: TrackId) -> StepsRule {
         let main_held = self.main_steps_held && self.main_track == Some(track);
         let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
-        let Some(lot) = self.track_lot(track) else {
+        let Some(lot) = self.lot_home(track) else {
             return StepsRule::Hold;
         };
         if !lot.asks_service() || (served_last && !main_held) {
@@ -2337,6 +2372,7 @@ impl FrameConductor {
             sim.pause(self.last_now);
         }
         self.rest.moved(before, sim.state);
+        count_over_half(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
@@ -2478,6 +2514,7 @@ impl FrameConductor {
                 (&mut self.status, &mut self.reloaded, &mut self.rest, now),
             );
         }
+        count_over_half(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
@@ -2895,6 +2932,11 @@ impl FrameConductor {
             core::mem::swap(&mut input.returns, &mut spare);
             self.gathered_returns.push(spare);
         }
+        count_over_half(
+            &mut self.returns_over_half,
+            false,
+            input.returns.over_half(),
+        );
         stage.carrier = Some(back.input);
         if master == Some(output) {
             // The profiler's frame is an image of the phase master (§3.13).
@@ -3084,7 +3126,7 @@ impl FrameConductor {
         self.service_held = false;
         self.main_steps_held = false;
         if let Some(main) = self.main_track
-            && self.track_lot(main).is_some_and(|lot| lot.asks_service())
+            && self.lot_home(main).is_some_and(|lot| lot.asks_service())
             && self.held_back_as_found(&mut held_back)
         {
             // The main track plays no step until its service leaves:
@@ -3140,7 +3182,7 @@ impl FrameConductor {
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
             // The retry is looked at only for a lot asked again that way.
             let (asks, retries) = self
-                .track_lot(track)
+                .lot_home(track)
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
             let wants = costs_stale || asks || retry;
@@ -3225,16 +3267,22 @@ impl FrameConductor {
 
     /// Whether a track or stage at home, or a list gathered from the master, has its list of
     /// returns over half full.
-    fn returns_over_half_at_home(&mut self) -> bool {
-        let tracks =
-            self.entries.iter_mut().flatten().any(|entry| {
-                track_lot(&mut entry.carrier).is_some_and(|lot| lot.returns.over_half())
-            });
-        tracks
-            || self.stages.iter_mut().any(|stage| {
-                image_input(&mut stage.carrier).is_some_and(|input| input.returns.over_half())
-            })
-            || self.gathered_returns.iter().any(SettingsReturns::over_half)
+    fn returns_over_half_at_home(&self) -> bool {
+        self.returns_over_half != 0 || self.gathered_returns.iter().any(SettingsReturns::over_half)
+    }
+
+    /// The tracks and stages at home whose list of returns is over half full, by a pass over
+    /// them.
+    fn returns_over_half_counted(&mut self) -> usize {
+        let tracks = self.entries.iter_mut().flatten().map(|entry| {
+            usize::from(track_lot(&mut entry.carrier).is_some_and(|lot| lot.returns.over_half()))
+        });
+        let stages = self.stages.iter_mut().map(|stage| {
+            usize::from(
+                image_input(&mut stage.carrier).is_some_and(|input| input.returns.over_half()),
+            )
+        });
+        tracks.sum::<usize>() + stages.sum::<usize>()
     }
 
     /// The reasons of the lot of service of the main track that a deadline and the demand
@@ -3359,7 +3407,9 @@ impl FrameConductor {
             return;
         };
         let mut plan = None;
+        let mut over_half = false;
         if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
+            over_half = lot.returns.over_half();
             lot.prepare(LotKind::Service, true);
             lot.service.progress = 0;
             lot.wants_service = false;
@@ -3396,6 +3446,7 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = false;
+                count_over_half(&mut self.returns_over_half, over_half, false);
                 entry.retry_at = None;
                 entry.lots[LotKind::Service.rank()] += 1;
                 entry.served_last = true;
@@ -3477,6 +3528,11 @@ impl FrameConductor {
                 && let Some(mut spare) = self.spare_returns.pop()
             {
                 core::mem::swap(&mut lot.returns, &mut spare);
+                count_over_half(
+                    &mut self.returns_over_half,
+                    spare.over_half(),
+                    lot.returns.over_half(),
+                );
                 load.returned.push(spare);
             }
         }
@@ -3486,6 +3542,11 @@ impl FrameConductor {
                 && let Some(mut spare) = self.spare_returns.pop()
             {
                 core::mem::swap(&mut input.returns, &mut spare);
+                count_over_half(
+                    &mut self.returns_over_half,
+                    spare.over_half(),
+                    input.returns.over_half(),
+                );
                 load.returned.push(spare);
             }
         }
@@ -3715,6 +3776,7 @@ impl FrameConductor {
                     plan,
                 });
                 entry.left_over_half = over_half;
+                count_over_half(&mut self.returns_over_half, over_half, false);
                 block(entry, &mut self.blocked, Blocked::No);
                 entry.retry_at = None;
                 // A lot of no step does not spend the step of the image.
@@ -3788,7 +3850,7 @@ impl FrameConductor {
                 pass == ImagePass::All
                     && self.main_steps_held
                     && self
-                        .track_lot(main)
+                        .lot_home(main)
                         .is_some_and(|lot| lot.mailbox.is_empty())
             });
             // Between the two passes, only the lots launched may change, which never makes a
@@ -3968,6 +4030,7 @@ impl FrameConductor {
                 // One image answers every request of the system that came before it left.
                 stage.system_asked = false;
                 stage.left_over_half = over_half;
+                count_over_half(&mut self.returns_over_half, over_half, false);
                 stage.next_image += 1;
                 stage.images += 1;
                 self.in_flight += 1;
