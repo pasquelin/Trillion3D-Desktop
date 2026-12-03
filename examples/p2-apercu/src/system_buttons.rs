@@ -28,8 +28,8 @@ use t3dd_metal_bridge::{
 };
 use t3dd_platform::{
     ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-    HeadReading, HeldBarReading, SystemButtonsRow, TitleBarDecision, TitleBarReading,
-    TitleBarWriting, button_group,
+    HeadReading, HeldBarReading, MenuBandReading, ReservedBand, SystemButtonsRow, TitleBarDecision,
+    TitleBarReading, TitleBarWriting, button_group, reserved_menu_band,
 };
 use winit::event::WindowEvent;
 use winit::platform::macos::MonitorHandleExtMacOS;
@@ -262,79 +262,22 @@ impl FullScreenSettings {
     };
 }
 
-/// Where the height of the band kept free at the top in full screen comes from (16.3 (c)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BandSource {
-    /// Out of full screen, or the setting off: nothing kept.
-    None,
-    /// The screen has a safe area at its top: the system leaves the band, nothing is kept by us.
-    System,
-    /// The menu bar seen on that screen out of full screen.
-    Seen,
-    /// The height the main menu reports.
-    Reported,
-    /// The last height found before.
-    Last,
-    /// No height found: nothing kept.
-    Unknown,
+/// The bridge's reading of the band of the menu bar, copied for the engine's computing of the band
+/// to keep free (16.15 (a)): five fields, nothing decided.
+fn menu_band_reading(band: &MenuBand) -> MenuBandReading {
+    MenuBandReading {
+        full_screen: band.full_screen,
+        left_by_system_pt: band.left_by_system_pt,
+        menu_bar_reported: band.menu_bar_reported,
+        safe_top_pt: band.safe_top_pt,
+        scale: band.scale,
+    }
 }
 
-/// The band kept free at the top of the window in full screen: its height in points, where its
-/// height came from, and the height of the menu bar found, if one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Band {
-    pub(crate) pt: f64,
-    pub(crate) source: BandSource,
-    pub(crate) bar_pt: Option<f64>,
-}
-
-impl Band {
-    /// Nothing kept.
-    const NONE: Self = Self {
-        pt: 0.0,
-        source: BandSource::None,
-        bar_pt: None,
-    };
-}
-
-/// The band to keep free at the top of the window in full screen, `band` read (16.3 (c)): none
-/// where the screen's safe area at its top is not zero (the system leaves it); else the height of
-/// the menu bar, taken in order from (1) `seen`, the bar seen on that screen out of full screen,
-/// (2) the height the main menu reports (in points, as read on this machine), (3) `last`, the last
-/// height found, (4) none (unknown, nothing kept); less the band the system already leaves, never
-/// below zero; none if `reserve` is off.
-pub(crate) fn reserved_band(
-    band: &MenuBand,
-    (seen, last): (Option<f64>, Option<f64>),
-    reserve: bool,
-) -> Band {
-    if !reserve {
-        return Band::NONE;
-    }
-    if band.safe_top_pt > 0.0 {
-        return Band {
-            source: BandSource::System,
-            ..Band::NONE
-        };
-    }
-    let found = [
-        (seen, BandSource::Seen),
-        (Some(band.menu_bar_reported), BandSource::Reported),
-        (last, BandSource::Last),
-    ]
-    .into_iter()
-    .find_map(|(height, source)| height.filter(|height| *height > 0.0).map(|h| (h, source)));
-    match found {
-        Some((bar, source)) => Band {
-            pt: (bar - band.left_by_system_pt).max(0.0),
-            source,
-            bar_pt: Some(bar),
-        },
-        None => Band {
-            source: BandSource::Unknown,
-            ..Band::NONE
-        },
-    }
+/// The height in points of the band kept free at the top, `band`: zero when none is kept (out of
+/// full screen, the setting off, or no head held: `none` of 16.7).
+fn band_height(band: Option<ReservedBand>) -> f64 {
+    band.map_or(0.0, |band| band.pt)
 }
 
 /// Fixed (rule of 16.6): the calls the pointer may make, crossing the top of the header while
@@ -386,8 +329,9 @@ enum Answer {
     None,
     /// Not placed; whether they are as before the call.
     Unplaced(bool),
-    /// In full screen, the head held: the rectangle of the three, the detached bar, the band.
-    Held([f64; 4], BarState, Band),
+    /// In full screen, the head held: the rectangle of the three, the detached bar, the band kept
+    /// (none, the setting off).
+    Held([f64; 4], BarState, Option<ReservedBand>),
     /// In full screen, the head not held, and why (the window's own buttons let go by the system
     /// among the reasons): whatever the call wrote is undone.
     Unheld(UnheldWhy),
@@ -420,11 +364,12 @@ pub(crate) struct Follow {
     /// The menu bar seen out of full screen, by screen; and the last height found.
     seen: Vec<(u32, f64)>,
     last_bar_pt: Option<f64>,
-    /// The band kept free at the top; and the one the head was last asked under in full screen,
-    /// kept when the system answered with no head (no buttons yet): the pointer crossing it asks
-    /// the head again.
-    band: Band,
-    asked_band: Band,
+    /// The band kept free at the top, as the engine's [`reserved_menu_band`] gives it (none: out of
+    /// full screen, the setting off, or no head held); and the one the head was last asked under
+    /// in full screen, kept when the system answered with no head (no buttons yet): the pointer
+    /// crossing it asks the head again.
+    band: Option<ReservedBand>,
+    asked_band: Option<ReservedBand>,
     /// Whether the detached bar was found hidden by the last call; whether the pointer is over
     /// the top of the header; the calls the pointer made for the bar.
     bar_hidden: bool,
@@ -453,8 +398,8 @@ impl Follow {
             held_out: None,
             seen: Vec::new(),
             last_bar_pt: None,
-            band: Band::NONE,
-            asked_band: Band::NONE,
+            band: None,
+            asked_band: None,
             bar_hidden: false,
             above: false,
             recalls: 0,
@@ -505,8 +450,9 @@ impl Follow {
         (self.window_full, self.full_screen, self.band) != before
     }
 
-    /// The band kept free at the top of the window, in points: none out of full screen.
-    pub(crate) fn band(&self) -> Band {
+    /// The band kept free at the top of the window: none out of full screen, the setting off, or
+    /// no head held.
+    pub(crate) fn band(&self) -> Option<ReservedBand> {
         self.band
     }
 
@@ -531,7 +477,7 @@ impl Follow {
         // Out of full screen, or the head not held in it: the buttons on the line, by the system.
         if !band.full_screen || !self.settings.hold_head {
             self.give_back(bridge);
-            (self.band, self.asked_band) = (Band::NONE, Band::NONE);
+            (self.band, self.asked_band) = (None, None);
             self.place(bridge, scale, events);
             return;
         }
@@ -548,16 +494,16 @@ impl Follow {
                 .find(|(one, _)| *one == screen)
                 .map(|(_, height)| *height)
         });
-        self.band = reserved_band(
-            &band,
-            (seen, self.last_bar_pt),
-            self.settings.reserve_menu_band,
-        );
-        self.last_bar_pt = self.band.bar_pt.or(self.last_bar_pt);
+        // The band computed by the engine (16.15 (a)); the setting off, not asked at all.
+        self.band = self
+            .settings
+            .reserve_menu_band
+            .then(|| reserved_menu_band(&menu_band_reading(&band), seen, self.last_bar_pt));
+        self.last_bar_pt = self.band.and_then(|band| band.bar_pt).or(self.last_bar_pt);
         self.asked_band = self.band;
         let line = row(scale, self.left_pt);
         let moved = SystemButtonsRow {
-            top_pt: line.top_pt + self.band.pt,
+            top_pt: line.top_pt + band_height(self.band),
             ..line
         };
         let answer = match bridge.hold(&moved, theme::SYSTEM_BUTTONS_TOLERANCE) {
@@ -586,7 +532,7 @@ impl Follow {
         // No head held: the system's full screen, its bar and its buttons; no band kept for them.
         if !matches!(answer, Answer::Held(..)) {
             self.give_back(bridge);
-            self.band = Band::NONE;
+            self.band = None;
         }
         self.tell(answer, events);
     }
@@ -615,7 +561,7 @@ impl Follow {
         if self.recalls_on_pointer() {
             // Against the band the head was asked under: with no head given yet, the band kept is
             // none, and the pointer never above it.
-            let above = at.is_none_or(|(_, y)| y < self.asked_band.pt);
+            let above = at.is_none_or(|(_, y)| y < band_height(self.asked_band));
             if above != self.above {
                 self.above = above;
                 self.recalls += 1;
@@ -781,9 +727,10 @@ impl SystemButtons {
         }
     }
 
-    /// The band kept free at the top of the window, as last found.
-    pub(crate) fn band(&self) -> Band {
-        self.follow.band()
+    /// The height in points of the band kept free at the top of the window, as last found: zero
+    /// when none is kept.
+    pub(crate) fn band_pt(&self) -> f64 {
+        band_height(self.follow.band())
     }
 
     /// The settings it follows.
@@ -889,6 +836,7 @@ impl SystemButtons {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_platform::BandSource;
     use winit::dpi::{PhysicalPosition, PhysicalSize};
     use winit::event::DeviceId;
     use winit::window::Theme;
@@ -955,47 +903,81 @@ mod tests {
         }
     }
 
+    /// The band kept: the editor keeps the memory and the setting, the engine computes
+    /// (`reserved_menu_band`, 16.15 (a)). The menu bar seen out of full screen is kept for its
+    /// screen and comes first there; on a screen never seen, the height the main menu reports;
+    /// reporting none, the last height the engine gave, not the one seen elsewhere; the setting
+    /// off, none kept and the head held on the line itself. Each band kept is the engine's, of
+    /// the bridge's reading copied field for field: a room the system leaves, a bar no higher than
+    /// it, a room not finite, a screen with a safe area. Red on the editor's own computing, a field
+    /// of the copy dropped, the memory not by screen, the last height not the engine's, or the
+    /// setting not followed.
     #[test]
     fn the_band_kept_comes_from_each_source_in_its_order() {
-        let band = full_screen_band();
-        // (1) the bar seen on that screen out of full screen comes first.
-        let seen = reserved_band(&band, (Some(37.0), Some(30.0)), true);
-        assert_eq!((seen.pt, seen.source), (37.0, BandSource::Seen));
-        // (2) then the height the main menu reports.
-        let reported = reserved_band(&band, (None, Some(30.0)), true);
-        assert_eq!((reported.pt, reported.source), (24.0, BandSource::Reported));
-        // (3) then the last height found.
-        let none_reported = MenuBand {
-            menu_bar_reported: 0.0,
-            ..band
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let kept = |follow: &Follow| follow.band().map(|band| (band.pt, band.source));
+        // Out of full screen on screen 1, the menu bar seen at 37.
+        let mut bridge = Double {
+            band: MenuBand {
+                menu_shown_pt: 37.0,
+                ..MenuBand::default()
+            },
+            screen: 1,
+            ..Double::default()
         };
-        let last = reserved_band(&none_reported, (None, Some(30.0)), true);
-        assert_eq!((last.pt, last.source), (30.0, BandSource::Last));
-        // (4) else nothing, said unknown.
-        let unknown = reserved_band(&none_reported, (None, None), true);
-        assert_eq!((unknown.pt, unknown.source), (0.0, BandSource::Unknown));
-        // The band the system already leaves is taken off, never below zero.
-        let left = MenuBand {
-            left_by_system_pt: 10.0,
-            ..band
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(follow.band(), None, "out of full screen");
+        // (1) In full screen on that screen: the bar seen there.
+        bridge.band = full_screen_band();
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(kept(&follow), Some((37.0, BandSource::Seen)));
+        // (2) On a screen never seen: the height the main menu reports.
+        bridge.screen = 2;
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(kept(&follow), Some((24.0, BandSource::Reported)));
+        // (3) Reporting none: the last height the engine gave, 24, not the 37 seen on screen 1.
+        bridge.band.menu_bar_reported = 0.0;
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(kept(&follow), Some((24.0, BandSource::Last)));
+        // Back on screen 1: each band the engine's, of the reading copied field for field.
+        bridge.screen = 1;
+        for (left, safe) in [(10.0, 0.0), (50.0, 0.0), (f64::NAN, 0.0), (32.0, 32.0)] {
+            bridge.band = MenuBand {
+                left_by_system_pt: left,
+                safe_top_pt: safe,
+                ..full_screen_band()
+            };
+            follow.moment(&mut bridge, 2.0, &mut events);
+            let reading = MenuBandReading {
+                full_screen: true,
+                left_by_system_pt: left,
+                menu_bar_reported: 24.0,
+                safe_top_pt: safe,
+                scale: 2.0,
+            };
+            assert_eq!(
+                follow.band(),
+                Some(reserved_menu_band(&reading, Some(37.0), None)),
+                "room {left}, safe area {safe}"
+            );
+        }
+        // The setting off: none kept, the head held on the line itself.
+        let mut off = Follow::new(FullScreenSettings {
+            reserve_menu_band: false,
+            ..FullScreenSettings::DEFAULT
+        });
+        let mut bridge = Double {
+            band: full_screen_band(),
+            ..Double::default()
         };
-        assert_eq!(reserved_band(&left, (Some(37.0), None), true).pt, 27.0);
-        let wide = MenuBand {
-            left_by_system_pt: 50.0,
-            ..band
-        };
-        assert_eq!(reserved_band(&wide, (Some(37.0), None), true).pt, 0.0);
-        // A screen with a safe area at its top: the system's band, none kept by us.
-        let housed = MenuBand {
-            safe_top_pt: 32.0,
-            left_by_system_pt: 32.0,
-            ..band
-        };
-        let system = reserved_band(&housed, (Some(37.0), None), true);
-        assert_eq!((system.pt, system.source), (0.0, BandSource::System));
-        // The setting off: nothing.
-        let off = reserved_band(&band, (Some(37.0), None), false);
-        assert_eq!((off.pt, off.source), (0.0, BandSource::None));
+        off.moment(&mut bridge, 2.0, &mut events);
+        assert!(off.held);
+        assert_eq!(off.band(), None);
+        assert_eq!(
+            bridge.holds.last().map(|row| row.top_pt),
+            Some(row(2.0, off.left_pt).top_pt)
+        );
     }
 
     /// The row of the tests of the plans: 40 points under a gutter of 6, the first button 6 points
@@ -1163,6 +1145,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct Double {
         band: MenuBand,
+        screen: u32,
         bar: Option<BarState>,
         refuse: bool,
         no_buttons: bool,
@@ -1194,7 +1177,7 @@ mod tests {
         }
 
         fn screen(&self) -> Option<u32> {
-            Some(1)
+            Some(self.screen)
         }
 
         fn place(
@@ -1289,7 +1272,7 @@ mod tests {
             follow.held && bridge.holding,
             "the head held at the end of the entry"
         );
-        assert!(follow.band().pt > 0.0);
+        assert!(band_height(follow.band()) > 0.0);
         // Asked at the looks alone, spaced over the animation, never at each wait; the editor
         // follows and paints again for what changed alone: the flag, then the band once held.
         let asked = bridge.holds.len() - holds;
@@ -1313,7 +1296,7 @@ mod tests {
         assert!(wait(&mut follow, &mut bridge, (false, at)));
         assert!(!follow.held && !bridge.holding, "one set of buttons");
         assert!(!follow.full_screen);
-        assert_eq!(follow.band(), Band::NONE);
+        assert_eq!(follow.band(), None);
         assert_eq!(follow.settle_due(), None);
         assert!(!wait(&mut follow, &mut bridge, (false, at + step)));
         // (4) An entry the system never lets hold: the looks end, nothing wakes the loop then.
@@ -1343,7 +1326,7 @@ mod tests {
         };
         follow.moment(&mut bridge, 2.0, &mut events);
         assert!(bridge.places > 0 && bridge.holds.is_empty());
-        assert_eq!(follow.band().pt, 0.0);
+        assert_eq!(follow.band(), None);
         // In full screen: the head held on the line moved down by the bar seen, F35 not called.
         bridge.band = full_screen_band();
         let places = bridge.places;
@@ -1354,13 +1337,16 @@ mod tests {
             bridge.holds.last().map(|row| row.top_pt),
             Some(line.top_pt + 37.0)
         );
-        assert_eq!(follow.band().source, BandSource::Seen);
+        assert_eq!(
+            follow.band().map(|band| band.source),
+            Some(BandSource::Seen)
+        );
         // Out of it: the head given back first, then F35.
         bridge.band = MenuBand::default();
         follow.moment(&mut bridge, 2.0, &mut events);
         assert_eq!(bridge.releases, 1);
         assert!(bridge.places > places);
-        assert_eq!(follow.band(), Band::NONE);
+        assert_eq!(follow.band(), None);
     }
 
     #[test]
@@ -1383,7 +1369,7 @@ mod tests {
         follow.pointer(&mut bridge, None, (2.0, &mut events));
         assert!(bridge.holds.is_empty() && bridge.signs.is_empty() && bridge.releases == 0);
         assert!(bridge.places > 0, "the system's buttons, as before");
-        assert_eq!(follow.band(), Band::NONE);
+        assert_eq!(follow.band(), None);
     }
 
     #[test]
@@ -1466,7 +1452,7 @@ mod tests {
             ..Double::default()
         };
         follow.moment(&mut bridge, 2.0, &mut events);
-        assert!(follow.held && follow.band().pt > 0.0);
+        assert!(follow.held && band_height(follow.band()) > 0.0);
         bridge.unheld = Some(UnheldWhy::SystemButtonsGone);
         follow.moment(&mut bridge, 2.0, &mut events);
         assert_eq!(
@@ -1475,7 +1461,7 @@ mod tests {
         );
         assert!(!follow.held && !bridge.holding, "the head given back");
         assert_eq!(bridge.releases, 1);
-        assert_eq!(follow.band(), Band::NONE);
+        assert_eq!(follow.band(), None);
         let holds = bridge.holds.len();
         follow.moment(&mut bridge, 2.0, &mut events);
         assert_eq!(bridge.holds.len(), holds, "not asked again at that row");
@@ -1497,13 +1483,13 @@ mod tests {
         };
         follow.moment(&mut bridge, 2.0, &mut events);
         assert!(!follow.held);
-        assert_eq!(follow.band(), Band::NONE);
+        assert_eq!(follow.band(), None);
         bridge.no_buttons = false;
         for y in [100.0, 5.0] {
             follow.pointer(&mut bridge, Some((300.0, y)), (2.0, &mut events));
         }
         assert_eq!(bridge.holds.len(), 2, "asked again by the pointer");
-        assert!(follow.held && follow.band().pt > 0.0);
+        assert!(follow.held && band_height(follow.band()) > 0.0);
     }
 
     #[test]

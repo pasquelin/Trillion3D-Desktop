@@ -5065,7 +5065,7 @@ impl Running {
     /// The band kept free at the top of the window in pixels: the band of the menu bar in the
     /// full screen of the system (none out of it).
     fn top_band(&self) -> u32 {
-        (self.system_buttons.band().pt * self.scale()).round() as u32
+        (self.system_buttons.band_pt() * self.scale()).round() as u32
     }
 
     /// Places the zones for an image of `width` by `height` pixels, under the band kept free at
