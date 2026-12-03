@@ -1718,8 +1718,21 @@ mod tests {
                 max_backlog_ticks: 16,
                 step_nanos: 8_333_333,
             });
-        let graph = ArchetypeGraph::new(&types, &rules)?;
+        // A graph of two archetypes, those of the two layouts: a trim visits both.
+        let mut graph = ArchetypeGraph::new(&types, &rules)?;
+        let key = types
+            .key_of::<ReplicationGroup>()
+            .ok_or(EcsError::UnknownType)?;
+        let (made, _) = graph.step(
+            crate::registry::archetype::EMPTY_ARCHETYPE,
+            key,
+            true,
+            &types,
+            &rules,
+            &mut |_| Ok(()),
+        )?;
         let (one, two) = (ArchetypeId(0), ArchetypeId(1));
+        assert_eq!((made, graph.len()), (two, 2));
         let entity = EntityHandle::DANGLING;
         // A change that writes nothing: not counted.
         assert_eq!(counted(&stores, |_| Ok(()))?, 0);
