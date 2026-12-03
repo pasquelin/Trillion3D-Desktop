@@ -288,13 +288,7 @@ impl LaneLog {
         for queue in &mut self.commands {
             queue.trim();
         }
-        // A list that still names a queue keeps it: that queue is still to empty.
-        if self.filled_values.is_empty() {
-            self.filled_values = Vec::new();
-        }
-        if self.filled_events.is_empty() {
-            self.filled_events = Vec::new();
-        }
+        // The lists of the queues filled keep their place per type (`Lane::new`).
         before.saturating_sub(self.held())
     }
 }
@@ -316,10 +310,15 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    /// An empty lane for `types` types of components and `events` types of events.
+    /// An empty lane for `types` types of components and `events` types of events. Its lists
+    /// of the queues filled hold a place per type now: a list names a type once, so a task of
+    /// a system that fills a queue never allocates to say so (two bytes per type).
     fn new(types: usize, events: usize) -> Self {
+        let mut log = LaneLog::default();
+        log.filled_values.reserve_exact(types);
+        log.filled_events.reserve_exact(events);
         Self {
-            log: AtomicRefCell::new(LaneLog::default()),
+            log: AtomicRefCell::new(log),
             values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
             events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
             pending: AtomicRefCell::new(Vec::new()),
@@ -659,7 +658,7 @@ impl DeferredCells {
     /// The tables by key of `types` (the steps of the stores, the sinks, whether a value holds
     /// a reference) and the cells of the values and of the events of each lane, empty, made
     /// beside the world for its types given new keys (`World::rekey`): its first phase, which
-    /// changes nothing. Out of a frame: one allocation per table and per lane.
+    /// changes nothing. Out of a frame: one allocation per table, and a fixed few per lane.
     pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
         let components = types.len();
         let events = types.events().len();
@@ -705,6 +704,22 @@ impl DeferredCells {
         for (lane, made) in old_lanes.zip(lanes) {
             map.take_components(&mut lane.values, made.values);
             map.take_events(&mut lane.events, made.events);
+            // The lists of the queues filled take the room made for the new types, the queues
+            // they still name at their new keys: within that room, nothing allocated.
+            let log = lane.log.get_mut();
+            let mut made_log = made.log.into_inner();
+            made_log.filled_values.extend(
+                log.filled_values
+                    .iter()
+                    .filter_map(|&key| map.component(key)),
+            );
+            made_log.filled_events.extend(
+                log.filled_events
+                    .iter()
+                    .filter_map(|&event| map.event(event)),
+            );
+            core::mem::swap(&mut log.filled_values, &mut made_log.filled_values);
+            core::mem::swap(&mut log.filled_events, &mut made_log.filled_events);
         }
     }
 

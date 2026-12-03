@@ -594,6 +594,80 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// One round of `writer` of one block, `write`, then its application.
+fn one_round(
+    world: &mut World,
+    writer: WriterId,
+    write: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>),
+) -> Result<t3dd_ecs::ApplyReport, EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, write)?;
+    world.write_queued_now()
+}
+
+/// The task of a system writes without allocating once each queue of its lane is made: a
+/// block that fills seven queues of values and one of events, made by earlier rounds that
+/// filled at most two at once, names each in its lane, and its records, its items and its
+/// values take the room earlier rounds left. Measured at the first block that names more
+/// queues than any before, and more than the four places a first push gives a list: a list
+/// of the queues filled that grew on demand would grow here, whatever the rounds before.
+#[test]
+fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    let _reader = world.add_event_reader::<crate::support::Ping>("test.reader")?;
+    let mut entities = Vec::with_capacity(16);
+    for at in 0..16_u16 {
+        entities.push(world.create_now(&mut Bundle::at(f32::from(at)))?);
+    }
+    // Sixteen records, items and values of each kind written: more than the block measured.
+    one_round(&mut world, writer, &mut |deferred| {
+        for (row, &entity) in (0_u32..).zip(&entities) {
+            deferred.at_row(row);
+            deferred.insert(entity, Velocity { x: 1.0 });
+            deferred.emit(crate::support::Ping { value: 1 });
+            deferred.create(&mut Bundle::at(1.0));
+        }
+    })?;
+    // Each other queue made by a round of its own.
+    let entity = entities[0];
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Health(1));
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Cell(1));
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Mood { level: 1.0 });
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Aims { target: entity });
+    })?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.insert(entity, crate::support::Heavy::default());
+    })?;
+    world.begin_writes(writer, 1)?;
+    let mut written = Ok(());
+    let allocations = allocation_counter::measure(|| {
+        written = world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.insert(entity, Velocity { x: 2.0 });
+            deferred.insert(entity, crate::support::Health(2));
+            deferred.insert(entity, crate::support::Cell(2));
+            deferred.insert(entity, crate::support::Mood { level: 2.0 });
+            deferred.insert(entity, crate::support::Aims { target: entity });
+            deferred.insert(entity, crate::support::Heavy::default());
+            deferred.emit(crate::support::Ping { value: 2 });
+            deferred.create(&mut Bundle::at(2.0));
+        });
+    })
+    .count_total;
+    written?;
+    assert_eq!(allocations, 0);
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (1, 0));
+    Ok(())
+}
+
 #[test]
 fn apply_plan_allocates_nothing() -> Outcome {
     let (allocations, report) = warm_application(None)?;

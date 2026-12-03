@@ -577,6 +577,12 @@ impl World {
         if apply.touched_set.capacity() < types {
             apply.touched_set = BitSet::with_capacity(types);
         }
+        // A place per type: the queues of companions a block fills name each type once.
+        if apply.filled.capacity() < types {
+            apply
+                .filled
+                .reserve_exact(types.saturating_sub(apply.filled.len()));
+        }
         apply.report = ApplyReport::default();
         let table = cells
             .deferred
