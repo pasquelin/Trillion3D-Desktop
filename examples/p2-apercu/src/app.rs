@@ -1573,11 +1573,20 @@ impl Running {
         if editor.closing {
             event_loop.exit();
         }
-        // Only what the command asked: the window may fill the screen by its own button too.
+        // Only what the command asked: the window may fill the screen by its own button too. The
+        // exit goes by the message of the system's menu, with the animation of the system, kept
+        // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
+        // entry drops the exit asked.
         if editor.fullscreen != self.fullscreen_asked {
             self.fullscreen_asked = editor.fullscreen;
-            self.window
-                .set_fullscreen(editor.fullscreen.then_some(Fullscreen::Borderless(None)));
+            if editor.fullscreen {
+                self.system_buttons.entry_asked(&mut self.events);
+                self.window
+                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            } else {
+                self.system_buttons
+                    .leave_asked(&self.window, Instant::now(), &mut self.events);
+            }
         }
         if let Some(asked) = editor.asked_world.take() {
             self.make_world(asked);
@@ -8914,7 +8923,7 @@ impl ApplicationHandler<Wake> for App {
                 WindowEvent::CursorLeft { .. } => buttons.pointer(window, None, events),
                 WindowEvent::Focused(false) => buttons.leave(window, events),
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => {
-                    buttons.give_back(window, events);
+                    buttons.closed(window, events);
                 }
                 _ => {}
             }
@@ -9015,7 +9024,8 @@ impl ApplicationHandler<Wake> for App {
         });
         // The full screen entered or left by the system ends with no event of the window: its
         // flag, compared at each wait, and the looks over the system's animation hold or give
-        // back the head; the editor says it and paints again only when it changed.
+        // back the head; the editor says it and paints again only when it changed. The turn of
+        // an exit sent is made here, before the loop reads when to wake (16.17 (n) (3)).
         if let Some(running) = self.running.as_mut()
             && running
                 .system_buttons
@@ -9027,11 +9037,16 @@ impl ApplicationHandler<Wake> for App {
             running.layer_stale = true;
             running.woken = true;
         }
-        let settle = self
-            .running
-            .as_ref()
-            .and_then(|running| running.system_buttons.settle_due());
-        let wake = [wake, bars, submenu, settle].into_iter().flatten().min();
+        let (settle, exit) = self.running.as_ref().map_or((None, None), |running| {
+            (
+                running.system_buttons.settle_due(),
+                running.system_buttons.exit_due(),
+            )
+        });
+        let wake = [wake, bars, submenu, settle, exit]
+            .into_iter()
+            .flatten()
+            .min();
         self.open_named();
         // `--spin`: the camera turns at every image, as a drag would turn it.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())

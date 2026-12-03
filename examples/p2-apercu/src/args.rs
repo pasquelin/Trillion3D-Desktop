@@ -143,6 +143,13 @@ Options:
                      over the three buttons (default on)
   --band-fill black|header
                      what that band is painted with (default black)
+  --exit-answer-wait <ms>
+                     an exit from that full screen asked by a command is taken as under way for
+                     that long while the window keeps the full screen, then sent again
+                     (system_ui.full_screen.exit_answer_wait_ms; 100 to 5000, default 500)
+  --exit-resend-span <ms>
+                     how long, after its first send, an exit the system did not take is sent
+                     again (system_ui.full_screen.exit_resend_span_ms; 0 to 10000, default 2000)
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -417,6 +424,20 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.full_screen_head.band_fill = crate::system_buttons::BandFill::named(&value)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
             }
+            "--exit-answer-wait" => {
+                options.full_screen_head.exit_answer_wait = millis_within(
+                    &name,
+                    arguments.next(),
+                    crate::system_buttons::EXIT_ANSWER_WAIT_BOUNDS_MS,
+                )?;
+            }
+            "--exit-resend-span" => {
+                options.full_screen_head.exit_resend_span = millis_within(
+                    &name,
+                    arguments.next(),
+                    crate::system_buttons::EXIT_RESEND_SPAN_BOUNDS_MS,
+                )?;
+            }
             "--events-log" => {
                 let path = arguments
                     .next()
@@ -497,6 +518,24 @@ fn whole(name: &str, value: Option<OsString>) -> Result<usize, String> {
     }
 }
 
+/// The value of `name`: whole milliseconds within `bounds`, both included.
+fn millis_within(
+    name: &str,
+    value: Option<OsString>,
+    (least, most): (u64, u64),
+) -> Result<std::time::Duration, String> {
+    let value = value.ok_or_else(|| format!("{name} needs milliseconds"))?;
+    let text = value.to_string_lossy();
+    match text.parse::<u64>() {
+        Ok(millis) if (least..=most).contains(&millis) => {
+            Ok(std::time::Duration::from_millis(millis))
+        }
+        _ => Err(format!(
+            "{name} needs whole milliseconds from {least} to {most}, not {text}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,7 +586,8 @@ mod tests {
         };
         assert_eq!(options.full_screen_head, FullScreenSettings::DEFAULT);
         assert!(options.full_screen_head.hold_head);
-        let line = "--hold-head off --reserve-menu-band off --hover-signs off --band-fill header";
+        let line = "--hold-head off --reserve-menu-band off --hover-signs off --band-fill header \
+                    --exit-answer-wait 250 --exit-resend-span 0";
         let Ok(Parsed::Run(options)) = parse(words(line)) else {
             panic!("{line}");
         };
@@ -558,10 +598,18 @@ mod tests {
                 reserve_menu_band: false,
                 hover_signs: false,
                 band_fill: BandFill::Header,
+                exit_answer_wait: std::time::Duration::from_millis(250),
+                exit_resend_span: std::time::Duration::ZERO,
             }
         );
         assert!(parse(words("--hold-head yes")).is_err());
         assert!(parse(words("--band-fill grey")).is_err());
+        // The bounds of the exit, both included.
+        assert!(parse(words("--exit-answer-wait 100 --exit-resend-span 10000")).is_ok());
+        assert!(parse(words("--exit-answer-wait 99")).is_err());
+        assert!(parse(words("--exit-answer-wait 5001")).is_err());
+        assert!(parse(words("--exit-resend-span 10001")).is_err());
+        assert!(parse(words("--exit-resend-span -1")).is_err());
     }
 
     fn words(line: &str) -> Vec<OsString> {
