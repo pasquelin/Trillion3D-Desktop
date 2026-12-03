@@ -929,6 +929,7 @@ impl TapeOptions {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    #[cfg(any(test, feature = "reference-backend"))]
     pub(crate) fn background_reserves(&self) -> Result<NonZeroU32, GpuError> {
         let background = nonzero_within(
             GpuPoolSettings::BACKGROUND,
