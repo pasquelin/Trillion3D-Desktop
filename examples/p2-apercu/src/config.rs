@@ -375,9 +375,12 @@ pub(crate) struct Config {
     /// The line whose colour its picker changes, and what that line waited for Apply before:
     /// what giving the picker up puts back.
     colour_before: Option<(usize, Option<Value>)>,
-    /// The line whose text is typed, and what that line waited for Apply before the edit: what
-    /// Escape, or the edit validated as it began, puts back.
-    typing: Option<(usize, Option<Value>)>,
+    /// The line whose text is typed, and whether a text waited for Apply on it before the edit:
+    /// what Escape, or the edit validated as it began, puts back.
+    typing: Option<(usize, bool)>,
+    /// That text, in one room as large as a field's, reserved once: it trades places with the
+    /// text waiting when it is put back, so that an edit allocates nothing.
+    typed_before: String,
     /// How many times the values of the session were written when it last read them
     /// ([`Config::follow`]).
     synced: (u64, u64),
@@ -555,6 +558,7 @@ impl Config {
             colour_clicked: false,
             colour_before: None,
             typing: None,
+            typed_before: String::with_capacity(TEXT_BYTES),
             synced: (0, 0),
             skipped: None,
         };
@@ -1902,7 +1906,7 @@ impl Config {
         let Some(row) = self.rows.iter_mut().find(|row| row.name == name) else {
             return false;
         };
-        row.staged = Some(Value::Text(words.to_owned()));
+        stage_text(&mut row.staged, words);
         true
     }
 
@@ -2133,19 +2137,33 @@ impl Config {
                 let typing = self.typing.as_ref().is_some_and(|(line, _)| *line == index);
                 match intent {
                     // Each key: the text waits, written in the room of the value waiting; what
-                    // waited before the edit kept for Escape.
+                    // waited before the edit copied into its own room, for Escape.
                     Intent::Edited => {
                         if !typing {
-                            self.typing = Some((index, row.staged.clone()));
+                            let waited = match &row.staged {
+                                Some(Value::Text(words)) => {
+                                    self.typed_before.clear();
+                                    self.typed_before.push_str(words);
+                                    true
+                                }
+                                _ => false,
+                            };
+                            self.typing = Some((index, waited));
                         }
                         stage_text(&mut row.staged, field.text());
                     }
-                    // Given up, or validated as it began: what waited before waits again.
+                    // Given up, or validated as it began: what waited before waits again, its
+                    // room trading places with the one of the text typed.
                     Intent::Reverted | Intent::Submitted if typing => {
-                        if let Some((_, before)) = self.typing.take()
+                        if let Some((_, waited)) = self.typing.take()
                             && (intent == Intent::Reverted || !field.changed())
                         {
-                            row.staged = before;
+                            match (&mut row.staged, waited) {
+                                (Some(Value::Text(typed)), true) => {
+                                    std::mem::swap(typed, &mut self.typed_before);
+                                }
+                                (staged, _) => *staged = None,
+                            }
                         }
                     }
                     _ => {}
@@ -2767,7 +2785,8 @@ fn choose_option(chosen: &mut usize, now: usize) -> Option<Value> {
 }
 
 /// `words` wait as the text of a line: written in the room of the text already waiting, if one
-/// is; else in a room as large as its field's, which a key never grows.
+/// is; else in a room as large as its field's, which a key never grows. Every text waiting is made
+/// here.
 fn stage_text(staged: &mut Option<Value>, words: &str) {
     if let Some(Value::Text(waiting)) = staged {
         waiting.clear();
@@ -3685,6 +3704,49 @@ mod tests {
             }
         });
         assert_eq!(counted.count_total, 0, "a key allocates nothing");
+    }
+
+    #[test]
+    fn an_edit_of_a_text_waiting_allocates_nothing_from_its_first_key_to_its_give_up() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let escape = Event::Key(Key::Escape, Mods::NONE);
+        let name = config.rows[index].name.to_string();
+        for by_the_self_test in [false, true] {
+            // A text waits: typed, or staged as the self-test does.
+            if by_the_self_test {
+                assert!(config.stage(&name, "w"));
+            } else {
+                let _ = click(&mut config, Rect::middle(field), setup, &session);
+                let _ = config.event(Event::Text("x"), setup, &session);
+                let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
+            }
+            let waiting = config.rows[index].staged.clone();
+            assert!(waiting.is_some());
+            // Typed again then given up, twice, the second time longer: no allocation, from the
+            // first key of each edit to its Escape.
+            let mut counted = 0;
+            for typed in ["y", "a longer text, typed after the first was given up"] {
+                let _ = click(&mut config, Rect::middle(field), setup, &session);
+                counted += allocation_counter::measure(|| {
+                    for letter in typed.split_inclusive(|_| true) {
+                        let _ = config.event(Event::Text(letter), setup, &session);
+                    }
+                    let _ = config.event(escape, setup, &session);
+                })
+                .count_total;
+                assert_eq!(config.rows[index].staged, waiting, "{typed}: waits again");
+            }
+            assert_eq!(
+                counted, 0,
+                "an edit allocates nothing (self-test: {by_the_self_test})"
+            );
+        }
     }
 
     #[test]
