@@ -1643,9 +1643,11 @@ impl Planner<'_> {
                 .map_err(|_| EcsError::Busy)?;
             Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
-        // A value added to a store empty until now: the stores a destruction walks are found
-        // again.
-        self.live_found &= replaced || values != 1;
+        // A value added to a store empty until now, and missing from the stores found: they
+        // are found again.
+        if self.live_found && !replaced && values == 1 {
+            self.live_found = self.st.live_keyed.contains(&key);
+        }
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -2151,9 +2153,11 @@ impl Planner<'_> {
             )?;
             Ok((linked, store.len()))
         })?;
-        // A pair added to a store empty until now: the stores a destruction walks are found
-        // again.
-        self.live_found &= linked != Linked::New || pairs != 1;
+        // A pair added to a store empty until now, and missing from the stores found: they are
+        // found again.
+        if self.live_found && linked == Linked::New && pairs == 1 {
+            self.live_found = self.st.live_links.iter().any(|&(listed, _)| listed == key);
+        }
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -2228,7 +2232,8 @@ impl Planner<'_> {
     /// other borrow of them, so none refuses a later destruction or a cascade half-way
     /// (docs/design/ecs.md §3.18). Only the plan fills a store meanwhile, by `relate` and
     /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
-    /// when one was empty; a store emptied meanwhile stays in the lists, a walk for nothing.
+    /// when one was empty and is missing from the lists; a store emptied meanwhile stays in
+    /// the lists, a walk for nothing, and filled again needs no new search.
     fn find_live_stores(&mut self) -> Result<(), EcsError> {
         if self.live_found {
             return Ok(());
@@ -3003,9 +3008,10 @@ mod store_walk_tests {
     }
 
     /// The searches of the stores of one application that destroys an entity, makes `write`
-    /// on the only entity with a keyed value and its only pair, then destroys another one.
+    /// on the only entity with a keyed value `Note` (whose key it is given) and its only pair,
+    /// then destroys another one.
     fn finds_around(
-        write: &mut dyn FnMut(&mut DeferredWriter<'_>, EntityHandle, EntityHandle),
+        write: &mut dyn FnMut(&mut DeferredWriter<'_>, EntityHandle, EntityHandle, ComponentKey),
     ) -> Result<u64, EcsError> {
         let (mut world, ties) = world_of(&MANY)?;
         let holder = world.create_now(&mut ReflectedValues(&[
@@ -3018,11 +3024,15 @@ mod store_walk_tests {
         }
         let [target, first, second] = made;
         world.relate_now(ties, holder, target, &Ties)?;
+        let note = world
+            .types()
+            .key_of_decl(Note::DECL)
+            .ok_or(EcsError::UnknownType)?;
         let writer = world.add_writer(SystemId(NodeRank(1)))?;
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
             deferred.destroy(first);
-            write(deferred, holder, target);
+            write(deferred, holder, target, note);
             deferred.destroy(second);
         })?;
         let finds = world.apply.store_finds;
@@ -3035,14 +3045,31 @@ mod store_walk_tests {
     /// links, between two destructions, fills no empty store: the stores are searched once.
     #[test]
     fn a_replacement_between_two_destructions_searches_the_stores_once() -> Result<(), EcsError> {
-        let replace_value = finds_around(&mut |deferred, holder, _| {
+        let replace_value = finds_around(&mut |deferred, holder, _, _| {
             deferred.insert(holder, Note(2));
         })?;
         assert_eq!(replace_value, 1);
-        let replace_pair = finds_around(&mut |deferred, holder, target| {
+        let replace_pair = finds_around(&mut |deferred, holder, target, _| {
             deferred.relate(holder, target, Ties);
         })?;
         assert_eq!(replace_pair, 1);
+        Ok(())
+    }
+
+    /// A store found holding something, emptied then filled again between two destructions,
+    /// is in the stores found already: they are searched once.
+    #[test]
+    fn a_store_found_emptied_and_filled_again_searches_the_stores_once() -> Result<(), EcsError> {
+        let value_again = finds_around(&mut |deferred, holder, _, note| {
+            deferred.remove(holder, note);
+            deferred.insert(holder, Note(2));
+        })?;
+        assert_eq!(value_again, 1);
+        let pair_again = finds_around(&mut |deferred, holder, target, _| {
+            deferred.unrelate::<Ties>(holder, target);
+            deferred.relate(holder, target, Ties);
+        })?;
+        assert_eq!(pair_again, 1);
         Ok(())
     }
 
