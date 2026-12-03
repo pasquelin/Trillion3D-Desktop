@@ -95,12 +95,27 @@ struct Shown {
     anchor: widgets::Rect,
 }
 
+/// What the surface shown was placed for: whose it is, the window that opened it, where that
+/// window lies on the screen and its size, the surface its control gave, and the margins of its
+/// shadow. While none of it changes, the screen is not read again nor the surface placed again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Followed {
+    owner: Owner,
+    opener: WindowId,
+    origin: (i32, i32),
+    size: (u32, u32),
+    surface: widgets::Surface,
+    margins: (i64, i64, i64, i64),
+}
+
 /// The host of the surfaces of one sort: its window of the system, made at the first opening and
 /// kept, and what it shows now.
 #[derive(Debug, Default)]
 pub(crate) struct SurfaceHost {
     pane: Option<(Pane, PaneKind)>,
     shown: Option<Shown>,
+    /// What the surface shown was placed for.
+    followed: Option<Followed>,
     /// The size the surface was last drawn at, in pixels: its window's, which the system may
     /// round to its points; its events are read at that size.
     drawn: Option<(i64, i64)>,
@@ -196,9 +211,21 @@ impl SurfaceHost {
         let origin = opener
             .inner_position()
             .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+        let size = opener.inner_size();
+        let followed = Followed {
+            owner,
+            opener: opener.id(),
+            origin: (origin.x, origin.y),
+            size: (size.width, size.height),
+            surface,
+            margins: floating.margins(),
+        };
+        if !self.follows_again(&followed) {
+            return Ok(());
+        }
         let placed = surface.place(work_area(opener, origin));
         // Its window holds the surface and the margins of its shadow around it.
-        self.margins = floating.margins();
+        self.margins = followed.margins;
         let (left, top, right, bottom) = self.margins;
         let window = widgets::Rect::new(
             placed.x - left,
@@ -206,7 +233,6 @@ impl SurfaceHost {
             placed.w + left + right,
             placed.h + top + bottom,
         );
-        let size = opener.inner_size();
         let shown = Shown {
             owner,
             opener: opener.id(),
@@ -215,6 +241,7 @@ impl SurfaceHost {
             anchor: surface.anchor,
         };
         if self.shown == Some(shown) {
+            self.followed = Some(followed);
             return Ok(());
         }
         let kind = PaneKind::Surface {
@@ -246,7 +273,14 @@ impl SurfaceHost {
             }
         }
         self.show(shown);
+        self.followed = Some(followed);
         Ok(())
+    }
+
+    /// Whether `followed` asks the surface to be placed again: something shown was placed for
+    /// anything else, or nothing is shown.
+    fn follows_again(&self, followed: &Followed) -> bool {
+        self.shown.is_none() || self.followed.as_ref() != Some(followed)
     }
 
     /// Shows `shown` in its window: the size the surface before was drawn at is its own, never
@@ -258,6 +292,7 @@ impl SurfaceHost {
 
     /// Hides the window: nothing is open.
     pub(crate) fn hide(&mut self) {
+        self.followed = None;
         if self.shown.take().is_some()
             && let Some((pane, _)) = self.pane.as_mut()
         {
@@ -427,7 +462,7 @@ pub(crate) fn work_area(window: &Window, origin: PhysicalPosition<i32>) -> widge
 mod tests {
     use std::cell::Cell;
 
-    use super::{Focus, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
+    use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
 
     use crate::widgets::Rect;
 
@@ -447,6 +482,59 @@ mod tests {
         host.drawn = Some((200, 400));
         host.show(shown(Rect::new(0, 0, 120, 90)));
         assert_eq!(host.size(), (120, 90));
+    }
+
+    /// A surface shown and asked again for the same (its owner, its opener where it was, the same
+    /// surface) is not placed again: the screen is not read at each turn of the loop. Anything
+    /// that moved, or nothing shown, places it.
+    #[test]
+    fn a_surface_asked_again_for_the_same_is_not_placed_again() {
+        use crate::widgets::{Event, Mods, Select};
+        let (text, look) = (
+            crate::widgets::test_kit::text(1.0),
+            crate::widgets::Look::chart(1.0),
+        );
+        let mut host = SurfaceHost::default();
+        // A list opened by a click on its field: the surface its control gives.
+        let anchor = Rect::new(40, 60, 100, look.control);
+        let options = (&["Un", "Deux"][..], 0);
+        let mut select = Select::default();
+        for event in [Event::Down, Event::Up] {
+            let _ = select.event_field(event((50.0, 70.0), Mods::NONE), anchor, options);
+        }
+        let Some(surface) = select.surface((&text, &look), options) else {
+            panic!("the list open");
+        };
+        let followed = Followed {
+            owner: Owner::List(0),
+            opener: winit::window::WindowId::from(1),
+            origin: (100, 200),
+            size: (800, 600),
+            surface,
+            margins: (0, 0, 0, 0),
+        };
+        assert!(host.follows_again(&followed), "nothing shown yet");
+        host.show(Shown {
+            owner: followed.owner,
+            opener: followed.opener,
+            placed: Rect::new(40, 84, 200, 300),
+            within: Rect::new(0, 0, 800, 600),
+            anchor,
+        });
+        host.followed = Some(followed);
+        assert!(!host.follows_again(&followed), "the same: nothing to do");
+        let moved = Followed {
+            origin: (120, 200),
+            ..followed
+        };
+        assert!(host.follows_again(&moved), "its opener moved");
+        let other = Followed {
+            owner: Owner::List(1),
+            ..followed
+        };
+        assert!(host.follows_again(&other), "another control");
+        host.hide();
+        assert!(host.follows_again(&followed), "hidden: shown again");
     }
 
     #[test]
