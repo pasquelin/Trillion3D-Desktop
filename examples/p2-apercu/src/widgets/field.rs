@@ -207,6 +207,12 @@ impl TextField {
         self.editing
     }
 
+    /// Whether its text is not the one of when its last edit began: an edit validated as it
+    /// began changed nothing.
+    pub(crate) fn changed(&self) -> bool {
+        self.edit.changed()
+    }
+
     /// Whether Enter breaks a line in it now: of several lines, and edited. The edit then goes
     /// on after Enter, where any other field ends it.
     pub(crate) fn breaks_lines(&self) -> bool {

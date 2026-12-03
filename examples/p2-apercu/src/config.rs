@@ -393,6 +393,9 @@ pub(crate) struct Config {
     /// The line whose colour its picker changes, and what that line waited for Apply before:
     /// what giving the picker up puts back.
     colour_before: Option<(usize, Option<Value>)>,
+    /// The line whose text is typed, and what that line waited for Apply before the edit: what
+    /// Escape, or the edit validated as it began, puts back.
+    typing: Option<(usize, Option<Value>)>,
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it;
@@ -564,6 +567,7 @@ impl Config {
             conflict: None,
             colour_clicked: false,
             colour_before: None,
+            typing: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -1554,6 +1558,8 @@ impl Config {
 
     /// The calls that write every value waiting, which stop waiting.
     fn take_staged(&mut self) -> Vec<(String, Option<String>)> {
+        // What waited before an edit under way is written or forgotten with the rest.
+        self.typing = None;
         let mut calls = Vec::new();
         for row in &mut self.rows {
             if let Some(value) = row.staged.take()
@@ -1567,6 +1573,7 @@ impl Config {
 
     /// Forgets every value waiting; the lines show their values in `session` again.
     fn cancel(&mut self, session: &Session) {
+        self.typing = None;
         for row in &mut self.rows {
             row.staged = None;
         }
@@ -1940,15 +1947,13 @@ impl Config {
             }
             Control::Choice(select, options, chosen) => {
                 match select.event_field(event, rect, (options, *chosen)) {
-                    Intent::Chosen(now) => {
-                        *chosen = now;
-                        u16::try_from(now).ok().map(Value::Choice)
-                    }
+                    Intent::Chosen(now) => choose_option(chosen, now),
                     _ => None,
                 }
             }
+            // Given back as it was (a click in it, then away): nothing waits.
             Control::Number(field, spec) => match field.event(event, rect, spec, look, text) {
-                Intent::Committed(value) => Some(Value::Number(value)),
+                Intent::Committed(value) if field.changed() => Some(Value::Number(value)),
                 _ => None,
             },
             Control::Slider(slider, spec, value, words) => {
@@ -1967,10 +1972,30 @@ impl Config {
                     _ => None,
                 }
             }
-            Control::Text(field) => match field.event(event, rect, look, text) {
-                Intent::Edited | Intent::Submitted => Some(Value::Text(field.text().to_owned())),
-                _ => None,
-            },
+            Control::Text(field) => {
+                let intent = field.event(event, rect, look, text);
+                let typing = self.typing.as_ref().is_some_and(|(line, _)| *line == index);
+                match intent {
+                    // Each key: the text waits, written in the room of the value waiting; what
+                    // waited before the edit kept for Escape.
+                    Intent::Edited => {
+                        if !typing {
+                            self.typing = Some((index, row.staged.clone()));
+                        }
+                        stage_text(&mut row.staged, field.text());
+                    }
+                    // Given up, or validated as it began: what waited before waits again.
+                    Intent::Reverted | Intent::Submitted if typing => {
+                        if let Some((_, before)) = self.typing.take()
+                            && (intent == Intent::Reverted || !field.changed())
+                        {
+                            row.staged = before;
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            }
             Control::Color(field) => match field.event_field(event, rect, look, text) {
                 ColorIntent::Committed(color) => Some(Value::Color(color)),
                 ColorIntent::Opened => {
@@ -2141,9 +2166,9 @@ impl Config {
         };
         if let Control::Choice(select, options, chosen) = &mut row.control
             && let Intent::Chosen(now) = select.event_surface(event, look, (options, *chosen), size)
+            && let Some(value) = choose_option(chosen, now)
         {
-            *chosen = now;
-            row.staged = u16::try_from(now).ok().map(Value::Choice);
+            row.staged = Some(value);
         }
     }
 
@@ -2573,6 +2598,29 @@ fn slider_parts(control: Rect, look: &Look) -> (Rect, Rect) {
         track,
         Rect::new(control.right() - readout, control.y, readout, control.h),
     )
+}
+
+/// The choice `now` of a list showing `chosen`: the value that then waits, none when it is the one
+/// shown (nothing changed).
+fn choose_option(chosen: &mut usize, now: usize) -> Option<Value> {
+    if now == *chosen {
+        return None;
+    }
+    *chosen = now;
+    u16::try_from(now).ok().map(Value::Choice)
+}
+
+/// `words` wait as the text of a line: written in the room of the text already waiting, if one
+/// is; else in a room as large as its field's, which a key never grows.
+fn stage_text(staged: &mut Option<Value>, words: &str) {
+    if let Some(Value::Text(waiting)) = staged {
+        waiting.clear();
+        waiting.push_str(words);
+        return;
+    }
+    let mut waiting = String::with_capacity(TEXT_BYTES);
+    waiting.push_str(words);
+    *staged = Some(Value::Text(waiting));
 }
 
 /// Makes `control` inactive, at the opacity of the chart: its setting is not set here.
@@ -3373,6 +3421,135 @@ mod tests {
             config.capture_seen(Action::Undo),
             Some(CaptureSeen::Shows([Some(undo), None]))
         );
+    }
+
+    /// The first line of `page` the view shows whole that `pick` takes: its rank and the
+    /// rectangle of its control.
+    fn shown_line(
+        config: &mut Config,
+        page: PageId,
+        pick: &dyn Fn(&Row) -> bool,
+        (text, look): (&Text, &Look),
+    ) -> (usize, Rect) {
+        config.show_page(page, (text, look));
+        let layout = config.layout(text, look);
+        config.place(&layout, text, look);
+        let found = config.visible.iter().find_map(|(item, _)| match *item {
+            Item::Row(index) if pick(&config.rows[index]) => config
+                .control_of(index, text, look)
+                .map(|rect| (index, rect)),
+            _ => None,
+        });
+        match found {
+            Some(found) => found,
+            None => panic!("a line of {page:?} seen whole"),
+        }
+    }
+
+    /// The window of the settings, over an editor of 3000 by 2000, open on `page`.
+    fn window(session: &Session, (text, look): (&Text, &Look), page: PageId) -> Config {
+        Config::open(
+            session,
+            (Language::French, look, text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(page),
+        )
+    }
+
+    #[test]
+    fn a_text_given_up_or_left_as_it_was_waits_for_nothing_and_a_key_allocates_nothing() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let away = middle_of(config.layout(&text, &look).title);
+        // Clicked in, then away: nothing changed, nothing waits.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(config.rows[index].staged, None);
+        // Typed, then given up by Escape: nothing waits, and Escape closed nothing.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Text("abc"), setup, &session);
+        assert!(config.pending(), "a text typed waits");
+        let escape = Event::Key(Key::Escape, Mods::NONE);
+        assert_eq!(config.event(escape, setup, &session), ConfigIntent::None);
+        assert_eq!(config.rows[index].staged, None);
+        assert!(!config.pending());
+        // A text waiting, typed again then given up: the text of before waits again.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Text("x"), setup, &session);
+        let enter = Event::Key(Key::Enter, Mods::NONE);
+        let _ = config.event(enter, setup, &session);
+        let waiting = config.rows[index].staged.clone();
+        assert!(matches!(&waiting, Some(Value::Text(words)) if words.ends_with('x')));
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Text("y"), setup, &session);
+        let _ = config.event(escape, setup, &session);
+        assert_eq!(config.rows[index].staged, waiting);
+        // Clicked in and away again: what waits stays.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(config.rows[index].staged, waiting);
+        // Each key writes in the room of the text waiting: no allocation.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Text("a"), setup, &session);
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                let _ = config.event(Event::Text("b"), setup, &session);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "a key allocates nothing");
+    }
+
+    #[test]
+    fn a_number_or_a_choice_left_as_it_was_waits_for_nothing() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let away = middle_of(config.layout(&text, &look).title);
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(
+            config.rows[index].staged, None,
+            "a number clicked then left"
+        );
+        // Its value typed again in other words (plus nothing): nothing changed.
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Key(Key::End, Mods::NONE), setup, &session);
+        let _ = config.event(Event::Text("+0"), setup, &session);
+        let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
+        assert_eq!(config.rows[index].staged, None, "the same number typed");
+        // The list of the language opened, its line chosen again.
+        assert!(config.press("general.language", setup, &session));
+        let language = row_named(&config, "general.language");
+        let Some(surface) = config.surface(setup) else {
+            panic!("the list open");
+        };
+        let size = surface.size;
+        let Control::Choice(_, _, chosen) = config.rows[language].control else {
+            panic!("a list");
+        };
+        let rank = i64::try_from(chosen).unwrap_or_default();
+        let point = (
+            (size.0 / 2) as f32,
+            (look.menu_padding + rank * (look.control + look.menu_gap) + look.control / 2) as f32,
+        );
+        for event in [
+            Event::Move(point, Mods::NONE),
+            Event::Down(point, Mods::NONE),
+            Event::Up(point, Mods::NONE),
+        ] {
+            config.event_surface(event, &look, size);
+        }
+        assert!(config.surface(setup).is_none(), "the list closed");
+        assert_eq!(config.rows[language].staged, None, "its line chosen again");
     }
 
     #[test]

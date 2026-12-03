@@ -110,6 +110,12 @@ impl Edit {
         push_within(&mut self.before, &self.text);
     }
 
+    /// Whether the text is not the one of when the edit began: an edit left as it was changed
+    /// nothing.
+    pub(crate) fn changed(&self) -> bool {
+        self.text != self.before
+    }
+
     /// Puts back the text of when the edit began.
     pub(crate) fn revert(&mut self) {
         self.text.clear();

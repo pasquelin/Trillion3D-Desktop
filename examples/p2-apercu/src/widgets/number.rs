@@ -326,6 +326,12 @@ impl NumberField {
         self.value
     }
 
+    /// Whether the value shown is not the one its last gesture or edit started from: one given
+    /// back as it started changed nothing.
+    pub(crate) fn changed(&self) -> bool {
+        self.value != self.before
+    }
+
     /// Shows `value` (from the caller: an undo, another field), unless the field is being used.
     pub(crate) fn set(&mut self, value: f64) {
         if !self.field.is_editing() && self.press.is_none() {

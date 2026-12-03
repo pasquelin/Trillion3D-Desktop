@@ -318,6 +318,38 @@ fn a_press_under_the_threshold_is_a_click_that_edits() {
 }
 
 #[test]
+fn a_number_validated_as_it_began_says_it_did_not_change() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0);
+    let mut field = NumberField::new(2.0);
+    let (down, up) = (
+        Event::Down((40.0, 20.0), NONE),
+        Event::Up((40.0, 20.0), NONE),
+    );
+    // Clicked in, then away: its value given back as it was.
+    let intents = play_number(
+        &mut field,
+        &[down, up, Event::FocusLost],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(intents, vec![Intent::Committed(2.0)]);
+    assert!(!field.changed());
+    // A digit typed after it: another value.
+    let end = Event::Key(Key::End, NONE);
+    let intents = play_number(
+        &mut field,
+        &[down, up, end, Event::Text("3"), Event::FocusLost],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(intents.last(), Some(&Intent::Committed(23.0)));
+    assert!(field.changed());
+}
+
+#[test]
 fn a_number_is_read_with_the_decimal_sign_of_the_language() {
     let text = text(1.0);
     let spec = NumberSpec {
