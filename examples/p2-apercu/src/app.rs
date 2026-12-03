@@ -767,6 +767,16 @@ impl Running {
         self.give_settings(widgets::pointer_gone(mods));
     }
 
+    /// The pointer gone from the window of the editor at `index`: its point forgotten, its controls
+    /// told as the main window's are ([`left_event`]).
+    fn window_left(&mut self, index: usize, mods: widgets::Mods) {
+        if let Some(window) = self.windows.get_mut(index) {
+            window.pane.cursor = None;
+        }
+        let lost = left_event(self.surface.owner().is_some(), mods);
+        self.give_window(index, lost);
+    }
+
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
@@ -6815,6 +6825,7 @@ impl App {
             event,
             WindowEvent::KeyboardInput { .. }
                 | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         );
@@ -6855,6 +6866,7 @@ impl App {
                 let point = input::cursor_in_image(position);
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.cursor = Some(point);
+                    window.pane.grip.moved();
                 }
                 running.give_window(
                     index,
@@ -6866,21 +6878,42 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
+                let down = state == ElementState::Pressed;
+                let gone = running
+                    .windows
+                    .get_mut(index)
+                    .is_some_and(|window| window.pane.grip.pressed(down));
                 if let Some(point) = at {
-                    let event = match state {
-                        ElementState::Pressed => {
-                            let window = running.windows.get(index).map(|one| one.pane.id());
-                            let mods = match window {
-                                Some(window) => running.press_mods(window, point),
-                                None => mods,
-                            };
-                            widgets::Event::Down(point, mods)
-                        }
-                        ElementState::Released => widgets::Event::Up(point, mods),
+                    let event = if down {
+                        let window = running.windows.get(index).map(|one| one.pane.id());
+                        let mods = match window {
+                            Some(window) => running.press_mods(window, point),
+                            None => mods,
+                        };
+                        widgets::Event::Down(point, mods)
+                    } else {
+                        widgets::Event::Up(point, mods)
                     };
                     running.give_window(index, event);
                 }
+                // Released out of the window after a drag: the pointer is gone now.
+                if gone {
+                    running.window_left(index, mods);
+                }
             }
+            // As the main window: nothing stays lit under a pointer gone, a menu a click opened
+            // kept open; a drag held goes on out of the window, its last point kept.
+            WindowEvent::CursorLeft { .. } => {
+                let gone = running
+                    .windows
+                    .get_mut(index)
+                    .is_some_and(|window| window.pane.grip.left());
+                if gone {
+                    running.window_left(index, mods);
+                }
+            }
+            // No longer the active window: nothing stays pressed nor lit.
+            WindowEvent::Focused(false) => running.give_window(index, widgets::Event::FocusLost),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,

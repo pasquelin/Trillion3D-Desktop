@@ -2664,6 +2664,22 @@ fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_p
 }
 
 #[test]
+fn no_tile_stays_lit_once_the_pointer_or_the_window_is_gone() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let side = look.tile.1;
+    let rect = Rect::new(0, 0, 3 * side + 2 * look.gap, 400);
+    let lay = TileLay::Grid(side);
+    let over = center(Tiles::place(&text, &look, (rect, 0), lay, 1));
+    for gone in [Event::FocusLost, crate::widgets::pointer_gone(NONE)] {
+        let mut tiles = Tiles::default();
+        let mut play = |event| tiles.event(event, (&text, &look), (rect, 0), (lay, TILES.len()));
+        play(Event::Move(over, NONE));
+        play(gone);
+        assert_eq!(tiles, Tiles::default(), "{gone:?}");
+    }
+}
+
+#[test]
 fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let side = look.tile.1;

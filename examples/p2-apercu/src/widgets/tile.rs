@@ -374,6 +374,11 @@ impl Tiles {
             Event::Key(Key::Enter, _) => {
                 return self.chosen.map_or(TileIntent::None, TileIntent::Open);
             }
+            // The pointer gone from the window, or the window no longer active: no tile stays lit.
+            Event::FocusLost => {
+                self.hover = None;
+                return TileIntent::None;
+            }
             _ if count == 0 => return TileIntent::None,
             Event::Key(Key::Right, _) => step(true, 1),
             Event::Key(Key::Left, _) => step(false, 1),
