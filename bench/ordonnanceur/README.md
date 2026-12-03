@@ -213,19 +213,63 @@ reprendre au calme, ou N relevé), et le compte rendu donne les lectures du cont
 résultat prend la partie `control` dans son nom (`ordonnanceur-tir-control.json` aux défauts) :
 jamais le nom publié, que prend la mesure.
 
-**La mesure ne tranche qu'avec un contrôle passé.** `T3DD_ORDONNANCEUR_CONTROL` nomme le
-résultat du contrôle de la séance (relatif au dossier courant, comme `--output`). Il est lu au
-départ d'une mesure dont les deux bâtis ont des crates différentes ; la mesure s'écrit issue 3,
-et le banc le dit dès le départ, quand ce fichier manque ou ne se lit pas ; n'est pas un
-résultat de ce banc ; a tourné à un autre commit du banc que la mesure (son `commit`) : la
-règle qu'il a contrôlée ne serait pas celle qui tranche ; a été rangé en échec par
-`bench/shared` (`integrity_problems` non vide : le commit ou l'arbre a changé pendant son
-lancement) ; ne dit pas « contrôle passé », ou son lancement n'était pas au repos ;
-n'a pas sa référence égale à sa tête ; porte une autre tête ou d'autres réglages que la mesure
-(tous ceux du banc, écrits par variable dans `bench_settings.settings_by_variable`, sauf
-`T3DD_ORDONNANCEUR_REFERENCE`, qui y vaut la tête, et `T3DD_ORDONNANCEUR_CONTROL` lui-même ;
-et ceux de la partie « machine », `settings`) ; ou n'est pas du même jour (en UTC, comme
-`date_utc`). **Le résultat de la mesure garde son contrôle entier**, sans dépendre d'un fichier
+**La mesure ne tranche qu'avec un contrôle passé** (point 30 (e), et point 36 pour chaque
+condition). Le fichier du contrôle est lu au départ d'une mesure dont les deux bâtis ont des
+crates différentes. Il sert la mesure seulement si **les treize conditions** tiennent ; sinon la
+mesure s'écrit issue 3, le banc le dit dès son départ, et le résultat donne toutes les raisons,
+pas la première seulement. Chacune ne fait que refuser plus : au pire une séance rejouée, jamais
+un faux verdict.
+
+1. **Un fichier est nommé** par `T3DD_ORDONNANCEUR_CONTROL`.
+2. **Il se lit** : il existe et c'est du JSON ; son chemin se lit depuis le dossier courant,
+   comme `--output`.
+3. **C'est un résultat de ce banc** (`bench` vaut `ordonnanceur`).
+4. **Il a tourné au même commit du banc que la mesure** (son `commit`) ; la mesure relit le sien
+   sous le verrou de la machine, et s'arrête s'il a changé depuis ses réglages.
+5. **Il dit « contrôle passé »** : `result.decision.control.passed` vaut exactement vrai.
+6. **`bench/shared` ne l'a pas rangé en échec** : `integrity_problems` est une liste vide (une
+   liste non vide dit que le commit ou l'arbre a changé, ou qu'un autre banc ou un programme
+   mesuré tournait, pendant son lancement : `failed.json`) ; une enveloppe sans ce champ est
+   refusée aussi.
+7. **Son lancement était au repos** selon `bench/shared` (`machine_at_rest` vrai) : ce verdict
+   s'écrit après la décision du banc, si bien qu'un contrôle peut dire « passé » sans avoir été
+   au repos ; un essai (`--trial`) ne sert donc jamais de contrôle.
+8. **Il écrit ses réglages par variable** (`bench_settings.settings_by_variable` est un objet) ;
+   sans eux, une seule raison est donnée, pas une par réglage.
+9. **Sa référence est sa tête** : `T3DD_ORDONNANCEUR_REFERENCE` y est écrit et vaut
+   `T3DD_ORDONNANCEUR_HEAD`, deux commits résolus. C'est plus strict que « la même crate des deux
+   côtés », qui fait d'un lancement un contrôle : un lancement dont la référence est un autre
+   commit à la même crate se joue comme un contrôle, mais ne sert pas à une mesure.
+10. **Tous ses autres réglages par variable valent ceux de la mesure**, sauf
+    `T3DD_ORDONNANCEUR_REFERENCE` et `T3DD_ORDONNANCEUR_CONTROL` : la tête (donc « une autre
+    tête »), la branche de base, le dossier de travail, les chemins, K, R, la période, la
+    tolérance, les lots, les lots d'échauffement, les exécutions, le budget de `pump`, la
+    fréquence d'un cycle ; chacun tel qu'en vigueur (un défaut écrit comme sa valeur ; la tête et
+    la référence en commits, la branche de base sous son nom) ; un réglage absent d'un côté s'y
+    lit nul.
+11. **Les réglages de la partie « machine » valent ceux de la mesure** (`settings` de
+    l'enveloppe, contre ceux en vigueur au départ de la mesure : le facteur du bruit, la limite
+    de charge et les niveaux de cœurs, l'attente, la limite thermique, les compilateurs admis).
+12. **Il est du jour de la mesure, en UTC** : le jour de son `date_utc` est le jour UTC du départ
+    de la mesure (voir « Jouer la mesure »).
+13. **Il a tourné sur la même machine que la mesure** : le champ `machine` de son enveloppe,
+    entier (le modèle, la puce, les cœurs de performance et d'efficacité, la mémoire, le
+    système, sa version et sa construction), vaut ce que `bench/shared` lit de cette machine au
+    départ de la mesure, par la même fonction que celle qui écrit l'enveloppe
+    (`bench_runner::machine_facts`). Une mise à jour du système entre le contrôle et la mesure
+    suffit donc à refuser le contrôle.
+
+Ce que la mesure lit en clair (ses réglages par variable, ceux de la partie « machine », sa
+machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hide_personal` : le
+dossier personnel, le nom d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
+ou une valeur relevée qui les contient ferait refuser toute mesure.
+
+**« Juste avant » et « dans la même séance »** : le banc ne tient que ce qu'il peut vérifier (le
+fichier existe au départ de la mesure, donc le contrôle la précède ; la même machine, le même
+jour, le même commit du banc, la même tête et les mêmes réglages). **L'ordre de la séance reste à
+qui la conduit** : le contrôle joué juste avant la mesure, dans la même séance, rien entre les
+deux ; les treize conditions ne le remplacent pas, elles refusent seulement ce qui le contredit à
+coup sûr. **Le résultat de la mesure garde son contrôle entier**, sans dépendre d'un fichier
 qui part avec le dossier brut : `decision.control.control` (et `bench_settings.control.control`)
 recopie la date du contrôle, son commit du banc, sa tête, sa décision et, par chemin, ses
 lectures au p50 et au p99 ; `read_from` ne fait que dire d'où il a été lu pendant la séance.
