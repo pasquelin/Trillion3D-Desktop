@@ -1453,8 +1453,7 @@ mod tests {
     /// A member of the family of several passes of the test, of the authority: left out by a
     /// world whose authority is elsewhere.
     #[system(module = "frame_test", family = "frame_test_passes")]
-    fn passes_kept_out(quota: StepQuota<'_>, deferred: &mut DeferredWriter<'_>) {
-        let _ = deferred;
+    fn passes_kept_out(quota: StepQuota<'_>, _deferred: &mut DeferredWriter<'_>) {
         quota.served(quota.units());
     }
 
