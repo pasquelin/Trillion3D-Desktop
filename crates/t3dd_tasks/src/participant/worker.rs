@@ -1104,8 +1104,8 @@ fn ends_turn(
 }
 
 /// Whether the word of departure `word` of the worker of `slot` asks it to leave and it decides
-/// so; kept by a growth meanwhile, it stays. At the look of a turn with no task in hand, the word
-/// read non-zero and not a request of priming alone; and in `asked_at_turn`.
+/// so; kept by a growth meanwhile, it stays. Read by `ends_turn`, at the look of a turn with no
+/// task in hand, and by `asked_at_turn`.
 #[inline]
 fn decides_to_leave(slot: &super::ParticipantSlot, word: u32) -> bool {
     super::departure_of(word) != super::STAYING && slot.state.decide_to_leave()
