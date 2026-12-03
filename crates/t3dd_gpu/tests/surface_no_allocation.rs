@@ -35,7 +35,7 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 /// image acquired and let go first, taken back by the next acquisition.
 fn turn(surface: &mut GpuSurface, device: &GpuDevice, output: TextureId, frame: u64) {
     assert!(surface.link_update().is_none());
-    if frame % LET_GO_EVERY == 0 {
+    if frame.is_multiple_of(LET_GO_EVERY) {
         let let_go = surface.acquire(device, NO_WAIT);
         assert!(matches!(let_go, Ok(Some(_))));
     }
