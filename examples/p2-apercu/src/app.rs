@@ -3755,15 +3755,12 @@ impl Running {
     /// Does what the window of settings asked, `source` having asked it: close, play calls, ask
     /// a question.
     fn play_settings(&mut self, intent: ConfigIntent, source: Source) {
+        let closing = settings_closing(&intent, source);
         match intent {
-            ConfigIntent::None => {}
-            ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
-            ConfigIntent::Calls(calls, close) => {
+            ConfigIntent::None | ConfigIntent::Close => {}
+            ConfigIntent::Calls(calls, _) => {
                 for (name, value) in calls {
                     self.call_setting(name, value);
-                }
-                if close {
-                    self.call(Action::Settings(false), Source::Button);
                 }
             }
             ConfigIntent::Ask(words) => {
@@ -3776,6 +3773,10 @@ impl Running {
                     }
                 }
             }
+        }
+        // Closed once what it asked is played.
+        if let Some((close, source)) = closing {
+            self.call(close, source);
         }
     }
 
@@ -9170,6 +9171,13 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// The call that closes the window of settings, if `intent` asks it, played by `source`, what
+/// closed it (Escape, a key; its button or OK, a button), as the log tells it.
+fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<(Action, Source)> {
+    matches!(intent, ConfigIntent::Close | ConfigIntent::Calls(_, true))
+        .then_some((Action::Settings(false), source))
+}
+
 /// The rows `delta`, `lines` lines, scrolls the tree of the scene down by: a notch of a wheel the
 /// rows its setting says (`rows_per_line`, `preview.wheel_rows`), as the command that scrolls it;
 /// two fingers on a trackpad follow the fingers, a line a row, as every other list.
@@ -9181,7 +9189,8 @@ fn tree_rows(delta: MouseScrollDelta, lines: f32, rows_per_line: f32) -> f32 {
 }
 
 /// What asked what the window of settings does on `event`, as the log tells it: a key for a key
-/// pressed in it (a capture of a shortcut), else one of its buttons (replace, the default).
+/// pressed in it (a capture of a shortcut, Escape that closes it), else one of its buttons
+/// (replace, the default, OK).
 fn settings_source(event: widgets::Event<'_>) -> Source {
     match event {
         widgets::Event::Key(..) | widgets::Event::Text(_) => Source::Key,
@@ -10513,6 +10522,27 @@ mod tests {
     /// The most bytes the lines of a flyout of the status bar take, whatever the log keeps: a
     /// reading of the log, not a copy of its lines (a line is the size of two words and more).
     const STATUS_LINES_WEIGHT: usize = 256;
+
+    /// The window of settings closed is told by what closed it: Escape a key, its button or OK a
+    /// button; nothing closes it when its intent does not ask it.
+    #[test]
+    fn the_window_of_settings_closed_is_told_by_what_closed_it() {
+        let mods = widgets::Mods::NONE;
+        let escape = settings_source(widgets::Event::Key(widgets::Key::Escape, mods));
+        let close = Action::Settings(false);
+        assert_eq!(
+            settings_closing(&ConfigIntent::Close, escape),
+            Some((close, Source::Key))
+        );
+        let ok = settings_source(widgets::Event::Up((0.0, 0.0), mods));
+        assert_eq!(
+            settings_closing(&ConfigIntent::Calls(Vec::new(), true), ok),
+            Some((close, Source::Button))
+        );
+        let kept = ConfigIntent::Calls(Vec::new(), false);
+        assert_eq!(settings_closing(&kept, escape), None);
+        assert_eq!(settings_closing(&ConfigIntent::None, escape), None);
+    }
 
     /// A notch of a wheel scrolls the tree by the rows its setting says; the same scroll by two
     /// fingers on a trackpad follows the fingers, a line a row, as every other list.
