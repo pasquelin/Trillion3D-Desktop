@@ -7,7 +7,7 @@ use core::num::NonZeroU32;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 
 use crate::backend::surface::{
-    FinalPath, PresentMode, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
+    FinalPath, PresentMode, PresentedTime, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
 };
 use crate::conformance::cuts::layout;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, footprint};
@@ -35,8 +35,6 @@ const CHAIN_IMAGES: u32 = 3;
 const ACQUIRE_WAIT: NanoDuration = NanoDuration(1_000_000_000);
 /// Fixed (format): the presents of the case of the times.
 const PRESENTS: u64 = 4;
-/// Fixed (format): what an outcome writes for a step that held.
-const HELD: u8 = 1;
 
 /// The description of a surface of the cases.
 fn desc(stage: &Stage<'_>) -> SurfaceDesc {
@@ -117,24 +115,39 @@ fn code_byte(refusal: Result<(), GpuError>) -> u8 {
     })
 }
 
-/// Acquires and presents a cleared output `PRESENTS` times: one time per present, at the number
-/// of its ticket, read at the start of the next turn.
+/// Whether `times` say one time per present of the numbers `1..=frame`, each at its number: the
+/// newest at `frame`, each one before it a number lower, none past `frame` of them.
+fn times_up_to(times: &[PresentedTime], frame: u64) -> bool {
+    let at_most = usize::try_from(frame).is_ok_and(|frame| times.len() <= frame);
+    let numbers = times.iter().rev().map(|time| time.frame.0);
+    at_most
+        && !times.is_empty()
+        && numbers
+            .zip((1..=frame).rev())
+            .all(|(seen, wanted)| seen == wanted)
+}
+
+/// Acquires and presents a cleared output `PRESENTS` times: each ticket at its number, and one
+/// time per present, at that number, read at the start of the next turn (and after the last).
 pub(super) fn presents_with_its_times(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let target = output(stage, [SIDE, SIDE], FORMAT, TextureUsage::COPY_SOURCE)?;
     let mut surface = surface(stage, &desc(stage))?;
     let mut outcome = Vec::new();
     for frame in 1..=PRESENTS {
+        // The start of a turn: the times of the presents before it read.
+        let _ = surface.link_update();
+        if frame > 1 {
+            outcome.push(u8::from(times_up_to(surface.presented_times(), frame - 1)));
+        }
         let image = acquired(stage, &mut surface)?;
         let ticket = surface
             .present(stage.device, FrameIndex(frame), target, image, None, None)
             .map_err(|error| CaseFailure::refused("an image is presented", error))?;
+        outcome.push(u8::from(ticket.frame == FrameIndex(frame)));
         stage.reach(QueueRole::Main, ticket.point.value)?;
-        let _ = surface.link_update();
-        let last = surface.presented_times().last().map(|time| time.frame);
-        outcome.push(u8::from(
-            ticket.frame == FrameIndex(frame) && last.is_some(),
-        ));
     }
+    let _ = surface.link_update();
+    outcome.push(u8::from(times_up_to(surface.presented_times(), PRESENTS)));
     Ok(seen(&outcome))
 }
 
@@ -154,7 +167,8 @@ pub(super) fn image_let_go_comes_back(stage: &mut Stage<'_>) -> Result<CaseOutco
         }
     }
     let same = taken.first().map(SurfaceImage::case) == Some(first);
-    Ok(seen(&[u8::from(same), HELD]))
+    let none_lost = taken.len() == usize::try_from(surface.case_bound()).unwrap_or(0);
+    Ok(seen(&[u8::from(same), u8::from(none_lost)]))
 }
 
 /// An image of a chain recreated since: refused by its generation, never presented.
@@ -202,19 +216,24 @@ pub(super) fn output_is_checked(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
     Ok(seen(&outcome))
 }
 
-/// A number of images and a mode asked at the creation: kept, or refused by their name
-/// (`gpu.path_blocked` naming `surface_images` or `present_mode_at_creation`).
+/// A number of images and a mode asked at the creation: kept, the mode read back from the record
+/// of the surface, or refused by their name (`gpu.path_blocked` naming `surface_images` or
+/// `present_mode_at_creation`).
 pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let mode = PresentMode::Fifo;
     let asked = SurfaceDesc {
         images: NonZeroU32::new(CHAIN_IMAGES),
-        present_mode: Some(PresentMode::Fifo),
+        present_mode: Some(mode),
         ..desc(stage)
     };
     let held = match stage
         .device
         .create_surface(SurfaceTarget::Offscreen, &asked)
     {
-        Ok(surface) => surface.case_bound() == CHAIN_IMAGES,
+        Ok(surface) => {
+            let recorded = surface.snapshot().and_then(|record| record.mode);
+            surface.case_bound() == CHAIN_IMAGES && recorded == Some(mode)
+        }
         Err(GpuError::PathBlocked { capability, .. }) => {
             capability == "surface_images" || capability == "present_mode_at_creation"
         }
@@ -239,6 +258,8 @@ mod tests {
 
     /// Fixed (test): the patience of a case on the reference.
     const PATIENCE: Duration = Duration::from_secs(5);
+    /// Fixed (test): what an outcome writes for a step that held, `u8::from(true)`.
+    const HELD: u8 = 1;
 
     /// What `case` sees on the reference: exactly `expected`.
     fn sees(case: ConformanceCase, expected: &[u8]) {
@@ -258,7 +279,13 @@ mod tests {
 
     #[test]
     fn an_offscreen_surface_presents_with_its_times() {
-        sees(ConformanceCase::SurfacePresentsWithItsTimes, &[HELD; 4]);
+        // A byte per ticket, and one per reading of the times: at each turn after the first,
+        // and after the last.
+        let bytes = usize::try_from(2 * PRESENTS).unwrap_or(0);
+        sees(
+            ConformanceCase::SurfacePresentsWithItsTimes,
+            &vec![HELD; bytes],
+        );
     }
 
     #[test]

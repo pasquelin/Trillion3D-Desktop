@@ -27,6 +27,8 @@ use crate::backend::surface::{
 use crate::device::GpuDevice;
 use crate::retire::widen;
 use crate::settings::surface::FinalCopyChoice;
+#[cfg(any(test, feature = "conformance"))]
+use crate::surface::table::SurfaceSnapshot;
 use crate::surface::table::{AcquireBound, RecordId, RecordShape, SurfaceTable};
 use crate::tape::format::EXTENT_AXES;
 use crate::watch::image_thread;
@@ -395,6 +397,13 @@ impl GpuSurface {
     /// The bound of the cases of its images, fixed for its life.
     pub fn case_bound(&self) -> u32 {
         self.backend.case_bound()
+    }
+
+    /// Its record as it reads now, what `gpu.surface.list` says of it: for the conformance suite
+    /// and the tests.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) fn snapshot(&self) -> Option<SurfaceSnapshot> {
+        self.table.read(self.record.rank)
     }
 
     /// Acquires an image, an image held first; `None` when none is free within `timeout`,
@@ -927,7 +936,7 @@ pub(crate) mod tests {
             .create_surface(SurfaceTarget::Offscreen, &two)
             .unwrap_or_else(|error| panic!("a surface: {error}"));
         assert_eq!(surface.case_bound(), 2);
-        let record = device.surfaces.read(surface.record.rank);
+        let record = surface.snapshot();
         assert_eq!(
             record.map(|record| (record.cases, record.mode)),
             Some((2, Some(PresentMode::Mailbox)))
@@ -1016,23 +1025,14 @@ pub(crate) mod tests {
 
     #[test]
     fn the_record_says_the_bound_of_acquisition() {
-        let bound = |device: &GpuDevice, made: &GpuSurface| {
-            device
-                .surfaces
-                .read(made.record.rank)
-                .map(|record| record.acquire_bound)
-        };
+        let bound = |made: &GpuSurface| made.snapshot().map(|record| record.acquire_bound);
         let device = device(&DeviceOptions::default());
         let mut made = surface(&device);
-        assert_eq!(
-            bound(&device, &made),
-            Some(AcquireBound::NotYet),
-            "none yet"
-        );
+        assert_eq!(bound(&made), Some(AcquireBound::NotYet), "none yet");
         // A delay given, even the longest, is said as given.
         let longest = NanoDuration(u64::MAX);
         drop(made.acquire(&device, longest));
-        assert_eq!(bound(&device, &made), Some(AcquireBound::Given(longest)));
+        assert_eq!(bound(&made), Some(AcquireBound::Given(longest)));
         // The same delay again leaves the record unwritten; another one is written.
         let written = device.surfaces.sequence(made.record.rank);
         drop(made.acquire(&device, longest));
@@ -1042,13 +1042,13 @@ pub(crate) mod tests {
             "written on a change only"
         );
         drop(made.acquire(&device, NO_WAIT));
-        assert_eq!(bound(&device, &made), Some(AcquireBound::Given(NO_WAIT)));
+        assert_eq!(bound(&made), Some(AcquireBound::Given(NO_WAIT)));
         // A realization that takes no delay: the layer of the API bounds the wait.
         let (layer, _calls) =
             device_probing_surfaces(SurfaceProbe::BoundByTheLayer, &DeviceOptions::default());
         let mut bounded = surface(&layer);
         drop(acquired(&mut bounded, &layer));
-        assert_eq!(bound(&layer, &bounded), Some(AcquireBound::OfTheLayer));
+        assert_eq!(bound(&bounded), Some(AcquireBound::OfTheLayer));
     }
 
     #[test]
