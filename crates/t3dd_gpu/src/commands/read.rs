@@ -7,8 +7,9 @@
 //! file, its bytes against `gpu.read.max_bytes`), makes a ring of reading back of one case of
 //! its own, records a pass of copy without a region, submits it off the image on the main queue
 //! (`submit_background`), after the highest value submitted on each other native queue that the
-//! card has not reached, so that it reads what every queue submitted before it, waits for its value (`wait_until`), takes its bytes in a callback that
-//! copies the rows tight, and gives its ring back. Every wait of the job is bounded by
+//! card has not reached, so that it reads what every queue submitted before it, waits for its
+//! value (`wait_until`), takes its bytes in a callback that copies the rows tight, and gives its
+//! ring back. Every wait of the job is bounded by
 //! `gpu.wait.max_ms`, counted once from its start.
 
 use std::sync::{Arc, Weak};
@@ -443,36 +444,33 @@ fn lost() -> CommandError {
     )
 }
 
-/// Writes into `waits` what the copy of a read waits for: for each native queue other than the
-/// main one, the highest value the layer submitted on it while the card has not reached it, so
-/// that the copy reads what every queue submitted before it (§9). Their count, at most the
-/// native queues less one; none when those queues have nothing in flight.
-fn other_queues_in_flight(
+/// What the copy of a read waits for, written into `waits`: for each role whose native queue is
+/// not the main one, the highest value the layer submitted on that queue while the card has not
+/// reached it, so that the copy reads what every queue submitted before it (§9). At most the
+/// roles less one; none when those queues have nothing in flight. Two roles on one native queue
+/// give the same point, which `submit_background` keeps once.
+fn other_queues_in_flight<'a>(
     device: &GpuDevice,
-    waits: &mut [TimelinePoint; QueueRole::COUNT],
-) -> usize {
+    waits: &'a mut [TimelinePoint; QueueRole::COUNT],
+) -> &'a [TimelinePoint] {
     let queues = device.queues();
     let main = queues.native(QueueRole::Main);
     let mut count = 0;
-    for (rank, role) in QueueRole::ALL.into_iter().enumerate() {
+    for role in QueueRole::ALL {
         let native = queues.native(role);
-        // A native queue once, by the first role that names it.
-        let named_before = QueueRole::ALL
-            .iter()
-            .take(rank)
-            .any(|before| queues.native(*before) == native);
-        if native == main || named_before {
-            continue;
-        }
-        let value = device.last_submitted(native);
-        if value > device.backend_ref().completed(native)
+        let point = TimelinePoint {
+            role,
+            value: device.last_submitted(native),
+        };
+        if native != main
+            && !device.reached(point)
             && let Some(wait) = waits.get_mut(count)
         {
-            *wait = TimelinePoint { role, value };
+            *wait = point;
             count += 1;
         }
     }
-    count
+    waits.get(..count).unwrap_or(&[])
 }
 
 /// Submits `tape` off the image on the main queue, after the highest value submitted on each
@@ -489,8 +487,7 @@ fn submitted(
         role: QueueRole::Main,
         value: 0,
     }; QueueRole::COUNT];
-    let count = other_queues_in_flight(device, &mut waits);
-    let waits = waits.get(..count).unwrap_or(&[]);
+    let waits = other_queues_in_flight(device, &mut waits);
     let ticket = loop {
         match device.submit_background(QueueRole::Main, &[tape], waits, None) {
             Ok(BackgroundSubmit::Submitted(point)) => return Ok(point),

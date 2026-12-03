@@ -57,6 +57,11 @@ fn delay_of(millis: &AtomicU32) -> NanoDuration {
     NanoDuration(millis.saturating_mul(NS_PER_MS))
 }
 
+/// `duration` in nanoseconds, `u64::MAX` past what they hold.
+fn nanos_of(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// A handle armed by `arm_wake`: woken once its value is reached on its queue.
 struct WakeArm {
     wait: NativeWait,
@@ -189,15 +194,15 @@ impl WatchShared {
     /// Wakes the watcher for a wait just pushed into a box (`SeqCst` fence passed): asleep
     /// without a deadline, by `nudge`; in a wait, through the realization (`wake_wait`, not
     /// final) when `value` on `queue` is lower than what it published for that queue, or when
-    /// `until` (a deadline of a tool, in nanoseconds since `origin`) is nearer than its own.
-    /// Nothing more otherwise: two or three atomic loads. The watcher publishes before it reads
-    /// the boxes again, so one of the two sees the other.
+    /// `until` (the deadline of a tool) is nearer than its own. Nothing more otherwise: two or
+    /// three atomic loads. The watcher publishes before it reads the boxes again, so one of the
+    /// two sees the other.
     fn wake_if_sooner(
         &self,
         backend: &dyn DeviceBackend,
         queue: NativeQueue,
         value: u64,
-        until: Option<u64>,
+        until: Option<Instant>,
     ) {
         if self.idle.load(Ordering::SeqCst) {
             self.nudge();
@@ -207,7 +212,9 @@ impl WatchShared {
             .awaited
             .get(widen(queue.0))
             .map_or(u64::MAX, |awaited| awaited.load(Ordering::SeqCst));
-        let nearer = until.is_some_and(|until| until < self.awaited_until.load(Ordering::SeqCst));
+        let nearer = until.is_some_and(|until| {
+            self.since_origin(until) < self.awaited_until.load(Ordering::SeqCst)
+        });
         if value < awaited || nearer {
             backend.wake_wait();
         }
@@ -215,8 +222,7 @@ impl WatchShared {
 
     /// `instant` in nanoseconds of the monotonic clock since `origin`, 0 before it.
     fn since_origin(&self, instant: Instant) -> u64 {
-        let since = instant.saturating_duration_since(self.origin);
-        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+        nanos_of(instant.saturating_duration_since(self.origin))
     }
 
     /// Publishes what the watcher is about to wait for: per native queue, the value of `armed`,
@@ -348,19 +354,17 @@ impl DeviceWatch {
         class: ThreadClass,
         (waiters, wait_max_ms, read_max_bytes): (NonZeroU32, u32, u64),
     ) -> Self {
-        let atomics = || {
+        let atomics = |value: u64| {
             (0..natives)
-                .map(|_| AtomicU64::new(0))
+                .map(|_| AtomicU64::new(value))
                 .collect::<Box<[AtomicU64]>>()
         };
         let places = NonZeroUsize::new(widen(waiters.get())).unwrap_or(NonZeroUsize::MIN);
         Self {
             shared: Arc::new(WatchShared {
-                submitted: atomics(),
-                service: atomics(),
-                awaited: (0..natives)
-                    .map(|_| AtomicU64::new(u64::MAX))
-                    .collect::<Box<[AtomicU64]>>(),
+                submitted: atomics(0),
+                service: atomics(0),
+                awaited: atomics(u64::MAX),
                 awaited_until: AtomicU64::new(u64::MAX),
                 origin: Instant::now(),
                 wakes: BoundedQueue::new(wakes),
@@ -765,12 +769,7 @@ impl GpuDevice {
             // SeqCst: the watcher writes `idle`, or publishes what it awaits, before it reads
             // the box again.
             fence(Ordering::SeqCst);
-            shared.wake_if_sooner(
-                backend,
-                queue,
-                point.value,
-                Some(shared.since_origin(until)),
-            );
+            shared.wake_if_sooner(backend, queue, point.value, Some(until));
         }
         loop {
             let reached = backend.completed(queue);
@@ -1006,13 +1005,13 @@ fn watch(
         // watcher looks again, and waits again a whole deadline. No wait leaves with a deadline
         // passed already.
         let now = Instant::now();
-        let hang = Duration::from_nanos(shared.hang().0);
         let deadline = match hang_at {
             Some(at) if at > now => at,
             passed => {
                 if passed.is_some() {
                     shared.hang_said();
                 }
+                let hang = Duration::from_nanos(shared.hang().0);
                 now.checked_add(hang).unwrap_or(now)
             }
         };
@@ -1031,8 +1030,7 @@ fn watch(
         if shared.boxes_hold_a_wait(room) {
             continue;
         }
-        let left = until.saturating_duration_since(now);
-        let timeout = NanoDuration(u64::try_from(left.as_nanos()).unwrap_or(u64::MAX));
+        let timeout = NanoDuration(nanos_of(until.saturating_duration_since(now)));
         #[cfg(test)]
         shared.waits.fetch_add(1, Ordering::SeqCst);
         // A cut follows the stop and is final: the watcher ends. A wake is not: the watcher
@@ -1310,7 +1308,7 @@ mod tests {
     }
 
     fn nanos(duration: Duration) -> NanoDuration {
-        NanoDuration(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        NanoDuration(nanos_of(duration))
     }
 
     /// The code of a refusal, and its text.
@@ -1715,20 +1713,23 @@ mod tests {
         Ok(())
     }
 
+    /// Whether the watcher published `point`'s value as the one it awaits on its native queue.
+    fn publishes(device: &GpuDevice, point: TimelinePoint) -> bool {
+        let queue = device.queues().native(point.role);
+        device
+            .watch
+            .shared
+            .awaited
+            .get(widen(queue.0))
+            .is_some_and(|awaited| awaited.load(Ordering::SeqCst) == point.value)
+    }
+
     /// Three values submitted on the main queue and held by the card; the watcher in its wait
     /// for the highest, which it publishes.
     fn three_held(device: &GpuDevice) -> [TimelinePoint; 3] {
         let points = [submitted(device), submitted(device), submitted(device)];
-        let main = device.queues().native(QueueRole::Main);
-        let awaits_highest = until(|| {
-            reference(device).is_waiting()
-                && device
-                    .watch
-                    .shared
-                    .awaited
-                    .get(widen(main.0))
-                    .is_some_and(|awaited| awaited.load(Ordering::SeqCst) == points[2].value)
-        });
+        let awaits_highest =
+            until(|| reference(device).is_waiting() && publishes(device, points[2]));
         assert!(awaits_highest, "the watcher waits for the highest value");
         points
     }
@@ -1750,15 +1751,7 @@ mod tests {
         };
         device.arm_wake(first, &handle_in.recv_timeout(BOUND)?);
         // The arm wakes the wait: the watcher takes the first value, long before a hang.
-        let main = device.queues().native(QueueRole::Main);
-        let takes_the_first = until(|| {
-            device
-                .watch
-                .shared
-                .awaited
-                .get(widen(main.0))
-                .is_some_and(|awaited| awaited.load(Ordering::SeqCst) == first.value)
-        });
+        let takes_the_first = until(|| publishes(&device, first));
         assert!(takes_the_first, "the watcher waits for the value armed");
         reach(&device, first);
         assert!(
@@ -1796,16 +1789,8 @@ mod tests {
         );
         // A wait of a tool of a short delay, for the value the watcher awaits again, which the
         // card holds: its place is given back at its deadline, never at the watcher's hang.
-        let main = device.queues().native(QueueRole::Main);
-        let awaits_the_highest = until(|| {
-            reference(&device).is_waiting()
-                && device
-                    .watch
-                    .shared
-                    .awaited
-                    .get(widen(main.0))
-                    .is_some_and(|awaited| awaited.load(Ordering::SeqCst) == held.value)
-        });
+        let awaits_the_highest =
+            until(|| reference(&device).is_waiting() && publishes(&device, held));
         assert!(
             awaits_the_highest,
             "the watcher waits for the highest again"

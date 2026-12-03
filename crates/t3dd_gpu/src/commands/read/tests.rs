@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use super::*;
 use crate::backend::DeviceOptions;
+use crate::backend::objects::NativeWait;
 use crate::memory::kinds::TextureDesc;
 use crate::memory::upload_ring::BackgroundRegion;
-use crate::retire::tests::{device, texture_desc};
+use crate::retire::tests::{buffer_with, device, reference, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
 use crate::tape::format::{BufferTexels, TextureCopy};
@@ -173,8 +174,8 @@ fn a_read_waits_for_every_queue() {
     assert_ne!(main, copy, "the reference has a queue of copies of its own");
     // A buffer written by a submission of the queue of copies, still in flight: the card holds
     // that queue.
-    let buffer = crate::retire::tests::buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
-    let reference = crate::retire::tests::reference(&device);
+    let buffer = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+    let reference = reference(&device);
     reference.hold_queue(copy, true);
     let header = PassHeader {
         pass: 1,
@@ -212,15 +213,15 @@ fn a_read_waits_for_every_queue() {
     .unwrap_or_else(|error| panic!("what to read: {error}"));
     let read =
         read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
-    let mut waits = [crate::backend::objects::NativeWait {
+    let mut waits = [NativeWait {
         queue: main,
         value: 0,
-    }; 4];
+    }; QueueRole::COUNT];
     let count = reference.last_waits(main, &mut waits);
     assert_eq!(
         waits.get(..count),
         Some(
-            &[crate::backend::objects::NativeWait {
+            &[NativeWait {
                 queue: copy,
                 value: written.value,
             }][..]
