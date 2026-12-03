@@ -10,8 +10,8 @@ pub use type_key::key;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
     EcsRules, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl,
-    ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
+    OnTargetDestroyed, QueryFilter, RelationDecl, RelationOrder, RelationTargets, Resource,
+    ResourceDecl, ResourceSet, Role, StableIdentity, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -198,6 +198,9 @@ pub static GAME_TYPES: ComponentSet = ComponentSet {
         ChildOf::DECL,
     ],
 };
+
+/// The entities with a mood, kept by key.
+pub static MOODY: QueryFilter = QueryFilter::new(&[Mood::DECL], &[]);
 
 /// An event of the game.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]

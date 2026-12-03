@@ -8,14 +8,12 @@ use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, Wor
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
-    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, Mood, Outcome, Position, Velocity,
+    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Outcome, Position, Velocity,
     WARM_ROUNDS, key, layout, read, steady_allocations,
 };
 
 /// Moving, not frozen.
 static MOVING: QueryFilter = QueryFilter::new(&[Velocity::DECL], &[Frozen::DECL]);
-/// With a mood, kept by key.
-static MOODY: QueryFilter = QueryFilter::new(&[Mood::DECL], &[]);
 /// The sources of a link `Holds`.
 static HOLDERS: QueryFilter = QueryFilter::new(&[Holds::DECL], &[]);
 /// Still and plain.

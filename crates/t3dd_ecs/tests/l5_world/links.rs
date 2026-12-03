@@ -6,14 +6,14 @@
 use std::sync::{Arc, RwLock};
 
 use t3dd_ecs::{
-    AppliedFrom, EcsError, EntityHandle, QueryFilter, StructureKind, StructureObserver,
-    StructureRecord, World, WriterId,
+    AppliedFrom, EcsError, EntityHandle, StructureKind, StructureObserver, StructureRecord, World,
+    WriterId,
 };
 
 use crate::apply::deferred_world;
 use crate::script::Census;
 use crate::support::{
-    Bundle, CHUNK_SIZES, ChildOf, Holds, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS, key,
+    Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS, key,
     steady_allocations,
 };
 
@@ -286,9 +286,6 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_valu
     assert!(world.has(held, key::<Mood>(&world)?)?);
     Ok(())
 }
-
-/// With a mood.
-static MOODY: QueryFilter = QueryFilter::new(&[<Mood as t3dd_ecs::Component>::DECL], &[]);
 
 /// A world whose stores of links and of moods are empty, with three entities made at once, its
 /// census and its writer: a first destruction finds the stores so, before one is filled.
