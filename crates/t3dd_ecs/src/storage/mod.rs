@@ -1236,6 +1236,9 @@ impl Drop for Change<'_> {
 /// The layouts a change holds in exclusive mode, in a module of their own: a change reaches a
 /// layout to write only through `get_mut`, `push` or `split_at_mut`, and each of them notes
 /// that the change wrote, so that no write passes without being counted (`layout_changes`).
+/// The write is noted as soon as a layout is taken to write, even when the operation then
+/// fails (an archetype unknown, layouts of other rows per chunk, an allocation refused): the
+/// count may move without a change, never a change without the count.
 mod held_layouts {
     use atomic_refcell::AtomicRefMut;
 
