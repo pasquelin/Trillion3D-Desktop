@@ -11,6 +11,7 @@
 //! default. The column of actions at the end of the line holds the link and the button that puts
 //! back the defaults, always drawn, played only while a value differs from its default.
 
+use super::number::framed;
 use super::property::{PropertyLine, ResetButton};
 use super::{
     ButtonState, Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, ToolButton,
@@ -51,9 +52,9 @@ pub(crate) enum VectorIntent {
 struct Parts {
     /// The name of the line, which folds it (in a line only).
     fold: Option<Rect>,
-    /// The letter of each axis before its value (folded).
-    letters: [Option<Rect>; AXES],
-    /// The value of each axis.
+    /// Whether each value writes the letter of its axis before its field (folded).
+    letters: bool,
+    /// The value of each axis: its letter and its field, or its field alone.
     fields: [Rect; AXES],
     /// The link of the proportions, if the field has one.
     lock: Option<Rect>,
@@ -180,33 +181,27 @@ impl VectorField {
         }
     }
 
-    /// The letter and the field of each value side by side in `rect`, a gap between two columns
-    /// and between a letter and its field.
-    fn columns(look: &Look, rect: Rect) -> [(Rect, Rect); AXES] {
+    /// The column of each value side by side in `rect`, a gap between two: its letter and its
+    /// field.
+    fn columns(look: &Look, rect: Rect) -> [Rect; AXES] {
         let axes = AXES as i64;
         let width = (rect.w - (axes - 1) * look.gap) / axes;
-        let letter = look.letter_slot.0;
         std::array::from_fn(|index| {
-            let x = rect.x + index as i64 * (width + look.gap);
-            (
-                Rect::new(x, rect.y, letter, rect.h),
-                Rect::new(
-                    x + letter + look.gap,
-                    rect.y,
-                    (width - letter - look.gap).max(0),
-                    rect.h,
-                ),
+            Rect::new(
+                rect.x + index as i64 * (width + look.gap),
+                rect.y,
+                width,
+                rect.h,
             )
         })
     }
 
-    /// The parts folded in `rect`: the letters and the values, the link at `lock` if any.
+    /// The parts folded in `rect`: the values with their letters, the link at `lock` if any.
     fn folded(look: &Look, rect: Rect, lock: Option<Rect>, host: ToolHost) -> Parts {
-        let columns = Self::columns(look, rect);
         Parts {
             fold: None,
-            letters: columns.map(|(letter, _)| Some(letter)),
-            fields: columns.map(|(_, field)| field),
+            letters: true,
+            fields: Self::columns(look, rect),
             lock,
             reset: None,
             holds: [None; AXES],
@@ -225,9 +220,10 @@ impl VectorField {
         parts.fold = Some(line.label);
         parts.reset = Some(line.action(look, last));
         if self.unfolded {
+            // The line of each axis names it: its value writes no letter.
+            parts.letters = false;
             for axis in 0..AXES {
                 let below = line.below(look, axis as i64 + 1);
-                parts.letters[axis] = None;
                 parts.fields[axis] = below.control;
                 parts.holds[axis] = self.holds.map(|_| below.action(look, (last - 1).max(0)));
                 parts.resets[axis] = Some(below.action(look, last));
@@ -276,12 +272,12 @@ impl VectorField {
         if over(parts.fold) {
             return Cursor::Pointer;
         }
-        parts
-            .fields
-            .iter()
-            .zip(&self.fields)
-            .find(|(rect, _)| rect.contains(point))
-            .map_or(Cursor::Default, |(_, field)| field.cursor())
+        // Over a value, its field says; over the letter before it, the arrow.
+        (0..AXES)
+            .find(|axis| {
+                framed(look, parts.fields[*axis], Self::letter(&parts, *axis)).contains(point)
+            })
+            .map_or(Cursor::Default, |axis| self.fields[axis].cursor())
     }
 
     /// Where the value of `axis` lies in the line `line`: in the line folded, on the line of the
@@ -322,9 +318,15 @@ impl VectorField {
         self.fields.iter().position(NumberField::is_editing)
     }
 
-    /// `spec` as the value of the axis `axis`: the band of its color.
-    fn axis_spec(spec: &NumberSpec, look: &Look, axis: usize) -> NumberSpec {
-        spec.axis(look.axes[axis])
+    /// The letter the value of `axis` writes before its field at `parts`: none on the line of its
+    /// own, which names it.
+    fn letter(parts: &Parts, axis: usize) -> &'static str {
+        if parts.letters { LETTERS[axis] } else { "" }
+    }
+
+    /// `spec` as the value of the axis `axis` at `parts`: the band of its color, and its letter.
+    fn axis_spec(spec: &NumberSpec, look: &Look, (parts, axis): (&Parts, usize)) -> NumberSpec {
+        spec.axis(look.axes[axis]).letter(Self::letter(parts, axis))
     }
 
     /// Takes `event` for the field alone at `rect`, each value of `spec` (its axis set here): the
@@ -440,7 +442,7 @@ impl VectorField {
         };
         let mut meant = VectorIntent::None;
         for (axis, (field, field_rect)) in self.fields.iter_mut().zip(parts.fields).enumerate() {
-            let axis_spec = Self::axis_spec(spec, look, axis);
+            let axis_spec = Self::axis_spec(spec, look, (parts, axis));
             let intent = field.event(event, field_rect, &axis_spec, look, text);
             if intent != Intent::None && meant == VectorIntent::None {
                 meant = VectorIntent::Axis(axis, intent);
@@ -453,7 +455,7 @@ impl VectorField {
         if let Some(next) = tabbed
             && self.editing().is_none()
         {
-            self.fields[next].start_typing(&Self::axis_spec(spec, look, next), look);
+            self.fields[next].start_typing(&Self::axis_spec(spec, look, (parts, next)), look);
         }
         meant
     }
@@ -530,27 +532,12 @@ impl VectorField {
         spec: &NumberSpec,
         parts: &Parts,
     ) {
-        let style = look.menu_style;
         for (axis, field) in self.fields.iter_mut().enumerate() {
-            if let Some(slot) = parts.letters[axis] {
-                let letter = LETTERS[axis];
-                let width = text.width(style, letter);
-                text.draw(
-                    canvas,
-                    (
-                        slot.x + (slot.w - width) / 2,
-                        text.centred(style, slot.y, slot.h),
-                    ),
-                    style,
-                    look.faded(look.muted, field.disabled),
-                    letter,
-                );
-            }
             field.draw(
                 canvas,
                 text,
                 look,
-                &Self::axis_spec(spec, look, axis),
+                &Self::axis_spec(spec, look, (parts, axis)),
                 parts.fields[axis],
             );
         }

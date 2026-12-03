@@ -288,13 +288,13 @@ impl ColorField {
     ) -> Cursor {
         let frame = Rect::new(0, 0, size.0, size.1);
         let (picker, buttons) = Self::window_parts((text, look), frame, words);
-        if let Some((field, _)) = self
-            .channels
-            .iter()
-            .zip(picker.channels)
-            .find(|(_, rect)| rect.contains(point))
-        {
-            return field.cursor();
+        // Over a value, its field says; over the letter before it, the arrow.
+        if let Some(index) = (0..picker.channels.len()).find(|index| {
+            channel_spec(*index)
+                .framed(look, picker.channels[*index])
+                .contains(point)
+        }) {
+            return self.channels[index].cursor();
         }
         let pressed = [picker.square, picker.hue]
             .into_iter()

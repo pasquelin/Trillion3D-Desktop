@@ -528,6 +528,56 @@ fn a_run_of_arrows_on_the_box_of_a_slider_is_given_by_the_press_or_the_typing_af
 }
 
 #[test]
+fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_vector() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0).letter("R");
+    let rect = Rect::new(0, 0, 120, look.control);
+    let draw = |draw: &dyn Fn(&mut Canvas)| {
+        let mut canvas = canvas(120, look.control as u32);
+        canvas.fill(0, 0, 120, look.control, look.panel);
+        draw(&mut canvas);
+        canvas
+    };
+    let drawn = draw(&|canvas| NumberField::new(12.0).draw(canvas, &text, &look, &spec, rect));
+    let (slot, space) = look.letter_slot;
+    let middle = look.control / 2;
+    assert!(
+        (0..slot).any(|x| (0..look.control).any(|y| drawn.pixel(x, y) != Some(look.panel))),
+        "the letter in its slot"
+    );
+    assert_eq!(
+        drawn.pixel(slot, middle),
+        Some(look.panel),
+        "out of the frame"
+    );
+    assert_eq!(
+        drawn.pixel(slot + space, middle),
+        Some(look.field_edge),
+        "the frame after the slot and its space"
+    );
+    // The first value of a vector three times as wide: the same letter, the same frame.
+    let wide = Rect::new(0, 0, 3 * 120 + 2 * look.gap, look.control);
+    let vector = draw(&|canvas| {
+        VectorField::new([12.0; 3], false).draw(
+            canvas,
+            &text,
+            &look,
+            &NumberSpec::new(1.0, 0),
+            wide,
+        );
+    });
+    let first_axis = draw(&|canvas| {
+        let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]).letter("X");
+        NumberField::new(12.0).draw(canvas, &text, &look, &spec, rect);
+    });
+    for x in 0..120 {
+        for y in 0..look.control {
+            assert_eq!(vector.pixel(x, y), first_axis.pixel(x, y), "{x}, {y}");
+        }
+    }
+}
+
+#[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);

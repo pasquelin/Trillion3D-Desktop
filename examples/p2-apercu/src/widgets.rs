@@ -605,7 +605,8 @@ pub(crate) struct Look {
     pub(crate) glyph_small: i64,
     /// The band of an axis at the start of a field.
     pub(crate) axis_band: i64,
-    /// The slot of the letter of an axis before a value, and the space between it and the value.
+    /// The slot of the letter of an axis before the field of a value, and the space between it and
+    /// the field.
     pub(crate) letter_slot: (i64, i64),
     /// The height of the rail of a slider.
     pub(crate) slider_rail: i64,
@@ -923,7 +924,7 @@ impl Look {
             glyph_row: px(theme::ICON_SMALL),
             glyph_small: px(theme::ICON_TINY),
             axis_band: px(theme::AXIS_BAND),
-            letter_slot: (px(theme::GAP), px(theme::GAP / 4.0)),
+            letter_slot: (px(theme::GAP), px(theme::GAP)),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
             slider_keyboard_steps: 100.0,

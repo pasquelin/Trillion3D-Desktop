@@ -44,7 +44,8 @@ pub(crate) struct NumberSpec {
     pub(crate) decimals: usize,
     /// The color of the band of an axis at the start of the field, if it is one.
     pub(crate) axis: Option<Pixel>,
-    /// The letter of the axis, written muted before the value (the color alone names nothing).
+    /// The letter of the axis, written muted before the field, out of its frame (the color alone
+    /// names nothing).
     pub(crate) letter: &'static str,
     /// Whether what is typed is kept as typed (bounds and step apply to drags and arrows only).
     pub(crate) exact_typing: bool,
@@ -77,9 +78,15 @@ impl NumberSpec {
         }
     }
 
-    /// The same, the letter `letter` of its axis written before the value.
+    /// The same, the letter `letter` of its axis written before the field, in a slot of the room
+    /// the field is given.
     pub(crate) const fn letter(self, letter: &'static str) -> Self {
         Self { letter, ..self }
+    }
+
+    /// The frame of a field of this number given `rect` ([`framed`]).
+    pub(crate) fn framed(&self, look: &Look, rect: Rect) -> Rect {
+        framed(look, rect, self.letter)
     }
 
     /// `value` within the bounds, its decimals rounded: what a drag or an arrow gives.
@@ -226,7 +233,7 @@ impl NumberField {
         let closed = self.run && !matches!(event, Event::Move(..) | Event::Tick(_));
         // Read before the event: a press or a typing it starts takes the value as its own start.
         let moved = self.value != self.before;
-        let meant = self.box_pointer(event, rect, spec, look);
+        let meant = self.box_pointer(event, spec.framed(look, rect), spec, look);
         if closed {
             self.run = false;
             if meant == Intent::None && moved {
@@ -353,6 +360,7 @@ impl NumberField {
         look: &Look,
         text: &Text,
     ) -> Intent {
+        let rect = spec.framed(look, rect);
         self.field.set_style(look.value_style);
         if self.disabled {
             self.press = None;
@@ -496,7 +504,8 @@ impl NumberField {
         Some(spec.snap(value))
     }
 
-    /// Draws the field at `rect`.
+    /// Draws the field at `rect`: the letter of its axis in its slot, if it has one, then its
+    /// frame.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -506,30 +515,42 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
+        let rect = self.draw_letter(canvas, (text, look), spec, rect);
         self.field.set_style(look.value_style);
         let edge = self.is_editing().then_some(look.text);
         paint::field_frame(canvas, look, rect, disabled, edge);
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, (axis, disabled));
         }
-        let inner = inner(rect, spec, look);
-        let style = look.value_style;
+        self.draw_value(canvas, (text, look), spec, inner(rect, spec, look));
+    }
+
+    /// Draws the letter of the axis of `spec`, if it has one, in its slot at the start of `rect`:
+    /// muted, centred, in the words of a label (the color alone names nothing). Gives the frame of
+    /// the field.
+    fn draw_letter(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        spec: &NumberSpec,
+        rect: Rect,
+    ) -> Rect {
         if !spec.letter.is_empty() {
-            let (slot, space) = look.letter_slot;
-            let letter_x = inner.x - space - slot;
+            let style = look.menu_style;
+            let slot = look.letter_slot.0;
             let width = text.width(style, spec.letter);
             text.draw(
                 canvas,
                 (
-                    letter_x + (slot - width) / 2,
-                    text.centred(style, inner.y, inner.h),
+                    rect.x + (slot - width) / 2,
+                    text.centred(style, rect.y, rect.h),
                 ),
                 style,
-                look.faded(look.muted, disabled),
+                look.faded(look.muted, self.disabled),
                 spec.letter,
             );
         }
-        self.draw_value(canvas, (text, look), spec, inner);
+        spec.framed(look, rect)
     }
 
     /// Draws the field at `rect` as the box of a slider: the one frame of a field and, behind its
@@ -543,6 +564,7 @@ impl NumberField {
         rect: Rect,
     ) {
         let disabled = self.disabled;
+        let rect = self.draw_letter(canvas, (text, look), spec, rect);
         self.field.set_style(look.value_style);
         let edge = self.is_editing().then_some(look.text);
         paint::field_frame(canvas, look, rect, disabled, edge);
@@ -626,23 +648,32 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
     Some(spec.constrain(value + steps * spec.step))
 }
 
-/// The room of the text of the field at `rect`.
+/// The frame of a field of a number given `rect`, `letter` the letter of its axis: all of it with
+/// no letter, else what the slot of the letter and the space after it leave.
+pub(super) fn framed(look: &Look, rect: Rect, letter: &str) -> Rect {
+    if letter.is_empty() {
+        return rect;
+    }
+    let (slot, space) = look.letter_slot;
+    Rect::new(
+        rect.x + slot + space,
+        rect.y,
+        (rect.w - slot - space).max(0),
+        rect.h,
+    )
+}
+
+/// The room of the text of the field framed at `rect`.
 fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     let band = if spec.axis.is_some() {
         look.axis_band
     } else {
         0
     };
-    // The letter of an axis: a slot before the value.
-    let letter = if spec.letter.is_empty() {
-        0
-    } else {
-        look.letter_slot.0 + look.letter_slot.1
-    };
     Rect::new(
-        rect.x + look.input_padding + band + letter,
+        rect.x + look.input_padding + band,
         rect.y,
-        rect.w - 2 * look.input_padding - band - letter,
+        rect.w - 2 * look.input_padding - band,
         rect.h,
     )
 }
