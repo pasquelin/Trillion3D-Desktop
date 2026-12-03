@@ -453,7 +453,8 @@ pub struct BoundaryReport {
     pub woke: bool,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
-    /// for a pass of node S2, which ranges no read.
+    /// for a pass of node S2, which ranges no read, and for a boundary that ranged no read
+    /// and left none with node 2: nothing reads it then, and no clock is read for it.
     pub reads_deadline: Nanos,
 }
 
@@ -624,10 +625,21 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         mut hook,
     } = input;
     let mut report = BoundaryReport::default();
-    let start = registry.clock.now().0;
     let budget_ns = budget.budget_ns();
-    report.reads_deadline =
-        Nanos(budget_ns.map_or(u64::MAX, |budget_ns| start.saturating_add(budget_ns)));
+    // The instant the boundary began, read at its first use only: the open gestures, or,
+    // under a budget, the first piece of work (an envelope waiting, a call held or taken, a
+    // read finished or still with node 2, a game action dated). A boundary with nothing to
+    // do reads no clock.
+    let mut start = None;
+    if !commands.gestures.open.is_empty()
+        || (budget_ns.is_some()
+            && !(commands.waiting.is_empty()
+                && commands.deferred.is_empty()
+                && commands.again.is_empty()
+                && commands.dated.is_empty()))
+    {
+        began(registry, &mut start);
+    }
     let mut woke = false;
     // Its calls rank after those of the step already ranked (the commands of the systems, a
     // boundary of a lot without a step); otherwise the ranks of the step start here.
@@ -658,17 +670,20 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     if !registry.sleepers.is_empty() {
         registry.wake_sleepers(track, tick);
     }
-    let gesture_max_ns =
-        u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
-    commands.gestures.expire(start, gesture_max_ns, |gesture| {
-        registry.emit_core(
-            CoreTopic::GestureClosed,
-            track,
-            tick,
-            crate::ids::InvocationId::NONE,
-            [gesture.0, GESTURE_EXPIRED, 0],
-        );
-    });
+    if !commands.gestures.open.is_empty() {
+        let gesture_max_ns =
+            u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
+        let now = began(registry, &mut start);
+        commands.gestures.expire(now, gesture_max_ns, |gesture| {
+            registry.emit_core(
+                CoreTopic::GestureClosed,
+                track,
+                tick,
+                crate::ids::InvocationId::NONE,
+                [gesture.0, GESTURE_EXPIRED, 0],
+            );
+        });
+    }
     // 1. The envelopes left waiting, then the reads finished by node 2.
     report.passed_on = flush_waiting(registry, &mut commands.waiting);
     woke |= report.passed_on > 0;
@@ -686,6 +701,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         reads.pending.len() + reads.finished.len()
     })
     .unwrap_or(0);
+    // Reads still with node 2 take the deadline of this boundary.
+    if in_flight > 0 && budget_ns.is_some() {
+        began(registry, &mut start);
+    }
     // 2. The calls not over at the last boundary first, then those of the surfaces: every
     // accepted call has a place for its envelope.
     while let Some(envelope) = commands.again.pop_back() {
@@ -707,6 +726,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         let Some(envelope) = inbound.inbound.pop() else {
             break;
         };
+        if budget_ns.is_some() {
+            began(registry, &mut start);
+        }
         if envelope.kind == CallKind::SourceEnded {
             let source = envelope.invocation.source;
             crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
@@ -747,12 +769,19 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             &mut woke,
         );
     }
-    // 4. The other calls, in their order of arrival, under the budget.
+    // 4. The other calls, in their order of arrival, under the budget. The clock is read
+    // only under a budget: the end of a call timed just before is the instant the next one
+    // is judged at, read once for both.
+    let mut last_end = None;
     while let Some(mut envelope) = commands.deferred.pop_front() {
-        let now = registry.clock.now().0;
+        let ended = last_end.take();
         if let Some(budget_ns) = budget_ns
             && report.applied > 0
-            && now.saturating_sub(start) >= budget_ns
+            && {
+                let start = began(registry, &mut start);
+                let now = ended.unwrap_or_else(|| boundary_clock(registry));
+                now.saturating_sub(start) >= budget_ns
+            }
         {
             commands.deferred.push_front(envelope);
             report.deferred_by_budget = u32::try_from(commands.deferred.len()).unwrap_or(u32::MAX);
@@ -854,7 +883,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 continue;
             }
         }
-        let began = registry.clock.now().0;
+        let call_began = budget_ns.map(|_| boundary_clock(registry));
         let ran = apply_one(
             registry,
             &mut envelope,
@@ -864,20 +893,24 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             tick,
             track,
             commands,
+            call_began,
         );
         if ran == Ran::Again {
             commands.again.push_back(envelope);
             report.applied += 1;
             continue;
         }
-        let took = registry.clock.now().0.saturating_sub(began);
-        if budget_ns.is_some_and(|budget_ns| took > budget_ns) {
-            report.slow += 1;
-            registry
-                .counters
-                .slow_commands
-                .fetch_add(1, Ordering::Relaxed);
-            envelope.warnings.push(codes::SLOW_AT_BOUNDARY);
+        if let (Some(budget_ns), Some(call_began)) = (budget_ns, call_began) {
+            let call_ended = boundary_clock(registry);
+            last_end = Some(call_ended);
+            if call_ended.saturating_sub(call_began) > budget_ns {
+                report.slow += 1;
+                registry
+                    .counters
+                    .slow_commands
+                    .fetch_add(1, Ordering::Relaxed);
+                envelope.warnings.push(codes::SLOW_AT_BOUNDARY);
+            }
         }
         report.applied += 1;
         record_call(registry, commands, &envelope, tick);
@@ -906,7 +939,27 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         registry.wake();
     }
     report.woke = woke;
+    // Without a limit, no deadline; under one, its end from the instant the boundary began.
+    // A boundary that never read it ranged no read and holds none: nothing reads its
+    // deadline, which stays zero.
+    report.reads_deadline = Nanos(match (budget_ns, start) {
+        (None, _) => u64::MAX,
+        (Some(budget_ns), Some(start)) => start.saturating_add(budget_ns),
+        (Some(_), None) => 0,
+    });
     report
+}
+
+/// A read of the clock of the registry by node 1.
+fn boundary_clock(registry: &Registry) -> u64 {
+    #[cfg(test)]
+    crate::probe::count(crate::probe::Probe::BoundaryClock);
+    registry.clock.now().0
+}
+
+/// The instant the boundary began: read at its first use, then kept.
+fn began(registry: &Registry, start: &mut Option<u64>) -> u64 {
+    *start.get_or_insert_with(|| boundary_clock(registry))
 }
 
 /// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
@@ -1237,7 +1290,8 @@ fn apply_job_end(
     ran
 }
 
-/// Applies one call of a surface on the world of its track.
+/// Applies one call of a surface on the world of its track; `began`, the instant node 1
+/// read as it began the call, when it timed it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -1251,6 +1305,7 @@ fn apply_one(
     tick: TickIndex,
     track: TrackId,
     commands: &mut TrackCommands,
+    began: Option<u64>,
 ) -> Ran {
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
         envelope.fail(crate::gate::internal());
@@ -1267,6 +1322,7 @@ fn apply_one(
             args.as_ref(),
             commands,
             tick,
+            began,
         )),
         _ => None,
     };
@@ -1389,7 +1445,9 @@ fn edit_document(decl: &'static CommandDecl, args: &dyn Reflect) -> Option<Docum
 }
 
 /// The group of the step of an `edit` call: a command of gesture opens, feeds and closes
-/// its gesture by its argument `phase` (`begin`, `update`, `end`).
+/// its gesture by its argument `phase` (`begin`, `update`, `end`). A gesture it opens is
+/// opened at `began`, the instant the call began, or at a read of the clock when node 1 did
+/// not time the call.
 fn gesture_group(
     registry: &Registry,
     envelope: &Envelope,
@@ -1397,6 +1455,7 @@ fn gesture_group(
     args: &dyn Reflect,
     commands: &mut TrackCommands,
     tick: TickIndex,
+    began: Option<u64>,
 ) -> Result<(StepGroup, Option<(DocumentId, GestureId)>), CommandError> {
     let source = envelope.invocation.source;
     let phase = decl.gesture.map(|_| {
@@ -1443,8 +1502,6 @@ fn gesture_group(
     let Some(phase) = phase else {
         return Ok((envelope.group, None));
     };
-    let now = registry.clock.now().0;
-    let max_open = LiveSettings::get(&registry.live.gesture_max_open);
     // Every phase joins the open gesture of the source, or opens one.
     let id = match commands.gestures.of(source, decl.name) {
         Some(open) => open.id,
@@ -1454,7 +1511,10 @@ fn gesture_group(
                 None,
                 source,
                 Cow::Borrowed(decl.name),
-                (now, max_open),
+                (
+                    began.unwrap_or_else(|| boundary_clock(registry)),
+                    LiveSettings::get(&registry.live.gesture_max_open),
+                ),
                 false,
                 &registry.counters.groups,
             )

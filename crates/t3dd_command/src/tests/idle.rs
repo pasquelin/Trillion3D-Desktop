@@ -94,3 +94,68 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn an_idle_boundary_reads_no_clock() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for budget in [
+        track.budget,
+        crate::settings::BoundaryBudget::with_defaults(STEP_NS),
+    ] {
+        track.budget = budget;
+        let read = counted_during(Probe::BoundaryClock, || {
+            for _ in 0..IDLE_STEPS {
+                track.step(&registry);
+            }
+        });
+        assert_eq!(read, 0, "reads of the clock with nothing to do");
+    }
+    // Two calls under a budget: the start, then the beginning and the end of each; the end
+    // of the first is the instant the second is judged at.
+    queue_set(&registry, &mut source, 1)?;
+    queue_set(&registry, &mut source, 2)?;
+    let read = counted_during(Probe::BoundaryClock, || {
+        track.step(&registry);
+    });
+    assert_eq!(read, 5);
+    assert_eq!(track.world.value, 2);
+    // Without a limit, no call is timed.
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 0,
+        ..track.budget
+    };
+    queue_set(&registry, &mut source, 3)?;
+    queue_set(&registry, &mut source, 4)?;
+    let read = counted_during(Probe::BoundaryClock, || {
+        track.step(&registry);
+    });
+    assert_eq!(read, 0);
+    assert_eq!(track.world.value, 4);
+    assert_eq!(drain(&registry).len(), 4);
+    Ok(())
+}
+
+#[test]
+fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.budget = crate::settings::BoundaryBudget::with_defaults(STEP_NS);
+    let budget_ns = track.budget.budget_ns().ok_or("a budget with a limit")?;
+    let mut source = interface();
+    let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}"));
+    // Node 2 plays nothing: the read stays in the table.
+    assert_eq!(track.step_leaving_reads(&registry).reads, 1);
+    // The next boundary has nothing else to do; the read still waits, under its deadline.
+    let before = registry.clock.now().0;
+    let report = track.step_leaving_reads(&registry);
+    let after = registry.clock.now().0;
+    assert_eq!(report.reads, 0);
+    let deadline = report.reads_deadline.0;
+    assert!(
+        (before + budget_ns..=after + budget_ns).contains(&deadline),
+        "{before} + {budget_ns} <= {deadline} <= {after} + {budget_ns}"
+    );
+    Ok(())
+}

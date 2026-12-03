@@ -11,10 +11,12 @@ pub(crate) enum Probe {
     FinishedPop,
     /// A pop tried on the inbound queue of a track, by node 1.
     InboundPop,
+    /// A read of the clock of the registry by node 1.
+    BoundaryClock,
 }
 
 /// The number of probes.
-const PROBES: usize = 2;
+const PROBES: usize = 3;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
