@@ -825,11 +825,31 @@ fn watch(
         match backend.wait_any(&armed, timeout) {
             WaitOutcome::Lost => {
                 lost(shared, &mut wakes, &mut tools, requester);
-                return;
+                break;
             }
-            WaitOutcome::Cut => return,
+            WaitOutcome::Cut => break,
             WaitOutcome::Reached | WaitOutcome::TimedOut => {}
         }
+    }
+    // Ended: nothing serves them any more, so each handle armed is woken and each tool that
+    // waits is woken, its place given back; a tool rereads its value, then waits alone.
+    let_go_of_waits(shared, &mut wakes, &mut tools);
+}
+
+/// Wakes every handle armed and every tool that waits, those the watcher took and those still
+/// in their boxes, and gives each place back: when the device is lost, and as the watcher ends.
+fn let_go_of_waits(shared: &WatchShared, wakes: &mut Vec<WakeArm>, tools: &mut Vec<ValueWaiter>) {
+    for arm in wakes.drain(..) {
+        arm.wake.wake();
+    }
+    for waiter in tools.drain(..) {
+        shared.tools.give_back(&waiter);
+    }
+    while let Some(arm) = shared.wakes.pop() {
+        arm.wake.wake();
+    }
+    while let Some(waiter) = shared.tools.values.pop() {
+        shared.tools.give_back(&waiter);
     }
 }
 
@@ -938,28 +958,14 @@ fn lost(
     tools: &mut Vec<ValueWaiter>,
     requester: Option<&ServiceRequester>,
 ) {
-    for arm in wakes.drain(..) {
-        arm.wake.wake();
-    }
-    for waiter in tools.drain(..) {
-        shared.tools.give_back(&waiter);
-    }
-    let empty_boxes = || {
-        while let Some(arm) = shared.wakes.pop() {
-            arm.wake.wake();
-        }
-        while let Some(waiter) = shared.tools.values.pop() {
-            shared.tools.give_back(&waiter);
-        }
-    };
-    empty_boxes();
+    let_go_of_waits(shared, wakes, tools);
     if let Some(requester) = requester {
         requester.request();
     }
     // Idle from now on: each arm wakes it, and its handle is woken at once.
     shared.idle.store(true, Ordering::SeqCst);
     while !shared.stop.load(Ordering::SeqCst) {
-        empty_boxes();
+        let_go_of_waits(shared, wakes, tools);
         thread::park();
     }
 }
@@ -1370,6 +1376,30 @@ mod tests {
                 == Some(codes::WAIT_TIMED_OUT)
         });
         assert!(given_back, "the place of the lapsed wait is given back");
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_watcher_that_ends_lets_go_of_its_waits() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let point = submitted(&device);
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || device.wait_until(point, nanos(BOUND)))
+        };
+        assert!(until(|| admitted(&device) == 1), "the wait is admitted");
+        // The watcher ends, cut, its value not reached: it wakes the tool and gives its place
+        // back, which no one would serve any more.
+        device.backend_ref().cut_wait();
+        assert!(
+            until(|| admitted(&device) == 0),
+            "the place of the wait is given back as the watcher ends"
+        );
+        reach(&device, point);
+        assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(()));
         drop(device);
         scheduler.stop();
         Ok(())
