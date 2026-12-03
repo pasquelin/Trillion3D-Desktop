@@ -1491,10 +1491,12 @@ pub mod preview {
         } else if keys.is_empty() {
             super::Held::Given(None)
         } else {
-            super::Held::Given(Some(super::read_combination(keys).ok_or_else(|| {
+            // Keys no press makes would leave the place unplayable.
+            let combination = super::read_combination(keys).filter(|read| super::pressable(*read));
+            super::Held::Given(Some(combination.ok_or_else(|| {
                 refuse(
                     &codes::BAD_KEYS,
-                    t3dd_base::message!("these keys write no combination"),
+                    t3dd_base::message!("these keys write no combination a key pressed makes"),
                 )
             })?))
         };
@@ -2211,9 +2213,9 @@ impl Shortcuts {
     }
 }
 
-/// The combination a key pressed makes, as a capture reads it: a key a control reads, with the
-/// keys held; else the sign it types, alone or with Shift. None with Control held, which no
-/// combination holds.
+/// The combination a key pressed makes, as a capture reads it: a key a control reads, or the
+/// space bar, with the keys held; else the sign it types, alone or with Shift. None with Control
+/// held, which no combination holds.
 fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
     if modifiers.control_key() {
         return None;
@@ -2223,10 +2225,57 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
         return Some((key, mods));
     }
     match logical {
+        Key::Named(NamedKey::Space) => Some((crate::widgets::Key::Space, mods)),
         Key::Character(text) if !mods.command => crate::widgets::single_key(text),
         _ => None,
     }
 }
+
+/// Whether a key pressed makes `combination` ([`pressed`]): a shortcut given it can play. Not a
+/// letter with Option and without Command (the key types another sign), nor a sign with Shift
+/// that types another (Shift and 1 type `!`).
+fn pressable((key, mods): Combination) -> bool {
+    use crate::widgets::Key as Read;
+    let mut modifiers = ModifiersState::empty();
+    modifiers.set(ModifiersState::SHIFT, mods.shift);
+    modifiers.set(ModifiersState::SUPER, mods.command);
+    modifiers.set(ModifiersState::ALT, mods.alt);
+    let mut sign = [0; 4];
+    let logical = match key {
+        Read::Letter(letter) => {
+            let typed = if mods.shift {
+                crate::widgets::capital_letter(letter)
+            } else {
+                letter
+            };
+            Key::Character(typed.encode_utf8(&mut sign).into())
+        }
+        Read::Space => Key::Named(NamedKey::Space),
+        named => match NAMED_KEYS.iter().find(|(_, read)| *read == named) {
+            Some((name, _)) => Key::Named(*name),
+            None => return false,
+        },
+    };
+    pressed(&logical, modifiers) == Some((key, mods))
+}
+
+/// The keys of a name a control reads, by their names on the keyboard.
+const NAMED_KEYS: [(NamedKey, crate::widgets::Key); 14] = [
+    (NamedKey::Enter, crate::widgets::Key::Enter),
+    (NamedKey::Escape, crate::widgets::Key::Escape),
+    (NamedKey::Tab, crate::widgets::Key::Tab),
+    (NamedKey::Backspace, crate::widgets::Key::Backspace),
+    (NamedKey::Delete, crate::widgets::Key::Delete),
+    (NamedKey::ArrowLeft, crate::widgets::Key::Left),
+    (NamedKey::ArrowRight, crate::widgets::Key::Right),
+    (NamedKey::ArrowUp, crate::widgets::Key::Up),
+    (NamedKey::ArrowDown, crate::widgets::Key::Down),
+    (NamedKey::Home, crate::widgets::Key::Home),
+    (NamedKey::End, crate::widgets::Key::End),
+    (NamedKey::PageUp, crate::widgets::Key::PageUp),
+    (NamedKey::PageDown, crate::widgets::Key::PageDown),
+    (NamedKey::F2, crate::widgets::Key::Rename),
+];
 
 /// The modifiers as the controls read them.
 pub(crate) fn mods_of(modifiers: ModifiersState) -> crate::widgets::Mods {
@@ -2241,28 +2290,17 @@ pub(crate) fn control_key(
     logical: &Key,
     mods: crate::widgets::Mods,
 ) -> Option<crate::widgets::Key> {
-    use crate::widgets::Key as Read;
-    Some(match logical {
-        Key::Named(NamedKey::Enter) => Read::Enter,
-        Key::Named(NamedKey::Escape) => Read::Escape,
-        Key::Named(NamedKey::Tab) => Read::Tab,
-        Key::Named(NamedKey::Backspace) => Read::Backspace,
-        Key::Named(NamedKey::Delete) => Read::Delete,
-        Key::Named(NamedKey::ArrowLeft) => Read::Left,
-        Key::Named(NamedKey::ArrowRight) => Read::Right,
-        Key::Named(NamedKey::ArrowUp) => Read::Up,
-        Key::Named(NamedKey::ArrowDown) => Read::Down,
-        Key::Named(NamedKey::Home) => Read::Home,
-        Key::Named(NamedKey::End) => Read::End,
-        Key::Named(NamedKey::PageUp) => Read::PageUp,
-        Key::Named(NamedKey::PageDown) => Read::PageDown,
-        Key::Named(NamedKey::F2) => Read::Rename,
+    match logical {
+        Key::Named(name) => NAMED_KEYS
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, read)| *read),
         // Shift held writes the letter in capitals: its small case, as a capture keeps it.
-        Key::Character(text) if mods.command => {
-            Read::Letter(crate::widgets::small_letter(text.chars().next()?))
-        }
-        _ => return None,
-    })
+        Key::Character(text) if mods.command => Some(crate::widgets::Key::Letter(
+            crate::widgets::small_letter(text.chars().next()?),
+        )),
+        _ => None,
+    }
 }
 
 /// The combination the words `words` write, as the page of the shortcuts writes one: the signs
@@ -2827,6 +2865,47 @@ mod tests {
         );
         let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
         assert!(host.call_json("preview.shortcut.set", &past).is_some());
+    }
+
+    /// Keys no press makes are refused (a letter with Option alone types another sign; Shift and
+    /// 1 type `!`); the space bar, alone or held with others, is a key a shortcut is given; every
+    /// key by default is one a press makes.
+    #[test]
+    fn a_shortcut_is_given_only_keys_a_press_makes() {
+        let (mut host, mut session) = opened();
+        let Some(pause) = bound_rank(Action::TogglePause) else {
+            panic!("a key plays the pause");
+        };
+        for keys in ["⌥P", "⇧1"] {
+            let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "␣"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+        let space = Key::Named(NamedKey::Space);
+        let place = PhysicalKey::Code(KeyCode::Space);
+        assert_eq!(
+            session.key_action(&space, place, ModifiersState::empty()),
+            Some(Action::TogglePause)
+        );
+        for action in BOUND {
+            for combination in defaults(action).into_iter().flatten() {
+                assert!(pressable(combination), "{action:?}: {combination:?}");
+            }
+        }
+        let option_p = (crate::widgets::Key::Letter('p'), crate::widgets::Mods::NONE);
+        assert!(!pressable((option_p.0, option_p.1.with_alt(true))));
+        assert!(pressable((
+            option_p.0,
+            option_p.1.with_alt(true).with_command(true)
+        )));
     }
 
     /// A sign that makes more or fewer boxes plays alone or with Shift; with Command, Control or
