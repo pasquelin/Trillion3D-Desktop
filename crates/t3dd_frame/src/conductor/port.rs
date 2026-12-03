@@ -261,35 +261,12 @@ mod tests {
     }
 
     /// The port wakes the conductor by the kinds it was last given: an image that did not ask
-    /// to wake it wakes it only once images are awaited.
+    /// to wake it wakes it only while images are awaited, whether the kinds were posed again
+    /// unchanged or changed: a pose that writes nothing when the value holds keeps the last one
+    /// written.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     #[test]
     fn the_port_wakes_by_the_kinds_it_was_given() {
-        let woken = Arc::new(AtomicBool::new(false));
-        let Some(capacity) = core::num::NonZeroUsize::new(4) else {
-            panic!("a capacity");
-        };
-        let wake = WakeHandle::of_flagged_thread(Arc::clone(&woken));
-        let port = FrameCompletionPort::new(capacity, wake);
-        let image = || {
-            let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, 1);
-            input.prepare(false);
-            Box::new(input)
-        };
-        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Step));
-        port.finish(image(), &RunReport::default(), RunOutcome::Done);
-        assert!(!woken.load(Ordering::SeqCst), "an image not awaited");
-        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Image));
-        port.finish(image(), &RunReport::default(), RunOutcome::Done);
-        assert!(woken.load(Ordering::SeqCst), "an image awaited");
-        assert_eq!(port.lost(), 0);
-    }
-
-    /// The kinds posed are those `finish` reads, whether posed again unchanged or changed:
-    /// a pose that writes nothing when the value holds keeps the last one written.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    #[test]
-    fn finish_reads_the_kinds_posed_again_or_changed() {
         let woken = Arc::new(AtomicBool::new(false));
         let Some(capacity) = core::num::NonZeroUsize::new(8) else {
             panic!("a capacity");
@@ -312,8 +289,8 @@ mod tests {
             input.prepare(false);
             port.finish(Box::new(input), &RunReport::default(), RunOutcome::Done);
             assert_eq!(woken.swap(false, Ordering::SeqCst), wakes, "{kinds:?}");
-            let _ = port.take();
         }
+        assert_eq!(port.lost(), 0);
     }
 
     /// An input that counts its drops, marked so that it is known when it comes back.
