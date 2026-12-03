@@ -668,8 +668,10 @@ pub(crate) fn deadline_of(device: &GpuDevice) -> Instant {
 pub(crate) struct PngExported {
     /// The path written; empty in a dry run.
     pub(crate) path: String,
-    /// The width and height of the image.
-    pub(crate) extent: [u32; EXTENT_AXES],
+    /// The width of the image.
+    pub(crate) width: u32,
+    /// The height of the image.
+    pub(crate) height: u32,
     /// The bytes of the file.
     pub(crate) bytes: u64,
     /// The hash of the content of the file.
@@ -690,7 +692,8 @@ pub(crate) fn export_png(
     path: &StoragePath,
     ctx: &mut JobCtx<'_>,
 ) -> Result<PngExported, CommandError> {
-    let (file, extent) = texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+    let (file, [width, height]) =
+        texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
     drop(device);
     let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
     let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
@@ -702,7 +705,8 @@ pub(crate) fn export_png(
         } else {
             path.to_text()
         },
-        extent,
+        width,
+        height,
         bytes,
         hash,
     })
@@ -715,8 +719,8 @@ mod set {
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::{
-        DeviceObject, ReadPart, deadline_of, device_of_job, export_path, export_png, gpu_refusal,
-        hand_the_device, named, read_of, read_tight, role_named,
+        DeviceObject, PngExported, ReadPart, deadline_of, device_of_job, export_path, export_png,
+        gpu_refusal, hand_the_device, named, read_of, read_tight, role_named,
     };
     use crate::model::error::GpuError;
     use crate::queue::QueueRole;
@@ -1012,14 +1016,19 @@ mod set {
                 what: "an export of a resource that is not a texture",
             }));
         };
-        let exported = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
-        let [width, height] = exported.extent;
-        *result = TextureExported {
-            path: exported.path,
+        let PngExported {
+            path,
             width,
             height,
-            bytes: exported.bytes,
-            hash: exported.hash,
+            bytes,
+            hash,
+        } = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+        *result = TextureExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
         };
         Ok(JobStep::Done)
     }

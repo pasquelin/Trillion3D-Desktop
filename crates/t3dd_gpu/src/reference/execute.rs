@@ -273,10 +273,14 @@ impl ReserveBook {
         u64::from(self.opened) + u64::try_from(self.in_flight.len()).unwrap_or(u64::MAX)
     }
 
-    /// Gives back the reserves whose values are reached, then takes out of the places the
-    /// reserves owed that are free.
-    fn settle(&mut self, reached: impl Fn(u64) -> bool) {
-        while self.in_flight.front().is_some_and(|value| reached(*value)) {
+    /// Gives back the reserves whose values are reached, the main queue at `completed`, then
+    /// takes out of the places the reserves owed that are free.
+    fn settle(&mut self, completed: u64) {
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|value| *value <= completed)
+        {
             self.in_flight.pop_front();
         }
         let free = u64::from(self.capacity).saturating_sub(self.held());
@@ -285,9 +289,9 @@ impl ReserveBook {
         self.owed -= out;
     }
 
-    /// Takes a reserve, the book settled first.
-    fn take(&mut self, reached: impl Fn(u64) -> bool) -> Result<(), GpuError> {
-        self.settle(reached);
+    /// Takes a reserve, the book settled first, the main queue at `completed`.
+    fn take(&mut self, completed: u64) -> Result<(), GpuError> {
+        self.settle(completed);
         if self.held() >= u64::from(self.capacity) {
             return Err(GpuError::PoolExhausted {
                 reservoir: "background",
@@ -345,7 +349,8 @@ impl PresentReach {
     pub(super) fn take_reserves(&self, reserves: u32) {
         let mut book = self.book();
         book.owed = book.owed.saturating_add(reserves);
-        book.settle(|_| false);
+        // No value known reached: only the places free now.
+        book.settle(0);
     }
 
     /// Checks `output` for a copy into an image of `format` and `extent`: a texture of this
@@ -1348,22 +1353,11 @@ impl ReferenceDevice {
             .any(|wait| self.objects.completed(wait.queue) >= wait.value)
     }
 
-    /// Whether `value` of the main queue is reached.
-    fn main_reached(&self, value: u64) -> bool {
-        self.objects
-            .reached(NativeWait {
-                queue: REFERENCE_MAIN,
-                value,
-            })
-            .unwrap_or(false)
-    }
-
     /// At the service point: gives back the background reserves whose values are reached, and
     /// takes out of the places the reserves of the surfaces ended that are free.
     pub(super) fn settle_reserves(&self) {
-        self.execution
-            .book()
-            .settle(|value| self.main_reached(value));
+        let completed = self.objects.completed(REFERENCE_MAIN);
+        self.execution.book().settle(completed);
     }
 
     /// Holds `queue` (`held`) or lets it go: held, a submission executes but its queue reaches
@@ -2253,7 +2247,11 @@ impl SubmitBackend for ReferenceDevice {
                 return report;
             }
         };
-        if reserve && let Err(error) = self.execution.book().take(|value| self.main_reached(value))
+        if reserve
+            && let Err(error) = self
+                .execution
+                .book()
+                .take(self.objects.completed(REFERENCE_MAIN))
         {
             // Its case given back: nothing opened.
             let _ = self.execution.end(out);

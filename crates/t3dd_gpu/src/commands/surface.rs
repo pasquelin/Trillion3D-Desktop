@@ -83,7 +83,9 @@ mod set {
     use super::{LIVE, MODE_CHOSEN, handle_of, last_output, mode_names};
     use crate::backend::surface::PresentMode;
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
-    use crate::commands::read::{device_of_job, export_path, export_png, hand_the_device};
+    use crate::commands::read::{
+        PngExported, device_of_job, export_path, export_png, hand_the_device,
+    };
     use crate::surface::table::AcquireBound;
 
     /// Fixed (format): the longest handle of a surface named in an argument, in bytes:
@@ -333,14 +335,19 @@ mod set {
         let path = export_path(&args.path)?;
         let device = device_of_job(ctx)?;
         let output = last_output(&device, &args.surface)?;
-        let exported = export_png(device, output, (0, 0), &path, ctx)?;
-        let [width, height] = exported.extent;
-        *result = SurfaceExported {
-            path: exported.path,
+        let PngExported {
+            path,
             width,
             height,
-            bytes: exported.bytes,
-            hash: exported.hash,
+            bytes,
+            hash,
+        } = export_png(device, output, (0, 0), &path, ctx)?;
+        *result = SurfaceExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
         };
         Ok(JobStep::Done)
     }

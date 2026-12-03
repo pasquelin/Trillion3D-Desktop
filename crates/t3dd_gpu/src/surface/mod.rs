@@ -465,10 +465,8 @@ impl GpuSurface {
         })?;
         self.path = path;
         self.desc = *desc;
+        // The mode asked, if any, written with the shape: one write.
         self.write_shape();
-        if desc.present_mode.is_some() {
-            self.table.write_mode(self.record, desc.present_mode);
-        }
         Ok(())
     }
 
@@ -534,6 +532,8 @@ impl GpuSurface {
     /// `gpu.path_blocked` where the API changes no mode so; `gpu.invalid_description`.
     pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), GpuError> {
         self.backend.set_present_mode(&self.target, mode)?;
+        // Kept in its description: a shape written again after it says this mode.
+        self.desc.present_mode = Some(mode);
         self.table.write_mode(self.record, Some(mode));
         Ok(())
     }
@@ -835,10 +835,9 @@ pub(crate) mod tests {
         options.surfaces.surface.max = 2;
         let device = device(&options);
         let base = reference(&device).background_reserves();
-        let pools = &options.tapes.pools;
         assert_eq!(
-            base,
-            pools.background * pools.max_growth_factor,
+            options.tapes.background_reserves().map(NonZeroU32::get),
+            Ok(base),
             "a device without a surface has the background reservoir of its family alone"
         );
         let main = device.queues().native(QueueRole::Main);

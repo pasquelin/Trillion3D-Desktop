@@ -15,6 +15,7 @@ use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::model::error::GpuError;
 use crate::model::handles::TextureId;
 use crate::queue::QueueRole;
+use crate::retire::widen;
 use crate::surface::{GpuSurface, SurfaceImage};
 use crate::tape::cut::Layout;
 use crate::tape::format::{
@@ -160,14 +161,15 @@ pub(super) fn image_let_go_comes_back(stage: &mut Stage<'_>) -> Result<CaseOutco
     drop(image);
     let again = acquired(stage, &mut surface)?;
     let mut taken = vec![again];
-    while taken.len() < usize::try_from(surface.case_bound()).unwrap_or(0) {
+    let cases = widen(surface.case_bound());
+    while taken.len() < cases {
         match surface.acquire(stage.device, NanoDuration(0)) {
             Ok(Some(image)) => taken.push(image),
             _ => break,
         }
     }
     let same = taken.first().map(SurfaceImage::case) == Some(first);
-    let none_lost = taken.len() == usize::try_from(surface.case_bound()).unwrap_or(0);
+    let none_lost = taken.len() == cases;
     Ok(seen(&[u8::from(same), u8::from(none_lost)]))
 }
 

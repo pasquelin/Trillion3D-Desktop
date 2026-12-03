@@ -105,7 +105,7 @@ struct SurfaceRecord {
     /// The state of its bound of acquisition: none yet, a delay given, or the layer's.
     acquire_state: AtomicU8,
     /// The delay given, when `acquire_state` says one.
-    acquire_bound: AtomicU64,
+    acquire_delay: AtomicU64,
     /// The handle word of the last output presented: its rank and generation; 0, none yet.
     output: AtomicU64,
     frame: AtomicU64,
@@ -364,9 +364,8 @@ impl SurfaceTable {
             record.taken.store(1, Ordering::Relaxed);
             record.output.store(0, Ordering::Relaxed);
             record.frame.store(0, Ordering::Relaxed);
-            record
-                .mode
-                .store(mode_byte(shape.desc.present_mode), Ordering::Relaxed);
+            // Chosen by the realization, unless the description asks one: written with the shape.
+            record.mode.store(MODE_CHOSEN, Ordering::Relaxed);
             write_acquire(record, AcquireBound::NotYet);
             for counter in &record.counters {
                 counter.store(0, Ordering::Relaxed);
@@ -496,13 +495,19 @@ fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
     record.path.store(shape.path as u8, Ordering::Relaxed);
     record.cases.store(shape.cases, Ordering::Relaxed);
     record.modes.store(shape.modes, Ordering::Relaxed);
+    // A mode asked is in service; none asked leaves the mode as it was.
+    if desc.present_mode.is_some() {
+        record
+            .mode
+            .store(mode_byte(desc.present_mode), Ordering::Relaxed);
+    }
 }
 
 /// Writes `bound` into `record`.
 fn write_acquire(record: &SurfaceRecord, bound: AcquireBound) {
     let (state, delay) = bound.words();
     record.acquire_state.store(state, Ordering::Relaxed);
-    record.acquire_bound.store(delay, Ordering::Relaxed);
+    record.acquire_delay.store(delay, Ordering::Relaxed);
 }
 
 /// The words of `record`, read relaxed; `None` when no surface holds it.
@@ -514,7 +519,7 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
     let output = record.output.load(Ordering::Relaxed);
     let acquire_bound = AcquireBound::of_words(
         record.acquire_state.load(Ordering::Relaxed),
-        record.acquire_bound.load(Ordering::Relaxed),
+        record.acquire_delay.load(Ordering::Relaxed),
     );
     let mut words = [0; COUNTER_WORDS];
     for (word, counter) in words.iter_mut().zip(&record.counters) {

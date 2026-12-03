@@ -931,6 +931,16 @@ impl TapeOptions {
     /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
     #[cfg(any(test, feature = "reference-backend"))]
     pub(crate) fn background_reserves(&self) -> Result<NonZeroU32, GpuError> {
+        let (background, growth) = self.background_and_growth()?;
+        Ok(background.saturating_mul(growth))
+    }
+
+    /// `gpu.pools.background` and `gpu.pools.max_growth_factor`, each checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    fn background_and_growth(&self) -> Result<(NonZeroU32, NonZeroU32), GpuError> {
         let background = nonzero_within(
             GpuPoolSettings::BACKGROUND,
             GpuPoolSettings::BACKGROUND_RANGE,
@@ -941,7 +951,7 @@ impl TapeOptions {
             GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
             self.pools.max_growth_factor,
         )?;
-        Ok(background.saturating_mul(growth))
+        Ok((background, growth))
     }
 
     /// The tapes kept, `gpu.kept.max_tapes`, checked against its range: the forms a device
@@ -987,16 +997,7 @@ impl TapeOptions {
             GpuPoolSettings::SPARE_RANGE,
             self.pools.spare,
         )?;
-        let background = nonzero_within(
-            GpuPoolSettings::BACKGROUND,
-            GpuPoolSettings::BACKGROUND_RANGE,
-            self.pools.background,
-        )?;
-        let max_growth_factor = nonzero_within(
-            GpuPoolSettings::MAX_GROWTH_FACTOR,
-            GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
-            self.pools.max_growth_factor,
-        )?;
+        let (background, max_growth_factor) = self.background_and_growth()?;
         let max_per_queue = self.max_per_queue()?;
         let starting = u64::from(spare.get()) + u64::from(background.get());
         if u64::from(max_per_queue.get()) < starting {

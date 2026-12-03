@@ -997,35 +997,32 @@ fn watch(
     let mut wakes: Vec<WakeArm> = Vec::with_capacity(shared.wakes.capacity());
     let mut tools: Vec<ValueWaiter> = Vec::with_capacity(widen(shared.tools.places));
     let mut armed: Vec<NativeWait> = Vec::with_capacity(shared.submitted.len());
-    // Per native queue, the value the card reached as the watcher last looked.
+    // Per native queue, the value the card reached as the watcher last looked: read once per
+    // turn.
     let mut completed: Vec<u64> = vec![0; shared.submitted.len()];
     // The deadline of a hang: set at the first wait for a value, set again once a value is
     // reached or once it passed; never moved by a wake nor by the nearer deadline of a tool.
     let mut hang_at: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
+        read_card(backend, &mut completed);
         refill(&shared.wakes, &mut wakes);
         wakes.retain(|arm| {
-            let reached = backend.completed(arm.wait.queue) >= arm.wait.value;
+            let reached = reached_of(backend, &completed, arm.wait.queue) >= arm.wait.value;
             if reached {
                 arm.wake.wake();
             }
             !reached
         });
-        let nearest = serve_tools(shared, backend, &mut tools);
-        if collect(
-            shared,
-            backend,
-            (&wakes, &tools),
-            &mut armed,
-            &mut completed,
-        ) && let Some(requester) = requester
+        let nearest = serve_tools(shared, backend, &completed, &mut tools);
+        if collect(shared, (&wakes, &tools), &mut armed, &completed)
+            && let Some(requester) = requester
         {
             requester.request();
         }
         if armed.is_empty() {
             hang_at = None;
             shared.idle.store(true, Ordering::SeqCst);
-            if !anything_armed(shared, backend) {
+            if !anything_armed(shared, &completed) {
                 #[cfg(test)]
                 shared.idle_parks.fetch_add(1, Ordering::SeqCst);
                 thread::park();
@@ -1114,17 +1111,20 @@ fn refill<T>(from: &BoundedQueue<T>, into: &mut Vec<T>) {
 
 /// Takes the waits of the tools out of their box into `tools` (both hold at most the places
 /// admitted: neither overflows), then wakes and takes out each one whose value is reached or
-/// whose deadline passed, and gives its place back. The nearest deadline of those left.
+/// whose deadline passed (the card as `completed` read it), and gives its place back. The
+/// nearest deadline of those left.
 fn serve_tools(
     shared: &WatchShared,
     backend: &dyn DeviceBackend,
+    completed: &[u64],
     tools: &mut Vec<ValueWaiter>,
 ) -> Option<Instant> {
     refill(&shared.tools.values, tools);
     let now = Instant::now();
     let mut nearest: Option<Instant> = None;
     tools.retain(|waiter| {
-        let done = backend.completed(waiter.wait.queue) >= waiter.wait.value || waiter.until <= now;
+        let done = reached_of(backend, completed, waiter.wait.queue) >= waiter.wait.value
+            || waiter.until <= now;
         if done {
             shared.tools.give_back(waiter);
         } else {
@@ -1135,24 +1135,38 @@ fn serve_tools(
     nearest
 }
 
+/// Writes into `completed`, per native queue, the value the card reached: one call of the
+/// realization per queue, once per turn of the watcher.
+fn read_card(backend: &dyn DeviceBackend, completed: &mut [u64]) {
+    for (rank, value) in completed.iter_mut().enumerate() {
+        *value = backend.completed(queue_at(rank));
+    }
+}
+
+/// The value the card reached on `queue`, as `completed` read it at this turn; read now for a
+/// queue it does not hold.
+fn reached_of(backend: &dyn DeviceBackend, completed: &[u64], queue: NativeQueue) -> u64 {
+    completed
+        .get(widen(queue.0))
+        .copied()
+        .unwrap_or_else(|| backend.completed(queue))
+}
+
 /// Asks the service once for each value armed by a service point that is reached, and writes
 /// into `armed`, per native queue, the lowest value still awaited: by a service point, by a
-/// handle, by a tool, or submitted; into `completed`, per native queue, the value the card
-/// reached, read once. Whether the service is to be asked.
+/// handle, by a tool, or submitted; the card as `completed` read it at this turn. Whether the
+/// service is to be asked.
 fn collect(
     shared: &WatchShared,
-    backend: &dyn DeviceBackend,
     (wakes, tools): (&[WakeArm], &[ValueWaiter]),
     armed: &mut Vec<NativeWait>,
-    completed: &mut [u64],
+    completed: &[u64],
 ) -> bool {
     armed.clear();
     let mut ask = false;
     let queues = shared.submitted.iter().zip(&shared.service).zip(completed);
-    for (queue, ((submitted, service), read)) in queues.enumerate() {
+    for (queue, ((submitted, service), &completed)) in queues.enumerate() {
         let queue = queue_at(queue);
-        let completed = backend.completed(queue);
-        *read = completed;
         let mut value = service.load(Ordering::SeqCst);
         // A higher value armed meanwhile fails the exchange: it is armed at this turn.
         if value != 0 && completed >= value {
@@ -1186,20 +1200,14 @@ fn collect(
 }
 
 /// Whether something was armed since the watcher last looked, read after it wrote `idle`: the
-/// stop, a handle in the box, a value a service point armed, or a value submitted not reached.
-fn anything_armed(shared: &WatchShared, backend: &dyn DeviceBackend) -> bool {
+/// stop, a handle in the box, a value a service point armed, or a value submitted past what
+/// the card reached as `completed` read it (a value reached since costs one turn more, never a
+/// wait missed).
+fn anything_armed(shared: &WatchShared, completed: &[u64]) -> bool {
     shared.stop.load(Ordering::SeqCst)
         || !shared.wakes.is_empty()
         || !shared.tools.values.is_empty()
-        || shared
-            .submitted
-            .iter()
-            .zip(&shared.service)
-            .enumerate()
-            .any(|(queue, (submitted, service))| {
-                service.load(Ordering::SeqCst) != 0
-                    || submitted.load(Ordering::SeqCst) > backend.completed(queue_at(queue))
-            })
+        || shared.armed_unawaited(&[], completed)
 }
 
 /// The device is lost: every handle armed and every tool that waits is woken, each place given
@@ -2015,7 +2023,8 @@ pub(crate) mod tests {
         let mut completed = vec![0; shared.submitted.len()];
         // A look of the watcher: what it awaits, and what the card reached.
         let look = |armed: &mut Vec<NativeWait>, completed: &mut [u64]| {
-            collect(shared, backend, (&[], &[]), armed, completed)
+            read_card(backend, completed);
+            collect(shared, (&[], &[]), armed, completed)
         };
         look(&mut armed, &mut completed);
         assert_eq!(
