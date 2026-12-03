@@ -124,9 +124,12 @@ impl Grip {
         !down && std::mem::take(&mut self.left)
     }
 
-    /// The pointer moved over the window, or dragged out of it: its point is known again.
-    fn moved(&mut self) {
-        self.left = false;
+    /// The pointer moved, over the window if `inside`, or dragged out of it: back over it, it has
+    /// not left; still outside, it is said gone at the release.
+    fn moved(&mut self, inside: bool) {
+        if inside {
+            self.left = false;
+        }
     }
 
     /// The pointer left the window: whether it is to be said gone now (the button up), or kept,
@@ -257,7 +260,8 @@ impl Pane {
     /// The pointer moved over it, or dragged out of it, to `at`: its point is known again.
     pub(crate) fn pointer_moved(&mut self, at: (f64, f64)) {
         self.cursor = Some(at);
-        self.grip.moved();
+        let inside = self.bounds().contains((at.0 as f32, at.1 as f32));
+        self.grip.moved(inside);
     }
 
     /// Its identity among the windows of the loop.
@@ -343,10 +347,15 @@ mod tests {
         grip.pressed(true);
         assert!(!grip.left(), "held: the drag goes on");
         assert!(grip.pressed(false), "up out of the window: gone then");
+        // Held, dragged on outside the window, then up there: gone then.
+        grip.pressed(true);
+        grip.left();
+        grip.moved(false);
+        assert!(grip.pressed(false), "up after moves outside: gone then");
         // Held, the pointer back in the window before the release: nothing gone.
         grip.pressed(true);
         grip.left();
-        grip.moved();
+        grip.moved(true);
         assert!(!grip.pressed(false), "up in the window");
     }
 }
