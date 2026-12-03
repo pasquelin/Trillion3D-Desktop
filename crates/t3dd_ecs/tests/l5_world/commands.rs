@@ -30,9 +30,12 @@ pub struct DigitArgs {
 /// The commands of the module `game`.
 #[t3dd_command::command_set(module = "game")]
 pub mod game {
+    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
+    use t3dd_ecs::{EcsError, SystemId, World};
+    use t3dd_tasks::NodeRank;
+
     use super::DigitArgs;
     use crate::support::Score;
-    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
 
     /// Append a digit to the score: the order of the calls is read in its value.
     #[command(name = "game.digit.add", play = input, rate = 30 per second, alloc_free,
@@ -63,6 +66,30 @@ pub mod game {
         _args: &DigitArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Register a writer for the system of rank `digit` on the concrete world.
+    ///
+    /// The score says whether the world refused it as busy (1) or not (2).
+    #[command(name = "game.writer.add", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"digit": 9}"#))]
+    pub fn add_writer(args: DigitArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        let added = ctx
+            .world()
+            .as_any_mut()
+            .downcast_mut::<World>()
+            .map(|world| world.add_writer(SystemId(NodeRank(args.digit))));
+        let refused = matches!(added, Some(Err(EcsError::Busy)));
+        with_resource_mut::<Score, _>(ctx.world(), |score| {
+            score.points = if refused { 1 } else { 2 };
+        })?;
+        Ok(NoResult::default())
+    }
+
+    /// What `game.writer.add` would change.
+    #[plan]
+    pub fn add_writer_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 }
@@ -287,6 +314,29 @@ fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
     assert_eq!(world.write_queued_now()?.created, 1);
     assert!(world.drain_sent_commands(&mut sink)?);
     assert_eq!(world.resource::<Score>()?.points, 13);
+    Ok(())
+}
+
+#[test]
+fn a_sent_command_cannot_change_the_writers_while_they_drain() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    let (mut world, writers) = scored()?;
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.send::<game::AddWriterCommand>(DigitArgs { digit: 9 });
+    })?;
+    world.write_queued_now()?;
+    assert!(world.drain_sent_commands(&mut sink)?);
+    // Refused as busy, never written into a table the drain would then replace.
+    assert_eq!(world.resource::<Score>()?.points, 1);
+    // The writers of before are still the world's, and the writer refused takes a place of its
+    // own once the drain is over.
+    for writer in writers {
+        world.begin_writes(writer, 1)?;
+    }
+    let added = world.add_writer(SystemId(NodeRank(9)))?;
+    assert!(writers.iter().all(|&writer| writer != added));
     Ok(())
 }
 
