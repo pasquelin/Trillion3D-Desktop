@@ -262,16 +262,33 @@ struct ReserveBook {
     opened: u32,
     /// The values of the submissions whose reserves wait for them, in their order.
     in_flight: VecDeque<u64>,
+    /// The reserves of the surfaces ended that still hold a place: each taken out of the
+    /// places once free, its value reached.
+    owed: u32,
 }
 
 impl ReserveBook {
-    /// Takes a reserve, the reserves whose values are reached given back first.
-    fn take(&mut self, reached: impl Fn(u64) -> bool) -> Result<(), GpuError> {
+    /// The places held: by a batch opened, or by a submission whose value is not known reached.
+    fn held(&self) -> u64 {
+        u64::from(self.opened) + u64::try_from(self.in_flight.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Gives back the reserves whose values are reached, then takes out of the places the
+    /// reserves owed that are free.
+    fn settle(&mut self, reached: impl Fn(u64) -> bool) {
         while self.in_flight.front().is_some_and(|value| reached(*value)) {
             self.in_flight.pop_front();
         }
-        let held = u64::from(self.opened) + u64::try_from(self.in_flight.len()).unwrap_or(u64::MAX);
-        if held >= u64::from(self.capacity) {
+        let free = u64::from(self.capacity).saturating_sub(self.held());
+        let out = self.owed.min(u32::try_from(free).unwrap_or(u32::MAX));
+        self.capacity -= out;
+        self.owed -= out;
+    }
+
+    /// Takes a reserve, the book settled first.
+    fn take(&mut self, reached: impl Fn(u64) -> bool) -> Result<(), GpuError> {
+        self.settle(reached);
+        if self.held() >= u64::from(self.capacity) {
             return Err(GpuError::PoolExhausted {
                 reservoir: "background",
                 size: self.capacity,
@@ -322,10 +339,13 @@ impl PresentReach {
         book.in_flight.reserve(wanted.saturating_sub(len));
     }
 
-    /// Takes `reserves` out of the background reservoir of the main queue.
+    /// Takes `reserves` out of the background reservoir of the main queue, at the end of their
+    /// surface: those free now, the others each at the service point where its value is
+    /// reached.
     pub(super) fn take_reserves(&self, reserves: u32) {
         let mut book = self.book();
-        book.capacity = book.capacity.saturating_sub(reserves);
+        book.owed = book.owed.saturating_add(reserves);
+        book.settle(|_| false);
     }
 
     /// Checks `output` for a copy into an image of `format` and `extent`: a texture of this
@@ -799,6 +819,7 @@ impl ReferenceExecution {
                 capacity: background_reserves.get(),
                 opened: 0,
                 in_flight: VecDeque::with_capacity(widen(background_reserves.get())),
+                owed: 0,
             })),
             free,
             per_queue,
@@ -1325,6 +1346,24 @@ impl ReferenceDevice {
         armed
             .iter()
             .any(|wait| self.objects.completed(wait.queue) >= wait.value)
+    }
+
+    /// Whether `value` of the main queue is reached.
+    fn main_reached(&self, value: u64) -> bool {
+        self.objects
+            .reached(NativeWait {
+                queue: REFERENCE_MAIN,
+                value,
+            })
+            .unwrap_or(false)
+    }
+
+    /// At the service point: gives back the background reserves whose values are reached, and
+    /// takes out of the places the reserves of the surfaces ended that are free.
+    pub(super) fn settle_reserves(&self) {
+        self.execution
+            .book()
+            .settle(|value| self.main_reached(value));
     }
 
     /// Holds `queue` (`held`) or lets it go: held, a submission executes but its queue reaches
@@ -2214,15 +2253,7 @@ impl SubmitBackend for ReferenceDevice {
                 return report;
             }
         };
-        if reserve
-            && let Err(error) = self.execution.book().take(|value| {
-                self.objects
-                    .reached(NativeWait {
-                        queue: REFERENCE_MAIN,
-                        value,
-                    })
-                    .unwrap_or(false)
-            })
+        if reserve && let Err(error) = self.execution.book().take(|value| self.main_reached(value))
         {
             // Its case given back: nothing opened.
             let _ = self.execution.end(out);

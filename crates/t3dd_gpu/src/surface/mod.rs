@@ -881,6 +881,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_surface_ended_takes_its_reserves_out_once_their_values_are_reached() {
+        let mut options = DeviceOptions::default();
+        options.surfaces.surface.max = 2;
+        let device = device(&options);
+        let base = reference(&device).background_reserves();
+        let main = device.queues().native(QueueRole::Main);
+        let (first, second) = (surface(&device), surface(&device));
+        let brought = reference(&device).background_reserves();
+        let reserves = options.objects.flight.images_in_flight_capacity;
+        // The card holds the main queue: every place held by a submission in flight.
+        reference(&device).hold_queue(main, true);
+        let mut last = 0;
+        for _ in 0..brought {
+            let batch =
+                background_opened(&device).unwrap_or_else(|error| panic!("a reserve: {error}"));
+            let mut list = BatchList::with_capacity(1);
+            assert!(list.push(batch).is_ok());
+            last = reference(&device)
+                .submit(main, &mut list, &[])
+                .unwrap_or_else(|error| panic!("a submission: {error}"));
+        }
+        // Its reserves still hold their places: none is taken out before its value.
+        drop(first);
+        service_point(&device);
+        assert_eq!(reference(&device).background_reserves(), brought);
+        // Their values reached: taken out at the service point.
+        reference(&device).simulate_progress(main, last);
+        service_point(&device);
+        assert_eq!(reference(&device).background_reserves(), brought - reserves);
+        reference(&device).hold_queue(main, false);
+        drop(second);
+        assert_eq!(reference(&device).background_reserves(), base);
+    }
+
+    #[test]
     fn surface_images_and_mode_are_kept_or_refused_by_name() {
         let device = device(&DeviceOptions::default());
         let two = SurfaceDesc {
