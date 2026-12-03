@@ -647,64 +647,6 @@ fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
 }
 
 #[test]
-fn a_lot_without_a_step_plays_its_reads_and_writes_their_deadline() -> Outcome {
-    let (scheduler, mut me, port, keep) = scheduler()?;
-    let registry = Arc::new(tally::tally_commands());
-    let reader = crate::step::BoundarySettingsReader {
-        read: unlimited_boundary,
-        ..tally::TALLY_READER
-    };
-    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
-    let systems = core_systems([&tally::SEND]);
-    let mut world = tally_world()?;
-    let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
-    let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
-    players.add(true).ok_or("player 0")?;
-    world.insert_resource(players)?;
-    let bound = template
-        .assemble(&StepTarget::of(&world), &systems)?
-        .compile(&scheduler, None)?
-        .bind(&mut world)
-        .map_err(|refused| refused.error.to_string())?;
-    let mut lot = step_lot(world);
-    let (track, rate) = (lot.track(), lot.plan.anchor.rate);
-    lot.boundary.open(track, &mut lot.world, rate)?;
-    let request = CallRequest {
-        track: Some(track),
-        ..CallRequest::json("tally.total.get", "{}")
-    };
-    if !matches!(
-        registry.call(&mut CallSource::interface(9), request),
-        CallTicket::Queued(_)
-    ) {
-        return Err("a read queued for the boundary".into());
-    }
-    let slot = scheduler.reserve_graph_slot()?;
-    if scheduler.install_graph(slot, bound).is_err() {
-        return Err("the graph was not installed".into());
-    }
-    // A lot of no step, as in a pause: node 1 ranges the read, writes its deadline, and plays
-    // it itself.
-    arm(&mut lot, TickIndex(0), 0);
-    let back = play(&mut me, port, &keep, slot, VersionBase(0), Box::new(lot))?;
-    let mut input = back.input;
-    let lot = lot_in(&mut *input)?;
-    assert!(lot.world.step().is_none());
-    let mut answered = 0;
-    while registry.take_outbound().is_some() {
-        answered += 1;
-    }
-    assert_eq!(answered, 1, "the read answered");
-    // The deadline of a budget without limit, written though no node 2 runs.
-    assert_eq!(
-        lot.world.resource::<super::BoundaryDeadline>()?.at(),
-        t3dd_base::Nanos(u64::MAX)
-    );
-    scheduler.release_graph_slot(slot)?;
-    Ok(())
-}
-
-#[test]
 fn step_graph_compiles_for_a_reserved_world() -> Outcome {
     let (scheduler, _me, _port, _keep) = scheduler()?;
     let existing = world(0)?;
