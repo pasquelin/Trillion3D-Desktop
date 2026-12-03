@@ -1379,9 +1379,10 @@ mod tests {
     use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
     use crate::step::tests::{Outcome, scheduler, world};
 
-    /// The order of the items, as the walk of every item at each step gave it before the file
-    /// of the items ready: kept here only, to show the file gives the same order.
-    fn topological_by_walk(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
+    /// The order of the items by the plainest rule, written apart from `topological`: at each
+    /// step, a walk of every item takes the smallest one not placed whose items before are all
+    /// placed; the items placed when none is left to take. What `topological` is compared with.
+    fn reference_order(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
         let count = before.len();
         let mut placed = vec![false; count];
         let mut order = Vec::with_capacity(count);
@@ -1412,8 +1413,10 @@ mod tests {
         }
     }
 
+    /// The order `topological` gives, through its file of the items ready, is the order of the
+    /// plainest rule, on graphs drawn with and without a cycle, the first of a thousand items.
     #[test]
-    fn ready_file_orders_as_the_walk_did() {
+    fn topological_order_matches_the_reference_order() {
         let mut draw = Draw(0x5e7);
         for graph in 0..400 {
             let count = if graph == 0 { 1_000 } else { draw.below(80) };
@@ -1436,7 +1439,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 topological(&before),
-                topological_by_walk(&before),
+                reference_order(&before),
                 "graph {graph}"
             );
         }
