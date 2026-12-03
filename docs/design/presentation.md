@@ -6944,6 +6944,8 @@ propres mots changent aussitôt.
    1 de la question 20, limitée au programme nu, qui sert aux essais) : les menus du Mac suivent la langue de
    l'éditeur dès l'ouverture, sans réglage à faire ; une exception à votre réponse à la question 20.
 
+**Réponse du mainteneur au questionnaire (2026-12-03) : « Une phrase, sans bouton (Recommandé) » (option 1).**
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
