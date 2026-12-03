@@ -408,8 +408,10 @@ pub(crate) mod round {
     /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
     pub(crate) const APPLIED: u32 = 2;
     /// Fixed (structure): a round begun, nothing recorded in it yet. Open until the next point
-    /// of application; past it, at rest, as `IDLE` (`Writer::in_round`), without the point
-    /// walking it. The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
+    /// of application that is quiet or whose plan reaches every writer; past it, at rest, as
+    /// `IDLE` (`Writer::in_round`), without the point walking it. A plan stopped on its way
+    /// closes, one by one, those before the writer it stopped at, and leaves open those after.
+    /// The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
     pub(crate) const OPEN: u32 = 3;
 }
 
@@ -429,7 +431,8 @@ pub(crate) struct Writer {
     /// `round::IDLE`, `OPEN`, `WRITTEN` or `APPLIED`.
     pub(crate) state: AtomicU32,
     /// The count of the points of application passed (`DeferredCells::points_passed`) when
-    /// its round was begun: a round left `OPEN` is open only while no point passed since.
+    /// its round was begun: a round left `OPEN` is open only while no point passed since (and
+    /// no plan stopped past it, which closes it itself, `round::OPEN`).
     pub(crate) opened: AtomicU64,
     /// Whether a command was sent this round: its lanes wait for the boundary.
     pub(crate) sent: AtomicBool,
@@ -521,8 +524,11 @@ pub(crate) struct DeferredCells {
     pub(crate) refs_skipped: core::sync::atomic::AtomicU64,
     /// Whether something waits for the next point of application: raised by a block that left
     /// a record or a refusal in its lane (`write_deferred`), taken down by the plan that reads
-    /// it, raised again by a plan stopped on its way. Down, the point has nothing to apply and
-    /// its plan ends at this one read (docs/design/ecs.md §5).
+    /// it, raised again by a plan stopped on its way, and taken down by a step abandoned that
+    /// emptied every lane (`World::drop_deferred`). Down, the point has nothing to apply: it
+    /// reads this mark, counts itself among the points passed, marks where the step is when
+    /// one is open, and gives the observers the moves an earlier change left them, without a
+    /// plan (docs/design/ecs.md §5).
     pub(crate) waiting: AtomicBool,
     /// The count of the points of application passed: a quiet point, or a plan that reached
     /// every writer. Each closes the rounds begun before it and left empty

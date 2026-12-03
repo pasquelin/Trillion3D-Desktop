@@ -531,7 +531,8 @@ impl WorldCells {
         cases.begin(blocks).map_err(|_| EcsError::Busy)?;
         writer.round.fetch_add(1, Ordering::AcqRel);
         // Open, not written: a round that records nothing makes no work for the point of
-        // application, which reads only `DeferredCells::waiting`.
+        // application. A quiet point reads only `DeferredCells::waiting`; a point where
+        // something waits passes this writer after one read of its state.
         writer.opened.store(points, Ordering::Release);
         writer.state.store(round::OPEN, Ordering::Release);
         Ok(())

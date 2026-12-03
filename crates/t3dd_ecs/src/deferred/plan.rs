@@ -12,12 +12,13 @@
 //! closes the rounds left empty) and hands on the moves an immediate change left: no cell of
 //! the stores is borrowed, no writer walked, nothing allocated. A point where something waits
 //! begins a change of the stores, borrows the layouts, the table of the entities and the index
-//! of the identities, and walks, in the order of the systems, the writers whose round is
-//! written, every block of each; it closes the rounds left empty by counting itself, as a
-//! quiet point does, without walking them. Its end borrows the log of each lane of the
-//! writers applied and empties the queues those lanes filled, none other. The hooks add to
-//! it, unplugged, one boolean (the mode of authority) and two options (the check of the
-//! records, the sinks) per application; a lane writes nothing shared.
+//! of the identities, and passes every writer in the order of the systems, one read of its
+//! state each, walking the blocks only of those whose round is written; it closes the rounds
+//! left empty by counting itself, as a quiet point does, without walking them. Its end
+//! borrows the log of each lane of the writers applied and empties the queues those lanes
+//! filled, none other. The hooks add to it, unplugged, one boolean (the mode of authority)
+//! and two options (the check of the records, the sinks) per application; a lane writes
+//! nothing shared.
 
 use core::any::Any;
 use core::sync::atomic::Ordering;
