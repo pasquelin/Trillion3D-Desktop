@@ -6282,7 +6282,7 @@ mod tests {
     /// it.
     #[test]
     fn the_prompt_of_the_generation_takes_what_is_typed_where_its_form_lays_it() {
-        use crate::widgets::{Event, Key, Mods};
+        use crate::widgets::{Event, Key, Mods, middle_of};
         let mut bench = FoldBench::new();
         bench.paint(PanelId::Generation);
         let hit = Hit::Form(FORM_GENERATION);
@@ -6295,7 +6295,7 @@ mod tests {
             panic!("the prompt laid");
         };
         let point = prompt.middle();
-        assert_eq!(bench.ui.at(crate::widgets::middle_of(prompt)), Some(hit));
+        assert_eq!(bench.ui.at(middle_of(prompt)), Some(hit));
         let none = Mods::default();
         let mut give = |event| {
             give_form(
