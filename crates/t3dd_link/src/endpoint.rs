@@ -1,12 +1,14 @@
 //! The entry point of a host, in the form B (docs/design/commandes.md §3.1.1, §5): one thread
 //! and its loop of `mio`, for every connection.
 //!
-//! [`Endpoint::open`] makes the private folder, draws the token, opens the socket and writes
-//! the announcement; nothing serves yet, and no thread is made. [`Endpoint::serve`] runs the
-//! loop on the thread that calls it — the dedicated thread the module asks of the scheduler —
-//! until [`EndpointHandle::stop`]; then every connection is closed and every file of the host
-//! removed. At rest the thread sleeps in the wait of the system: no wake at a period, no
-//! timer; it wakes for a connection, a message, the waker the frame calls when envelopes wait
+//! [`Endpoint::open`] borrows the loop of the doorbell, makes the private folder, draws the
+//! token, opens the socket and writes the announcement; nothing serves yet, and no thread is
+//! made. [`Endpoint::serve`] runs the loop on the thread that calls it — the dedicated thread
+//! the module asks of the scheduler — until [`EndpointHandle::stop`]; then every connection is
+//! closed, every file of the host removed, and the loop given back to the doorbell. A
+//! connection takes the number of its source from the registry when it greets. At rest the
+//! thread sleeps in the wait of the system: no wake at a period, no timer; it wakes for a
+//! connection, a message, the doorbell the frame rings when envelopes wait
 //! (`OutboundWaker`), the nearest deadline of a wait of a connection, the deadline of an
 //! answer a client leaves unread, the deadline of a greeting not come yet — the one
 //! deadline a connection bears before it greets, gone once it greeted —, the nearest
@@ -25,31 +27,29 @@ use std::collections::VecDeque;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant};
 
 use mio::net::{TcpListener, TcpStream};
-use mio::{Events, Interest, Poll, Token, Waker};
+use mio::{Events, Interest, Token, Waker};
 use t3dd_base::{ErrorMessage, MessageArgs, MessageTemplate, TrackId};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandError, Envelope,
-    InvocationId, JsonMeasure, NearestWait, OutboundWaker, Registry, Status,
-    codes as command_codes,
+    InvocationId, JsonMeasure, NearestWait, Registry, Status, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
+use crate::doorbell::{LentLoop, LinkDoorbell, WAKE, ring};
 use crate::error::LinkError;
 use crate::private::{self, HostFiles, MadeFiles};
-use crate::settings::{LinkSettings, LocalTransport};
+use crate::settings::{LinkSettings, LocalTransport, ScopeWord};
 use crate::system::{self, BufferCeilings, BuffersSet};
 use crate::token::SessionToken;
 use crate::wire::{self, CallHeader, Hello, ToHost, WIRE, WireFault};
 
 /// Fixed (structure): the token of the listening socket in the loop.
 const LISTENER: Token = Token(0);
-/// Fixed (structure): the token of the waker in the loop.
-const WAKE: Token = Token(1);
 /// Fixed (structure): the token of the first connection; the others follow it.
 const FIRST_CONNECTION: usize = 2;
 /// Fixed (structure): the sockets a place of connection holds in the loop at most: its
@@ -120,32 +120,205 @@ pub struct EndpointStatus {
     pub greetings_displaced: u64,
 }
 
+/// A value of a setting that takes effect without a restart, and the atomic word that carries
+/// it from the writer of [`EndpointHandle::set_live`] to the loop.
+trait HotValue: Copy + PartialEq {
+    /// The atomic word that carries it.
+    type Word;
+
+    /// A word that holds `self`.
+    fn into_word(self) -> Self::Word;
+
+    /// What `word` holds now.
+    fn load(word: &Self::Word) -> Self;
+
+    /// Writes `self` to `word`.
+    fn store(self, word: &Self::Word);
+}
+
+impl HotValue for u32 {
+    type Word = AtomicU32;
+
+    fn into_word(self) -> AtomicU32 {
+        AtomicU32::new(self)
+    }
+
+    fn load(word: &AtomicU32) -> Self {
+        word.load(Ordering::Relaxed)
+    }
+
+    fn store(self, word: &AtomicU32) {
+        word.store(self, Ordering::Relaxed);
+    }
+}
+
+impl HotValue for u64 {
+    type Word = AtomicU64;
+
+    fn into_word(self) -> AtomicU64 {
+        AtomicU64::new(self)
+    }
+
+    fn load(word: &AtomicU64) -> Self {
+        word.load(Ordering::Relaxed)
+    }
+
+    fn store(self, word: &AtomicU64) {
+        word.store(self, Ordering::Relaxed);
+    }
+}
+
+impl HotValue for ScopeWord {
+    type Word = AtomicU64;
+
+    fn into_word(self) -> AtomicU64 {
+        AtomicU64::new(self.bits())
+    }
+
+    fn load(word: &AtomicU64) -> Self {
+        Self::from_bits(word.load(Ordering::Relaxed))
+    }
+
+    fn store(self, word: &AtomicU64) {
+        word.store(self.bits(), Ordering::Relaxed);
+    }
+}
+
+/// Writes `value` to `word` when it differs: whether it did.
+fn write_word<T: HotValue>(word: &T::Word, value: T) -> bool {
+    let differs = T::load(word) != value;
+    if differs {
+        value.store(word);
+    }
+    differs
+}
+
+/// Declares, from one list, the settings `link.*` that take effect without a restart: their
+/// values as the loop holds them ([`HotSettings`], each read from the settings by the reader
+/// named beside it), and their words ([`HotWords`]), made, written and read field by field. A
+/// setting is named once, here: none can be held by one and forgotten by another.
+macro_rules! hot_settings {
+    ($($field:ident: $value:ty = $reader:path,)*) => {
+        /// The settings `link.*` that take effect without a restart, as the loop holds them:
+        /// read from the settings when the endpoint opens, then from the words of [`HotWords`]
+        /// when they change. `link.socket_dir`, `link.local_transport` and
+        /// `link.max_message_bytes` are not among them: they serve the opening and the
+        /// announcement alone, and wait for the module to start again.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct HotSettings {
+            $($field: $value,)*
+        }
+
+        impl HotSettings {
+            /// The values of `settings` that take effect without a restart: a walk of its
+            /// lists of scopes, nothing copied.
+            fn of(settings: &LinkSettings) -> Self {
+                Self {
+                    $($field: $reader(settings),)*
+                }
+            }
+        }
+
+        /// The settings that take effect without a restart, one atomic word each, the three
+        /// sets of scopes in one, and the count of their changes: written by the one writer of
+        /// [`EndpointHandle::set_live`], read by the loop at the start of a turn, once the
+        /// count moved. No lock, no allocation.
+        struct HotWords {
+            $($field: <$value as HotValue>::Word,)*
+            /// The changes written since the endpoint opened.
+            changes: AtomicU64,
+        }
+
+        impl HotWords {
+            /// The words of `values`, no change counted.
+            fn new(values: HotSettings) -> Self {
+                Self {
+                    $($field: values.$field.into_word(),)*
+                    changes: AtomicU64::new(0),
+                }
+            }
+
+            /// Writes each word that differs from `values`: whether one did. The count is
+            /// raised once after the words, so that the loop that reads it reads them all.
+            fn write(&self, values: HotSettings) -> bool {
+                let mut changed = false;
+                $(changed |= write_word(&self.$field, values.$field);)*
+                if changed {
+                    self.changes.fetch_add(1, Ordering::Release);
+                }
+                changed
+            }
+
+            /// The values of the words, now. Two changes written while they are read may mix,
+            /// each value valid; the second raised the count after its words, so the next turn
+            /// reads again.
+            fn read(&self) -> HotSettings {
+                HotSettings {
+                    $($field: <$value as HotValue>::load(&self.$field),)*
+                }
+            }
+        }
+    };
+}
+
+hot_settings! {
+    max_connections: u32 = LinkSettings::max_connections,
+    socket_buffer_bytes: u64 = LinkSettings::socket_buffer_bytes,
+    request_keys_kept: u32 = LinkSettings::request_keys_kept,
+    request_keys_bytes: u64 = LinkSettings::request_keys_bytes,
+    write_timeout_ms: u32 = LinkSettings::write_timeout_ms,
+    greeting_timeout_ms: u32 = LinkSettings::greeting_timeout_ms,
+    greeting_max_bytes: u64 = LinkSettings::greeting_max_bytes,
+    scopes: ScopeWord = ScopeWord::of,
+}
+
+impl HotSettings {
+    /// The places of connections, from `link.max_connections`.
+    fn places(&self) -> usize {
+        usize::try_from(self.max_connections).unwrap_or(usize::MAX)
+    }
+
+    /// The keys of request a source keeps, from `link.request_keys_kept`.
+    fn keys_kept(&self) -> usize {
+        usize::try_from(self.request_keys_kept).unwrap_or(usize::MAX)
+    }
+
+    /// How long an answer may stay unread, from `link.write_timeout_ms`.
+    fn write_timeout(&self) -> Duration {
+        Duration::from_millis(u64::from(self.write_timeout_ms))
+    }
+
+    /// How long a connection may stay without a greeting, from `link.greeting_timeout_ms`.
+    fn greeting_timeout(&self) -> Duration {
+        Duration::from_millis(u64::from(self.greeting_timeout_ms))
+    }
+}
+
+impl HotWords {
+    /// The changes written so far: read before the words, so that they hold at least those.
+    fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+}
+
 /// What the loop and its handles share.
 struct Shared {
-    waker: Waker,
+    /// The waker of the doorbell the loop is borrowed from.
+    waker: Arc<Waker>,
     stopping: AtomicBool,
-    /// The copies of `link.*` posted so far.
-    posts: AtomicU64,
-    /// The last copy posted, not yet taken.
-    posted: Mutex<Option<LinkSettings>>,
+    /// The settings that take effect without a restart.
+    hot: HotWords,
     counters: Counters,
 }
 
 impl Shared {
     fn wake(&self) {
-        if let Err(error) = self.waker.wake() {
-            t3dd_journal::journal!(
-                warn,
-                crate::CHANNEL,
-                "the entry point could not be woken: {}",
-                error.to_string().as_str()
-            );
-        }
+        ring(&self.waker);
     }
 }
 
-/// A handle on an endpoint: stops it, posts its settings, wakes it, reads its counters. It
-/// can be cloned and sent to any thread.
+/// A handle on an endpoint: stops it, gives it the settings that take effect without a
+/// restart, wakes it, reads its counters. It can be cloned and sent to any thread.
 #[derive(Clone)]
 pub struct EndpointHandle(Arc<Shared>);
 
@@ -157,19 +330,20 @@ impl EndpointHandle {
         self.0.wake();
     }
 
-    /// Posts a new copy of `link.*`: the loop takes it at its next wake; a value that takes
-    /// effect at the reload of the module (`link.socket_dir`, `link.local_transport`,
-    /// `link.max_message_bytes`) waits for it. Off every frame: a short lock, one copy.
-    pub fn post_settings(&self, settings: &LinkSettings) {
-        *self.0.posted.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
-        self.0.posts.fetch_add(1, Ordering::AcqRel);
-        self.0.wake();
-    }
-
-    /// The waker the frame calls when envelopes wait for the endpoint, to install in the
-    /// registry (`Registry::set_waker`): one call to the system, no lock, no allocation.
-    pub fn outbound_waker(&self) -> Box<dyn OutboundWaker> {
-        Box::new(LinkWaker(Arc::clone(&self.0)))
+    /// Gives the loop the values of `settings` that take effect without a restart: each one
+    /// that differs from its word is written, then the count of the changes raised and the
+    /// doorbell rung; when none differs — the values it holds, or a change of
+    /// `link.socket_dir`, `link.local_transport` or `link.max_message_bytes` alone, which wait
+    /// for the module to start again —, nothing is written and nothing rings. Whether a word
+    /// changed and the doorbell rang. One writer at a time (the module, at node S3): no lock,
+    /// no allocation; a dozen atomic accesses, and one call to the system when one changed.
+    /// Two writers at once could leave words mixed that neither wrote, until the next change.
+    pub fn set_live(&self, settings: &LinkSettings) -> bool {
+        let changed = self.0.hot.write(HotSettings::of(settings));
+        if changed {
+            self.0.wake();
+        }
+        changed
     }
 
     /// The counters, now.
@@ -188,15 +362,6 @@ impl EndpointHandle {
             greetings_late: read(&counters.greetings_late),
             greetings_displaced: read(&counters.greetings_displaced),
         }
-    }
-}
-
-/// The waker of the frame: `mio::Waker::wake`, one call to the system.
-struct LinkWaker(Arc<Shared>);
-
-impl OutboundWaker for LinkWaker {
-    fn wake(&self) {
-        self.0.wake();
     }
 }
 
@@ -542,19 +707,17 @@ impl Connection {
 /// An endpoint open, not serving yet.
 pub struct Endpoint {
     registry: Arc<Registry>,
-    poll: Poll,
     listener: Listener,
     shared: Arc<Shared>,
     token: SessionToken,
     announcement: HostAnnouncement,
-    settings: LinkSettings,
-    /// The copies of the settings taken.
-    posts_taken: u64,
+    /// The settings that take effect without a restart, as the loop read them last.
+    hot: HotSettings,
+    /// The count of the changes of the hot words when the loop read them last.
+    hot_read: u64,
     ceilings: BufferCeilings,
     /// The user a peer must be; `None` on the loopback of TCP.
     expected_user: Option<u32>,
-    /// The number the next source takes.
-    next_source: u32,
     /// The system refused an acceptance: the connections that wait are accepted at the next
     /// wake.
     accept_again: bool,
@@ -569,28 +732,32 @@ pub struct Endpoint {
     /// The acceptances a test has the system refuse, the connections left in its queue.
     #[cfg(all(test, unix))]
     accepts_to_refuse: u32,
-    /// The files it made, removed when it goes: declared last, so that the sockets close first.
+    /// The files it made, removed when it goes: declared after the sockets, so that they close
+    /// first.
     _files: MadeFiles,
+    /// The loop borrowed from the doorbell, given back as it drops: declared last, so that the
+    /// files are gone before the next life can borrow it and write files of the same names.
+    poll: LentLoop,
 }
 
 impl Endpoint {
-    /// Opens the entry point of `registry`: the private folder of `link.socket_dir`, the token,
-    /// the socket of `link.local_transport`, the announcement of `host`. Its connections take
-    /// the numbers of source from `first_source` on. Nothing serves until [`Endpoint::serve`],
-    /// and no thread is made.
+    /// Opens the entry point of `registry`: borrows the loop of `doorbell`, then makes the
+    /// private folder of `link.socket_dir`, the token, the socket of `link.local_transport`, the
+    /// announcement of `host`. Its connections take the numbers of their sources from the
+    /// registry. Nothing serves until [`Endpoint::serve`], and no thread is made; an opening that
+    /// fails gives the loop back.
+    ///
+    /// # Errors
+    ///
+    /// `module.earlier_thread_alive` while a life before still holds the loop; the codes of
+    /// the private folder, the token and the socket otherwise.
     pub fn open(
         registry: Arc<Registry>,
         settings: &LinkSettings,
         host: &HostDescription,
-        first_source: u32,
+        doorbell: &LinkDoorbell,
     ) -> Result<Self, LinkError> {
-        Self::open_in(
-            registry,
-            settings,
-            host,
-            first_source,
-            private::fallback_root(),
-        )
+        Self::open_in(registry, settings, host, doorbell, private::fallback_root())
     }
 
     /// [`Endpoint::open`], the fallback folder made under `fallback_root`.
@@ -598,9 +765,10 @@ impl Endpoint {
         registry: Arc<Registry>,
         settings: &LinkSettings,
         host: &HostDescription,
-        first_source: u32,
+        doorbell: &LinkDoorbell,
         fallback_root: &Path,
     ) -> Result<Self, LinkError> {
+        let (poll, waker) = doorbell.lend()?;
         let pid = std::process::id();
         let unix_wanted = settings.local_transport() != LocalTransport::Tcp;
         let fits = |path: &Path| !unix_wanted || socket_fits(path);
@@ -610,7 +778,6 @@ impl Endpoint {
         let token = SessionToken::draw().map_err(|_| LinkError::NoRandom)?;
         private::write_private_file(&files.token, token.to_text().as_bytes())?;
         made.made(files.token.clone());
-        let poll = Poll::new().map_err(LinkError::io("making the loop of the entry point"))?;
         let (mut listener, transport) = listen(settings.local_transport(), &files, &mut made)?;
         match &mut listener {
             #[cfg(unix)]
@@ -624,8 +791,6 @@ impl Endpoint {
             }
         }
         .map_err(LinkError::io("listening in the loop"))?;
-        let waker = Waker::new(poll.registry(), WAKE)
-            .map_err(LinkError::io("making the waker of the entry point"))?;
         let expected_user = match &listener {
             #[cfg(unix)]
             Listener::Unix(_) => Some(system::our_user()),
@@ -642,24 +807,22 @@ impl Endpoint {
         };
         private::write_private_file(&files.announcement, &announcement.to_json()?)?;
         made.made(files.announcement.clone());
+        let hot = HotSettings::of(settings);
         Ok(Self {
             registry,
-            poll,
             listener,
             shared: Arc::new(Shared {
                 waker,
                 stopping: AtomicBool::new(false),
-                posts: AtomicU64::new(0),
-                posted: Mutex::new(None),
+                hot: HotWords::new(hot),
                 counters: Counters::default(),
             }),
             token,
             announcement,
-            settings: settings.clone(),
-            posts_taken: 0,
+            hot,
+            hot_read: 0,
             ceilings: system::buffer_ceilings(),
             expected_user,
-            next_source: first_source,
             accept_again: false,
             connections: Vec::new(),
             retired: VecDeque::new(),
@@ -668,6 +831,7 @@ impl Endpoint {
             #[cfg(all(test, unix))]
             accepts_to_refuse: 0,
             _files: made,
+            poll,
         })
     }
 
@@ -687,10 +851,25 @@ impl Endpoint {
         self.expected_user = user;
     }
 
-    /// Serves on the calling thread until [`EndpointHandle::stop`]: then every connection is
-    /// closed, every source given back to the registry, every file of the host removed. An
-    /// error of the wait of the system ends it the same way, and is given back.
+    /// Serves on the calling thread until [`EndpointHandle::stop`], the outbound queue read once
+    /// before the first wait, so that an answer put there while no life held the loop is not
+    /// left waiting for a wake. At the stop, every connection is closed, every source given back
+    /// to the registry, every file of the host removed, and the loop given back to its doorbell,
+    /// once for this life. An error of the wait of the system ends it the same way, and is given
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// The wait of the system failed (`command.io_failed`).
     pub fn serve(mut self) -> Result<(), LinkError> {
+        // The envelopes put in the outbound queue while no life held the loop are read once,
+        // before the first wait: their sources ended with the life before, so each one is kept
+        // for its job or counted unclaimed, never left for a wake that may not come. The fence
+        // stands between the mark `lent`, raised when this life borrowed the loop, and this
+        // reading of the queue; the waker puts one between its envelope and its reading of the
+        // mark: an envelope put after is seen here, or rings this life.
+        fence(Ordering::SeqCst);
+        self.route_outbound();
         // Taken once, for the most places the setting admits, whatever is set after: a burst is
         // read in one turn.
         let most = usize::try_from(crate::CONNECTIONS_MOST).unwrap_or(usize::MAX);
@@ -714,12 +893,12 @@ impl Endpoint {
     }
 
     /// One turn of the loop, once its wait gave `events`, at `now`, the time read at the wake:
-    /// the settings posted, the connections open, the new ones, the envelopes for the
+    /// the settings changed, the connections open, the new ones, the envelopes for the
     /// endpoint, the waits, the writes. The connections open are read, and those ended closed,
     /// before a new one is accepted: a client that comes back at once to take its source back
     /// finds it given back by the connection it left.
     fn turn(&mut self, events: &Events, now: Instant) {
-        self.take_posted_settings();
+        self.read_hot_settings();
         let mut arrivals = false;
         for event in events {
             match event.token() {
@@ -770,7 +949,7 @@ impl Endpoint {
     }
 
     /// The longest message read or written once a connection greeted: `link.max_message_bytes`
-    /// as the endpoint opened, the bound its announcement says to every client; a value posted
+    /// as the endpoint opened, the bound its announcement says to every client; a value changed
     /// after waits for the module to start again.
     fn bound(&self) -> u64 {
         self.announcement.max_message_bytes
@@ -780,49 +959,49 @@ impl Endpoint {
     fn answer_bounds(&self) -> AnswerBounds {
         AnswerBounds {
             message: self.bound(),
-            keys: self.settings.request_keys_bytes(),
+            keys: self.hot.request_keys_bytes,
         }
     }
 
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
-        usize::try_from(self.settings.max_connections()).unwrap_or(usize::MAX)
+        self.hot.places()
     }
 
-    /// The copy of `link.*` posted last, when one was posted since the last taken: the next
-    /// connections and the next messages follow it; the sources open keep the keys it says.
-    fn take_posted_settings(&mut self) {
-        let posts = self.shared.posts.load(Ordering::Acquire);
-        if posts == self.posts_taken {
+    /// The settings that take effect without a restart, read again from their words when their
+    /// count moved since the last read; nothing otherwise. What takes effect at once does: the
+    /// keys every source living and gone keeps, when what they keep changed, and the sources
+    /// gone past the places. The rest takes effect at its use: the places at the next
+    /// acceptance, the buffers and the deadline of a greeting for the next connections, the
+    /// bound of a greeting at the next message read, the deadline of an answer unread at the
+    /// next turn, the scopes at the next greeting.
+    fn read_hot_settings(&mut self) {
+        let changes = self.shared.hot.changes();
+        if changes == self.hot_read {
             return;
         }
-        self.posts_taken = posts;
-        let taken = self
-            .shared
-            .posted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(settings) = taken {
-            let (kept, bytes) = (keys_kept(&settings), settings.request_keys_bytes());
+        self.hot_read = changes;
+        let before = self.hot;
+        self.hot = self.shared.hot.read();
+        let keys = (self.hot.keys_kept(), self.hot.request_keys_bytes);
+        if keys != (before.keys_kept(), before.request_keys_bytes) {
             let open = self
                 .connections
                 .iter_mut()
                 .flatten()
                 .filter_map(|connection| connection.source.as_mut());
             for source in open.chain(self.retired.iter_mut().map(|retired| &mut retired.source)) {
-                source.keep_request_keys(kept, bytes);
+                source.keep_request_keys(keys.0, keys.1);
             }
-            self.settings = settings;
-            self.forget_past_the_places();
         }
+        self.forget_past_the_places();
     }
 
     /// How long the loop may sleep: until the nearest deadline of a wait of a source, of an
     /// answer left unread, of a greeting not come yet, of a call waiting for a person, or of a
     /// socket that drains after a refusal; for ever when none is.
     pub(crate) fn next_timeout(&self, now: Instant) -> Option<Duration> {
-        let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
+        let unread = self.hot.write_timeout();
         let confirmation = self.registry.confirmations_time_left();
         let drained = self
             .draining
@@ -962,20 +1141,20 @@ impl Endpoint {
                     // A new socket takes a few tens of bytes at once; whatever it does not take
                     // is lost with the connection, which a client reads as a refusal anyway.
                     let _written = stream.write(&refusal);
-                    let most = self.settings.greeting_max_bytes();
+                    let most = self.hot.greeting_max_bytes;
                     self.drain_after_refusal(stream, now, most);
                     return;
                 }
             }
         }
-        if stream.set_buffers(self.settings.socket_buffer_bytes(), self.ceilings)
-            == BuffersSet::Refused
-        {
+        // At 0, the buffers of the system.
+        let asked = self.hot.socket_buffer_bytes;
+        if stream.set_buffers(asked, self.ceilings) == BuffersSet::Refused {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
                 "the system refused buffers of {} bytes for a connection: it keeps its own",
-                self.settings.socket_buffer_bytes()
+                asked
             );
         }
         if let Err(error) = stream.write_at_once() {
@@ -1010,9 +1189,8 @@ impl Endpoint {
         let counters = &self.shared.counters;
         let rank = counters.accepted.fetch_add(1, Ordering::Relaxed);
         counters.open.fetch_add(1, Ordering::Relaxed);
-        let greeting = Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        let greeting = self.hot.greeting_timeout();
         // At 0, the buffers of the system: the room is the one it holds, read once.
-        let asked = self.settings.socket_buffer_bytes();
         let room = room_of(
             asked,
             (asked == 0).then(|| stream.send_buffer_bytes()).flatten(),
@@ -1136,10 +1314,23 @@ impl Endpoint {
         }
     }
 
-    /// The copies of the settings the loop took, for the tests that post some.
+    /// The changes of the hot settings the loop read, for the tests that change some.
     #[cfg(all(test, unix))]
-    pub(crate) fn settings_taken(&self) -> u64 {
-        self.posts_taken
+    pub(crate) fn hot_changes_read(&self) -> u64 {
+        self.hot_read
+    }
+
+    /// The changes of the hot settings written, read or not, for the tests that change some.
+    #[cfg(all(test, unix))]
+    pub(crate) fn hot_changes_written(&self) -> u64 {
+        self.shared.hot.changes()
+    }
+
+    /// Whether the loop holds the values of `settings` that take effect without a restart, for
+    /// the tests that change some.
+    #[cfg(all(test, unix))]
+    pub(crate) fn holds_hot(&self, settings: &LinkSettings) -> bool {
+        self.hot == HotSettings::of(settings)
     }
 
     /// The sources kept for their keys of request, for the tests that look at the memory.
@@ -1247,7 +1438,7 @@ impl Endpoint {
     /// The bounds of a message read, before and after a greeting.
     fn message_bounds(&self) -> MessageBounds {
         MessageBounds {
-            greeting: self.settings.greeting_max_bytes(),
+            greeting: self.hot.greeting_max_bytes,
             greeted: self.bound(),
         }
     }
@@ -1268,7 +1459,7 @@ impl Endpoint {
         while let Some(found) = wire::whole_message(&inbox[taken..], most) {
             match found {
                 Ok(span) => {
-                    self.take_message(slot, &inbox[taken + span.start..taken + span.end]);
+                    self.take_message(slot, &inbox[taken + span.start..taken + span.end], now);
                     taken += span.end;
                 }
                 Err(fault) => {
@@ -1326,18 +1517,18 @@ impl Endpoint {
         connection.refuse(id, code, why, closing);
     }
 
-    /// Takes one message of the connection in `slot`.
-    fn take_message(&mut self, slot: usize, message: &[u8]) {
+    /// Takes one message of the connection in `slot`, read at `now`.
+    fn take_message(&mut self, slot: usize, message: &[u8], now: Instant) {
         match wire::read_to_host(message) {
             Err((fault, id)) => self.refuse_malformed(slot, fault, id),
-            Ok(ToHost::Hello(hello)) => self.greet(slot, &hello),
+            Ok(ToHost::Hello(hello)) => self.greet(slot, &hello, now),
             Ok(ToHost::Call(header, args)) => self.call(slot, &header, args),
         }
     }
 
     /// A greeting: the wire, then the token; a source of calls for the connection, or the one
-    /// it held before a cut.
-    fn greet(&mut self, slot: usize, hello: &Hello) {
+    /// it held before a cut, read at `now`.
+    fn greet(&mut self, slot: usize, hello: &Hello, now: Instant) {
         let counters = &self.shared.counters;
         let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
             return;
@@ -1377,12 +1568,12 @@ impl Endpoint {
                 count
             );
         }
-        let grants = self.settings.grants_of(hello.terminal);
+        let grants = self.hot.scopes.grants(hello.terminal);
         let resumed = match refusal {
             Some(_) => None,
             None => hello
                 .resume
-                .and_then(|number| self.take_back(slot, number, hello.terminal)),
+                .and_then(|number| self.take_back(slot, number, hello.terminal, now)),
         };
         let Some(connection) = self.connections.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1398,8 +1589,9 @@ impl Endpoint {
                 source
             }
             None => {
-                let number = self.next_source;
-                let Some(next) = number.checked_add(1) else {
+                // The registry gives the numbers of every source living, once each: one call
+                // per new greeting, out of any image.
+                let Some(number) = self.registry.take_source_number() else {
                     connection.refuse(
                         None,
                         command_codes::LIMIT_EXCEEDED,
@@ -1408,7 +1600,6 @@ impl Endpoint {
                     );
                     return;
                 };
-                self.next_source = next;
                 let kind = if hello.terminal {
                     AuthorKind::Person
                 } else {
@@ -1423,10 +1614,7 @@ impl Endpoint {
                 ))
             }
         };
-        source.keep_request_keys(
-            keys_kept(&self.settings),
-            self.settings.request_keys_bytes(),
-        );
+        source.keep_request_keys(self.hot.keys_kept(), self.hot.request_keys_bytes);
         connection.nearest = Some(source.nearest_wait());
         wire::write_welcome(
             &mut connection.outbox,
@@ -1449,25 +1637,47 @@ impl Endpoint {
     /// other way round —: one kept from a connection gone, or the one of an older connection
     /// of the client whose input ended or whose socket failed while a call still waited. That
     /// connection is closed now: its calls are answered to the keys of request of the source,
-    /// which the client asks again.
-    fn take_back(&mut self, slot: usize, number: u32, terminal: bool) -> Option<Retired> {
-        let left = self
+    /// which the client asks again. Its end may still wait unread: a client that comes back at
+    /// once can be accepted in the same burst as another connection, before any wait of the
+    /// loop gave that end; so a connection that holds the source and has not ended is read
+    /// first, at `now`.
+    fn take_back(
+        &mut self,
+        slot: usize,
+        number: u32,
+        terminal: bool,
+        now: Instant,
+    ) -> Option<Retired> {
+        let holds = |connection: &Connection| {
+            connection.terminal == terminal
+                && connection
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.id().number == number)
+        };
+        let ended = |connection: &Connection| connection.input_ended || connection.gone;
+        let held = self
             .connections
             .iter()
             .enumerate()
-            .position(|(at, connection)| {
-                connection.as_ref().is_some_and(|connection| {
-                    at != slot
-                        && (connection.input_ended || connection.gone)
-                        && connection.terminal == terminal
-                        && connection
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.id().number == number)
-                })
-            });
-        if let Some(at) = left {
-            self.close(at);
+            .position(|(at, connection)| at != slot && connection.as_ref().is_some_and(holds));
+        if let Some(at) = held {
+            let unread = self
+                .connections
+                .get(at)
+                .and_then(Option::as_ref)
+                .is_some_and(|connection| !ended(connection));
+            if unread {
+                self.read_from(at, now);
+            }
+            let left = self
+                .connections
+                .get(at)
+                .and_then(Option::as_ref)
+                .is_some_and(|connection| holds(connection) && ended(connection));
+            if left {
+                self.close(at);
+            }
         }
         let at = self.retired.iter().position(|retired| {
             retired.source.id().number == number && retired.terminal == terminal
@@ -1616,7 +1826,7 @@ impl Endpoint {
     /// refusal is written, those whose client left an answer unread too long, and those that
     /// did not greet in time.
     fn flush_all(&mut self, now: Instant) {
-        let unread = Duration::from_millis(u64::from(self.settings.write_timeout_ms()));
+        let unread = self.hot.write_timeout();
         for slot in 0..self.connections.len() {
             self.write_then_read(slot, now);
             let Some(connection) = self.connections[slot].as_mut() else {
@@ -1635,7 +1845,7 @@ impl Endpoint {
                     warn,
                     crate::CHANNEL,
                     "a connection was cut: its client left an answer unread for {} ms",
-                    self.settings.write_timeout_ms()
+                    self.hot.write_timeout_ms
                 );
             }
             let done = (connection.closing
@@ -1651,7 +1861,7 @@ impl Endpoint {
                     crate::CHANNEL,
                     "{} connections were closed: they did not greet within {} ms",
                     count,
-                    self.settings.greeting_timeout_ms()
+                    self.hot.greeting_timeout_ms
                 );
             }
             // A refusal that ended it, written whole: its socket drains so that it is read.
@@ -1736,7 +1946,7 @@ impl Endpoint {
         {
             return;
         }
-        let due = now + Duration::from_millis(u64::from(self.settings.greeting_timeout_ms()));
+        let due = now + self.hot.greeting_timeout();
         // Kept by deadline, the nearest first: a deadline set shorter since comes earlier.
         let at = self
             .draining
@@ -2044,11 +2254,6 @@ impl MessageBounds {
 fn count_one(counter: &AtomicU64) -> Option<u64> {
     let count = counter.fetch_add(1, Ordering::Relaxed).saturating_add(1);
     count.is_power_of_two().then_some(count)
-}
-
-/// The keys of request a source keeps, from `link.request_keys_kept`.
-fn keys_kept(settings: &LinkSettings) -> usize {
-    usize::try_from(settings.request_keys_kept()).unwrap_or(usize::MAX)
 }
 
 /// Whether `path` fits the address of a socket of the Unix domain, as the system bounds it.

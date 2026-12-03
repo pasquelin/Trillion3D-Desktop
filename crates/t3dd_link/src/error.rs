@@ -37,6 +37,11 @@ pub mod codes {
         /// smaller than `link.max_message_bytes`.
         pub ANSWER_TOO_LARGE = "link.answer_too_large"
     );
+    t3dd_base::error_code!(
+        /// The registry holds the waker of another entry point: the module `link` does not
+        /// start, since the answers of the registry would never reach it.
+        pub WAKER_TAKEN = "link.waker_taken"
+    );
 
     /// Every code of this module but `link.interrupted`, which `t3dd_command` writes.
     pub static ALL: &[&t3dd_base::ErrorCode] = &[
@@ -45,6 +50,7 @@ pub mod codes {
         &SOCKET_PATH_TOO_LONG,
         &LOCAL_TRANSPORT_UNAVAILABLE,
         &ANSWER_TOO_LARGE,
+        &WAKER_TAKEN,
     ];
 }
 
@@ -72,6 +78,10 @@ pub enum LinkError {
     },
     /// The system gave no random bytes for the token.
     NoRandom,
+    /// The registry holds the waker of another entry point.
+    WakerTaken,
+    /// The loop of the doorbell is still lent to a life of the endpoint before.
+    LoopLent,
     /// An error of input or output, and what was being done.
     Io {
         /// What was being done.
@@ -146,6 +156,8 @@ impl LinkError {
             Self::SocketPathTooLong { .. } => codes::SOCKET_PATH_TOO_LONG,
             Self::LocalTransportUnavailable { .. } => codes::LOCAL_TRANSPORT_UNAVAILABLE,
             Self::NoRandom | Self::Io { .. } => command_codes::IO_FAILED,
+            Self::WakerTaken => codes::WAKER_TAKEN,
+            Self::LoopLent => t3dd_module::codes::EARLIER_THREAD_ALIVE,
             Self::Refused { code, .. } => command_codes::ALL
                 .iter()
                 .chain(codes::ALL)
@@ -185,6 +197,12 @@ impl fmt::Display for LinkError {
                 "the socket of the Unix domain asked by link.local_transport is not available: {why}; set it to unix_then_tcp or tcp"
             ),
             Self::NoRandom => f.write_str("the system gave no random bytes for the token"),
+            Self::WakerTaken => f.write_str(
+                "the registry of the commands holds the waker of another entry point: one host serves its answers through one entry point",
+            ),
+            Self::LoopLent => f.write_str(
+                "the loop of the entry point is still held by the thread of its life before",
+            ),
             Self::Io { what, error } => write!(f, "{what}: {error}"),
             Self::Refused { code, message } => write!(f, "the host refused ({code}): {message}"),
             Self::Interrupted => f.write_str(

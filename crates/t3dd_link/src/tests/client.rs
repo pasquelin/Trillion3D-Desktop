@@ -89,6 +89,48 @@ fn a_busy_refusal_before_the_greeting_is_written_is_read() -> Outcome {
     Ok(())
 }
 
+/// A host that refused and closed before the client bounds its attach — which some systems
+/// then refuse — is read all the same: the client hears the refusal, never waiting.
+#[test]
+fn a_busy_refusal_of_a_host_gone_before_the_bound_is_read() -> Outcome {
+    let (client_side, mut host_side) = UnixStream::pair()?;
+    let mut refusal = Vec::new();
+    wire::write_refused(&mut refusal, None, "command.busy", "every place is taken");
+    send_raw(&mut host_side, &refusal)?;
+    drop(host_side);
+    let identity = ClientIdentity {
+        wait: Some(READ_GUARD),
+        ..ClientIdentity::default()
+    };
+    let attached = LinkClient::greet_on(client_side, &[], &identity);
+    assert!(
+        matches!(&attached, Err(LinkError::Refused { code, .. }) if code == "command.busy"),
+        "{attached:?}"
+    );
+    Ok(())
+}
+
+/// Only a bound refused as an input not valid, with a wait that is not zero, is read as a host
+/// gone; a wait of zero, or any other refusal, is an error of the attach.
+#[test]
+fn only_a_bound_refused_on_a_closed_socket_is_read_as_a_host_gone() {
+    use std::io::{Error as IoError, ErrorKind};
+
+    use crate::client::closed_by_its_host;
+
+    let wait = Duration::from_millis(1);
+    let not_valid = IoError::from(ErrorKind::InvalidInput);
+    assert!(closed_by_its_host(wait, &not_valid));
+    assert!(!closed_by_its_host(Duration::ZERO, &not_valid));
+    for other in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::OutOfMemory,
+        ErrorKind::Other,
+    ] {
+        assert!(!closed_by_its_host(wait, &IoError::from(other)));
+    }
+}
+
 #[test]
 fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
     let played = PlayedHost::new("silent", LinkSettings::default().max_message_bytes)?;
@@ -98,10 +140,11 @@ fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
         wait: Some(SILENT_READ),
         ..ClientIdentity::default()
     };
-    assert!(matches!(
-        played.attach(&identity),
-        Err(LinkError::NotWelcomed)
-    ));
+    let attached = played.attach(&identity);
+    assert!(
+        matches!(attached, Err(LinkError::NotWelcomed)),
+        "{attached:?}"
+    );
     assert!(host.join().map_err(|_| "the played host panicked")??);
     Ok(())
 }

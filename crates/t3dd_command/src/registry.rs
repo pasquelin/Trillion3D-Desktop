@@ -219,6 +219,8 @@ pub struct Registry {
     pub(crate) search: SearchIndex,
     pub(crate) live: LiveSettings,
     pub(crate) host: HostFacts,
+    /// The name of the project the host runs, as the facade gave it; empty when none was.
+    project: Box<str>,
     pub(crate) generation: u64,
     pub(crate) tracks: TrackSlots<TrackInbound>,
     pub(crate) outbound: BoundedQueue<Box<Envelope>>,
@@ -390,6 +392,8 @@ pub struct RegistryBuilder {
     directory: &'static [KnownModule],
     settings: CommandSettingsValues,
     host: HostFacts,
+    /// The name of the project the host runs (`project`); empty until it is given.
+    project: Box<str>,
     sets: Vec<&'static CommandSet>,
     /// The names of the commands of `sets`: a name declared twice is refused at once.
     names: FastSet<&'static str>,
@@ -415,6 +419,7 @@ impl RegistryBuilder {
             directory,
             settings: settings.clone(),
             host,
+            project: Box::default(),
             sets: Vec::new(),
             names: FastSet::default(),
             topics: FastSet::default(),
@@ -423,6 +428,14 @@ impl RegistryBuilder {
             previous: None,
             published: Vec::new(),
         }
+    }
+
+    /// The name of the project the host runs, given by the facade before the freeze: copied
+    /// once, said by `session.info` and by the announcement of the entry point. A registry made
+    /// again (`after`) receives it the same way, never from the one it replaces; never given, it
+    /// is empty. It comes from the file system, not from the code: a text not to trust.
+    pub fn project(&mut self, name: &str) {
+        self.project = Box::from(name);
     }
 
     /// Publishes a state frozen with the registry: the commands read it by `published`,
@@ -725,6 +738,7 @@ impl RegistryBuilder {
             search,
             live: LiveSettings::new(&self.settings),
             host: self.host,
+            project: self.project,
             generation,
             tracks: TrackSlots::new(),
             outbound: BoundedQueue::new(outbound_places),
@@ -1249,6 +1263,12 @@ impl Registry {
     /// The facts of the host.
     pub fn host(&self) -> &HostFacts {
         &self.host
+    }
+
+    /// The name of the project the host runs (`RegistryBuilder::project`); empty when none was
+    /// given. A text not to trust: it comes from the file system.
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     /// How many times the catalogue was built: once, after the freeze.

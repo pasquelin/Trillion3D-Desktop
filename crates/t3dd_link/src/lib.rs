@@ -1,27 +1,31 @@
 //! The external entry point of a host: how another process of the machine — a terminal, an
 //! agent through the tool `t3dd`, the editor — sends commands to the engine running.
 //!
-//! Design: `docs/design/commandes.md` (§3.1, §3.1.1, §3.9, §4, §5, §9.4, §12).
+//! Design: `docs/design/commandes.md` (§3.1, §3.1.1, §3.2, §3.9, §4, §5, §9.4, §12).
 //!
+//! - **The module** `link` ([`MODULE`]): its preparation opens the endpoint and starts its one
+//!   thread, its stop ends it; switched off, it costs nothing.
 //! - **The endpoint** ([`Endpoint`]), in the form B: one thread and its loop of `mio` serve
 //!   every connection; a socket of the Unix domain in the private folder of the user, the
 //!   loopback of TCP in fallback (`link.local_transport`); the peer checked before any
 //!   exchange, the token of the session always asked; the announcement that tells a tool how
 //!   to reach the host. At rest the thread sleeps in the wait of the system: a host nobody
-//!   talks to pays nothing per image. The frame wakes it by one call to the system
-//!   ([`EndpointHandle::outbound_waker`]) when envelopes wait.
+//!   talks to pays nothing per image. The frame rings its doorbell ([`LinkDoorbell`]) by one
+//!   call to the system when envelopes wait.
 //! - **The wire** `t3dd.link.v1` ([`wire`]): a prefix of length, a header of JSON, a body.
 //! - **The client** ([`LinkClient`]): blocking, for the tool and the tests.
 //! - **The settings** `link.*` ([`LinkSettings`]).
 //!
-//! Nothing here makes a thread: the module runs [`Endpoint::serve`] on the dedicated thread it
+//! The endpoint makes no thread: the module runs [`Endpoint::serve`] on the dedicated thread it
 //! asks of the scheduler, and nothing is open while the module is off. No `unsafe` here: the
 //! system is reached through `mio` and `nix`, safe interfaces.
 
 mod announce;
 mod client;
+mod doorbell;
 mod endpoint;
 mod error;
+mod module;
 mod private;
 mod settings;
 mod system;
@@ -33,8 +37,10 @@ mod tests;
 
 pub use announce::{AnnouncedTransport, HostAnnouncement};
 pub use client::{ClientAnswer, ClientCall, ClientEnvelope, ClientIdentity, LinkClient};
+pub use doorbell::LinkDoorbell;
 pub use endpoint::{Endpoint, EndpointHandle, EndpointStatus, HostDescription};
 pub use error::{LinkError, codes};
+pub use module::{LinkModule, MODULE, THREAD_NAME};
 pub use settings::{
     CONNECTIONS_MOST, ENGINE_SUBDIR, LinkClass, LinkScope, LinkSettings, LocalTransport,
     MESSAGE_BYTES_LEAST, MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST,
