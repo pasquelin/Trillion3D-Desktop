@@ -212,8 +212,11 @@ impl FolderColumns {
             }
             _ => Intent::None,
         };
-        // A folder chosen gives the columns after it a content of their own: seen from its top.
-        if let Intent::ChosenIn(column, _) = intent {
+        // A folder newly chosen gives the columns after it a content of their own: seen from its
+        // top. The folder already chosen, chosen again, leaves them as they are.
+        if let Intent::ChosenIn(column, index) = intent
+            && folders.chosen(column) != Some(index)
+        {
             self.offsets.truncate(column + 1);
         }
         intent
@@ -482,16 +485,32 @@ mod tests {
         let top = at(&folders, &long, (1, 0)).y;
         let wheel = test_kit::center(at(&folders, &long, (1, 0)));
         folders.event(Event::Wheel(wheel, 200.0), (&text, &look), rect, &long);
-        assert!(at(&folders, &long, (1, 0)).y < top, "scrolled");
-        // Another folder chosen in the first column: its content is seen from its top.
-        let mut chosen = Intent::None;
-        for event in test_kit::click(test_kit::center(at(&folders, &long, (0, 1)))) {
-            let intent = folders.event(event, (&text, &look), rect, &long);
-            if intent != Intent::None {
-                chosen = intent;
+        let scrolled = at(&folders, &long, (1, 0)).y;
+        assert!(scrolled < top, "scrolled");
+        let click = |folders: &mut FolderColumns, (column, index)| {
+            let mut chosen = Intent::None;
+            for event in test_kit::click(test_kit::center(at(folders, &long, (column, index)))) {
+                let intent = folders.event(event, (&text, &look), rect, &long);
+                if intent != Intent::None {
+                    chosen = intent;
+                }
             }
-        }
-        assert_eq!(chosen, Intent::ChosenIn(0, 1));
+            chosen
+        };
+        // The folder already chosen, clicked again or chosen again by Enter: the content it
+        // shows stays where it was scrolled.
+        assert_eq!(click(&mut folders, (0, 0)), Intent::ChosenIn(0, 0));
+        assert_eq!(at(&folders, &long, (1, 0)).y, scrolled, "clicked again");
+        let again = folders.event(
+            Event::Key(Key::Enter, test_kit::NONE),
+            (&text, &look),
+            rect,
+            &long,
+        );
+        assert_eq!(again, Intent::ChosenIn(0, 0));
+        assert_eq!(at(&folders, &long, (1, 0)).y, scrolled, "Enter");
+        // Another folder chosen in the first column: its content is seen from its top.
+        assert_eq!(click(&mut folders, (0, 1)), Intent::ChosenIn(0, 1));
         assert_eq!(
             at(&folders, &long, (1, 0)).y,
             top,
