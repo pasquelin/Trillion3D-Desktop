@@ -267,11 +267,6 @@ fn record_shape(
 }
 
 impl GpuDevice {
-    /// The mark of this device, which its batches, tickets and surfaces carry.
-    pub(crate) fn mark(&self) -> u32 {
-        self.upload_ring().native().device()
-    }
-
     /// Makes a surface of presentation on `target`, which the surface owns, as `desc` says: off
     /// the image. Its path is resolved by `gpu.surface.final_copy` (§3.20): the one it names;
     /// under `auto`, `desc.wants`, then `copy`, then `compose`.

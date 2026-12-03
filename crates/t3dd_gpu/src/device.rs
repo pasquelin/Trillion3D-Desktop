@@ -138,6 +138,11 @@ impl GpuDevice {
         self.backend.as_ref()
     }
 
+    /// The mark of this device, which its batches, tickets and surfaces carry.
+    pub(crate) fn mark(&self) -> u32 {
+        self.upload_ring().native().device()
+    }
+
     /// The identity of its driver, the generation spoken in `api`: the key of the pipeline
     /// cache.
     pub fn identity(&self) -> &DriverIdentity {

@@ -1266,7 +1266,7 @@ impl GpuDevice {
             queue: queue.0,
             case,
             generation,
-            device: self.upload_ring().native().device(),
+            device: self.mark(),
         }
     }
 
@@ -1279,7 +1279,7 @@ impl GpuDevice {
     /// taken again (a ticket is read before `gpu.pools.max_per_queue` other deposits on its
     /// queue); `gpu.out_of_bounds` for a ticket outside the cases.
     pub fn background_state(&self, ticket: BackgroundTicket) -> Result<BackgroundState, GpuError> {
-        if ticket.device != self.upload_ring().native().device() {
+        if ticket.device != self.mark() {
             return Err(GpuError::WrongDevice {
                 object: "background ticket",
             });
