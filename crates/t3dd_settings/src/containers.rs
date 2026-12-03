@@ -190,9 +190,16 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
     }
 
     /// An exact copy of `other`: never the room the field held before, nor that of `other`.
+    /// Into the room the field holds when it is enough, then brought to the length (no
+    /// allocation when the room is exactly that); into one room of the length otherwise.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.items = other.items.as_slice().to_vec();
+        if self.items.capacity() < other.items.len() {
+            self.items = other.items.as_slice().to_vec();
+        } else {
+            self.items.clone_from(&other.items);
+            self.items.shrink_to_fit();
+        }
         Ok(())
     }
 
@@ -519,7 +526,29 @@ mod tests {
         // Made by `set_from` of it, into a field that held more items than it.
         let mut wide = SettingList::<u32>::of(&[0; 8]);
         assert_eq!(wide.set_from(&grown), Ok(()));
-        swaps_without_allocation(wide, three);
+        swaps_without_allocation(wide, three.clone());
+        // Made by `set_from` of it, into a field that held fewer items than it.
+        let mut narrow = SettingList::<u32>::of(&[0]);
+        assert_eq!(narrow.set_from(&grown), Ok(()));
+        swaps_without_allocation(narrow, three);
+    }
+
+    #[test]
+    fn a_setting_list_copied_into_its_exact_room_allocates_nothing() {
+        let grown = {
+            let mut grown = SettingList::<u32>::new();
+            for item in [1_u32, 2, 3] {
+                assert_eq!(grown.push_item(&item), Ok(()));
+            }
+            grown
+        };
+        let mut field = SettingList::<u32>::of(&[0; 3]);
+        let mut copied = Ok(());
+        let counted = allocation_counter::measure(|| copied = field.set_from(&grown));
+        let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        assert_eq!(copied, Ok(()));
+        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        assert_eq!(field, SettingList::of(&[1, 2, 3]));
     }
 
     #[test]
