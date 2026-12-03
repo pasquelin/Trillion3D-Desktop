@@ -130,6 +130,19 @@ impl Initial {
             Self::None => Value::None,
         }
     }
+
+    /// Whether `value` is this default, compared where it lies: a text is not copied.
+    pub(crate) fn is(self, value: &Value) -> bool {
+        match (self, value) {
+            (Self::Bool(on), Value::Bool(now)) => on == *now,
+            (Self::Choice(rank), Value::Choice(now)) => rank == *now,
+            (Self::Number(number), Value::Number(now)) => number == *now,
+            (Self::Text(text), Value::Text(now)) => text == now,
+            (Self::Color(color), Value::Color(now)) => color == *now,
+            (Self::None, Value::None) => true,
+            _ => false,
+        }
+    }
 }
 
 const LANGUAGES: &[Choice] = &[
@@ -1275,7 +1288,7 @@ impl Samples {
     /// Whether the line of rank `rank` holds another value than its default.
     pub(crate) fn changed(&self, rank: usize) -> bool {
         match (self.values.get(rank), ROWS.get(rank)) {
-            (Some(value), Some(row)) => *value != row.default.value(),
+            (Some(value), Some(row)) => !row.default.is(value),
             _ => false,
         }
     }
@@ -1554,5 +1567,26 @@ mod tests {
         assert!(samples.set(rank, "9").is_err());
         samples.reset(rank);
         assert!(!samples.changed(rank));
+    }
+
+    #[test]
+    fn whether_a_line_holds_its_default_is_read_without_an_allocation() {
+        let mut samples = Samples::new();
+        let Some(text) = ROWS.iter().position(|row| row.kind == Kind::Text) else {
+            panic!("a line of text");
+        };
+        let Initial::Text(default) = ROWS[text].default else {
+            panic!("a text by default");
+        };
+        assert_eq!(samples.set(text, "another"), Ok(()));
+        let counted = allocation_counter::measure(|| {
+            assert!(samples.changed(text), "another text");
+            for rank in 0..ROWS.len() {
+                let _ = samples.changed(rank);
+            }
+        });
+        assert_eq!(counted.count_total, 0);
+        assert_eq!(samples.set(text, default), Ok(()));
+        assert!(!samples.changed(text), "its default written");
     }
 }
