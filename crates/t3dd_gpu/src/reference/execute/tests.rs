@@ -590,6 +590,55 @@ fn an_object_released_after_encoding_is_skipped_at_submit() {
 }
 
 #[test]
+fn a_pass_whose_target_is_released_after_encoding_clears_none() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let target = || {
+        device
+            .create_texture(
+                &TextureDesc {
+                    usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+                    ..texture_desc(4)
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("a target: {error}"))
+    };
+    let (kept, released) = (target(), target());
+    let clear = |texture| ColorAttachment {
+        target: origin(texture),
+        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    };
+    let colors = [clear(kept), clear(released)];
+    let pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &HEADER,
+        )
+        .and_then(crate::tape::recorder::PassRecorder::finish)
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let (batch, report) = encoded(&device, &[&pass], BatchKind::Image);
+    assert_eq!(report.commands, 1);
+    // Its second target destroyed, then given back at a service point, before the submission.
+    assert!(device.destroy(DeviceObject::Texture(released)).is_ok());
+    let value = reference.simulate_submission(MAIN);
+    reference.simulate_progress(MAIN, value);
+    device.serve_objects();
+    assert!(submitted(&device, batch).is_ok());
+    assert_eq!(reference.skipped_at_submit(), 1);
+    assert!(
+        texture_content(&device, kept).iter().all(|byte| *byte == 0),
+        "the pass skipped whole: never half cleared"
+    );
+}
+
+#[test]
 fn a_read_back_of_an_object_released_after_encoding_is_never_said_ready() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);

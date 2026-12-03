@@ -1823,6 +1823,13 @@ impl ReferenceDevice {
             Opcode::BeginRender => {
                 let counts = words.word();
                 let _flags = words.word();
+                // Every attachment still live before any is cleared: a pass skipped whole,
+                // never half cleared.
+                let mut checked = words;
+                for _ in 0..attachment_count(counts) {
+                    let ((target, _), ..) = checked.attachment()?;
+                    self.live(target)?;
+                }
                 for _ in 0..attachment_count(counts) {
                     let ((target, [mip, layer, _, _]), load, _) = words.attachment()?;
                     if let LoadAction::Clear(colour) = load {
