@@ -264,21 +264,23 @@ impl Edit {
         (color, selection): (Pixel, Pixel),
         caret: Option<i64>,
     ) {
-        // Scroll so that the caret is inside, and no further than needed.
-        self.scroll = floor_boundary(&self.text, self.scroll.min(self.caret));
-        while self.scroll < self.caret
-            && text.width(style, &self.text[self.scroll..self.caret]) > inner.w
-        {
-            self.scroll = next_boundary(&self.text, self.scroll);
+        // Scroll so that the caret is inside, and no further than needed: the first start from
+        // which the text up to the caret fits, then back to the first from which all of the rest
+        // fits. Each is checked once where it stands (an image with nothing changed measures
+        // twice), else found by halving.
+        let words = self.text.as_str();
+        let fits_to =
+            |end: usize| move |start: usize| text.width(style, &words[start..end]) <= inner.w;
+        let mut scroll = floor_boundary(words, self.scroll.min(self.caret));
+        let to_caret = fits_to(self.caret);
+        if scroll < self.caret && !to_caret(scroll) {
+            scroll = first_fitting(words, (next_boundary(words, scroll), self.caret), to_caret);
         }
-        while self.scroll > 0
-            && text.width(
-                style,
-                &self.text[previous_boundary(&self.text, self.scroll)..],
-            ) <= inner.w
-        {
-            self.scroll = previous_boundary(&self.text, self.scroll);
+        let to_end = fits_to(words.len());
+        if scroll > 0 && to_end(previous_boundary(words, scroll)) {
+            scroll = first_fitting(words, (0, previous_boundary(words, scroll)), to_end);
         }
+        self.scroll = scroll;
         let shown = text.fit(style, &self.text[self.scroll..], inner.w);
         let top = text.centred(style, inner.y, inner.h);
         let line = text.line_height(style);
@@ -327,6 +329,22 @@ fn floor_boundary(text: &str, at: usize) -> usize {
     at
 }
 
+/// The first boundary of a character of `line` from `from` to `to` that `fits`, by halving: what
+/// fits from a boundary fits from every one after it, and `to` is taken when nothing before it
+/// fits.
+fn first_fitting(line: &str, (from, to): (usize, usize), fits: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (from, to);
+    while low < high {
+        let middle = floor_boundary(line, low + (high - low) / 2);
+        if fits(middle) {
+            high = middle;
+        } else {
+            low = next_boundary(line, middle);
+        }
+    }
+    low
+}
+
 /// The boundary of the character before `at`.
 fn previous_boundary(text: &str, at: usize) -> usize {
     text[..at.min(text.len())]
@@ -345,8 +363,55 @@ fn next_boundary(text: &str, at: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_kit::{COMMAND, NONE, SHIFT};
+    use super::super::test_kit::{self, COMMAND, NONE, SHIFT};
     use super::*;
+    use crate::canvas::rgb;
+
+    /// The first byte shown of `line` for the caret at `caret` in `room` pixels, a character at a
+    /// time: what the scroll found by halving must give.
+    fn scroll_by_steps(text: &Text, style: Style, line: &str, caret: usize, room: i64) -> usize {
+        let mut scroll = 0;
+        while scroll < caret && text.width(style, &line[scroll..caret]) > room {
+            scroll = next_boundary(line, scroll);
+        }
+        while scroll > 0 && text.width(style, &line[previous_boundary(line, scroll)..]) <= room {
+            scroll = previous_boundary(line, scroll);
+        }
+        scroll
+    }
+
+    #[test]
+    fn a_long_line_scrolls_to_its_caret_laying_out_few_of_its_starts() {
+        let text = test_kit::text(1.0);
+        let style = Style::Body;
+        let mut canvas = test_kit::canvas(200, 40);
+        let words = "Un nom de matière bien plus long que le champ qui le montre, écrit en entier ";
+        let mut edit = Edit::with_capacity(128);
+        edit.insert(words);
+        edit.insert(words);
+        let line = edit.text().to_owned();
+        for (caret, room) in [(line.len(), 120), (40, 120), (line.len(), 60), (3, 30)] {
+            let mut edit = Edit::with_capacity(128);
+            edit.set(&line);
+            edit.place(floor_boundary(&line, caret), false);
+            let before = text.shaped();
+            edit.draw(
+                &mut canvas,
+                &text,
+                style,
+                Rect::new(0, 0, room, 30),
+                (rgb(0, 0, 0), rgb(9, 9, 9)),
+                Some(1),
+            );
+            let laid = text.shaped() - before;
+            assert!(
+                laid < line.len() * 12,
+                "{caret}, {room}: {laid} bytes laid out"
+            );
+            let wanted = scroll_by_steps(&text, style, &line, edit.caret, room);
+            assert_eq!(edit.scroll, wanted, "{caret}, {room}");
+        }
+    }
 
     /// The text selected.
     fn selected(edit: &Edit) -> &str {
