@@ -1576,6 +1576,15 @@ impl Config {
         if self.asking {
             return ConfigIntent::None;
         }
+        // Time passing: only its bars read the clock when no list is open (an open list reads
+        // it too, below); nothing is laid out for it.
+        if let Event::Tick(now) = event
+            && self.open_popup().is_none()
+        {
+            self.scroll.tick(now);
+            self.nav.tick(now);
+            return ConfigIntent::None;
+        }
         // An open list or a capture takes everything next.
         let layout = self.layout(text, look);
         self.place(&layout, text, look);
@@ -2669,6 +2678,36 @@ mod tests {
         );
         assert_eq!(config.nav, NavList::default().with_wide_lines());
         assert_ne!(config.nav, NavList::default());
+    }
+
+    #[test]
+    fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = crate::widgets::test_kit::text(1.0);
+        // The font of dots counts no layout: without the font of the system, nothing to see.
+        if !text.smooth() {
+            return;
+        }
+        let look = Look::chart(1.0);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 1520, 1080),
+            None,
+        );
+        // Its bars read the clock all the same.
+        let bars = config.bars();
+        let before = text.laid();
+        config.event(Event::Tick(5), (&text, &look), &session);
+        assert_eq!(text.laid() - before, 0, "no text laid out for time passing");
+        assert_eq!(config.bars(), bars);
     }
 
     /// The middle of `rect`.

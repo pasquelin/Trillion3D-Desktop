@@ -63,6 +63,12 @@ impl ScrollBar {
         self.clock < self.shown_until
     }
 
+    /// Time passed, to `now` on the clock of the caller: it hides a moment after a scroll where it
+    /// shows only while scrolling. Nothing else is needed for it, no place of its view.
+    pub(crate) fn tick(&mut self, now: u64) {
+        self.clock = now;
+    }
+
     /// Whether its thumb is held: the pointer then belongs to the bar, not to the view.
     pub(crate) fn holds(&self) -> bool {
         self.grab.is_some()
@@ -127,7 +133,7 @@ impl ScrollBar {
         (content, offset): (f64, f64),
     ) -> Intent {
         if let Event::Tick(now) = event {
-            self.clock = now;
+            self.tick(now);
             return Intent::None;
         }
         let intent = self.moved(event, look, view, (content, offset));
@@ -544,6 +550,11 @@ impl Scroller {
             return true;
         }
         self.bar.holds()
+    }
+
+    /// Time passed, to `now` on the clock of the caller ([`ScrollBar::tick`]).
+    pub(crate) fn tick(&mut self, now: u64) {
+        self.bar.tick(now);
     }
 
     /// Draws the bar of the view at `view` showing `content` pixels, over it.

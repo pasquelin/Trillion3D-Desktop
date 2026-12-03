@@ -550,6 +550,11 @@ impl NavList {
         Self { wide: true, ..self }
     }
 
+    /// Time passed, to `now` on the clock of the caller: its bar hides a moment after a scroll.
+    pub(crate) fn tick(&mut self, now: u64) {
+        self.scroll.tick(now);
+    }
+
     /// The space inside a line before its words, and after them.
     const fn line_padding(&self, look: &Look) -> i64 {
         if self.wide {
