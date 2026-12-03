@@ -10,8 +10,8 @@ use core::fmt::Write as _;
 use t3dd_base::{ErrorCode, FieldPath};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{
-    Admitted, FieldDesc, NameRule, ReadError, Reflect, ReflectError, ReflectReader, TextSpan,
-    TypeDesc, UnknownFields, ValueEvent,
+    Admitted, FieldDesc, NameRule, ReadError, ReaderStacks, Reflect, ReflectError, ReflectReader,
+    TextSpan, TypeDesc, UnknownFields, ValueEvent,
 };
 
 use crate::codes;
@@ -66,6 +66,10 @@ pub(crate) struct ValueReader<'i> {
     /// The sorts of the faults at items of the value being read, kept from one value to the
     /// next so that reading allocates them once.
     sorts: Vec<(FaultSort, usize)>,
+    /// The stacks of the reader of the reflection, lent to the reader of each value and kept
+    /// from one value to the next: once the first values have grown them, a reading allocates
+    /// nothing for them.
+    stacks: ReaderStacks,
 }
 
 /// A set made for the reading, and the defaults of the host it starts each value from.
@@ -80,6 +84,7 @@ impl<'i> ValueReader<'i> {
             index,
             sets: FastMap::default(),
             sorts: Vec::new(),
+            stacks: ReaderStacks::new(),
         }
     }
 
@@ -213,6 +218,7 @@ impl<'i> ValueReader<'i> {
     ) -> Option<EntryValue> {
         let mut sorts = core::mem::take(&mut self.sorts);
         sorts.clear();
+        let mut stacks = core::mem::take(&mut self.stacks);
         let faults = Faults {
             before: errors.len(),
             errors,
@@ -220,17 +226,19 @@ impl<'i> ValueReader<'i> {
             lines,
             key,
         };
-        let read = self.read_into(key, syntax, faults, max_list_items);
+        let read = self.read_into(key, syntax, faults, &mut stacks, max_list_items);
+        self.stacks = stacks;
         self.sorts = sorts;
         read
     }
 
-    /// `read`, its faults kept by `faults`.
+    /// `read`, its faults kept by `faults`, its reader working in `stacks`.
     fn read_into(
         &mut self,
         key: SettingKey,
         syntax: &ValueSyntax<'_>,
         mut faults: Faults<'_, '_>,
+        stacks: &mut ReaderStacks,
         max_list_items: u32,
     ) -> Option<EntryValue> {
         let (set, field, decl) = self.locate(key)?;
@@ -275,8 +283,9 @@ impl<'i> ValueReader<'i> {
             cap: max_list_items,
             item_step,
         };
-        let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern)
-            .with_list_cap(max_list_items);
+        let mut reader =
+            ReflectReader::reusing(reflected, UnknownFields::Refuse, NameRule::Intern, stacks)
+                .with_list_cap(max_list_items);
         let span = syntax.span;
         let mut items = ItemCount::inside(item_step);
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
@@ -677,6 +686,47 @@ mod tests {
         let lonely = DeclIndex::default();
         let mut reader = ValueReader::new(&lonely);
         assert!(reader.set_of(set).is_none());
+    }
+
+    #[test]
+    fn a_warm_value_reader_allocates_only_the_text_of_a_fault() {
+        let builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::ShippedGame);
+        let index = builder.decl_index();
+        let Lookup::Found { key, .. } = index.lookup("setting.max_text_bytes") else {
+            panic!("the registry declares its own settings");
+        };
+        let syntax = |emit: &'static dyn Fn(&mut EventSink<'_>)| ValueSyntax {
+            span: TextSpan::NONE,
+            is_auto: false,
+            is_empty_table: false,
+            emit,
+        };
+        // Within the bounds of the setting, then under them.
+        let admitted = syntax(&|out| out(ValueEvent::Int(100), TextSpan::NONE));
+        let refused = syntax(&|out| out(ValueEvent::Int(1), TextSpan::NONE));
+        let mut reader = ValueReader::new(index);
+        // One table of the lines for the four readings: it is made at the first place asked.
+        let lines = LineIndex::new("100\n1");
+        let mut errors = Vec::with_capacity(1);
+        let cap = crate::own::RegistrySettings::default().max_list_items;
+        // Warmed by a first value of each: the set of the reading, the stacks of the reader.
+        assert!(
+            reader
+                .read(key, &admitted, (&mut errors, &lines), cap)
+                .is_some()
+        );
+        assert!(
+            reader
+                .read(key, &refused, (&mut errors, &lines), cap)
+                .is_none()
+        );
+        errors.clear();
+        let mut read = None;
+        let counted = allocation_counter::measure(|| {
+            read = reader.read(key, &admitted, (&mut errors, &lines), cap);
+        });
+        assert_eq!(read, Some(EntryValue::Value(SettingValue::Unsigned(100))));
+        assert_eq!(counted.count_total, 0, "allocations of a value admitted");
     }
 
     #[test]
