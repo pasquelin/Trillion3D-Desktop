@@ -4,6 +4,7 @@
 //! carries a tick. A line the engine plays is played by its command; one it has not yet is greyed,
 //! and its bubble says so.
 
+use crate::command::{Action, Held, SLOTS, Shortcuts};
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
 use crate::widgets::{MenuEntry, MenuItem};
@@ -29,6 +30,10 @@ enum Shortcut {
     Chord(&'static str),
     /// A key whose name is a word of the language.
     Key(Label),
+    /// The keys of an action the shortcuts of the session play: written as `default` says while
+    /// both its places keep their keys by default (the words of the web editor), else as the
+    /// session writes its first combination.
+    Held(Action, &'static Shortcut),
 }
 
 /// A line of the menu: its words, its glyph, its shortcut, and what it plays with the words of its
@@ -99,7 +104,7 @@ const LINES: [Line; LINE_COUNT] = [
     Line {
         label: Label::FrameSelection,
         icon: Icon::CropFree,
-        shortcut: Shortcut::Chord("F"),
+        shortcut: Shortcut::Held(Action::FrameChosen, &Shortcut::Chord("F")),
         plays: Some((SceneAsk::Frame, Label::FrameSelectionHelp)),
     },
     waits(Label::MenuIsolate, Icon::EyeCheck, Shortcut::Chord("/")),
@@ -119,7 +124,7 @@ const LINES: [Line; LINE_COUNT] = [
     Line {
         label: Label::ToolDelete,
         icon: Icon::Trash,
-        shortcut: Shortcut::Key(Label::KeyDelete),
+        shortcut: Shortcut::Held(Action::Remove, &Shortcut::Key(Label::KeyDelete)),
         plays: Some((SceneAsk::Remove, Label::DeleteSelectionHelp)),
     },
 ];
@@ -132,8 +137,28 @@ pub(crate) struct SceneState {
     pub(crate) locked: bool,
 }
 
-/// The lines of the menu in `language`, for an actor as `state` says. No list is built for them.
-pub(crate) fn lines(language: Language, state: SceneState) -> [MenuEntry<'static>; LINE_COUNT] {
+impl Shortcut {
+    /// Its words in `language`, the keys of an action as `shortcuts` hold them.
+    fn words(self, language: Language, shortcuts: &Shortcuts) -> &str {
+        match self {
+            Self::None => "",
+            Self::Chord(chord) => chord,
+            Self::Key(key) => key.text(language),
+            Self::Held(action, default) if shortcuts.places(action) == [Held::Default; SLOTS] => {
+                default.words(language, shortcuts)
+            }
+            Self::Held(action, _) => shortcuts.words(action).unwrap_or_default(),
+        }
+    }
+}
+
+/// The lines of the menu in `language`, for an actor as `state` says, the keys of the actions
+/// as `shortcuts` hold them. No list is built for them.
+pub(crate) fn lines(
+    language: Language,
+    state: SceneState,
+    shortcuts: &Shortcuts,
+) -> [MenuEntry<'_>; LINE_COUNT] {
     let mut entries = [MenuEntry::Separator; LINE_COUNT];
     for (index, (slot, line)) in entries.iter_mut().zip(LINES).enumerate() {
         let (label, icon, plays) = if index == SHOW_LINE && !state.shown {
@@ -145,11 +170,7 @@ pub(crate) fn lines(language: Language, state: SceneState) -> [MenuEntry<'static
         } else {
             (line.label, line.icon, line.plays)
         };
-        let shortcut = match line.shortcut {
-            Shortcut::None => "",
-            Shortcut::Chord(chord) => chord,
-            Shortcut::Key(key) => key.text(language),
-        };
+        let shortcut = line.shortcut.words(language, shortcuts);
         let tip = plays.map_or(Label::NotYet, |(_, help)| help);
         *slot = MenuEntry::Item(MenuItem {
             shortcut,
@@ -186,7 +207,8 @@ mod tests {
 
     #[test]
     fn the_lines_are_the_web_editor_s_in_its_order_words_and_shortcuts_without_a_rule() {
-        let lines = lines(Language::French, SHOWN);
+        let shortcuts = Shortcuts::new();
+        let lines = lines(Language::French, SHOWN, &shortcuts);
         let said: Vec<(&str, &str)> = lines
             .iter()
             .map(|entry| {
@@ -217,14 +239,33 @@ mod tests {
                 ("Supprimer", "Suppr"),
             ]
         );
-        let english = super::lines(Language::English, SHOWN);
+        let english = super::lines(Language::English, SHOWN, &shortcuts);
         assert_eq!(item(english[11]).label, "Frame selection");
         assert_eq!(item(english[17]).shortcut, "Delete");
     }
 
+    /// The lines that frame and remove write the keys the shortcuts of the session give them,
+    /// once one of their places is changed; back to their defaults, the words of the web editor.
+    #[test]
+    fn the_keys_of_framing_and_removing_follow_the_shortcuts_of_the_session() {
+        let mut shortcuts = Shortcuts::new();
+        let Some(j) = crate::widgets::single_key("j") else {
+            panic!("j is one key");
+        };
+        assert!(shortcuts.set(Action::FrameChosen, 0, Held::Given(Some(j))));
+        assert!(shortcuts.set(Action::Remove, 0, Held::Given(None)));
+        let changed = lines(Language::French, SHOWN, &shortcuts);
+        assert_eq!(item(changed[11]).shortcut, "J");
+        assert_eq!(item(changed[17]).shortcut, "⌦", "its other place");
+        assert!(shortcuts.set(Action::Remove, 0, Held::Default));
+        let back = lines(Language::French, SHOWN, &shortcuts);
+        assert_eq!(item(back[17]).shortcut, "Suppr");
+    }
+
     #[test]
     fn what_the_engine_plays_is_live_with_its_help_the_rest_greyed_saying_why() {
-        let lines = lines(Language::French, SHOWN);
+        let shortcuts = Shortcuts::new();
+        let lines = lines(Language::French, SHOWN, &shortcuts);
         let playable: Vec<usize> = (0..LINE_COUNT)
             .filter(|line| !item(lines[*line]).disabled)
             .collect();
@@ -253,7 +294,8 @@ mod tests {
             shown: false,
             locked: true,
         };
-        let lines = lines(Language::French, state);
+        let shortcuts = Shortcuts::new();
+        let lines = lines(Language::French, state, &shortcuts);
         let show = item(lines[SHOW_LINE]);
         assert_eq!(show.label, "Afficher l’objet");
         assert_eq!(show.icon, Some((Icon::Eye, None)));
@@ -261,7 +303,7 @@ mod tests {
         assert_eq!(item(lines[LOCK_LINE]).tick, Some(true));
         let ticked = lines.iter().filter(|entry| item(**entry).tick.is_some());
         assert_eq!(ticked.count(), 1, "only the lock carries a tick");
-        let shown = super::lines(Language::French, SHOWN);
+        let shown = super::lines(Language::French, SHOWN, &shortcuts);
         assert_eq!(item(shown[SHOW_LINE]).icon, Some((Icon::EyeOff, None)));
         assert_eq!(item(shown[LOCK_LINE]).tick, Some(false));
     }

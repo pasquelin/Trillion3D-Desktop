@@ -1571,6 +1571,10 @@ impl Running {
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
+        // A shortcut changed: the rows of the bar hold its keys, the system playing them first.
+        if !self.system_menu.holds_shortcuts(&self.session.shortcuts) {
+            self.install_menu();
+        }
         self.system_menu
             .follow(&self.session.editor, self.inputs.documents.recent());
     }
@@ -2249,7 +2253,8 @@ impl Running {
                 self.take_project(intent);
             }
             Some(Owner::SceneMenu) => {
-                let lines = self.scene_lines();
+                let state = self.scene_state();
+                let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
                 let look = self.inputs.look;
                 let intent =
                     self.inputs
@@ -2542,7 +2547,8 @@ impl Running {
                 )
             }
             Some(Owner::SceneMenu) => {
-                let lines = self.scene_lines();
+                let state = self.scene_state();
+                let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
                 let menu = &self.inputs.scene_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
@@ -2762,28 +2768,29 @@ impl Running {
     }
 
     /// The lines of the menu of a right click on a row of the tree, for the actor of its row: the
-    /// line that hides it or shows it, the tick of the lock of its moves.
-    fn scene_lines(&self) -> [widgets::MenuEntry<'static>; crate::scene_menu::LINE_COUNT] {
+    /// line that hides it or shows it, the tick of the lock of its moves, the keys of the session.
+    /// Where the menu or its surface changes while they are read, they are made from
+    /// [`Self::scene_state`], borrowing only the shortcuts of the session.
+    fn scene_lines(&self) -> [widgets::MenuEntry<'_>; crate::scene_menu::LINE_COUNT] {
+        crate::scene_menu::lines(self.language, self.scene_state(), &self.session.shortcuts)
+    }
+
+    /// What the menu of a right click on a row of the tree shows of the actor of its row.
+    fn scene_state(&self) -> crate::scene_menu::SceneState {
         let entity = self.inputs.scene_menu_for;
-        let state = crate::scene_menu::SceneState {
+        crate::scene_menu::SceneState {
             shown: entity
                 .and_then(|entity| self.tree_rows.shown(entity))
                 .unwrap_or(true),
             locked: entity.is_some_and(|entity| (0..3).all(|axis| self.axis_held(entity, axis))),
-        };
-        crate::scene_menu::lines(self.language, state)
+        }
     }
 
     /// The bubble of the line of the menu of a right click on the tree under the pointer, if the
     /// pointer is over the menu and the line has one.
     fn scene_menu_tip(
         &self,
-    ) -> Option<(
-        widgets::Rect,
-        widgets::Placement,
-        widgets::Tip<'static>,
-        bool,
-    )> {
+    ) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'_>, bool)> {
         let placed = self.surface.placed()?;
         let pointer = self.surface.pointer()?;
         let lines = self.scene_lines();
@@ -3600,15 +3607,7 @@ impl Running {
         self.woken = true;
         self.texts.scene_tip.clear();
         self.window.set_title(TITLE.text(asked));
-        match SystemMenu::install(sysmenu::MenuState {
-            language: asked,
-            editor: &self.session.editor,
-            recent: self.inputs.documents.recent(),
-            scale: self.window.scale_factor(),
-        }) {
-            Ok(menu) => self.system_menu = menu,
-            Err(message) => eprintln!("p2-apercu: {message}"),
-        }
+        self.install_menu();
         let bounds = self.settings_bounds();
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.window.set_title(Label::SetTitle.text(asked));
@@ -3623,6 +3622,21 @@ impl Running {
                 (asked, &self.inputs.look, &self.text),
                 bounds,
             ));
+        }
+    }
+
+    /// Puts the bar of menus of the system again, as the editor stands: its language, its
+    /// ticks, the shortcuts of the session its rows hold.
+    fn install_menu(&mut self) {
+        match SystemMenu::install(sysmenu::MenuState {
+            language: self.language,
+            editor: &self.session.editor,
+            shortcuts: &self.session.shortcuts,
+            recent: self.inputs.documents.recent(),
+            scale: self.window.scale_factor(),
+        }) {
+            Ok(menu) => self.system_menu = menu,
+            Err(message) => eprintln!("p2-apercu: {message}"),
         }
     }
 
@@ -4080,7 +4094,8 @@ impl Running {
         // the focus close it (the press then plays where it was given again), and a right click
         // closes it and opens the menu of its own row.
         if self.inputs.scene_menu.is_open() {
-            let lines = self.scene_lines();
+            let state = self.scene_state();
+            let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
             let intent = self.inputs.scene_menu.event_opener(event, &lines);
             self.take_scene_menu(intent);
             if matches!(
@@ -5554,6 +5569,7 @@ impl App {
         let system_menu = SystemMenu::install(sysmenu::MenuState {
             language,
             editor: &session.editor,
+            shortcuts: &session.shortcuts,
             recent: inputs.documents.recent(),
             scale: window.scale_factor(),
         })?;
@@ -8422,17 +8438,12 @@ fn tip_asked(
 /// surface `size` large, which lies at `placed` in the window that opened it: where the line lies
 /// in that window, the bubble at its right, and what it says; none over a line without words for
 /// it, a rule or a margin.
-fn menu_line_tip(
+fn menu_line_tip<'a>(
     menu: &widgets::Menu,
     look: &widgets::Look,
-    lines: &[widgets::MenuEntry<'static>],
+    lines: &[widgets::MenuEntry<'a>],
     (placed, size, pointer): (widgets::Rect, (i64, i64), (f64, f64)),
-) -> Option<(
-    widgets::Rect,
-    widgets::Placement,
-    widgets::Tip<'static>,
-    bool,
-)> {
+) -> Option<(widgets::Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
     let point = (pointer.0 as f32, pointer.1 as f32);
     let (index, row) = menu.line_at(look, lines, (size, point))?;
     let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
@@ -10145,7 +10156,8 @@ mod tests {
             shown: true,
             locked: false,
         };
-        let lines = crate::scene_menu::lines(Language::French, state);
+        let shortcuts = command::Shortcuts::new();
+        let lines = crate::scene_menu::lines(Language::French, state, &shortcuts);
         let mut menu = widgets::Menu::default();
         menu.open_at((500, 200));
         let size = (360, 600);

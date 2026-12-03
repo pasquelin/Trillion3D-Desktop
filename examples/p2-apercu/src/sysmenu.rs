@@ -11,12 +11,13 @@
 //! `winit` are not, so the bar goes to the desktop through that same boundary. The preview runs on
 //! macOS alone: only the first is compiled here.
 
-use muda::accelerator::Accelerator;
+use muda::accelerator::{Accelerator, KeyAccelerator, Modifiers};
 use muda::{
     CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
 };
 
 use crate::canvas::Pixel;
+use crate::command::{self, Shortcuts};
 use crate::documents::{document_tile, held};
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
@@ -60,6 +61,9 @@ pub(crate) struct SystemMenu {
     language: Language,
     /// The rows that tick.
     ticks: Vec<Tick>,
+    /// The version of the shortcuts of the session its rows hold: the bar is put again once
+    /// they change ([`Self::holds_shortcuts`]).
+    shortcuts: u64,
     /// The pixels of a point of the screen: the pictures of its rows are drawn at it.
     scale: f64,
     /// File › Recent documents, once built.
@@ -188,14 +192,41 @@ pub(crate) fn event_of(row: Row) -> Option<MenuEvent> {
     })
 }
 
-/// The shortcut the bar of the system shows and plays for `line`: those held with Command, which
-/// the system keeps for its menus; a key alone, or with Option, Shift or Control only, stays the
-/// window's, where a field of text types it.
+/// The shortcut the bar of the system shows and plays for `line`, from the keys the table writes
+/// beside it: those held with Command, which the system keeps for its menus; a key alone, or with
+/// Option, Shift or Control only, stays the window's, where a field of text types it. None for a
+/// row whose action the shortcuts of the session play ([`held_accelerator`]).
 fn accelerator(line: &Line) -> Option<Accelerator> {
+    if matches!(line.row, Row::Act(action) if command::plays(action)) {
+        return None;
+    }
     if !line.keys.split('+').any(|part| part == "Meta") || FIELD_KEYS.contains(&line.keys) {
         return None;
     }
     line.keys.parse().ok()
+}
+
+/// The shortcut the bar of the system shows and plays for `line`, a row whose action the
+/// shortcuts of the session play: the first of its combinations held with Command, by the sign
+/// its key types, as a capture reads it; none when it holds none (any other stays the window's).
+fn held_accelerator(line: &Line, shortcuts: &Shortcuts) -> Option<KeyAccelerator> {
+    let Row::Act(action) = line.row else {
+        return None;
+    };
+    let (key, mods) = shortcuts
+        .combinations(action)
+        .into_iter()
+        .flatten()
+        .find(|(_, mods)| mods.command)?;
+    let mut held = Modifiers::META;
+    held.set(Modifiers::SHIFT, mods.shift);
+    held.set(Modifiers::ALT, mods.alt);
+    let key = match key {
+        crate::widgets::Key::Letter(letter) => muda::accelerator::Key::Character(letter.into()),
+        crate::widgets::Key::Space => muda::accelerator::Key::Character(" ".into()),
+        named => format!("{:?}", command::named_key(named)?).parse().ok()?,
+    };
+    Some(KeyAccelerator::new(held, key))
 }
 
 /// Gives `bar` to the system: on macOS, the bar of menus of the application.
@@ -203,12 +234,14 @@ fn attach(bar: &Menu) {
     bar.init_for_nsapp();
 }
 
-/// What the bar is built from: its language, the editor its ticks follow, the documents of the
-/// project opened last (File › Recent documents), the pixels of a point of the screen.
+/// What the bar is built from: its language, the editor its ticks follow, the shortcuts of the
+/// session its rows hold, the documents of the project opened last (File › Recent documents), the
+/// pixels of a point of the screen.
 #[derive(Clone, Copy)]
 pub(crate) struct MenuState<'a> {
     pub(crate) language: Language,
     pub(crate) editor: &'a Editor,
+    pub(crate) shortcuts: &'a Shortcuts,
     pub(crate) recent: &'a [usize],
     pub(crate) scale: f64,
 }
@@ -258,18 +291,30 @@ fn item_of(
             });
             Box::new(hung)
         }
-        _ => match line.row.ticked(editor) {
-            Some(on) => {
-                let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
-                let shown = Shown {
-                    tick: Some(on),
-                    apart: apart(line, editor),
-                };
-                ticks.push((line, check.clone(), shown));
-                Box::new(check)
+        _ => {
+            let held = held_accelerator(line, state.shortcuts);
+            match line.row.ticked(editor) {
+                Some(on) => {
+                    let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
+                    if held.is_some() {
+                        check.set_key_accelerator(held)?;
+                    }
+                    let shown = Shown {
+                        tick: Some(on),
+                        apart: apart(line, editor),
+                    };
+                    ticks.push((line, check.clone(), shown));
+                    Box::new(check)
+                }
+                None => {
+                    let item = MenuItem::with_id(id, words, true, accelerator(line));
+                    if held.is_some() {
+                        item.set_key_accelerator(held)?;
+                    }
+                    Box::new(item)
+                }
             }
-            None => Box::new(MenuItem::with_id(id, words, true, accelerator(line))),
-        },
+        }
     })
 }
 
@@ -294,9 +339,16 @@ impl SystemMenu {
             _bar: bar,
             language: state.language,
             ticks,
+            shortcuts: state.shortcuts.version(),
             scale: state.scale,
             recent,
         })
+    }
+
+    /// Whether its rows hold the shortcuts of the session as `shortcuts` stand: else it is put
+    /// again, as for another language.
+    pub(crate) fn holds_shortcuts(&self, shortcuts: &Shortcuts) -> bool {
+        self.shortcuts == shortcuts.version()
     }
 
     /// Ticks the rows as `editor` stands, words anew the row of a panel that went into a window
@@ -606,7 +658,11 @@ mod tests {
                     _ => std::slice::from_ref(line),
                 };
                 for one in hung {
-                    if one.keys.split('+').any(|part| part == "Meta")
+                    let played = matches!(one.row, Row::Act(action) if command::plays(action));
+                    if played {
+                        // The shortcuts of the session hold it, never the keys of the table.
+                        assert!(accelerator(one).is_none(), "{}", one.keys);
+                    } else if one.keys.split('+').any(|part| part == "Meta")
                         && !FIELD_KEYS.contains(&one.keys)
                     {
                         assert!(accelerator(one).is_some(), "{}", one.keys);
@@ -618,6 +674,58 @@ mod tests {
             }
         }
         assert!(held > 0);
+    }
+
+    /// A row whose action the shortcuts of the session play holds their first combination held
+    /// with Command: the one captured, Shift and Option with it; none when it holds none with
+    /// Command, the window then playing its keys.
+    #[test]
+    fn a_row_of_the_bar_holds_the_shortcut_the_session_gives_its_action() {
+        use crate::command::Held;
+        use crate::widgets::{Key, Mods};
+        let row = |action| {
+            MENUS
+                .iter()
+                .flat_map(|(_, lines)| lines.iter())
+                .find(|line| line.row == Row::Act(action))
+                .copied()
+        };
+        let (Some(undo), Some(quit), Some(remove)) = (
+            row(crate::command::Action::Undo),
+            row(crate::command::Action::Quit),
+            row(crate::command::Action::Remove),
+        ) else {
+            panic!("the rows of the undo, of quitting and of removing");
+        };
+        let mut shortcuts = Shortcuts::new();
+        let character = |text: &str| muda::accelerator::Key::Character(text.into());
+        let command_z = KeyAccelerator::new(Modifiers::META, character("z"));
+        assert_eq!(held_accelerator(&undo, &shortcuts), Some(command_z));
+        assert_eq!(
+            held_accelerator(&quit, &shortcuts),
+            Some(KeyAccelerator::new(Modifiers::META, character("q")))
+        );
+        assert_eq!(held_accelerator(&remove, &shortcuts), None, "no Command");
+        let command = Mods::NONE.with_command(true);
+        let shifted = (Key::Letter('u'), command.with_shift(true));
+        assert!(shortcuts.set(crate::command::Action::Undo, 0, Held::Given(Some(shifted))));
+        assert_eq!(
+            held_accelerator(&undo, &shortcuts),
+            Some(KeyAccelerator::new(
+                Modifiers::META | Modifiers::SHIFT,
+                character("u")
+            ))
+        );
+        let alone = (Key::Letter('u'), Mods::NONE);
+        assert!(shortcuts.set(crate::command::Action::Undo, 0, Held::Given(Some(alone))));
+        assert_eq!(held_accelerator(&undo, &shortcuts), None, "the window's");
+        let home = (Key::Home, command);
+        assert!(shortcuts.set(crate::command::Action::Undo, 1, Held::Given(Some(home))));
+        let named = KeyAccelerator::new(
+            Modifiers::META,
+            muda::accelerator::Key::Named(muda::accelerator::NamedKey::Home),
+        );
+        assert_eq!(held_accelerator(&undo, &shortcuts), Some(named));
     }
 
     #[test]

@@ -2291,12 +2291,26 @@ fn pressable((key, mods): Combination) -> bool {
             Key::Character(typed.encode_utf8(&mut sign).into())
         }
         Read::Space => Key::Named(NamedKey::Space),
-        named => match NAMED_KEYS.iter().find(|(_, read)| *read == named) {
-            Some((name, _)) => Key::Named(*name),
+        named => match named_key(named) {
+            Some(name) => Key::Named(name),
             None => return false,
         },
     };
     pressed(&logical, modifiers) == Some((key, mods))
+}
+
+/// The name on the keyboard of `key`, a key of a name a control reads ([`NAMED_KEYS`]).
+pub(crate) fn named_key(key: crate::widgets::Key) -> Option<NamedKey> {
+    NAMED_KEYS
+        .iter()
+        .find(|(_, read)| *read == key)
+        .map(|(name, _)| *name)
+}
+
+/// Whether the shortcuts of the session play `action`: then its keys are theirs, never those a
+/// table writes beside it.
+pub(crate) fn plays(action: Action) -> bool {
+    bound_rank(action).is_some()
 }
 
 /// The keys of a name a control reads, by their names on the keyboard.
