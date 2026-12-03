@@ -51,7 +51,7 @@ use crate::file::{
     migrate_player_file, read_settings_text,
 };
 use crate::index::{DeclIndex, SettingKey};
-use crate::own::RegistrySettings;
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
 use crate::source::{
@@ -499,9 +499,23 @@ fn edited(
 /// new file names.
 struct FileContext<'w> {
     own: &'w RegistrySettings,
+    /// What a file of the player is read with: `own`, its cap of every list at the most it
+    /// admits when the work carries the file of the project.
+    player_own: &'w RegistrySettings,
     limits: &'w FileLimits,
     #[cfg(feature = "author-files")]
     schema: Option<&'w str>,
+}
+
+impl FileContext<'_> {
+    /// What `file` is read with.
+    fn own_of(&self, file: &FileWork) -> &RegistrySettings {
+        if file.player_file().is_some() {
+            self.player_own
+        } else {
+            self.own
+        }
+    }
 }
 
 /// The text a file gets from its change; none when the call writes nothing to it. A migration
@@ -572,7 +586,7 @@ fn parse(
         file.layer,
         text,
         content,
-        (index, context.own, context.limits),
+        (index, context.own_of(file), context.limits),
     )
 }
 
@@ -608,8 +622,19 @@ fn run_work(
         changed_on_disk,
         ..
     } = work;
+    // A work that carries the file of the project reads the files of the player at the most
+    // the cap of every list admits, as a launch does: the project may raise the cap, and its
+    // swap, first, makes the cap each is judged at.
+    let players_at_most = files
+        .iter()
+        .any(|file| file.layer == FileLayer::Project)
+        .then(|| RegistrySettings {
+            max_list_items: LIST_ITEMS_MOST,
+            ..own.clone()
+        });
     let context = FileContext {
         own,
+        player_own: players_at_most.as_ref().unwrap_or(own),
         limits,
         #[cfg(feature = "author-files")]
         schema: schema.as_deref(),

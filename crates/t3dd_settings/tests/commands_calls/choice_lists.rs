@@ -534,3 +534,53 @@ fn a_players_list_refused_for_the_cap_survives_the_next_save() -> Outcome {
 #[cfg(feature = "author-files")]
 const PROJECT_AT_512: &str =
     "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = 512\n";
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path};
+
+    // Frozen at the cap by default; the file of the project raises it, and the file of the
+    // player gives a list longer than the cap in force.
+    let mut host = capped_host("format = \"t3dd.settings.v1\"\n");
+    host.put(&project_path(PROJECT_FILE), PROJECT_AT_2048);
+    let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
+    host.put(&path, &player_with_notes(1_500));
+    // One reload of every file keeps the list, as a launch with the same files would.
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(refusals(&reload).is_empty(), "{reload:?}");
+    assert_eq!(
+        crate::host::value(&mut host, "setting.max_list_items")?,
+        "2048"
+    );
+    assert_eq!(count_of(&mut host, NOTES)?, 1_500);
+    Ok(())
+}
+
+/// The file of the project that raises the cap of every list to 4 096.
+#[cfg(feature = "author-files")]
+const PROJECT_AT_4096: &str =
+    "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = 4096\n";
+
+#[cfg(feature = "author-files")]
+#[test]
+fn the_cap_a_reload_brings_is_the_entry_of_the_arriving_project() -> Outcome {
+    // A file of the project at 4 096 that holds a list of 2 000.
+    let mut host = capped_host(PROJECT_AT_4096);
+    reload_project(&mut host, &raising_project(2_000, 4_096))?;
+    assert_eq!(count_of(&mut host, NOTES)?, 2_000);
+    // It loses its entry of the cap: read again, it brings the default, and its list is
+    // refused at it, as a launch with the same file would refuse it.
+    let text = format!(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.notes\" = {}\n",
+        notes_list(2_000)
+    );
+    reload_project(&mut host, &text)?;
+    assert_eq!(
+        crate::host::value(&mut host, "setting.max_list_items")?,
+        "1024"
+    );
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    Ok(())
+}
