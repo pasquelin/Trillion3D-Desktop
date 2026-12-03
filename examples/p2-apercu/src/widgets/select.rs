@@ -173,7 +173,7 @@ impl Select {
             .map(|option| text.width(look.field_style, option))
             .max()
             .unwrap_or_default();
-        widest + 2 * look.button_padding + look.gap + look.glyph_small
+        widest + 2 * look.button_padding + look.list_chevron_gap + look.glyph_small
     }
 
     /// Draws the field of the select at `rect`, showing `label`.
@@ -225,7 +225,7 @@ impl Select {
 
     /// Draws the closed box of a list at `rect`, the one writing of a select's and of a field of
     /// a file's: its frame, and its chevron at its end, the space of a button inside each edge.
-    /// Gives where its words start and where they end, a gap before the chevron.
+    /// Gives where its words start and where they end, a little before the chevron.
     pub(super) fn draw_closed(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
@@ -243,6 +243,9 @@ impl Select {
             side,
             look.faded(look.muted, disabled),
         );
-        (rect.x + look.button_padding, chevron_x - look.gap)
+        (
+            rect.x + look.button_padding,
+            chevron_x - look.list_chevron_gap,
+        )
     }
 }

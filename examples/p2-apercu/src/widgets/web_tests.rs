@@ -21,6 +21,20 @@ fn drawn(canvas: &Canvas, rect: Rect, ground: crate::canvas::Pixel) -> bool {
         .any(|pixel| pixel.is_some_and(|pixel| pixel != ground))
 }
 
+/// The closed box of a list, as the web editor's (`select select-sm`): its words start 12 from its
+/// start edge and are cut 28 from its end edge, before its chevron; its natural width is its
+/// widest choice and those two.
+#[test]
+fn the_words_of_the_closed_box_of_a_list_end_28_from_its_end_as_the_web_s() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 0, 200, look.control);
+    let mut canvas = canvas(220, look.control as u32);
+    let (start, end) = select::Select::draw_closed(&mut canvas, (&text, &look), rect, false);
+    assert_eq!((start - rect.x, rect.right() - end), (12, 28));
+    let words = text.width(look.field_style, "Moyenne");
+    assert_eq!(Select::width(&text, &look, &["Moyenne"]), words + 12 + 28);
+}
+
 /// The accent's ink and the warning are the web editor's tokens (`--color-accent-ink`,
 /// `--color-warning`), one each: the link and the document not saved wear them, and so do the
 /// player and the light of the tree.

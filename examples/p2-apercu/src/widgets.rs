@@ -826,6 +826,8 @@ pub(crate) struct Look {
     /// A list of a bar of tools: the room at its two ends, and between its glyph, its value and
     /// its chevron.
     pub(crate) bar_list: (i64, i64),
+    /// The space between the end of the words of the closed box of a list and its chevron.
+    pub(crate) list_chevron_gap: i64,
     /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
     pub(crate) drop_edge: (i64, i64),
     /// The milliseconds a drag rests on a folded folder before it opens.
@@ -1077,6 +1079,7 @@ impl Look {
             header_search: (px(theme::PANEL_SEARCH.0), px(theme::PANEL_SEARCH.1)),
             labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
+            list_chevron_gap: px(theme::LIST_CHEVRON_GAP),
             drop_edge: (px(theme::EDGE), px(theme::DROP_EDGE)),
             drop_open_delay: DROP_OPEN_DELAY,
             category_width: px(theme::CATEGORY_WIDTH),

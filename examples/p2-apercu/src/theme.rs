@@ -331,6 +331,10 @@ pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 /// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
 /// value and its chevron.
 pub(crate) const BAR_LIST: (f64, f64) = (4.0, 2.0);
+/// The closed box of a list (`select select-sm`): the space between the end of its words and its
+/// chevron, the words cut 28 from its end edge (`padding-inline-end: 1.75rem`) where the chevron,
+/// 12 wide, stands 12 from it (`end-3`).
+pub(crate) const LIST_CHEVRON_GAP: f64 = 4.0;
 /// The column of the folders of the files.
 pub(crate) const FOLDER_COLUMN: f64 = 200.0;
 /// The foot of the content browser under its rule: its trail of folders and its count, as high
