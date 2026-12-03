@@ -3740,10 +3740,9 @@ impl FrameConductor {
                 self.lockstep = LockstepPhase::Image;
             }
         }
-        let awake = self
-            .tracks
-            .iter()
-            .any(|(_, track)| track.state == TrackState::Awake);
+        // Whether a track is awake: read at the first image due that it decides, once per pass;
+        // an image launched changes the state of no track.
+        let mut awake = None;
         // The master's pass looks at the master alone.
         let ranks = match pass {
             ImagePass::Master => master.map_or(0..0, |master| {
@@ -3796,7 +3795,11 @@ impl FrameConductor {
             // Asked by the system: drawn even without news, and said so to its image.
             request.redraw |= stage.system_asked;
             let news = request.redraw
-                || awake
+                || *awake.get_or_insert_with(|| {
+                    self.tracks
+                        .iter()
+                        .any(|(_, track)| track.state == TrackState::Awake)
+                })
                 || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
                 || self
                     .entries
