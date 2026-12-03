@@ -846,7 +846,12 @@ fn an_unchanged_link_set_rings_nothing() -> Outcome {
 #[test]
 fn the_announcement_names_the_project_of_the_registry() -> Outcome {
     for (given, said) in [(Some("demo"), "demo"), (None, "")] {
-        let registry = registry_of(given)?;
+        let registry = registry_built(|builder| {
+            if let Some(name) = given {
+                builder.project(name);
+            }
+            Ok(())
+        })?;
         let mut hosted = Hosted::new(&registry)?;
         hosted.switch_on()?;
         assert_eq!(hosted.announcement()?.project, said);

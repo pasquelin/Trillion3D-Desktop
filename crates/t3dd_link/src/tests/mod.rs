@@ -120,17 +120,16 @@ fn command_settings() -> CommandSettingsValues {
 
 /// A registry of the foundation alone, its waker of the endpoint to install.
 fn registry() -> Result<Arc<Registry>, Box<dyn Error>> {
-    registry_of(None)
+    registry_built(|_| Ok(()))
 }
 
-/// A registry of the foundation alone, named `project` by the facade when one is given, its
-/// waker of the endpoint to install.
-fn registry_of(project: Option<&str>) -> Result<Arc<Registry>, Box<dyn Error>> {
+/// A registry of the foundation and of what `more` adds, its waker of the endpoint to install.
+fn registry_built(
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn Error>>,
+) -> Result<Arc<Registry>, Box<dyn Error>> {
     let mut builder = RegistryBuilder::new(&[], &command_settings(), host());
     builder.add_set(&t3dd_command::CORE_SET)?;
-    if let Some(name) = project {
-        builder.project(name);
-    }
+    more(&mut builder)?;
     Ok(Arc::new(builder.freeze()?))
 }
 
