@@ -147,32 +147,51 @@ fn a_source_of_many_targets_loses_each_target_destroyed_at_once() -> Outcome {
 /// What destroys a list of entities of a world, with its writer.
 type Destroyer<'a> = dyn FnMut(&mut World, WriterId, &[EntityHandle]) -> Result<(), EcsError> + 'a;
 
-/// A source holds and remembers five targets, another holds the middle one; `destroy`
-/// destroys the middle one, then the four others: only their pairs go, in the order of their
-/// sources, those held removed, those remembered left dangling.
+/// The sources of `target` by the link `L`, in the order of its ring.
+fn sources_of<L: t3dd_ecs::Component>(
+    world: &World,
+    target: EntityHandle,
+) -> Result<Vec<EntityHandle>, EcsError> {
+    let mut sources = Vec::new();
+    world.for_each_source(key::<L>(world)?, target, &mut |source, _| {
+        sources.push(source)
+    })?;
+    Ok(sources)
+}
+
+/// A source holds and remembers five targets, two others hold or remember the middle one
+/// and one more each; `destroy` destroys the middle one, then one of its sources, then the
+/// four other targets: only their pairs go, in the order of their sources, those held
+/// removed, those remembered left dangling; the pairs left dangling hurt none of the others,
+/// nor a link made after them.
 fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let journal = Journal::default();
     world.add_structure_observer(Box::new(journal.clone()));
-    let made = entities(&mut world, 7)?;
-    let (holder, other, targets) = (made[0], made[1], &made[2..]);
-    // The holder holds and remembers five targets; the other holds the middle one.
+    let made = entities(&mut world, 9)?;
+    let (holder, other, third, fresh, targets) = (made[0], made[1], made[2], made[3], &made[4..]);
+    let middle = targets[2];
+    // The holder holds and remembers five targets; the other holds and remembers the middle
+    // one, and remembers the first; the third remembers the middle one and the last.
     deferred(&mut world, writers[0], &mut |deferred| {
         for &target in targets {
             deferred.relate(holder, target, Holds);
             deferred.relate(holder, target, Remembers);
         }
-        deferred.relate(other, targets[2], Holds);
+        deferred.relate(other, middle, Holds);
+        deferred.relate(other, middle, Remembers);
+        deferred.relate(other, targets[0], Remembers);
+        deferred.relate(third, middle, Remembers);
+        deferred.relate(third, targets[4], Remembers);
     })?;
     journal.take();
     // The middle one destroyed: only its pairs go, the others keep their order; `remove` takes
     // its pairs in the order of its sources, then `keep_dangling` leaves its own.
-    let middle = targets[2];
     destroy(&mut world, writers[0], &[middle])?;
     let mut expected = vec![(StructureKind::Destroy, middle)];
-    expected.extend(unlinked(holder, middle));
-    expected.extend(unlinked(other, middle));
-    expected.extend(unlinked(holder, middle));
+    for source in [holder, other, holder, other, third] {
+        expected.extend(unlinked(source, middle));
+    }
     assert_eq!(journal.take(), expected);
     let kept = [targets[0], targets[1], targets[3], targets[4]];
     assert_eq!(targets_of::<Holds>(&world, holder)?, kept);
@@ -182,11 +201,46 @@ fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
         targets_of::<Remembers>(&world, holder)?,
         [targets[0], targets[1], dangling, targets[3], targets[4]]
     );
+    assert_eq!(
+        targets_of::<Remembers>(&world, other)?,
+        [dangling, targets[0]]
+    );
+    assert_eq!(
+        targets_of::<Remembers>(&world, third)?,
+        [dangling, targets[4]]
+    );
+    // One of its sources destroyed, then another linked to a new target: the pairs of the
+    // other targets and of the other sources stay as they were.
+    destroy(&mut world, writers[0], &[other])?;
+    deferred(&mut world, writers[0], &mut |deferred| {
+        deferred.relate(third, fresh, Remembers);
+    })?;
+    assert_eq!(
+        targets_of::<Remembers>(&world, holder)?,
+        [targets[0], targets[1], dangling, targets[3], targets[4]]
+    );
+    assert_eq!(
+        targets_of::<Remembers>(&world, third)?,
+        [dangling, targets[4], fresh]
+    );
+    assert_eq!(sources_of::<Remembers>(&world, targets[0])?, [holder]);
+    assert_eq!(
+        sources_of::<Remembers>(&world, targets[4])?,
+        [holder, third]
+    );
+    assert_eq!(sources_of::<Remembers>(&world, fresh)?, [third]);
+    for &target in &kept {
+        assert_eq!(sources_of::<Holds>(&world, target)?, [holder]);
+    }
     // Every other target destroyed: no pair held is left, every pair remembered dangles.
     destroy(&mut world, writers[0], &kept)?;
     assert!(targets_of::<Holds>(&world, holder)?.is_empty());
     assert_eq!(targets_of::<Remembers>(&world, holder)?, [dangling; 5]);
-    assert_eq!(world.status()?.links, 5);
+    assert_eq!(
+        targets_of::<Remembers>(&world, third)?,
+        [dangling, dangling, fresh]
+    );
+    assert_eq!(world.status()?.links, 8);
     Ok(())
 }
 

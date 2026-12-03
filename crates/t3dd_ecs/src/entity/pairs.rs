@@ -501,3 +501,57 @@ impl<T: Reflected> PairColumn for PairStore<T> {
             .saturating_add(self.targets.bytes())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+
+    use t3dd_base::RawHandle;
+
+    use super::*;
+
+    /// A link without a payload.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pairs.mark")]
+    struct Mark;
+
+    /// The live entity of index `index`.
+    fn entity(index: u32) -> EntityHandle {
+        EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
+    }
+
+    /// Every pair of a target left dangling leaves its ring, whose head goes: once the sources
+    /// are gone too, no page of the store is left.
+    #[test]
+    fn a_target_left_dangling_keeps_no_page() -> Result<(), EcsError> {
+        let account =
+            t3dd_alloc::declare_account("test.ecs.pairs").map_err(|_| EcsError::NoMemoryAccount)?;
+        let mut store = pair_column_for::<Mark>(1024, account);
+        let (target, sources) = (entity(0), [entity(1), entity(2), entity(3)]);
+        for source in sources {
+            store.link(
+                source,
+                target,
+                BundleValue::Reflected(&Mark),
+                RelationTargets::Many,
+                None,
+            )?;
+        }
+        let mut released = Vec::new();
+        store.release_target(target, OnTargetDestroyed::KeepDangling, &mut |source| {
+            released.push(source);
+        });
+        assert_eq!(released, sources);
+        assert!(!store.has_sources(target));
+        for source in sources {
+            let mut kept = Vec::new();
+            store.targets_of(source, &mut |target, _| kept.push(target));
+            assert_eq!(kept, [EntityHandle::DANGLING]);
+            store.unlink_source(source, &mut |_| {});
+        }
+        assert_eq!(store.len(), 0);
+        store.trim();
+        assert_eq!(store.bytes(), 0);
+        Ok(())
+    }
+}
