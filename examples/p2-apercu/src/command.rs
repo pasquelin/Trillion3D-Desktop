@@ -346,7 +346,7 @@ pub(crate) mod codes {
 
     t3dd_base::error_code!(
         /// The keys given write no combination a shortcut plays: none a key pressed makes, or one
-        /// a row of the menus of the system keeps.
+        /// a row of the menus of the system keeps; or keys given with their default.
         pub BAD_KEYS = "preview.bad_keys"
     );
 
@@ -1483,7 +1483,8 @@ pub mod preview {
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
     /// them. Keys a row of the menus of the system keeps (its own, or those a field of text
-    /// edits with) are refused: the system would play that row. Unchanged when no place changes.
+    /// edits with) are refused: the system would play that row. Keys given with `default` are
+    /// refused too: one or the other. Unchanged when no place changes.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
@@ -1492,6 +1493,13 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let keys = args.keys.trim();
+        // Both would leave the client believing the place holds the keys it gave.
+        if args.default && !keys.is_empty() {
+            return Err(refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!("keys and their default both given: one or the other"),
+            ));
+        }
         let held = if args.default {
             super::Held::Default
         } else if keys.is_empty() {
@@ -3131,6 +3139,37 @@ mod tests {
         assert_eq!(
             code_of((&mut host, &mut session), "preview.shortcut.set", &json),
             None
+        );
+    }
+
+    /// Keys given with their default are refused, the place unchanged: the client would believe
+    /// the place holds them. The default alone is taken.
+    #[test]
+    fn a_shortcut_given_keys_and_its_default_together_is_refused() {
+        let (mut host, mut session) = opened();
+        let Some(undo) = bound_rank(Action::Undo) else {
+            panic!("a key plays undo");
+        };
+        let given = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &given),
+            None
+        );
+        let held = session.shortcuts.places(Action::Undo);
+        let both = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘J", "default": true}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &both),
+            Some(codes::BAD_KEYS)
+        );
+        assert_eq!(session.shortcuts.places(Action::Undo), held, "unchanged");
+        let default = format!(r#"{{"action": {undo}, "slot": 0, "keys": " ", "default": true}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &default),
+            None
+        );
+        assert_eq!(
+            session.shortcuts.places(Action::Undo),
+            [Held::Default; SLOTS]
         );
     }
 
