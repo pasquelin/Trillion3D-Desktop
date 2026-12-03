@@ -70,7 +70,10 @@ impl EngineSettings {
                 .add_set(ECS_MODULE, set)
                 .map_err(|error| failed(set.type_name, &error))?;
         }
-        for set in t3dd_frame::settings::CONDUCTOR_SETS {
+        // Every set `frame.*`, as the engine's facade inscribes them: the families of systems of
+        // the host first, none yet.
+        builder.declare_keys(t3dd_frame::FAMILY_KEYS, &[]);
+        for set in t3dd_frame::SETTING_SETS {
             builder
                 .add_set(FRAME_MODULE, set)
                 .map_err(|error| failed(set.type_name, &error))?;
