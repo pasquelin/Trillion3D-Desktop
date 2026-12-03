@@ -131,6 +131,9 @@ struct WatchShared {
     idle: AtomicBool,
     /// The device drops: the watcher ends at its next return.
     stop: AtomicBool,
+    /// The watcher serves no arm and no wait any more: written as it leaves its loop, before it
+    /// lets go of what waits, or as it ends by a panic.
+    ended: AtomicBool,
     /// The watcher ended, its share of the realization given back.
     done: AtomicBool,
     /// The watcher's thread, set as its body starts.
@@ -194,6 +197,13 @@ impl WatchShared {
             thread::park();
         }
         drop(device);
+    }
+
+    /// Says that the watcher serves no arm and no wait any more, before it empties their boxes.
+    fn end_service(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        // SeqCst: written before the boxes are read; a push is followed by a read of `ended`.
+        fence(Ordering::SeqCst);
     }
 
     /// For the tests: the pause of the stop between its cut and the letting go of its share.
@@ -289,6 +299,7 @@ impl DeviceWatch {
                 hang_ms: AtomicU32::new(hang_ms),
                 idle: AtomicBool::new(false),
                 stop: AtomicBool::new(false),
+                ended: AtomicBool::new(false),
                 done: AtomicBool::new(false),
                 watcher: OnceLock::new(),
                 closer: OnceLock::new(),
@@ -327,9 +338,17 @@ impl DeviceWatch {
         self.shared.tools.wait_max()
     }
 
-    /// Whether a watcher serves the arms: started, and not ended. A watcher whose body has not
-    /// run yet serves them: it reads the box before it first sleeps.
+    /// Whether a watcher serves the arms and the waits: started, and not out of its loop. A
+    /// watcher whose body has not run yet serves them: it reads the boxes before it first sleeps.
     fn served(&self) -> bool {
+        // SeqCst: the watcher writes `ended` before it empties the boxes; read after a push, one
+        // of the two sees the other.
+        self.thread.get().is_some() && !self.shared.ended.load(Ordering::SeqCst)
+    }
+
+    /// Whether a watcher was started and has not written its end yet: it still takes a share of
+    /// the device given to it.
+    fn running(&self) -> bool {
         self.thread.get().is_some() && !self.shared.done.load(Ordering::SeqCst)
     }
 
@@ -398,6 +417,8 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        // Already said as the watcher left its loop; said here when it ends by a panic.
+        self.shared.end_service();
         drop(self.backend.take());
         self.shared.close_given();
         #[cfg(test)]
@@ -464,12 +485,12 @@ impl GpuDevice {
     /// the stop. Held by no one else, the device closes on the watcher's thread, its system after
     /// its realization; held, it closes with its last reference, wherever that drops. The stop
     /// sets the stop, cuts the wait of the watcher through a share of the realization taken
-    /// before, lets that share go, then says it to the watcher. A device whose watcher does not
-    /// serve is let go here. Off the frame.
+    /// before, lets that share go, then says it to the watcher. A device whose watcher never
+    /// started, or wrote its end, is let go here. Off the frame.
     pub(crate) fn close_on_watcher(self: Arc<Self>, system: GpuSystem) {
         self.keep_system(system);
         let shared = Arc::clone(&self.watch.shared);
-        let Some(thread) = self.watch.thread.get().filter(|_| self.watch.served()) else {
+        let Some(thread) = self.watch.thread.get().filter(|_| self.watch.running()) else {
             return drop(self);
         };
         thread.request_stop();
@@ -544,6 +565,11 @@ impl GpuDevice {
         }
         fence(Ordering::SeqCst);
         self.watch.shared.nudge();
+        // The watcher left its loop meanwhile, and may have emptied the box before the push: no
+        // one would wake the handle. A wake without cause, which every wait admits.
+        if !self.watch.served() {
+            wake.wake();
+        }
     }
 
     /// Arms `value`, submitted on `queue` by an image or a deposit: the watcher watches it.
@@ -879,7 +905,10 @@ fn watch(
         }
     }
     // Ended: nothing serves them any more, so each handle armed is woken and each tool that
-    // waits is woken, its place given back; a tool rereads its value, then waits alone.
+    // waits is woken, its place given back; a tool rereads its value, then waits alone. Said
+    // first: a tool woken here reads it, and what is pushed after the boxes are emptied is
+    // woken by the one that pushed it.
+    shared.end_service();
     let_go_of_waits(shared, &mut wakes, &mut tools);
 }
 
@@ -1444,14 +1473,24 @@ mod tests {
         };
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         // The watcher ends, cut, its value not reached: it wakes the tool and gives its place
-        // back, which no one would serve any more.
+        // back, which no one would serve any more. Held before it writes its end, as when it
+        // waits for the share the stop gives: the tool woken already waits alone.
+        let hold = device.hold_watcher_before_done();
         device.backend_ref().cut_wait();
+        let given_back = until(|| admitted(&device) == 0);
+        let held = until(|| hold.held());
+        let start = Instant::now();
+        reach(&device, point);
+        let joined = tool.join();
+        let took = start.elapsed();
+        hold.release();
         assert!(
-            until(|| admitted(&device) == 0),
+            given_back,
             "the place of the wait is given back as the watcher ends"
         );
-        reach(&device, point);
-        assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(()));
+        assert!(held, "the watcher stops before its end");
+        assert_eq!(joined.map_err(|_| "the tool panicked")?, Ok(()));
+        assert!(took < BOUND / 2, "seen within a hang: {took:?}");
         drop(device);
         scheduler.stop();
         Ok(())
