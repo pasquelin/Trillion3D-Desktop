@@ -241,6 +241,10 @@ pub struct UploadRing {
     /// Whether the journal said a refused change since the last change of the buffer: once per
     /// run of refusals.
     switch_refusal_said: AtomicBool,
+    /// The service points where a growth was held by the budget.
+    growth_held: AtomicU64,
+    /// Whether the journal said a growth held since the last point that was not held.
+    growth_held_said: AtomicBool,
 }
 
 /// The word of `slot` in the ring: its rank and its generation.
@@ -315,6 +319,8 @@ impl UploadRing {
             switch_waiting: AtomicU64::new(0),
             switch_refused: AtomicU64::new(0),
             switch_refusal_said: AtomicBool::new(false),
+            growth_held: AtomicU64::new(0),
+            growth_held_said: AtomicBool::new(false),
         })
     }
 
@@ -459,6 +465,12 @@ impl UploadRing {
     /// made or the switch to it refused: `upload.switch_refused` of `gpu.memory.status`.
     pub fn switch_refused(&self) -> u64 {
         self.switch_refused.load(Ordering::Relaxed)
+    }
+
+    /// The service points where a growth of the ring was held by the budget:
+    /// `upload.growth_held` of `gpu.memory.status`.
+    pub fn growth_held(&self) -> u64 {
+        self.growth_held.load(Ordering::Relaxed)
     }
 
     /// Counts a change to regions of `bytes` the realization refused with `error`, and says it in
@@ -753,7 +765,7 @@ impl GpuDevice {
             None => shrinking,
             Some(_) if shrinking => !self.switch_upload_buffer(ring.set_bytes),
             Some(wanted) if wanted > current => {
-                self.switch_upload_buffer(wanted);
+                self.grow_upload_ring(wanted, current, align);
                 false
             }
             Some(_) => false,
@@ -765,6 +777,56 @@ impl GpuDevice {
             leaving_waits,
             just_left: leaving_waits && none_leaving,
         }
+    }
+
+    /// Grows the ring from regions of `current` bytes towards `wanted`, under the budget: the
+    /// measure the pressure reads plus the footprint of the new buffer stay under the critical
+    /// threshold, the old buffer still counted until its return; past it, the size is brought to
+    /// the largest that holds, on steps of `align`; not above `current`, nothing grows, the
+    /// point is counted (`upload.growth_held`) and said once per run of such points, and the
+    /// refusal of the upload stays. At the service point: two loads and a comparison, and one
+    /// footprint asked of the realization.
+    fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
+        let ring = &self.objects.upload;
+        let room = self.objects.budget.room_under_critical();
+        let regions = u64::try_from(ring.regions.len()).unwrap_or(u64::MAX).max(1);
+        let align = align.max(1);
+        let fits = |bytes: u64| {
+            let desc = BufferDesc {
+                bytes: bytes.saturating_mul(regions),
+                ..ring.desc
+            };
+            self.backend_ref()
+                .footprint(ResourceDesc::Buffer(&desc))
+                .is_ok_and(|footprint| footprint.bytes < room)
+        };
+        let size = if fits(wanted) {
+            wanted
+        } else {
+            let most = room.saturating_sub(1) / regions / align * align;
+            if most > current && fits(most) {
+                most
+            } else {
+                0
+            }
+        };
+        if size <= current {
+            // Relaxed: counts written by the service point alone, read by the commands.
+            ring.growth_held.fetch_add(1, Ordering::Relaxed);
+            if !ring.growth_held_said.swap(true, Ordering::Relaxed) {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "the upload ring did not grow to regions of {} bytes: {} bytes are left under the critical threshold of the budget ({} bytes); an upload past a region stays refused (gpu.upload_full)",
+                    wanted,
+                    room,
+                    self.memory_status().budget_bytes
+                );
+            }
+            return;
+        }
+        ring.growth_held_said.store(false, Ordering::Relaxed);
+        self.switch_upload_buffer(size);
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
@@ -1230,6 +1292,67 @@ mod tests {
         ));
         // B's submission sealed it: B spent too.
         assert!(upload_into(&device, &b).is_err());
+    }
+
+    /// Makes the ring of `device` want regions four times larger: a lease refused that much.
+    fn wants_four_times(device: &GpuDevice) -> u64 {
+        let Ok(lease) = device.begin_background_region() else {
+            panic!("a background region leased");
+        };
+        let past = device.upload_ring().region_bytes().saturating_mul(4);
+        assert!(matches!(
+            upload_by(device, lease.pass_region(), past),
+            Err(GpuError::UploadFull { .. })
+        ));
+        past
+    }
+
+    /// Sets the budget `budget` reads so that `room` bytes are left under the critical
+    /// threshold of `device`, as its next service point reads it.
+    fn leave_room(device: &GpuDevice, budget: &AtomicU64, room: u64) {
+        use crate::settings::memory::{GpuMemorySettings, PERMILLE};
+
+        let status = device.memory_status();
+        let used = status.used_bytes.unwrap_or(status.taken_bytes);
+        let critical = u64::from(GpuMemorySettings::default().critical_permille);
+        budget.store(
+            (used + room).saturating_mul(PERMILLE).div_ceil(critical),
+            Ordering::SeqCst,
+        );
+        device.serve_objects();
+    }
+
+    #[test]
+    fn a_growth_stays_under_the_budget() {
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        let device = device_with_budget(&BUDGET);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let regions = u64::from(ring.regions() + ring.background_regions());
+        // Room for regions twice as large, not four times: the ring grows to what holds.
+        let wanted = wants_four_times(&device);
+        leave_room(&device, &BUDGET, regions * set * 2 + 1);
+        device.serve_upload_ring(false);
+        let grown = ring.region_bytes();
+        assert!(grown >= set * 2 && grown < wanted, "{set} grew to {grown}");
+        let status = device.memory_status();
+        assert!(
+            device.objects.budget.room_under_critical() > 0,
+            "{status:?}"
+        );
+        assert_eq!(ring.growth_held(), 0);
+        // No room for any growth: nothing grows, the point counted, the refusal still said.
+        device.serve_upload_ring(false);
+        let wanted = wants_four_times(&device);
+        leave_room(&device, &BUDGET, 1);
+        device.serve_upload_ring(false);
+        assert_eq!(ring.region_bytes(), grown);
+        assert_eq!(ring.growth_held(), 1);
+        assert!(wanted > grown);
     }
 
     #[test]

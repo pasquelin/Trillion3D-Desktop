@@ -632,6 +632,8 @@ pub(crate) struct UploadResult {
     /// The changes of the ring the realization refused since the opening: its new buffer not
     /// made, or the switch to it refused.
     pub(crate) switch_refused: u64,
+    /// The service points where a growth of the ring was held by the budget.
+    pub(crate) growth_held: u64,
     /// The background regions ready to be leased now.
     pub(crate) background_ready: u32,
     /// The leases refused since the opening because no background region was ready.
@@ -950,6 +952,7 @@ pub(crate) fn memory_status_of(
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
             switch_refused: ring.switch_refused(),
+            growth_held: ring.growth_held(),
             background_ready: ring.background_ready(),
             background_refused: ring.background_refused(),
         },
