@@ -100,6 +100,8 @@ pub(crate) struct Probe {
     rings_refused: Option<&'static AtomicBool>,
     /// Whether its devices carry no kept form: `encode_kept` refuses, `gpu.path_blocked`.
     kept_blocked: bool,
+    /// The calls of `encode` its devices received.
+    encodes: Arc<AtomicU32>,
 }
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
@@ -338,6 +340,7 @@ impl GpuBackend for Probe {
             }),
             rings_refused: self.rings_refused,
             kept_blocked: self.kept_blocked,
+            encodes: Arc::clone(&self.encodes),
         }))
     }
 
@@ -359,6 +362,7 @@ struct ProbeDevice {
     ends: Option<EndNote>,
     rings_refused: Option<&'static AtomicBool>,
     kept_blocked: bool,
+    encodes: Arc<AtomicU32>,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -375,6 +379,7 @@ impl SubmitBackend for ProbeDevice {
         part: u32,
         out: &mut NativeBatch,
     ) -> EncodeReport {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
         self.inner.encode(block, handles, part, out)
     }
 
@@ -641,8 +646,23 @@ impl Probe {
             ends: None,
             rings_refused: None,
             kept_blocked: false,
+            encodes: Arc::default(),
         }
     }
+}
+
+/// A device of the reference backend opened with `options`, and the count of the calls of
+/// `encode` it receives.
+pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let encodes = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            encodes: Arc::clone(&encodes),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, encodes)
 }
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,

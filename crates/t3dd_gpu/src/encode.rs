@@ -738,24 +738,28 @@ impl ImageWork {
                         }
                         add(&mut case.report, &report);
                     };
+                    // The tapes of the queue of the block, in the order of the image, in one
+                    // call: those of the other queues and the empty ones are passed over without
+                    // cutting the run, which only a kept form resubmitted cuts (never in the
+                    // middle of a block, which closes at each).
                     for image_tape in tapes.tapes.get(first..=last).unwrap_or(&[]) {
                         let tape = image_tape.command();
-                        if queues.native(tape.header().queue) == native
-                            && tape.words() > 0
-                            && !image_tape.resubmitted(device)
-                        {
-                            if tape.header().region.lease().is_some() {
-                                // The region of a lease is the background's alone: in every
-                                // build, the tape is skipped and said.
-                                skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
-                            } else if tape.take_encoding() {
-                                run.push(tape);
-                            } else {
-                                skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
+                        if queues.native(tape.header().queue) != native || tape.words() == 0 {
+                            continue;
+                        }
+                        if image_tape.resubmitted(device) {
+                            if !run.is_empty() {
+                                encode(&run, case);
+                                run.clear();
                             }
-                        } else if !run.is_empty() {
-                            encode(&run, case);
-                            run.clear();
+                        } else if tape.header().region.lease().is_some() {
+                            // The region of a lease is the background's alone: in every build,
+                            // the tape is skipped and said.
+                            skip_faulty(&mut case.report, tape, LEASE_IN_IMAGE);
+                        } else if tape.take_encoding() {
+                            run.push(tape);
+                        } else {
+                            skip_faulty(&mut case.report, tape, ENCODED_AGAIN);
                         }
                     }
                     if !run.is_empty() {
@@ -1097,6 +1101,53 @@ pub(crate) mod tests {
                 .collect();
         }));
         read
+    }
+
+    #[test]
+    fn a_block_is_encoded_in_one_call() {
+        use crate::retire::tests::{device_counting_encodes, every_queue_native};
+
+        let mut options = every_queue_native();
+        // One block per queue: the floor of a block past every word of the image.
+        options.tapes.encode.min_block_words = 1 << 20;
+        let (device, encodes) = device_counting_encodes(&options);
+        let device = Arc::new(device);
+        let mut images = Images::new(&device, 2);
+        let (main_last, main_each) = (buffer(&device, 1), buffer(&device, 4));
+        let (copy_last, copy_each) = (buffer(&device, 1), buffer(&device, 4));
+        let empty = || {
+            let header = PassHeader {
+                pass: 9,
+                queue: QueueRole::Main,
+                region: PassRegion::without(),
+                accesses: &[],
+            };
+            let tape = device
+                .begin_copy(&header)
+                .and_then(crate::tape::recorder::PassRecorder::finish)
+                .unwrap_or_else(|error| panic!("an empty tape: {error}"));
+            ImageTape::Recorded(tape)
+        };
+        // The tapes of the main queue and of the copy queue alternate, with empty tapes between.
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        let mut tapes = device.new_image_tapes();
+        for rank in 0..4 {
+            let main = ranked_tape(&device, QueueRole::Main, rank, main_last, main_each);
+            let copy = ranked_tape(&device, QueueRole::Copy, rank, copy_last, copy_each);
+            for tape in [main, empty(), copy, empty()] {
+                assert!(tapes.push(tape).is_ok());
+            }
+        }
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        encodes.store(0, Ordering::SeqCst);
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+        // One call per block, one block per queue; each queue ran its commands in their order.
+        assert_eq!(encodes.load(Ordering::SeqCst), 2);
+        assert_eq!(words(&device, main_each), [1, 2, 3, 4]);
+        assert_eq!(words(&device, main_last), [4]);
+        assert_eq!(words(&device, copy_each), [1, 2, 3, 4]);
+        assert_eq!(words(&device, copy_last), [4]);
     }
 
     /// A tape on `role` of rank `rank`: it fills the whole of `last` with `rank` + 1, then the
