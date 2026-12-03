@@ -197,6 +197,11 @@ impl ColorField {
     /// Writes the color into the value in hexadecimal and the fields of the channels.
     fn sync(&mut self) {
         self.hex.set(hex(self.color).as_str());
+        self.sync_channels();
+    }
+
+    /// Writes the color into the fields of the channels (those not being used).
+    fn sync_channels(&mut self) {
         let [blue, green, red, _] = self.color;
         for (field, channel) in self.channels.iter_mut().zip([red, green, blue]) {
             field.set(f64::from(channel));
@@ -491,9 +496,11 @@ impl ColorField {
                 return match parse_hex(self.hex.text()) {
                     Some(color) => {
                         self.typed_from.get_or_insert(self.color);
-                        // The text typed stays as typed: the color and its hue follow it.
+                        // The text typed stays as typed: the color, its hue and the channels of
+                        // an open picker follow it.
                         self.color = color;
                         self.keep_hue(to_hsv(color));
+                        self.sync_channels();
                         ColorIntent::Changed(color)
                     }
                     None => ColorIntent::None,
@@ -980,6 +987,29 @@ mod tests {
         assert_eq!(field.color(), rgb(7, 20, 30));
         assert!(!field.channels[0].is_editing(), "red validated");
         assert!(field.channels[1].is_editing(), "green typed at once");
+    }
+
+    #[test]
+    fn the_channels_of_an_open_picker_follow_the_value_typed_in_hexadecimal() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let mut field = ColorField::new(rgb(10, 20, 30), None);
+        let (swatch, hex_rect, _) = field.parts(&look, rect);
+        let mut play = |event| field.event_field(event, rect, &look, &text);
+        for event in test_kit::click(test_kit::center(swatch)) {
+            play(event);
+        }
+        for event in test_kit::click(test_kit::center(hex_rect)) {
+            play(event);
+        }
+        play(Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        assert_eq!(
+            play(Event::Text("#ff8000")),
+            ColorIntent::Changed(rgb(255, 128, 0))
+        );
+        assert!(field.is_open());
+        let channels = field.channels.each_ref().map(NumberField::value);
+        assert_eq!(channels, [255.0, 128.0, 0.0]);
     }
 
     #[test]
