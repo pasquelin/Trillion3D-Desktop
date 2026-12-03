@@ -17,9 +17,10 @@ use muda::{
 };
 
 use crate::canvas::Pixel;
+use crate::documents::{document_tile, held};
 use crate::icons::Icon;
 use crate::labels::{Label, Language};
-use crate::sample_data::{DOCUMENT_COUNT, DOCUMENTS, NEW_KINDS};
+use crate::sample_data::DOCUMENT_COUNT;
 use crate::session::Editor;
 use crate::shell::{Line, MENUS, Row};
 use crate::theme;
@@ -66,20 +67,12 @@ pub(crate) struct SystemMenu {
 }
 
 /// File › Recent documents in the bar: its submenu, the place of its row in the table (its menu,
-/// its row), and the documents it lists, by their places in [`DOCUMENTS`]: its rows are written
-/// again only when they change.
+/// its row), and the documents it lists, by their places in [`crate::sample_data::DOCUMENTS`]:
+/// its rows are written again only when they change.
 struct RecentMenu {
     submenu: Submenu,
     at: (usize, usize),
     shown: ([usize; DOCUMENT_COUNT], usize),
-}
-
-/// The documents of `recent` as File › Recent documents keeps them to know when they change.
-fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
-    let count = recent.len().min(DOCUMENT_COUNT);
-    let mut held = [0; DOCUMENT_COUNT];
-    held[..count].copy_from_slice(&recent[..count]);
-    (held, count)
 }
 
 /// A row of File › Recent documents: its identity, its words, and the glyph and the tint of the
@@ -92,18 +85,18 @@ struct RecentRow {
 }
 
 /// The rows of File › Recent documents at `at` (its menu, its row), in `language`, for the
-/// documents `recent`, by their places in [`DOCUMENTS`], the most recent first: a row each, its
-/// identity naming its document; or, with none, one greyed row that says so.
+/// documents `recent`, by their places in [`crate::sample_data::DOCUMENTS`], the most recent
+/// first: a row each, its identity naming its document; or, with none, one greyed row that says
+/// so.
 fn recent_rows(at: (usize, usize), recent: &[usize], language: Language) -> Vec<RecentRow> {
     let mut rows: Vec<RecentRow> = recent
         .iter()
         .filter_map(|document| {
-            let (kind, name) = DOCUMENTS.get(*document)?;
-            let kind = &NEW_KINDS[*kind];
+            let tile = document_tile(*document)?;
             Some(RecentRow {
                 id: id_of(at.0, at.1, Some(*document)),
-                words: name,
-                kind: Some((kind.icon, kind.tint)),
+                words: tile.title,
+                kind: Some(tile.kind),
             })
         })
         .collect();
@@ -143,7 +136,7 @@ fn fill_recent(submenu: &Submenu, rows: &[RecentRow], scale: f64) -> Result<(), 
 }
 
 /// The document a row of File › Recent documents clicked opens again, by its place in
-/// [`DOCUMENTS`], if `event` names one.
+/// [`crate::sample_data::DOCUMENTS`], if `event` names one.
 pub(crate) fn recent_of(event: &MenuEvent) -> Option<usize> {
     let mut parts = event.id.0.split('.');
     let menu: usize = parts.next()?.parse().ok()?;
@@ -310,15 +303,16 @@ impl SystemMenu {
     /// of its own or came back, and lists again in File › Recent documents the documents `recent`
     /// once they changed: only the rows that show otherwise are written, none asked to the system.
     pub(crate) fn follow(&mut self, editor: &Editor, recent: &[usize]) {
+        let now = held(recent);
         if let Some(menu) = self.recent.as_mut()
-            && menu.shown != held(recent)
+            && menu.shown != now
         {
             while menu.submenu.remove_at(0).is_some() {}
             let rows = recent_rows(menu.at, recent, self.language);
             if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
                 eprintln!("p2-apercu: the recent documents of the bar of menus: {error}");
             }
-            menu.shown = held(recent);
+            menu.shown = now;
         }
         for (line, check, shown) in &mut self.ticks {
             let ticked = line.row.ticked(editor);

@@ -347,9 +347,9 @@ fn home(paint: &mut Paint<'_>, rect: Rect) {
 pub(crate) fn recent_tiles(recent: &[usize]) -> ([TileSpec<'static>; DOCUMENT_COUNT], usize) {
     let mut count = 0;
     let specs = std::array::from_fn(|rank| {
-        let Some(&(kind, name)) = recent
+        let Some(tile) = recent
             .get(rank)
-            .and_then(|document| DOCUMENTS.get(*document))
+            .and_then(|document| document_tile(*document))
         else {
             return TileSpec {
                 kind: (NEW_KINDS[0].icon, NEW_KINDS[0].tint),
@@ -358,14 +358,30 @@ pub(crate) fn recent_tiles(recent: &[usize]) -> ([TileSpec<'static>; DOCUMENT_CO
             };
         };
         count += 1;
-        let kind = &NEW_KINDS[kind];
-        TileSpec {
-            kind: (kind.icon, kind.tint),
-            title: name,
-            sentence: "",
-        }
+        tile
     });
     (specs, count)
+}
+
+/// The tile of the document of place `document` in [`DOCUMENTS`]: the glyph and the tint of its
+/// kind, and its name; what its tile, its card and its row of File › Recent documents show.
+pub(crate) fn document_tile(document: usize) -> Option<TileSpec<'static>> {
+    let &(kind, name) = DOCUMENTS.get(document)?;
+    let kind = &NEW_KINDS[kind];
+    Some(TileSpec {
+        kind: (kind.icon, kind.tint),
+        title: name,
+        sentence: "",
+    })
+}
+
+/// The documents `recent`, by their places in [`DOCUMENTS`], held in an array, and their count:
+/// kept or read without a borrow of the documents. No allocation.
+pub(crate) fn held(recent: &[usize]) -> ([usize; DOCUMENT_COUNT], usize) {
+    let count = recent.len().min(DOCUMENT_COUNT);
+    let mut held = [0; DOCUMENT_COUNT];
+    held[..count].copy_from_slice(&recent[..count]);
+    (held, count)
 }
 
 #[cfg(test)]

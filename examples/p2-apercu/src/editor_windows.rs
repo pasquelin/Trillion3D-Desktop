@@ -32,9 +32,9 @@ use crate::text::Text;
 use crate::theme;
 use crate::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
-    EmptyState, Event, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key, Look,
-    NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
-    TileLay, TileSpec, Tiles, Toggle, WindowHead,
+    EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
+    Look, NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField,
+    TileIntent, TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
 /// The room of the words of a search and of a name, in bytes.
@@ -399,13 +399,13 @@ enum Content {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Face {
     Modules {
-        search: (bool, bool, bool, (usize, usize, usize)),
+        search: FieldFace,
         switches: [Toggle; MODULE_COUNT],
         bar: ScrollBar,
     },
     NewDocument {
         nav: NavList,
-        name: (bool, bool, bool, (usize, usize, usize)),
+        name: FieldFace,
         templates: Tiles,
         scene: RadioList,
         project: ButtonState,

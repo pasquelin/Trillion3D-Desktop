@@ -14,8 +14,8 @@ use crate::command::{Action, Log, LogLevel, LogTopic};
 use crate::icons::Icon;
 use crate::labels::{self, Label, Language};
 use crate::sample_data::{
-    CHARACTER_GROUPS, DOCUMENT_COUNT, DOCUMENTS, GENERATION_DONE, GENERATION_FIELDS, MODELS,
-    NEW_KIND_COUNT, NEW_KINDS, NEW_TILES_MOST, SampleField,
+    CHARACTER_GROUPS, DOCUMENT_COUNT, GENERATION_DONE, GENERATION_FIELDS, MODELS, NEW_KIND_COUNT,
+    NEW_KINDS, NEW_TILES_MOST, SampleField,
 };
 use crate::session::{PanelId, Session};
 use crate::swarm::{self, EntityKind, Seen};
@@ -25,8 +25,8 @@ use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
-    FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, SectionHead, SectionSpec,
-    Small, TileIntent, TileLay, TileSpec, ToolHost, TreeSpec,
+    FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
+    TileSpec, ToolHost, TreeSpec,
 };
 
 /// The sections folded, per panel: a bit per section, set when folded.
@@ -494,9 +494,9 @@ fn quality_settings(section: u8) -> std::ops::Range<u8> {
     }
 }
 
-/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »), scrolled by
-/// the scroll of `texts`: its sections that fold, its button that folds them all. The preset and the level of
-/// each group, as the settings of example hold them, a choice written by the command of the
+/// Paints the quality of the rendering at `rect` (§3 « Qualité du rendu »), scrolled by the scroll
+/// of `texts`: its sections that fold, its button that folds them all. The preset and the level
+/// of each group, as the settings of example hold them, a choice written by the command of the
 /// settings. What the engine does not hold yet is drawn as the editor of the style draws it, its
 /// defaults shown, and does nothing: where the settings are written, the measure of the graphics
 /// card (its button greyed, saying so; its note that nothing was measured), the mode, the scale
@@ -2077,20 +2077,16 @@ pub(crate) fn library_recent(
     inputs: &crate::ui::Inputs,
     place: LibraryPlace,
 ) -> ([usize; DOCUMENT_COUNT], usize) {
-    let recent = match place {
+    crate::documents::held(match place {
         LibraryPlace::Start => inputs.documents.recent(),
         LibraryPlace::Band => &[],
-    };
-    let count = recent.len().min(DOCUMENT_COUNT);
-    let mut held = [0; DOCUMENT_COUNT];
-    held[..count].copy_from_slice(&recent[..count]);
-    (held, count)
+    })
 }
 
-/// Whether the library at `place` shows its recent documents in the place of the templates of a
-/// kind: their family in front, and documents in it.
-fn recent_shown(inputs: &crate::ui::Inputs, place: LibraryPlace) -> bool {
-    inputs.library_at(place).recent && library_recent(inputs, place).1 > 0
+/// Whether `view`, over `recent` documents ([`library_recent`]), shows them in the place of the
+/// templates of a kind: their family in front, and documents in it.
+fn recent_in_front(view: &LibraryView, recent: usize) -> bool {
+    view.recent && recent > 0
 }
 
 /// Takes `event` for the column of the library at `place`, laid at `rect`: a kind chosen shows
@@ -2130,10 +2126,12 @@ pub(crate) fn library_tile_count(
     place: LibraryPlace,
     (searched, language): (&str, Language),
 ) -> usize {
-    if recent_shown(inputs, place) {
-        library_recent(inputs, place).1
+    let recent = library_recent(inputs, place).1;
+    let view = inputs.library_at(place);
+    if recent_in_front(view, recent) {
+        recent
     } else {
-        library_templates(inputs.library_at(place).kind, searched, language).1
+        library_templates(view.kind, searched, language).1
     }
 }
 
@@ -2149,11 +2147,10 @@ pub(crate) fn library_tiles_event(
     let look = inputs.look;
     let count = library_tile_count(inputs, place, found);
     let (recent, shown) = library_recent(inputs, place);
-    let on_recent = recent_shown(inputs, place);
     let view = inputs.library_at_mut(place);
     let before = *view;
     let lay = (TileLay::Grid(side), count);
-    if on_recent {
+    if recent_in_front(view, shown) {
         let recent = &recent[..shown];
         view.tiles.chosen = view
             .picked
@@ -2300,7 +2297,7 @@ pub(crate) fn library_browser(
         .kind
         .min(LIBRARY_KIND_COUNT - 1);
     let (recent, recent_count) = library_recent(paint.inputs, place);
-    let on_recent = recent_shown(paint.inputs, place);
+    let on_recent = recent_in_front(paint.inputs.library_at(place), recent_count);
     let column = Rect::new(area.x, area.y, kinds_width, area.height);
     paint.note(column, Hit::LibraryKinds(place));
     let lines = LibraryColumn::new(language, recent_count, look.text);
@@ -2343,14 +2340,8 @@ pub(crate) fn library_browser(
             preview.x - column.right(),
             look.control,
         );
-        paint.note(head, Hit::RecentFold);
         let open = !paint.inputs.library_at(place).recent_folded;
-        let spec = SectionSpec {
-            title: paint.word(Label::HomeRecent),
-            aside: "",
-            enable: None,
-        };
-        SectionHead::new(open).draw(paint.canvas, paint.text, &look, head.control(), &spec);
+        paint.section(head, Hit::RecentFold, (Label::HomeRecent, ""), open, None);
         let tiles = Rect::new(
             tiles.x,
             head.bottom(),
@@ -2434,14 +2425,8 @@ pub(crate) fn library_browser(
 /// [`crate::sample_data::DOCUMENTS`]: its picture, its name, its kind in its folder, what a double
 /// click on its tile does, and the button that opens it again.
 fn recent_card(paint: &mut Paint<'_>, rect: Rect, document: usize) {
-    let Some(&(kind, name)) = DOCUMENTS.get(document) else {
+    let Some(spec) = crate::documents::document_tile(document) else {
         return;
-    };
-    let kind = &NEW_KINDS[kind];
-    let spec = TileSpec {
-        kind: (kind.icon, kind.tint),
-        title: name,
-        sentence: "",
     };
     let look = paint.inputs.look;
     let note = paint.word(Label::RecentReopen);

@@ -30,6 +30,10 @@ pub(crate) enum FieldKind {
     Lines,
 }
 
+/// What is seen of a field besides its text ([`TextField::face`]): whether edited, whether a
+/// selection is dragged, the pointer over its button, its caret and selection.
+pub(crate) type FieldFace = (bool, bool, bool, (usize, usize, usize));
+
 /// The state of a field of text, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct TextField {
@@ -212,7 +216,7 @@ impl TextField {
 
     /// What is seen of it besides its text (whether edited, its caret and selection, the pointer
     /// over its button): two equal faces draw the same, for a control that says when it changed.
-    pub(crate) fn face(&self) -> (bool, bool, bool, (usize, usize, usize)) {
+    pub(crate) fn face(&self) -> FieldFace {
         (
             self.editing,
             self.selecting,

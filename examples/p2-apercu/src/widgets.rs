@@ -161,7 +161,7 @@ pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;
 pub(crate) use empty::EmptyState;
-pub(crate) use field::{FieldKind, TextField};
+pub(crate) use field::{FieldFace, FieldKind, TextField};
 pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormKind, FormValue};
