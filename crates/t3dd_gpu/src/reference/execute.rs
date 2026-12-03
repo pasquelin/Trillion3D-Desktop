@@ -1938,7 +1938,8 @@ impl ReferenceDevice {
             let rows = rows(&self.live(from)?, &to_shape);
             let bytes = content.of(to.generation, to_shape.bytes);
             for (source, at, len) in rows {
-                let source = byte_span(source, len)?;
+                // Both ends inside the content: a copy past it is skipped, never a panic.
+                let source = byte_span(source, len).filter(|from| from.end <= bytes.len())?;
                 byte_span(at, len).filter(|at| at.end <= bytes.len())?;
                 bytes.copy_within(source, usize::try_from(at).ok()?);
             }
