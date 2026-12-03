@@ -27,8 +27,9 @@ use super::{
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Cut, Text};
 
-/// Fixed (format): the bytes a typed number holds.
-const NUMBER_BYTES: usize = 48;
+/// Fixed (format): the bytes a typed number holds: those of a number written, so that the value
+/// a typing starts from is never cut.
+const NUMBER_BYTES: usize = super::SMALL_BYTES;
 
 /// What a number is and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]

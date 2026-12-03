@@ -488,6 +488,27 @@ fn a_number_too_long_to_be_written_whole_is_written_with_its_exponent() {
 }
 
 #[test]
+fn a_large_number_typed_then_validated_untouched_keeps_its_value() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0);
+    // Forty-nine figures, written whole: all of them typed from.
+    let mut field = NumberField::new(1e48);
+    let inside = (40.0, 20.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Enter, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(intents, vec![Intent::Committed(1e48)]);
+}
+
+#[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(0.1, 2);
