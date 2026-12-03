@@ -62,16 +62,18 @@ mod apple {
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use t3dd_metal_bridge::{
-        BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, FullScreenHead, HeadAnswer,
-        HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep, HeadWrite, HeldBarRead,
-        MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead, TitleBarStep,
-        TitleBarWrite, UnheldWhy, hold_full_screen_head, place_system_buttons, read_menu_band,
-        release_full_screen_head, restore_system_buttons, show_full_screen_signs,
+        BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, ContentIn, FullScreenHead,
+        GiveBackOrder, GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan,
+        HeadRead, HeadStep, HeadWrite, HeldBarRead, MainThreadMarker, PlaceNumbers, TitleBarPlace,
+        TitleBarPlan, TitleBarRead, TitleBarStep, TitleBarWrite, UnheldWhy, hold_full_screen_head,
+        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
+        show_full_screen_signs,
     };
     use t3dd_platform::{
-        ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-        HeadReading, HeldBarReading, PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision,
-        TitleBarReading, TitleBarWriting, button_group,
+        BarWindowReading, ButtonsOnRow, ContentPlace, DetachedBarReading, DetachedBarValues,
+        GiveBackReading, HeadDecision, HeadOnRow, HeadReadBack, HeadReading, HeldBarReading,
+        PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision, TitleBarReading, TitleBarWriting,
+        bar_window_to_put_away, button_group,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -516,6 +518,36 @@ mod apple {
         }
     }
 
+    /// The plan of the giving back the tests drive the bridge with: the real one, of `t3dd_platform`,
+    /// its fields copied from one type to the other, nothing computed (presentation.md 16.17 (d)).
+    struct RealGiveBack {
+        /// Whether the caller takes the exit from the full screen as finished.
+        exit_finished: bool,
+    }
+
+    impl GiveBackPlan for RealGiveBack {
+        fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
+            let reading = GiveBackReading {
+                our_window: read.our_window,
+                full_screen: read.full_screen,
+                bar_window: BarWindowReading {
+                    exists: read.bar_window.exists,
+                    ours: read.bar_window.ours,
+                    on_screen: read.bar_window.on_screen,
+                },
+                content_in: match read.content_in {
+                    ContentIn::Gone => ContentPlace::Gone,
+                    ContentIn::OurWindow => ContentPlace::OurWindow,
+                    ContentIn::BarWindow => ContentPlace::BarWindow,
+                    ContentIn::Another { on_screen } => ContentPlace::Another { on_screen },
+                },
+            };
+            GiveBackOrder {
+                put_away_bar_window: bar_window_to_put_away(&reading, self.exit_finished),
+            }
+        }
+    }
+
     /// The windows the loop of events makes, the window it closes, the window it takes to full
     /// screen or out of it, the changes of focus it saw, the windows it saw destroyed, and the
     /// count of the events at which a caller asks for the buttons again (presentation.md 15.4: a
@@ -809,9 +841,10 @@ mod apple {
             .map_err(|error| format!("hold_full_screen_head refused: {error}"))
         }
 
-        /// The head given back, by the function: it takes no window and cannot fail.
-        fn release(&self, head: FullScreenHead) -> HeadGivenBack {
-            release_full_screen_head(self.main, head)
+        /// The head given back, by the function, with the real plan, the exit said finished or not
+        /// as the caller knows it: it takes no window and cannot fail.
+        fn release(&self, head: FullScreenHead, exit_finished: bool) -> HeadGivenBack {
+            release_full_screen_head(self.main, head, &mut RealGiveBack { exit_finished })
         }
 
         /// The window taken to full screen, `before` read there, its head held, `inside` run with
@@ -835,7 +868,7 @@ mod apple {
                     .hold(made, &mut head)
                     .and_then(|answer| inside(session, &mut head, answer, read));
                 if let Some(head) = head.take() {
-                    session.release(head);
+                    session.release(head, false);
                 }
                 ran
             })
@@ -906,7 +939,7 @@ mod apple {
                     said: format!("{answer:?}"),
                 });
             }
-            let given = head.take().map(|head| self.release(head));
+            let given = head.take().map(|head| self.release(head, true));
             let placed = self.place(made, &ROW)?;
             Ok(Moment {
                 cause,
@@ -2568,7 +2601,7 @@ mod apple {
                 "shown"
             }
         );
-        let given = session.release(head);
+        let given = session.release(head, true);
         println!("    note: given back: {given:?}");
         for (index, button) in buttons.iter().enumerate() {
             check(button.window().is_none(), || {
@@ -2660,7 +2693,7 @@ mod apple {
         println!("    note: other windows over the buttons: {over:?}");
         let still_held = head.is_some();
         if let Some(head) = head.take() {
-            session.release(head);
+            session.release(head, false);
         }
         let out = session.full_screen(&made, false);
         ran?;
@@ -2780,7 +2813,7 @@ mod apple {
                      {in_a_window} of the three buttons made still in a window"
                 );
             }
-            let given = session.release(head);
+            let given = session.release(head, false);
             println!("    note: given back after the close: {given:?}");
         }
         for _ in 0..FULL_SCREEN_STILL_TURNS {

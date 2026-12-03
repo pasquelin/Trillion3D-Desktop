@@ -81,9 +81,10 @@ pub use encode::{
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, Watcher};
 pub use full_screen_head::{
-    BarRead, BarState, BarValues, FullScreenHead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan,
-    HeadRead, HeadStep, HeadWrite, HeldBarRead, MenuBand, UnheldWhy, hold_full_screen_head,
-    read_menu_band, release_full_screen_head, show_full_screen_signs,
+    BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
+    GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
+    HeadWrite, HeldBarRead, MenuBand, UnheldWhy, hold_full_screen_head, read_menu_band,
+    release_full_screen_head, show_full_screen_signs,
 };
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
