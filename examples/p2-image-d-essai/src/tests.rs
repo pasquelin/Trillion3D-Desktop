@@ -102,6 +102,28 @@ fn the_service_of_the_example_is_never_left_idle() -> Outcome {
 }
 
 #[test]
+fn the_default_folder_is_the_one_of_the_person() {
+    let temporary = std::env::temp_dir();
+    // Named after the person, the same at each launch: a second launch writes over the first.
+    assert_eq!(
+        project_of(Some("ana")),
+        temporary.join(format!("{DEFAULT_PROJECT}-ana"))
+    );
+    assert_eq!(default_project(), default_project());
+    assert!(default_project().starts_with(&temporary));
+    assert_ne!(
+        default_project(),
+        temporary.join(format!("{DEFAULT_PROJECT}-{}", std::process::id())),
+        "never a folder of the launch alone"
+    );
+    // Without a name it can use, the fixed name.
+    let fixed = temporary.join(DEFAULT_PROJECT);
+    assert_eq!(project_of(None), fixed);
+    assert_eq!(project_of(Some("")), fixed);
+    assert_eq!(project_of(Some("../ana")), fixed);
+}
+
+#[test]
 fn the_options_are_read_and_refused_by_name() {
     let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
     assert_eq!(
@@ -110,9 +132,8 @@ fn the_options_are_read_and_refused_by_name() {
         Ok(Some(([3, 2], "a.png".to_owned())))
     );
     assert_eq!(parsed(&["--help"]), Ok(None));
-    // By default, a folder of the temporary folder of the system, never the repository, of this
-    // launch alone (the number of the process); each value of the behaviour of the example at
-    // its default.
+    // By default, the folder of the person in the temporary folder of the system, never the
+    // repository; each value of the behaviour of the example at its default.
     assert_eq!(
         parsed(&[]).map(|options| options.map(|o| (
             o.project,
@@ -121,7 +142,7 @@ fn the_options_are_read_and_refused_by_name() {
             o.prepare_warn_ms
         ))),
         Ok(Some((
-            std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id())),
+            default_project(),
             DEFAULT_LEASE_ATTEMPTS,
             DEFAULT_LOOK_PAUSE_MS,
             DEFAULT_PREPARE_WARN_MS

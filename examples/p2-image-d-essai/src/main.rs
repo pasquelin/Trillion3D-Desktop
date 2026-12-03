@@ -74,10 +74,14 @@ const DEFAULT_SIZE: [u32; 2] = [256, 256];
 /// Fixed (structure): the default path of the file, in the project.
 const DEFAULT_FILE: &str = "captures/test-pattern.png";
 /// Fixed (structure): the default folder of the project, in the temporary folder of the system,
-/// followed by the number of the process: launched from the repository, the example leaves
-/// nothing in it, and two launches, or two people sharing the temporary folder, never write
-/// into the same folder.
+/// followed by the name of the person: launched from the repository, the example leaves nothing
+/// in it; each launch of a person writes over the same folder, and two people sharing the
+/// temporary folder never write into the same one.
 const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
+/// Fixed (format): the variables of the environment that name the person who launches the
+/// example, read in this order: the one of the systems of the Unix family, then the one of
+/// Windows.
+const PERSON_VARIABLES: [&str; 2] = ["USER", "USERNAME"];
 /// Fixed (structure): the default bound of each wait, in milliseconds, under the default of
 /// `gpu.wait.max_ms`.
 const DEFAULT_WAIT_MS: u64 = 5_000;
@@ -157,8 +161,9 @@ struct Options {
 /// Fixed (format): what `--help` says.
 const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
 without a window, on the reference backend.\n\
-options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<number \
-of the process> in the temporary folder of the system)\n  \
+options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<your \
+name on the system> in the temporary folder of the system, p2-image-d-essai-capture without a \
+name it can use; each launch writes over it)\n  \
 --file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
 --wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)\n  \
@@ -167,9 +172,31 @@ of the process> in the temporary folder of the system)\n  \
 --look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: 1)\n  \
 --prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)";
 
-/// The folder of the project of this launch when `--project` is not given.
+/// The folder of the project when `--project` is not given: the one of the person who launches
+/// the example, as the system names them.
 fn default_project() -> PathBuf {
-    std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id()))
+    let person = PERSON_VARIABLES
+        .iter()
+        .find_map(|variable| std::env::var(variable).ok().filter(|name| !name.is_empty()));
+    project_of(person.as_deref())
+}
+
+/// The folder of the project of `person`, in the temporary folder of the system: the default
+/// name followed by theirs, or the default name alone when theirs is missing or would not be one
+/// name of a folder.
+fn project_of(person: Option<&str>) -> PathBuf {
+    let folder = match person {
+        Some(name)
+            if !name.is_empty()
+                && name.chars().all(|letter| {
+                    letter.is_alphanumeric() || matches!(letter, '-' | '_' | '.')
+                }) =>
+        {
+            format!("{DEFAULT_PROJECT}-{name}")
+        }
+        _ => DEFAULT_PROJECT.to_owned(),
+    };
+    std::env::temp_dir().join(folder)
 }
 
 /// `value`, the number `option` takes, read.

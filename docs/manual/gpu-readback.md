@@ -28,13 +28,15 @@ cargo run -p p2-image-d-essai -- --project <folder>
 
 It writes `<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export`
 on the standard output, as any client of the command reads it. Without `--project`, it writes
-into the folder `p2-image-d-essai-capture-<number of the process>` of the temporary folder of
-the system, never into the repository: each launch has a folder of its own, even when several
-people share the temporary folder. Its options:
+into the folder `p2-image-d-essai-capture-<your name on the system>` of the temporary folder of
+the system, never into the repository. Your name is read from the environment (`USER`, then
+`USERNAME`); when neither gives a name made only of letters, digits, `-`, `_` and `.`, the folder
+is `p2-image-d-essai-capture`. Each launch writes over the same folder, so nothing piles up, and
+two people sharing the temporary folder never write into the same one. Its options:
 
 | Option | Default | What it changes |
 |--------|---------|-----------------|
-| `--project <dir>` | `p2-image-d-essai-capture-<number of the process>` in the temporary folder of the system | the folder of the project the file is written in |
+| `--project <dir>` | `p2-image-d-essai-capture-<your name on the system>` in the temporary folder of the system | the folder of the project the file is written in |
 | `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
 | `--size <w>x<h>` | `256x256` | the size of the image, in texels; a side past what a texture of the device takes, or an image past what a background region of the upload ring holds, is refused before anything is made |
 | `--wait-ms <ms>` | `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
