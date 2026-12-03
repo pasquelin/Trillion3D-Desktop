@@ -151,7 +151,7 @@ impl Ordonnanceur {
 
 impl Bench for Ordonnanceur {
     fn name(&self) -> &'static str {
-        "ordonnanceur"
+        rules::BENCH
     }
 
     fn default_output(&self) -> &'static str {
@@ -194,7 +194,7 @@ impl Bench for Ordonnanceur {
         // The run folder in the bench's own folder: marked, removed at the end whatever happens;
         // the run folders an interrupted run left, removed first.
         let (folder, removed) =
-            RunFolder::make_marked(&work, RUN_PREFIX, RUN_MARKER, "ordonnanceur")?;
+            RunFolder::make_marked(&work, RUN_PREFIX, RUN_MARKER, rules::BENCH)?;
         let run = folder.path().to_path_buf();
         self.removed_left_runs = removed;
         self.run_folder = Some(folder);

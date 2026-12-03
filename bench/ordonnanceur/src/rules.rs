@@ -35,6 +35,8 @@ const DAY_CHARS: usize = 10;
 /// The settings a control may hold otherwise than its measure: the reference, which is its
 /// head, and the file of the control itself (point 30 (e)).
 const NOT_COMPARED: &[&str] = &[REFERENCE, CONTROL];
+/// Fixed (format): the name of this bench, as the envelope of its results writes it (`bench`).
+pub const BENCH: &str = "ordonnanceur";
 
 /// What the rule reads of a set of values.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -443,19 +445,26 @@ fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
             Value::Null
         })
     };
+    // Every value of the measure compared with the envelope goes under the envelope's mask, the
+    // texts as much as the objects: a commit or a date holds what a user's name may be made of.
     let (settings, machine, facts) = (
         written(measure.settings),
         written(measure.machine),
         written(measure.machine_facts),
     );
-    let day = day_of(measure.now);
-    if envelope["bench"] != json!("ordonnanceur") {
+    let (bench, commit, now) = (
+        written(&json!(BENCH)),
+        written(&json!(measure.commit)),
+        written(&json!(measure.now)),
+    );
+    let day = now.as_str().and_then(day_of);
+    if envelope["bench"] != bench {
         why.push(format!(
             "it is not a result of this bench: {}",
             envelope["bench"]
         ));
     }
-    if envelope["commit"] != json!(measure.commit) {
+    if envelope["commit"] != commit {
         why.push(format!(
             "it ran at the commit {} of the bench, not at the measure's {}: the rule it checked \
              is not the one that decides",
@@ -863,17 +872,23 @@ mod tests {
         json!({ "model": "Mac14,6", "chip": "Apple M2 Max", "os": { "version": "27.0" } })
     }
 
-    /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
-    fn judged_on(envelope: &Value, facts: &Value) -> Control {
+    /// `envelope` of a control judged against the measure of reference `r` run at the commit of
+    /// the bench `commit` on `facts`.
+    fn judged_at(envelope: &Value, commit: &str, facts: &Value) -> Control {
         let (settings, machine) = (measure("r"), machine());
         let measure = Measure {
-            commit: BENCH_COMMIT,
+            commit,
             settings: &settings,
             machine: &machine,
             machine_facts: facts,
             now: NOW,
         };
         Control::judged("control.json", envelope, &measure)
+    }
+
+    /// `envelope` of a control judged against the measure of reference `r` run on `facts`.
+    fn judged_on(envelope: &Value, facts: &Value) -> Control {
+        judged_at(envelope, BENCH_COMMIT, facts)
     }
 
     /// `envelope` of a control judged against the measure of reference `r`, on its machine.
@@ -1087,6 +1102,26 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_ne!(control["machine"], here, "the mask hid nothing");
         let judged = judged_on(&control, &here);
+        assert_eq!(
+            decision(&loss(), &judged)["issue"],
+            json!(SLOWER),
+            "{judged:?}"
+        );
+    }
+
+    /// (3), (4), (12) A user's name made of hexadecimal letters stands in a commit: the envelope
+    /// of the control writes that commit masked, the measure reads it in clear; compared under
+    /// the same mask, the control of the same commit serves.
+    #[test]
+    fn a_commit_that_holds_the_user_s_name_is_compared_under_the_mask() {
+        let Ok(user) = std::env::var("USER") else {
+            panic!("USER is not set: the mask of the result cannot be tried");
+        };
+        let commit = format!("0a{user}f1");
+        let mut control = control_file("h", true, "2026-12-03T08:00:00Z");
+        control["commit"] = json!(hide_personal(&commit));
+        assert_ne!(control["commit"], json!(commit), "the mask hid nothing");
+        let judged = judged_at(&control, &commit, &facts());
         assert_eq!(
             decision(&loss(), &judged)["issue"],
             json!(SLOWER),
