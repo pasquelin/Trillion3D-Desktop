@@ -426,14 +426,7 @@ impl<'d> Stage<'d> {
         role: QueueRole,
         record: impl FnOnce(&mut PassRecorder<'_>) -> Result<(), CaseFailure>,
     ) -> Result<CommandTape, CaseFailure> {
-        let mut recorder = self
-            .device
-            .begin_copy(&Self::header(role))
-            .map_err(|error| CaseFailure::refused("a pass of copies begins", error))?;
-        record(&mut recorder)?;
-        recorder
-            .finish()
-            .map_err(|error| CaseFailure::refused("a pass ends", error))
+        self.pass_of_copies(role, record).map(|(tape, ())| tape)
     }
 
     /// The tape of a pass of copies on `role`, what `record` writes, then the reading of
@@ -444,17 +437,28 @@ impl<'d> Stage<'d> {
         source: ReadSource,
         record: impl FnOnce(&mut PassRecorder<'_>) -> Result<(), CaseFailure>,
     ) -> Result<(CommandTape, ReadTicket), CaseFailure> {
-        let mut ticket = None;
-        let tape = self.copies(role, |pass| {
+        self.pass_of_copies(role, |pass| {
             record(pass)?;
-            ticket = Some(
-                pass.read_back(&self.ring, source)
-                    .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-            );
-            Ok(())
-        })?;
-        let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
-        Ok((tape, ticket))
+            pass.read_back(&self.ring, source)
+                .map_err(|error| CaseFailure::refused("a reading is recorded", error))
+        })
+    }
+
+    /// The tape of a pass of copies on `role`, what `record` writes, and what it gives.
+    fn pass_of_copies<R>(
+        &self,
+        role: QueueRole,
+        record: impl FnOnce(&mut PassRecorder<'_>) -> Result<R, CaseFailure>,
+    ) -> Result<(CommandTape, R), CaseFailure> {
+        let mut recorder = self
+            .device
+            .begin_copy(&Self::header(role))
+            .map_err(|error| CaseFailure::refused("a pass of copies begins", error))?;
+        let recorded = record(&mut recorder)?;
+        let tape = recorder
+            .finish()
+            .map_err(|error| CaseFailure::refused("a pass ends", error))?;
+        Ok((tape, recorded))
     }
 
     /// The bytes of `range`, read back on the main queue by a pass of its own, after a cut
