@@ -398,7 +398,6 @@ impl StepTemplate {
                 executed,
                 sleep: SleepRule::new(sleep_decided, awake),
                 publication: publication.as_ref().map(Publication::feed),
-                clock: target.types.resources().key_of::<SimClock>(),
             }),
         ));
         if let Some(first) = spec.nodes.first_mut() {
