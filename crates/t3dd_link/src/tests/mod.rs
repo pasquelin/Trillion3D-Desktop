@@ -210,7 +210,7 @@ struct Opened {
 /// Opens an endpoint of `registry` with `settings`, its folder set to one of the test's own,
 /// its loop borrowed from a doorbell of its own, whose waker the registry holds.
 fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<dyn Error>> {
-    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
+    let scratch = new_folder("e")?;
     let doorbell = LinkDoorbell::new()?;
     doorbell.install_in(&registry)?;
     let endpoint = open_in_folder(registry, settings, &doorbell, &scratch)?;
@@ -225,25 +225,44 @@ fn open(registry: Arc<Registry>, settings: LinkSettings) -> Result<Opened, Box<d
 /// borrowed from `doorbell`.
 fn open_in_folder(
     registry: Arc<Registry>,
-    mut settings: LinkSettings,
+    settings: LinkSettings,
     doorbell: &LinkDoorbell,
     scratch: &Scratch,
 ) -> Result<Endpoint, Box<dyn Error>> {
-    settings.socket_dir = private_dir(scratch)
-        .to_str()
-        .ok_or("the temporary folder is not text")?
-        .to_owned();
-    let description = HostDescription {
-        kind: "game".to_owned(),
-        project: "demo".to_owned(),
-    };
     Ok(Endpoint::open_in(
         registry,
-        &settings,
-        &description,
+        &settings_in(scratch, settings)?,
+        &description(),
         doorbell,
         &scratch.0,
     )?)
+}
+
+/// A new folder of a test, named `kind` and a number of its own, which goes with the test.
+fn new_folder(kind: &str) -> Result<Scratch, Box<dyn Error>> {
+    Ok(Scratch::new(&format!(
+        "{kind}{}",
+        FOLDERS.fetch_add(1, Ordering::Relaxed)
+    ))?)
+}
+
+/// `settings`, their folder set to the private folder of the endpoint of a test in `scratch`.
+fn settings_in(scratch: &Scratch, settings: LinkSettings) -> Result<LinkSettings, Box<dyn Error>> {
+    Ok(LinkSettings {
+        socket_dir: private_dir(scratch)
+            .to_str()
+            .ok_or("the temporary folder is not text")?
+            .to_owned(),
+        ..settings
+    })
+}
+
+/// The host the endpoints of the tests describe.
+fn description() -> HostDescription {
+    HostDescription {
+        kind: "game".to_owned(),
+        project: "demo".to_owned(),
+    }
 }
 
 /// The private folder of the endpoint of a test in `scratch`.

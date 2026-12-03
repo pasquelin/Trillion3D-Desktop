@@ -331,20 +331,9 @@ fn a_doorbell_lends_its_loop_to_one_life_at_a_time() -> Outcome {
         Some(crate::codes::WAKER_TAKEN)
     );
     assert!(!other.is_installed());
-    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
-    let settings = LinkSettings {
-        socket_dir: scratch
-            .0
-            .join(crate::ENGINE_SUBDIR)
-            .to_str()
-            .ok_or("the temporary folder is not text")?
-            .to_owned(),
-        ..LinkSettings::default()
-    };
-    let description = HostDescription {
-        kind: "game".to_owned(),
-        project: "demo".to_owned(),
-    };
+    let scratch = new_folder("e")?;
+    let settings = settings_in(&scratch, LinkSettings::default())?;
+    let description = description();
     let open = |doorbell: &LinkDoorbell| {
         Endpoint::open_in(
             Arc::clone(&registry),
@@ -429,29 +418,11 @@ fn the_waker_rings_only_a_loop_lent_to_a_life() -> Outcome {
 /// that ends. The test holds the home of the loop, so that the life that ends waits there.
 #[test]
 fn a_life_removes_its_files_before_it_gives_its_loop_back() -> Outcome {
-    let registry = registry()?;
     let doorbell = LinkDoorbell::new()?;
-    let scratch = Scratch::new(&format!("e{}", FOLDERS.fetch_add(1, Ordering::Relaxed)))?;
-    let private_dir = scratch.0.join(crate::ENGINE_SUBDIR);
-    let settings = LinkSettings {
-        socket_dir: private_dir
-            .to_str()
-            .ok_or("the temporary folder is not text")?
-            .to_owned(),
-        ..LinkSettings::default()
-    };
-    let description = HostDescription {
-        kind: "game".to_owned(),
-        project: "demo".to_owned(),
-    };
-    let endpoint = Endpoint::open_in(
-        Arc::clone(&registry),
-        &settings,
-        &description,
-        &doorbell,
-        &scratch.0,
-    )?;
-    let files = || std::fs::read_dir(&private_dir).map(Iterator::count);
+    let scratch = new_folder("e")?;
+    let dir = private_dir(&scratch);
+    let endpoint = open_in_folder(registry()?, LinkSettings::default(), &doorbell, &scratch)?;
+    let files = || std::fs::read_dir(&dir).map(Iterator::count);
     assert!(files()? > 0);
     let home = doorbell.hold_home();
     let ending = std::thread::spawn(move || drop(endpoint));

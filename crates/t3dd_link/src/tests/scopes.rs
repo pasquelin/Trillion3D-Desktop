@@ -6,51 +6,16 @@
 //! commands `setting.*` over the catalogue of its settings, and the node S2 that applies the
 //! global calls on that service, as a service lot does.
 
-use core::any::{Any, TypeId};
-
 use serde_json::{Value, json};
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, GlobalCommands, HistoryBounds, HistoryStore,
-    MAIN_TRACK, PlayLimits, TrackCommands, WorldAccess, WorldRead,
+    MAIN_TRACK, PlayLimits, TrackCommands,
 };
 use t3dd_settings::commands::SettingsCatalog;
 
-use super::module::{Hosted, run_folder, world_reading_link};
+use super::module::{Hosted, Lent, run_folder, world_reading_link};
 use super::*;
-
-/// What the boundary of the main track of the tests reads: its table of reads.
-struct BoundaryWorld {
-    reads: BoundaryReads,
-}
-
-impl WorldRead for BoundaryWorld {
-    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&self.reads);
-        true
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-impl WorldAccess for BoundaryWorld {
-    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<BoundaryReads>() {
-            return false;
-        }
-        f(&mut self.reads);
-        true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
 
 /// Fixed (structure): the nanoseconds of a second, from which the step of the main track is
 /// counted.
@@ -68,7 +33,8 @@ const HISTORY: HistoryBounds = HistoryBounds {
 /// pass and tells the module of its settings changed, as node S3 does.
 struct ServiceLot {
     main: TrackCommands,
-    boundary: BoundaryWorld,
+    /// What the boundary of the main track reads: its table of reads.
+    boundary: Lent<BoundaryReads>,
     history: HistoryStore,
     global: GlobalCommands,
     limits: PlayLimits,
@@ -83,9 +49,7 @@ impl ServiceLot {
         let limits = PlayLimits::with_rules(core::num::NonZeroU32::new(rate).ok_or("a rate")?);
         let main = registry.open_track(MAIN_TRACK, &limits)?;
         Ok(Self {
-            boundary: BoundaryWorld {
-                reads: BoundaryReads::new(&main),
-            },
+            boundary: Lent(BoundaryReads::new(&main)),
             main,
             history: HistoryStore::new(HISTORY),
             global: registry.open_global().ok_or("the state of node S2 opens")?,
@@ -166,13 +130,10 @@ fn scoped_host() -> Result<(Hosted, ServiceLot), Box<dyn Error>> {
 
 /// A client of the endpoint of `hosted`, of a terminal when `terminal`.
 fn attach(hosted: &Hosted, terminal: bool) -> Result<LinkClient, Box<dyn Error>> {
-    let announcement = hosted.announcement()?;
-    let token = announcement.read_token()?;
-    let identity = ClientIdentity {
+    hosted.attach(&ClientIdentity {
         terminal,
         ..ClientIdentity::default()
-    };
-    Ok(attach_bounded(&announcement, &token, &identity)?)
+    })
 }
 
 /// What an envelope says, as JSON.

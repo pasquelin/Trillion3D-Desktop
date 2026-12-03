@@ -119,13 +119,14 @@ pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService),
     Ok((world, settings))
 }
 
-/// The settings service of a host of the tests, lent to node S2 as a service lot lends it: the
-/// one resource it presents.
-pub(super) struct LentSettings(pub(super) SettingsService);
+/// One resource of a host of the tests lent to a node as a service lot lends it — the settings
+/// service to node S2, the table of reads to the boundary of the main track —: the one resource
+/// it presents.
+pub(super) struct Lent<T>(pub(super) T);
 
-impl WorldRead for LentSettings {
+impl<T: Any + Send + Sync> WorldRead for Lent<T> {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        if id != TypeId::of::<SettingsService>() {
+        if id != TypeId::of::<T>() {
             return false;
         }
         f(&self.0);
@@ -137,9 +138,9 @@ impl WorldRead for LentSettings {
     }
 }
 
-impl WorldAccess for LentSettings {
+impl<T: Any + Send + Sync> WorldAccess for Lent<T> {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
-        if id != TypeId::of::<SettingsService>() {
+        if id != TypeId::of::<T>() {
             return false;
         }
         f(&mut self.0);
@@ -153,10 +154,7 @@ impl WorldAccess for LentSettings {
 
 /// The folder of run of a new host of the tests.
 pub(super) fn run_folder() -> Result<Scratch, Box<dyn Error>> {
-    Ok(Scratch::new(&format!(
-        "m{}",
-        FOLDERS.fetch_add(1, Ordering::Relaxed)
-    ))?)
+    new_folder("m")
 }
 
 /// A host of the module `link` alone, off at its launch, on a scheduler of its own, its world
@@ -165,7 +163,7 @@ pub(super) struct Hosted {
     host: ModuleHost,
     world: World,
     /// The settings service of the host, in which a test writes.
-    pub(super) settings: LentSettings,
+    pub(super) settings: Lent<SettingsService>,
     /// The registry of the commands of the host.
     pub(super) commands: Arc<Registry>,
     scheduler: Scheduler,
@@ -203,7 +201,7 @@ impl Hosted {
         Ok(Self {
             host,
             world,
-            settings: LentSettings(settings),
+            settings: Lent(settings),
             commands: Arc::clone(registry),
             scheduler,
             run,
@@ -243,7 +241,7 @@ impl Hosted {
 
     /// The private folder of the module.
     fn private_dir(&self) -> PathBuf {
-        self.run.0.join(crate::ENGINE_SUBDIR)
+        private_dir(&self.run)
     }
 
     /// The files of the host in its private folder: none when the folder is not made.
@@ -260,11 +258,17 @@ impl Hosted {
         announced_in(&self.private_dir())
     }
 
-    /// A client of the endpoint the module serves, which calls a command and reads its answer.
-    fn answers(&self) -> Outcome {
+    /// A client of the endpoint the module serves, attached as `identity` with the token of
+    /// its announcement.
+    pub(super) fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, Box<dyn Error>> {
         let announcement = self.announcement()?;
         let token = announcement.read_token()?;
-        let mut client = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
+        Ok(attach_bounded(&announcement, &token, identity)?)
+    }
+
+    /// A client of the endpoint the module serves, which calls a command and reads its answer.
+    fn answers(&self) -> Outcome {
+        let mut client = self.attach(&ClientIdentity::default())?;
         let envelope = client.call(&ClientCall::new("command.status", "{}"))?;
         assert!(
             text(&envelope)?.contains(r#""status":"done""#),
@@ -295,21 +299,13 @@ impl Hosted {
         &self,
         jobs: &probe::HeldJobs,
     ) -> Result<(LinkClient, u64), Box<dyn Error>> {
-        let announcement = self.announcement()?;
-        let token = announcement.read_token()?;
-        let mut client = attach_bounded(&announcement, &token, &ClientIdentity::default())?;
+        let mut client = self.attach(&ClientIdentity::default())?;
         let given = jobs.given();
         let id = client.send(&ClientCall {
             wait_ms: WAITS_FOR_ITS_JOB_MS,
             ..ClientCall::new("probe.text.run", r#"{"bytes":1}"#)
         })?;
-        let give_up = Instant::now() + READ_GUARD;
-        while jobs.given() == given {
-            if Instant::now() >= give_up {
-                return Err("the call never gave its job".into());
-            }
-            std::thread::yield_now();
-        }
+        wait_while(|| jobs.given() == given, "the call never gave its job")?;
         Ok((client, id))
     }
 
@@ -428,13 +424,10 @@ impl Hosted {
             world: &mut self.world,
         };
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let give_up = Instant::now() + READ_GUARD;
-        while !self.link_threads().is_empty() {
-            if Instant::now() >= give_up {
-                return Err("the thread of the link outlived the host".into());
-            }
-            std::thread::yield_now();
-        }
+        wait_while(
+            || !self.link_threads().is_empty(),
+            "the thread of the link outlived the host",
+        )?;
         self.scheduler.stop();
         Ok(())
     }
@@ -582,13 +575,10 @@ fn an_answer_come_while_off_is_read_as_the_next_life_starts() -> Outcome {
     assert!(hosted.link_threads().is_empty());
     hosted.switch_on()?;
     let life = crate::module::lives::newest(&registry).ok_or("no life of the module")?;
-    let give_up = Instant::now() + READ_GUARD;
-    while life.status().unclaimed == 0 {
-        if Instant::now() >= give_up {
-            return Err("the new life never read the answer come while off".into());
-        }
-        std::thread::yield_now();
-    }
+    wait_while(
+        || life.status().unclaimed == 0,
+        "the new life never read the answer come while off",
+    )?;
     for _ in 0..SERVES_TO_SEE_IT_STAY {
         hosted.serve_once();
         std::thread::yield_now();
