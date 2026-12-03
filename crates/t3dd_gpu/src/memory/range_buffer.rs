@@ -37,7 +37,6 @@ use t3dd_alloc::DirectBuffer;
 use t3dd_alloc::codes::DIRECT_BUFFER_FAILED;
 use t3dd_journal::journal;
 
-use crate::backend::objects::ResourceDesc;
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::{Lists, Range, SubAllocator};
@@ -291,8 +290,7 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// What `create_buffer` refuses, a description the realization refuses before the copy is
-    /// taken; `gpu.invalid_description` for a buffer that is not of
+    /// What `create_buffer` refuses; `gpu.invalid_description` for a buffer that is not of
     /// `Device` memory or that a copy may not write; `gpu.processor_memory_refused` when the
     /// system refuses the memory of its copy kept on the processor, before anything is made on
     /// the card, the error of the system said in the journal, channel `gpu`.
@@ -314,9 +312,6 @@ impl GpuDevice {
         let bytes = usize::try_from(desc.bytes).map_err(|_| GpuError::InvalidDescription {
             reason: "a buffer of ranges is kept on the processor too",
         })?;
-        // The description judged by the realization first, nothing made: a buffer it refuses
-        // never takes its copy from the system.
-        self.backend_ref().footprint(ResourceDesc::Buffer(desc))?;
         // Made before the buffer: refused, nothing is left on the card. The error of the system
         // cannot travel in a refusal of the layer: the journal says it.
         let kept = DirectBuffer::new(desc.account, bytes).map_err(|error| {

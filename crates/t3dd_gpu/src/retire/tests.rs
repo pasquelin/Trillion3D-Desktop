@@ -113,8 +113,6 @@ pub(crate) const RING_NOT_MADE: u8 = 1;
 pub(crate) const RING_NOT_SWITCHED: u8 = 2;
 /// Fixed (test): a `Probe` refuses the footprint of a buffer of upload memory.
 pub(crate) const RING_NOT_MEASURED: u8 = 3;
-/// Fixed (test): a `Probe` refuses the footprint of a buffer of device memory.
-pub(crate) const DEVICE_BUFFER_NOT_MEASURED: u8 = 4;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -599,17 +597,13 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
-        if let ResourceDesc::Buffer(desc) = resource {
-            if desc.kind == MemoryKind::Upload && self.refuses_ring(RING_NOT_MEASURED) {
-                return Err(GpuError::NativeRefused {
-                    object: "the footprint of a buffer of upload memory the test refused",
-                });
-            }
-            if desc.kind == MemoryKind::Device && self.refuses_ring(DEVICE_BUFFER_NOT_MEASURED) {
-                return Err(GpuError::NativeRefused {
-                    object: "the footprint of a buffer of device memory the test refused",
-                });
-            }
+        if let ResourceDesc::Buffer(desc) = resource
+            && desc.kind == MemoryKind::Upload
+            && self.refuses_ring(RING_NOT_MEASURED)
+        {
+            return Err(GpuError::NativeRefused {
+                object: "the footprint of a buffer of upload memory the test refused",
+            });
         }
         let footprint = self.inner.footprint(resource)?;
         Ok(Footprint {
@@ -1813,32 +1807,6 @@ fn the_copy_of_a_buffer_of_ranges_is_counted_under_its_account() {
     );
     assert_eq!(ranges.destroy(&device), Ok(()));
     assert_eq!(reserved(), before);
-}
-
-#[test]
-fn a_buffer_of_ranges_refused_takes_no_copy() {
-    /// Fixed (test): the bytes of the buffer of ranges of this test.
-    const BYTES: u64 = 1 << 16;
-    static REFUSED: AtomicU8 = AtomicU8::new(DEVICE_BUFFER_NOT_MEASURED);
-    let account =
-        declare_account("test.gpu.ranges_refused").unwrap_or_else(|_| panic!("an account"));
-    let device = device_on(
-        Box::new(ring_changes_refused_by(&REFUSED)),
-        &DeviceOptions::default(),
-    );
-    // Its description refused by the realization: refused before its copy is taken, nothing
-    // ever counted under its account.
-    assert!(matches!(
-        device.create_range_buffer(
-            &BufferDesc {
-                account,
-                ..buffer_desc(BYTES)
-            },
-            4,
-        ),
-        Err(GpuError::NativeRefused { .. })
-    ));
-    assert_eq!(account.stats().high_water_bytes, 0, "no copy taken");
 }
 
 /// Fixed (test): the bytes of a buffer of ranges whose copy no address space of a program on a
