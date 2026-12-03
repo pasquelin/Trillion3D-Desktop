@@ -587,7 +587,13 @@ impl ScrolledTree {
             return TreeIntent::None;
         };
         self.lead = Some(to);
-        self.scroll.offset = rows.reveal(to);
+        let offset = rows.reveal(to);
+        if offset != rows.offset {
+            // Scrolled under a pointer the keys do not know: no row stays lit under it until it
+            // moves again.
+            self.under = None;
+        }
+        self.scroll.offset = offset;
         TreeIntent::Row(
             to,
             RowIntent::Choose {

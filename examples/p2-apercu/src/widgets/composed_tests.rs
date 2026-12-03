@@ -3071,6 +3071,34 @@ fn a_tree_walks_by_its_arrows_into_a_branch_and_back_to_its_parent() {
 }
 
 #[test]
+fn a_tree_scrolled_by_the_keys_leaves_no_row_lit_under_a_pointer_that_did_not_move() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let row = ScrolledTree::default().row_rect(&look, rect, (forest.count(), 5));
+    let Some(eye) = TreeRow::parts(&look, row, (&forest.row(5), None)).eye else {
+        panic!("the eye of the row");
+    };
+    let walk = |tree: &mut ScrolledTree| {
+        for _ in 0..11 {
+            tree.event(Event::Key(Key::Down, NONE), &look, rect, &forest);
+        }
+    };
+    let drawn = |tree: &ScrolledTree| {
+        let mut drawn = canvas(300, rect.h as u32);
+        tree.draw(&mut drawn, (&text, &look), rect, &forest, None);
+        drawn.bytes().to_vec()
+    };
+    let mut pointed = ScrolledTree::default();
+    pointed.event(Event::Move(center(eye), NONE), &look, rect, &forest);
+    walk(&mut pointed);
+    let mut alone = ScrolledTree::default();
+    walk(&mut alone);
+    assert!(alone.offset() > 0, "the walk scrolled");
+    assert!(drawn(&pointed) == drawn(&alone), "no eye left lit");
+}
+
+#[test]
 fn a_double_click_on_a_row_opens_it_or_in_the_tree_of_the_scene_renames_it() {
     let look = Look::chart(1.0);
     let rect = tree_rect(&look);
