@@ -3030,7 +3030,10 @@ mod tests {
         for _ in 0..2 {
             create_one(&mut world, writer)?;
             assert_eq!(lane_holds(&cells, writer, 0, spot)?, (true, true));
-            assert_eq!(world.write_queued_now()?.created, 1);
+            // The plan queues the companion: the queue of `Mark` is full until the end.
+            world.plan_application()?;
+            assert_eq!(lane_holds(&cells, writer, 0, mark)?, (true, true));
+            assert_eq!(world.end_application(false)?.created, 1);
             assert_eq!(lane_holds(&cells, writer, 0, spot)?, (false, false));
             assert_eq!(lane_holds(&cells, writer, 0, mark)?, (false, false));
             assert_eq!(lane_holds(&cells, writer, 1, spot)?, (true, false));

@@ -567,10 +567,16 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
         world.create_now(&mut Bundle::at(f32::from(at)))?;
     }
     let mut known = Vec::with_capacity(1024);
+    let (written, left_open) = writers.split_at(2);
     for round in 0..200 {
         for &writer in &writers {
             cycle(&mut world, &keys, writer, &census, &mut known, round)?;
         }
+        world.write_queued_now()?;
+        for &writer in written {
+            cycle(&mut world, &keys, writer, &census, &mut known, round)?;
+        }
+        rounds_left_empty(&mut world, left_open)?;
         world.write_queued_now()?;
         rounds_left_empty(&mut world, &writers)?;
         world.write_queued_now()?;
@@ -583,6 +589,15 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
     let full = allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
     let applied = applied?;
     assert!(applied.created > 0 && applied.destroyed > 0 && applied.row_moves > 0);
+    // A point of two writers written and one whose round is left open: the round closes.
+    for &writer in written {
+        cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
+    }
+    rounds_left_empty(&mut world, left_open)?;
+    let mut mixed_applied = Ok(Default::default());
+    let mixed =
+        allocation_counter::measure(|| mixed_applied = world.write_queued_now()).count_total;
+    assert!(mixed_applied?.created > 0);
     rounds_left_empty(&mut world, &writers)?;
     let mut closed = Ok(Default::default());
     let left_empty = allocation_counter::measure(|| closed = world.write_queued_now()).count_total;
@@ -590,7 +605,7 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
     let mut bare = Ok(Default::default());
     let quiet = allocation_counter::measure(|| bare = world.write_queued_now()).count_total;
     assert_eq!(bare?, Default::default());
-    assert_eq!((full, left_empty, quiet), (0, 0, 0));
+    assert_eq!((full, mixed, left_empty, quiet), (0, 0, 0, 0));
     Ok(())
 }
 
