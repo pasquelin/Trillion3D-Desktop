@@ -51,10 +51,12 @@ impl SurfaceMarks {
         }
     }
 
-    /// Marks `image` let go: two atomic operations, from any thread, no allocation.
+    /// Marks `image` let go: two atomic operations, from any thread, no allocation. The most
+    /// recent chain wins its case: an image of a former chain let go after one of the chain in
+    /// service never hides it (the former image leaves with its chain anyway).
     fn mark(&self, image: ChainImage) {
         if let Some(word) = self.words.get(widen(image.case)) {
-            word.store(u64::from(image.generation) + 1, Ordering::SeqCst);
+            word.fetch_max(u64::from(image.generation) + 1, Ordering::SeqCst);
             self.count.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -942,6 +944,33 @@ pub(crate) mod tests {
         }
         assert_eq!(images.len(), widen(surface.case_bound()));
         assert!(images.iter().all(|image| image.image.generation == 2));
+    }
+
+    #[test]
+    fn a_former_image_let_go_last_never_hides_the_new_one() {
+        let device = device(&DeviceOptions::default());
+        let mut surface = surface(&device);
+        let former = acquired(&mut surface, &device);
+        surface
+            .recreate(&device, [SIDE, SIDE])
+            .unwrap_or_else(|error| panic!("a recreation: {error}"));
+        let new = acquired(&mut surface, &device);
+        assert_eq!(
+            new.image.case, former.image.case,
+            "the same case, two chains"
+        );
+        // The image of the chain in service let go first, the former one after it.
+        drop(new);
+        drop(former);
+        let mut images = Vec::new();
+        while let Ok(Some(image)) = surface.acquire(&device, NO_WAIT) {
+            images.push(image);
+        }
+        assert_eq!(
+            images.len(),
+            widen(surface.case_bound()),
+            "every case of the chain in service is acquired again"
+        );
     }
 
     #[test]
