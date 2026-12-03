@@ -1770,6 +1770,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2-image-d-essai"
+version = "0.0.0"
+dependencies = [
+ "png",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_gpu",
+ "t3dd_gpu_module",
+ "t3dd_module",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

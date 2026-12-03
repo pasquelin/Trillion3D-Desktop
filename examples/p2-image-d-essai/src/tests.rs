@@ -1,0 +1,72 @@
+//! The test of the example: it runs whole into a folder of its own, and the file it wrote is read
+//! back.
+
+use super::*;
+
+/// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more
+/// than one cell of the checker each.
+const SIZE: [u32; 2] = [48, 32];
+
+/// Fixed (structure): the bound of each wait of the test, the default of `gpu.wait.max_ms`: only
+/// a hang reaches it.
+const TEST_WAIT_MS: u64 = 10_000;
+
+/// Fixed (format): `CLEAR_COLOUR` as `rgba8_unorm` writes it.
+const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
+
+/// The texels the file holds: the test pattern of `size`, its middle part cleared.
+fn expected(size: [u32; 2]) -> Vec<u8> {
+    let mut texels = test_pattern(size);
+    let ([left, top], [width, height]) = cleared_part(size);
+    for y in top..top + height {
+        for x in left..left + width {
+            let at = usize::try_from((y * size[0] + x) * TEXEL_BYTES).unwrap_or(usize::MAX);
+            if let Some(texel) = texels.get_mut(at..at + CLEARED_TEXEL.len()) {
+                texel.copy_from_slice(&CLEARED_TEXEL);
+            }
+        }
+    }
+    texels
+}
+
+#[test]
+fn the_example_writes_its_test_pattern() -> Outcome {
+    let project =
+        std::env::temp_dir().join(format!("p2-image-d-essai-project-{}", std::process::id()));
+    let options = Options {
+        project: project.clone(),
+        file: DEFAULT_FILE.to_owned(),
+        size: SIZE,
+        wait_ms: TEST_WAIT_MS,
+    };
+    let report = run(&options);
+    let file = std::fs::read(project.join(DEFAULT_FILE));
+    // Nothing is left on the machine, whatever the outcome.
+    let _ = std::fs::remove_dir_all(&project);
+    let report = report?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
+    let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let frame = reader.next_frame(&mut image)?;
+    image.truncate(frame.buffer_size());
+    assert_eq!((frame.width, frame.height), (SIZE[0], SIZE[1]));
+    assert!(image == expected(SIZE), "the file holds the test pattern");
+    // The example let the device go before each service point it served, and after the stop of
+    // the host the reference it took no longer upgrades.
+    assert_eq!(report.most_owners_at_service, 1);
+    assert!(report.closed_after_stop);
+    Ok(())
+}
+
+#[test]
+fn the_options_are_read_and_refused_by_name() {
+    let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
+    assert_eq!(
+        parsed(&["--size", "3x2", "--file", "a.png"])
+            .map(|options| options.map(|options| (options.size, options.file))),
+        Ok(Some(([3, 2], "a.png".to_owned())))
+    );
+    assert_eq!(parsed(&["--help"]), Ok(None));
+    assert!(parsed(&["--size", "0x2"]).is_err());
+    assert!(parsed(&["--wait-ms"]).is_err());
+    assert!(parsed(&["--colour", "red"]).is_err());
+}
