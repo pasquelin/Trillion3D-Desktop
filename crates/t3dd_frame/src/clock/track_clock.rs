@@ -169,8 +169,8 @@ pub struct TrackClock {
     anchor: RateAnchor,
     real: RealAnchor,
     /// The real instant the next step is due at, kept: computed again only when the lot
-    /// returns, at a new anchor, and when the speed or the rate changes, never at a wake of
-    /// the conductor (DEC-080).
+    /// returns, when a variable step is planned (its real anchor moves to that instant), at a
+    /// new anchor, and when the speed or the rate changes; never at a wake of the conductor.
     next_due_at: Nanos,
     step: SimStep,
     step_mode: StepMode,

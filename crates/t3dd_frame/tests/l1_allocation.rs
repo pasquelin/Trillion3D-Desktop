@@ -1,7 +1,7 @@
 //! C-2 for time and tracks: what the conductor and node 1 do with a track's clock at every
 //! cycle and every step — plan a lot, compute each step's clock, take the lot back, find
 //! the step of an instant, pause, resume, change the speed, drop time, follow beats, play
-//! frame by frame — allocates nothing (`docs/design/frame.md` §6).
+//! frame by frame, play variable steps — allocates nothing (`docs/design/frame.md` §6).
 
 use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
@@ -84,4 +84,69 @@ fn lot_cycle_allocates_nothing() {
     assert_eq!(alloc.count_total, 0);
     assert_eq!(track.clock.next_tick(), TickIndex(played));
     assert!(track.clock.dropped().events > 0 && checksum > 0);
+}
+
+#[test]
+fn variable_step_and_external_beats_allocate_nothing() {
+    let rate = Rate::new_const(24_000, 1_001);
+    let spec = TrackSpec {
+        name: intern("l1.allocation.variable").unwrap_or_else(|error| panic!("{error}")),
+        rate,
+        step_mode: StepMode::Variable,
+        paused: false,
+        role: TrackRole::Authority,
+    };
+    let defaults = FrameSettings::default();
+    let settings = defaults
+        .track_clock()
+        .clock_settings(ClockMode::Realtime, rate, None);
+    let mut track = SimTrack::new(spec, settings, Nanos(0));
+    let mut now = 0;
+    let mut image = 0_u64;
+    let mut played = 0_u64;
+    let mut variable = 0_u64;
+    let alloc = allocation_counter::measure(|| {
+        for cycle in 0..10_000_u64 {
+            // Images of uneven length, a long one now and then.
+            now += match cycle % 400 {
+                0 => 200 * NS_PER_MS,
+                _ => (3 + cycle % 9) * NS_PER_MS,
+            };
+            match cycle % 2_000 {
+                // A variable step under an external source: its rate anchor moves at each lot.
+                400 => {
+                    track.clock.set_external_source(Rate::whole(30));
+                    track.clock.set_mode(ClockMode::External, Nanos(now));
+                }
+                // A fixed step under that source: the steps due follow its beats, the lag dropped.
+                800 => track.clock.set_step_mode(StepMode::Fixed, Nanos(now)),
+                1_200 => track
+                    .clock
+                    .set_mode(ClockMode::AsFastAsPossible, Nanos(now)),
+                1_600 => {
+                    track.clock.set_mode(ClockMode::Realtime, Nanos(now));
+                    track.clock.set_step_mode(StepMode::Variable, Nanos(now));
+                }
+                _ => {}
+            }
+            if track.clock.mode() == ClockMode::External {
+                // A burst of beats now and then: more steps due than the lag allows.
+                let beats = if cycle % 400 == 0 { 100 } else { 1 };
+                for _ in 0..beats {
+                    image += 1;
+                    track.clock.external_beat(Some(image));
+                }
+                let _ = track.clock.next_due();
+            }
+            let plan = track.plan_lot(Nanos(now), 0);
+            if plan.variable_ns.is_some() {
+                variable += 1;
+            }
+            track.clock.complete_lot(&plan, plan.ticks);
+            played += u64::from(plan.ticks);
+        }
+    });
+    assert_eq!(alloc.count_total, 0);
+    assert_eq!(track.clock.next_tick(), TickIndex(played));
+    assert!(variable > 0 && track.clock.dropped().events > 0);
 }
