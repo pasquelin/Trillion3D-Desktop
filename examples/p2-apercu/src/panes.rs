@@ -98,11 +98,43 @@ pub(crate) struct Pane {
     pub(crate) stale: bool,
     /// Where the pointer is over it, in pixels, if it is.
     pub(crate) cursor: Option<(f64, f64)>,
-    /// Whether the main button went down over it and is not up yet: a drag the system follows
-    /// out of the window.
-    pub(crate) held: bool,
+    /// The main button pressed over it, followed out of the window.
+    pub(crate) grip: Grip,
     /// The shape of the pointer it was last given.
     pointer: widgets::Cursor,
+}
+
+/// The main button over a window, as its host follows it: whether it went down there and is not
+/// up yet, and whether the pointer left the window meanwhile. A drag goes on out of the window, as
+/// the system follows it: its last point stays for the release, and the pointer is said gone only
+/// once the button is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Grip {
+    /// Whether the main button is down.
+    held: bool,
+    /// Whether the pointer left the window while it was down, and has not moved since.
+    left: bool,
+}
+
+impl Grip {
+    /// The main button went down (`true`) or up: whether the pointer is to be said gone now, it
+    /// having left the window while the button was down.
+    pub(crate) fn pressed(&mut self, down: bool) -> bool {
+        self.held = down;
+        !down && std::mem::take(&mut self.left)
+    }
+
+    /// The pointer moved over the window, or dragged out of it: its point is known again.
+    pub(crate) fn moved(&mut self) {
+        self.left = false;
+    }
+
+    /// The pointer left the window: whether it is to be said gone now (the button up), or kept,
+    /// its last point waiting for the release.
+    pub(crate) fn left(&mut self) -> bool {
+        self.left = self.held;
+        !self.held
+    }
 }
 
 impl std::fmt::Debug for Pane {
@@ -211,7 +243,7 @@ impl Pane {
             canvas: Canvas::with_capacity(pixels),
             stale: true,
             cursor: None,
-            held: false,
+            grip: Grip::default(),
             pointer: widgets::Cursor::Default,
         })
     }
@@ -289,5 +321,26 @@ pub(crate) fn system_pointer(shape: widgets::Cursor) -> winit::window::CursorIco
         Cursor::RowResize => CursorIcon::RowResize,
         Cursor::NotAllowed => CursorIcon::NotAllowed,
         Cursor::Grab => CursorIcon::Grab,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Grip;
+
+    #[test]
+    fn a_drag_held_out_of_a_window_goes_on_and_its_last_point_waits_for_the_release() {
+        let mut grip = Grip::default();
+        // Not held: the pointer leaving is said gone at once.
+        assert!(grip.left(), "free: nothing stays lit");
+        // Held: the drag goes on, the pointer said gone only once the button is up.
+        grip.pressed(true);
+        assert!(!grip.left(), "held: the drag goes on");
+        assert!(grip.pressed(false), "up out of the window: gone then");
+        // Held, the pointer back in the window before the release: nothing gone.
+        grip.pressed(true);
+        grip.left();
+        grip.moved();
+        assert!(!grip.pressed(false), "up in the window");
     }
 }
