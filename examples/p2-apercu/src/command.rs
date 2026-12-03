@@ -893,6 +893,8 @@ pub mod preview {
     }
 
     /// Show an entity in the view, or hide it.
+    ///
+    /// One step of undo; none when it is so already.
     #[command(name = "preview.visibility.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
@@ -900,6 +902,11 @@ pub mod preview {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
         not_making(session)?;
+        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+        // As it stands already: no step, so that undoing never gives it the other state.
+        if values.visibility.shown == args.shown {
+            return Ok(NoResult::default());
+        }
         if !session.swarm.show(entity, args.shown) {
             return Err(entity_gone());
         }
@@ -1115,7 +1122,9 @@ pub mod preview {
         let session = session(ctx)?;
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         let moved = (-args.lines * super::WHEEL_ROWS).round() as i64;
-        let first = i64::try_from(session.editor.tree_first).unwrap_or(0) + moved;
+        let first = i64::try_from(session.editor.tree_first)
+            .unwrap_or(0)
+            .saturating_add(moved);
         session.editor.tree_first = usize::try_from(first.max(0))
             .unwrap_or(0)
             .min(rows.saturating_sub(1));
@@ -1127,6 +1136,8 @@ pub mod preview {
     }
 
     /// Keep only what holds these words in a panel: its search.
+    ///
+    /// The search of the tree of the scene shows the tree from its first row again.
     #[command(name = "preview.filter.set", effect = control,
               example(args = r#"{"panel": 1, "words": "light"}"#))]
     fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1138,7 +1149,10 @@ pub mod preview {
             filter.clear();
             filter.push_str(&args.words);
         }
-        editor.tree_first = 0;
+        let tree = crate::ui::search_of(PanelId::SceneTree).map(u32::from);
+        if tree == Some(args.panel) {
+            editor.tree_first = 0;
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -2272,10 +2286,10 @@ impl LogTopic {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
             "world" | "swarm" | "camera" | "camera_target" | "entity" | "entity_name"
-            | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility" => {
-                Self::Document
-            }
+            | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility"
+            | "edit" | "history" | "scene_part" | "scene_root" => Self::Document,
             "folder" | "folder_branch" | "sort" => Self::Library,
+            "module" => Self::Project,
             _ => Self::Shell,
         }
     }
@@ -2545,10 +2559,70 @@ mod tests {
         assert_eq!(Action::Undo.context(), KeyContext::Everywhere);
     }
 
+    /// The rank of `action`'s kind among the kinds of actions: the match has no `_`, so a kind
+    /// added does not build until it has its rank, and the test below then wants it in its list.
+    fn kind_rank(action: Action) -> usize {
+        match action {
+            Action::TogglePause => 0,
+            Action::MoreBoxes => 1,
+            Action::FewerBoxes => 2,
+            Action::CameraBack => 3,
+            Action::Camera(..) => 4,
+            Action::Quit => 5,
+            Action::Undo => 6,
+            Action::Redo => 7,
+            Action::CreateBox => 8,
+            Action::Remove => 9,
+            Action::Colour(..) => 10,
+            Action::ColourShown(..) => 11,
+            Action::ToolSelect => 12,
+            Action::ToolMove => 13,
+            Action::Frame(_) => 14,
+            Action::FrameChosen => 15,
+            Action::Choose(_) => 16,
+            Action::ChooseNone => 17,
+            Action::Place(..) => 18,
+            Action::Move(..) => 19,
+            Action::Show(..) => 20,
+            Action::Panel(..) => 21,
+            Action::PanelMove(..) => 22,
+            Action::PanelRail(..) => 23,
+            Action::PanelShow(_) => 24,
+            Action::PanelDetach(..) => 25,
+            Action::ResetLayout => 26,
+            Action::Maximize(_) => 27,
+            Action::ToggleMaximize => 28,
+            Action::Scroll(_) => 29,
+            Action::SceneOpen(_) => 30,
+            Action::Folder(_) => 31,
+            Action::FolderBranch(..) => 32,
+            Action::Sort(_) => 33,
+            Action::ReadoutPerImage(_) => 34,
+            Action::Settings(_) => 35,
+            Action::FullScreen(_) => 36,
+            Action::Window(..) => 37,
+            Action::Module(..) => 38,
+            Action::Part(..) => 39,
+            Action::LogFilter(..) => 40,
+            Action::ClearLog => 41,
+            Action::ClearHistory => 42,
+        }
+    }
+
+    /// How many kinds of actions [`kind_rank`] ranks.
+    const ACTION_KINDS: usize = 43;
+
     #[test]
     fn every_action_names_a_command_of_the_set() {
         let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
         let entity = EntityHandle::DANGLING;
+        let frame = crate::layout::Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        let mut listed = [false; ACTION_KINDS];
         for action in [
             Action::TogglePause,
             Action::MoreBoxes,
@@ -2572,6 +2646,14 @@ mod tests {
             Action::Move(entity, Vec3::ZERO, Vec3::ONE),
             Action::Show(entity, false),
             Action::Panel(PanelId::Log, true),
+            Action::PanelMove(PanelId::Log, PanelZone::LowEndSecond, 0),
+            Action::PanelRail(PanelId::Log, false),
+            Action::PanelShow(PanelId::Log),
+            Action::PanelDetach(PanelId::Log, frame),
+            Action::ResetLayout,
+            Action::Maximize(true),
+            Action::ToggleMaximize,
+            Action::FullScreen(true),
             Action::Scroll(1.0),
             Action::SceneOpen(false),
             Action::Folder(0),
@@ -2587,10 +2669,84 @@ mod tests {
             Action::ClearLog,
             Action::ClearHistory,
         ] {
+            listed[kind_rank(action)] = true;
             for paused in [false, true] {
                 let (name, _) = action.request(paused);
                 assert!(names.contains(&name), "{name}");
             }
+        }
+        for (rank, listed) in listed.into_iter().enumerate() {
+            assert!(listed, "the kind of action of rank {rank} is listed");
+        }
+    }
+
+    /// An entity hidden already and hidden again changes nothing: no step, so undoing never shows
+    /// it when it was hidden before.
+    #[test]
+    fn hiding_an_entity_hidden_already_is_no_step_and_undoing_gives_back_what_it_was() {
+        let (mut host, mut session) = opened();
+        let mut first = None;
+        let walked = session.swarm.visit(|entity, _| {
+            first = first.or(Some(entity));
+        });
+        let (Ok(()), Some(entity)) = (walked, first) else {
+            panic!("an entity in the world");
+        };
+        let mut play = |session: &mut crate::session::Session, action: Action| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            host.answer().map(|envelope| envelope.status)
+        };
+        let shown = |session: &mut crate::session::Session| {
+            session
+                .swarm
+                .read(entity)
+                .map(|values| values.visibility.shown)
+        };
+        assert_eq!(shown(&mut session), Some(true));
+        play(&mut session, Action::Show(entity, false));
+        assert_eq!(
+            play(&mut session, Action::Show(entity, false)),
+            Some(Status::Done)
+        );
+        assert_eq!(session.editor.history.depths(), (1, 0), "one step");
+        play(&mut session, Action::Undo);
+        assert_eq!(shown(&mut session), Some(true), "shown, as before the step");
+        play(&mut session, Action::Redo);
+        assert_eq!(shown(&mut session), Some(false));
+    }
+
+    /// The tree scrolled by a count of lines past any number stays within its rows.
+    #[test]
+    fn a_scroll_past_any_number_of_lines_stops_at_the_last_row() {
+        let (mut host, mut session) = opened();
+        let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
+        assert!(rows > 1, "{rows} rows");
+        session.editor.tree_first = 1;
+        let (name, args) = Action::Scroll(-1e30).request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        assert_eq!(session.editor.tree_first, rows - 1);
+    }
+
+    /// Typing in a search shows the tree from its first row again only for the tree's own.
+    #[test]
+    fn typing_in_a_search_moves_the_tree_back_to_its_top_only_for_the_tree_s_search() {
+        let (mut host, mut session) = opened();
+        let Some(tree) = crate::ui::search_of(PanelId::SceneTree) else {
+            panic!("the tree has a search");
+        };
+        for place in 0..crate::session::SEARCH_COUNT {
+            session.editor.tree_first = 1;
+            let args = FilterArgs {
+                panel: u32::try_from(place).unwrap_or(u32::MAX),
+                words: "a".to_owned(),
+            };
+            assert!(host.call("preview.filter.set", Box::new(args)).is_none());
+            host.boundary(&mut session);
+            let top = place == usize::from(tree);
+            assert_eq!(session.editor.tree_first == 0, top, "search {place}");
         }
     }
 
@@ -2882,6 +3038,21 @@ mod tests {
         assert_eq!(
             LogTopic::of_command("preview.folder.set"),
             LogTopic::Library
+        );
+        // Undoing, redoing, forgetting the steps and the parts of the scene act on the document;
+        // the modules on the project.
+        for name in [
+            "preview.edit.undo",
+            "preview.edit.redo",
+            "preview.history.clear",
+            "preview.scene_part.set",
+            "preview.scene_root.set",
+        ] {
+            assert_eq!(LogTopic::of_command(name), LogTopic::Document, "{name}");
+        }
+        assert_eq!(
+            LogTopic::of_command("preview.module.set"),
+            LogTopic::Project
         );
         assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
