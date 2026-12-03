@@ -3219,10 +3219,12 @@ mod tests {
     }
 
     /// The lists of the queues filled have room for the queues made in the lane, not per type
-    /// of the world: none before any queue is made; then at least the queue of `Spot` made by
-    /// the system and that of `Mark` made by the plan, the same at the next round, which makes
-    /// none; still a place for each after a trim, which keeps the queues made (what a trim
-    /// gives back is tried by `the_room_of_the_queues_filled_follows_the_queues_kept`).
+    /// of the world. No room before any queue is made. After a round, room for some (the
+    /// first room a list is given already passes two); the same at the next round, which
+    /// makes none. After a trim, which shrinks the room to the count of the queues made, a
+    /// place still for the queue of `Spot` made by the system and for that of `Mark` made by
+    /// the plan: this last line is what sees a queue made and not counted. What a trim gives
+    /// back is tried by `the_room_of_the_queues_filled_follows_the_queues_kept`.
     #[test]
     fn the_lists_of_the_queues_filled_hold_a_place_per_queue_made() -> Result<(), EcsError> {
         let (mut world, writers) = plan_world(1)?;
@@ -3392,12 +3394,13 @@ mod tests {
         Ok(())
     }
 
-    /// The room of the lists of the queues filled follows the queues the lane keeps: rekeys
-    /// that forget the five queues of values and the two of events made, each followed by a
-    /// system that makes as many others, leave it as it was, rekey after rekey, the count of
-    /// the queues made being reset at each; past the queues made, a trim gives the room back,
-    /// a place for each kept. Many rekeys: whatever the first room `Vec` gives, a count never
-    /// reset would pass it.
+    /// The room of the lists of the queues filled follows the queues the lane keeps: at least
+    /// the five queues of values and the two of events made; rekeys that forget them, each
+    /// followed by a system that makes as many others, leave it as it was, rekey after rekey,
+    /// the count of the queues made being reset at each (many rekeys: whatever the first room
+    /// a list is given, a count never reset would pass it). A last rekey forgets every queue
+    /// and keeps the room: a trim then gives it back. The one thing supposed of `Vec`:
+    /// `shrink_to` gives room back, as the standard library does.
     #[test]
     fn the_room_of_the_queues_filled_follows_the_queues_kept() -> Result<(), EcsError> {
         const REKEYS: usize = 6;
@@ -3405,16 +3408,16 @@ mod tests {
         let writer = writers[0];
         rekey_and_fill(&mut world, writer, true)?;
         let first = room(&world, writer)?;
+        assert!(first.0 >= 5 && first.1 >= 2, "{first:?}");
         for rekey in 1..REKEYS {
             rekey_and_fill(&mut world, writer, rekey % 2 == 0)?;
             assert_eq!(room(&world, writer)?, first, "rekey {rekey}");
         }
-        // Five queues of values and two of events made: the room grown past them, by doubling.
-        assert!(first.0 > 5 && first.1 > 2, "{first:?}");
+        world.rekey(&TypeRegistry::new().freeze()?)?;
+        assert_eq!(room(&world, writer)?, first);
         world.cells.deferred.trim();
         let trimmed = room(&world, writer)?;
-        assert!(trimmed.0 >= 5 && trimmed.0 < first.0, "{trimmed:?}");
-        assert!(trimmed.1 >= 2 && trimmed.1 < first.1, "{trimmed:?}");
+        assert!(trimmed.0 < first.0 && trimmed.1 < first.1, "{trimmed:?}");
         Ok(())
     }
 
