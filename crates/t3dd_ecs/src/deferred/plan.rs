@@ -3221,7 +3221,8 @@ mod tests {
     /// The lists of the queues filled have room for the queues made in the lane, not per type
     /// of the world: none before any queue is made; then at least the queue of `Spot` made by
     /// the system and that of `Mark` made by the plan, the same at the next round, which makes
-    /// none; at least as much after a trim, which keeps the queues made.
+    /// none; still a place for each after a trim, which keeps the queues made (what a trim
+    /// gives back is tried by `the_room_of_the_queues_filled_follows_the_queues_kept`).
     #[test]
     fn the_lists_of_the_queues_filled_hold_a_place_per_queue_made() -> Result<(), EcsError> {
         let (mut world, writers) = plan_world(1)?;
@@ -3236,12 +3237,12 @@ mod tests {
         assert_eq!(room(&world, writer)?, made);
         world.cells.deferred.trim();
         let trimmed = room(&world, writer)?;
-        assert!(trimmed.0 >= 2 && trimmed.0 <= made.0, "{trimmed:?}");
+        assert!(trimmed.0 >= 2, "{trimmed:?}");
         Ok(())
     }
 
-    /// Four types of the module `early`, and four of the module `late`: queues a rekey
-    /// forgets, and queues made after it.
+    /// Five types and two events of the module `early`, as many of the module `late`: queues
+    /// a rekey forgets, and queues made after it.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "early.ash")]
     struct Ash(u32);
@@ -3266,6 +3267,55 @@ mod tests {
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "late.shade")]
     struct Shade(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "early.ember")]
+    struct Ember(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "late.haze")]
+    struct Haze(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "early.puff")]
+    struct Puff(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "early.crack")]
+    struct Crack(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "late.chime")]
+    struct Chime(u32);
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "late.bell")]
+    struct Bell(u32);
+
+    impl Component for Ember {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Ember>();
+    }
+    impl Component for Haze {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Haze>();
+    }
+    impl crate::Event for Puff {
+        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Puff>();
+    }
+    impl crate::Event for Crack {
+        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Crack>();
+    }
+    impl crate::Event for Chime {
+        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Chime>();
+    }
+    impl crate::Event for Bell {
+        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Bell>();
+    }
+
+    static EARLY_EVENTS: crate::ResourceSet = crate::ResourceSet {
+        module: "early",
+        resources: &[],
+        events: &[<Puff as crate::Event>::DECL, <Crack as crate::Event>::DECL],
+    };
+
+    static LATE_EVENTS: crate::ResourceSet = crate::ResourceSet {
+        module: "late",
+        resources: &[],
+        events: &[<Chime as crate::Event>::DECL, <Bell as crate::Event>::DECL],
+    };
 
     impl Component for Ash {
         const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Ash>();
@@ -3294,47 +3344,77 @@ mod tests {
 
     static EARLY_TYPES: ComponentSet = ComponentSet {
         module: "early",
-        components: &[Ash::DECL, Dust::DECL, Soot::DECL, Smoke::DECL],
+        components: &[Ash::DECL, Dust::DECL, Soot::DECL, Smoke::DECL, Ember::DECL],
     };
 
     static LATE_TYPES: ComponentSet = ComponentSet {
         module: "late",
-        components: &[Glow::DECL, Hue::DECL, Tint::DECL, Shade::DECL],
+        components: &[Glow::DECL, Hue::DECL, Tint::DECL, Shade::DECL, Haze::DECL],
     };
 
-    /// The room of the lists of the queues filled does not grow with the rekeys: a rekey that
-    /// forgets four queues made, then a system that makes four others, leave it as it was.
-    /// Each value is aimed at no entity: its queue is made, its change refused at the plan.
-    #[test]
-    fn the_room_of_the_queues_filled_does_not_grow_with_the_rekeys() -> Result<(), EcsError> {
+    /// The world takes the types of the module `early` alone, or of `late` alone, forgetting
+    /// the others, then a round of `writer` makes the queues of its five types and its two
+    /// events, each value aimed at no entity.
+    fn rekey_and_fill(world: &mut World, writer: WriterId, early: bool) -> Result<(), EcsError> {
         let mut registry = TypeRegistry::new();
-        registry.declare(&EARLY_TYPES);
-        registry.declare(&LATE_TYPES);
-        let (mut world, writers) = plan_world(1)?;
+        if early {
+            registry.declare(&EARLY_TYPES);
+            registry.declare_resources(&EARLY_EVENTS);
+        } else {
+            registry.declare(&LATE_TYPES);
+            registry.declare_resources(&LATE_EVENTS);
+        }
         world.rekey(&registry.freeze()?)?;
-        let writer = writers[0];
         let nowhere = EntityHandle::DANGLING;
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
-            deferred.insert(nowhere, Ash(1));
-            deferred.insert(nowhere, Dust(1));
-            deferred.insert(nowhere, Soot(1));
-            deferred.insert(nowhere, Smoke(1));
+            if early {
+                deferred.insert(nowhere, Ash(1));
+                deferred.insert(nowhere, Dust(1));
+                deferred.insert(nowhere, Soot(1));
+                deferred.insert(nowhere, Smoke(1));
+                deferred.insert(nowhere, Ember(1));
+                deferred.emit(Puff(1));
+                deferred.emit(Crack(1));
+            } else {
+                deferred.insert(nowhere, Glow(1));
+                deferred.insert(nowhere, Hue(1));
+                deferred.insert(nowhere, Tint(1));
+                deferred.insert(nowhere, Shade(1));
+                deferred.insert(nowhere, Haze(1));
+                deferred.emit(Chime(1));
+                deferred.emit(Bell(1));
+            }
         })?;
-        assert_eq!(world.write_queued_now()?.refused, 4);
-        let before = room(&world, writer)?;
-        let mut registry = TypeRegistry::new();
-        registry.declare(&LATE_TYPES);
-        assert_eq!(world.rekey(&registry.freeze()?)?.types_forgotten, 4);
-        world.begin_writes(writer, 1)?;
-        world.write_deferred(writer, 0, 0, &mut |deferred| {
-            deferred.insert(nowhere, Glow(1));
-            deferred.insert(nowhere, Hue(1));
-            deferred.insert(nowhere, Tint(1));
-            deferred.insert(nowhere, Shade(1));
-        })?;
-        assert_eq!(world.write_queued_now()?.refused, 4);
-        assert_eq!(room(&world, writer)?, before);
+        // Dropped, not applied: the queues stay made in the lane, and no event reaches the
+        // world, which would keep its type from being forgotten.
+        world.drop_deferred();
+        Ok(())
+    }
+
+    /// The room of the lists of the queues filled follows the queues the lane keeps: rekeys
+    /// that forget the five queues of values and the two of events made, each followed by a
+    /// system that makes as many others, leave it as it was, rekey after rekey, the count of
+    /// the queues made being reset at each; past the queues made, a trim gives the room back,
+    /// a place for each kept. Many rekeys: whatever the first room `Vec` gives, a count never
+    /// reset would pass it.
+    #[test]
+    fn the_room_of_the_queues_filled_follows_the_queues_kept() -> Result<(), EcsError> {
+        const REKEYS: usize = 6;
+        let (mut world, writers) = plan_world(1)?;
+        let writer = writers[0];
+        rekey_and_fill(&mut world, writer, true)?;
+        let first = room(&world, writer)?;
+        for rekey in 1..REKEYS {
+            rekey_and_fill(&mut world, writer, rekey % 2 == 0)?;
+            assert_eq!(room(&world, writer)?, first, "rekey {rekey}");
+        }
+        // Five queues of values and two of events made: the room grown past them, by doubling.
+        assert!(first.0 > 5 && first.1 > 2, "{first:?}");
+        world.cells.deferred.trim();
+        let trimmed = room(&world, writer)?;
+        assert!(trimmed.0 >= 5 && trimmed.0 < first.0, "{trimmed:?}");
+        assert!(trimmed.1 >= 2 && trimmed.1 < first.1, "{trimmed:?}");
         Ok(())
     }
 
