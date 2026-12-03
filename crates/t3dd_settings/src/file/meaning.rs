@@ -219,7 +219,6 @@ impl<'i> ValueReader<'i> {
             sorts: &mut sorts,
             lines,
             key,
-            reading: None,
         };
         let read = self.read_into(key, syntax, faults, max_list_items);
         self.sorts = sorts;
@@ -270,12 +269,12 @@ impl<'i> ValueReader<'i> {
         let item_step = kind
             .is_some_and(|kind| kind.shape == Shape::List)
             .then_some(prefix.len());
-        faults.reading = Some(Reading {
+        let reading = Reading {
             root: root_desc,
             kind,
             cap: max_list_items,
             item_step,
-        });
+        };
         let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern)
             .with_list_cap(max_list_items);
         let span = syntax.span;
@@ -283,9 +282,9 @@ impl<'i> ValueReader<'i> {
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
             let item = items.meet(event);
             if let Err(error) = reader.push(event, at) {
-                faults.keep(&error, item);
+                faults.keep(reading, &error, item);
                 while let Some(error) = reader.next_error() {
-                    faults.keep(&error, item);
+                    faults.keep(reading, &error, item);
                 }
             }
         };
@@ -310,14 +309,14 @@ impl<'i> ValueReader<'i> {
         }
         drop(feed);
         while let Some(error) = reader.next_error() {
-            faults.keep(&error, None);
+            faults.keep(reading, &error, None);
         }
         if let Err(mut error) = reader.finish() {
             // A value left incomplete has no place of its own: the place of the value.
             if error.span == TextSpan::NONE {
                 error.span = span;
             }
-            faults.keep(&error, None);
+            faults.keep(reading, &error, None);
         }
         if let Some(first) = faults.first_mut() {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
@@ -461,7 +460,6 @@ struct Faults<'f, 'l> {
     sorts: &'f mut Vec<(FaultSort, usize)>,
     lines: &'f LineIndex<'l>,
     key: SettingKey,
-    reading: Option<Reading>,
 }
 
 impl Faults<'_, '_> {
@@ -479,12 +477,9 @@ impl Faults<'_, '_> {
     }
 
     /// Keeps the fault of the reader `error`, met while reading the item of rank `item` of the
-    /// list of the setting when it is one: beside the first fault of its sort when it is at that
-    /// item and one was kept, in a `FileError` of its own otherwise.
-    fn keep(&mut self, error: &ReadError, item: Option<u32>) {
-        let Some(reading) = self.reading else {
-            return;
-        };
+    /// list of the setting when it is one, judged against `reading`: beside the first fault of
+    /// its sort when it is at that item and one was kept, in a `FileError` of its own otherwise.
+    fn keep(&mut self, reading: Reading, error: &ReadError, item: Option<u32>) {
         // At an item when its path goes into it: the cap of every list is refused at the
         // list, not at an item.
         let mut steps = error.path.steps();

@@ -35,7 +35,7 @@ mod text;
 #[cfg(feature = "author-files")]
 mod toml_text;
 
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 use core::fmt;
 
 use t3dd_base::ErrorCode;
@@ -287,6 +287,15 @@ impl From<Oversize> for SettingsFileError {
 /// Fixed (standard): the byte-order mark, in UTF-8 (U+FEFF).
 const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
+/// The byte the first line of `text` starts at: past a byte-order mark that begins it.
+fn first_line_start(text: &str) -> usize {
+    if text.starts_with('\u{feff}') {
+        BYTE_ORDER_MARK.len()
+    } else {
+        0
+    }
+}
+
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
 fn without_byte_order_mark(text: &str) -> &str {
@@ -401,7 +410,7 @@ fn unknown_name_message(index: &DeclIndex, own: &RegistrySettings, name: &str) -
 /// linear in its size (amendment 15, point 1).
 pub(crate) struct LineIndex<'t> {
     text: &'t str,
-    starts: Vec<usize>,
+    starts: OnceCell<Vec<usize>>,
     /// The last place given: its byte, its line (the rank of its start) and its column.
     cursor: Cell<LineCursor>,
     /// The characters counted, all places together: what the tests read the cost by.
@@ -420,24 +429,11 @@ struct LineCursor {
 
 impl<'t> LineIndex<'t> {
     fn new(text: &'t str) -> Self {
-        let first = if text.starts_with('\u{feff}') {
-            BYTE_ORDER_MARK.len()
-        } else {
-            0
-        };
-        let starts = core::iter::once(first)
-            .chain(
-                text.bytes()
-                    .enumerate()
-                    .filter(|(_, byte)| *byte == b'\n')
-                    .map(|(at, _)| at + 1),
-            )
-            .collect();
         Self {
             text,
-            starts,
+            starts: OnceCell::new(),
             cursor: Cell::new(LineCursor {
-                offset: first,
+                offset: first_line_start(text),
                 ..LineCursor::default()
             }),
             #[cfg(test)]
@@ -445,15 +441,31 @@ impl<'t> LineIndex<'t> {
         }
     }
 
+    /// The starts of the lines, found at the first place asked: a reading that places nothing
+    /// (a value of the command line without a fault) neither scans its text nor allocates.
+    fn starts(&self) -> &[usize] {
+        self.starts.get_or_init(|| {
+            core::iter::once(first_line_start(self.text))
+                .chain(
+                    self.text
+                        .bytes()
+                        .enumerate()
+                        .filter(|(_, byte)| *byte == b'\n')
+                        .map(|(at, _)| at + 1),
+                )
+                .collect()
+        })
+    }
+
     /// The place of the byte `offset`. From the last place given when it is on the same line
     /// and not before it; from the start of its line otherwise.
     fn position(&self, offset: usize) -> FilePosition {
         let offset = offset.min(self.text.len());
-        let line = self
-            .starts
+        let starts = self.starts();
+        let line = starts
             .partition_point(|start| *start <= offset)
             .saturating_sub(1);
-        let start = self.starts.get(line).copied().unwrap_or(0);
+        let start = starts.get(line).copied().unwrap_or(0);
         // Within the byte-order mark: the start of the first line.
         let offset = offset.max(start);
         let last = self.cursor.get();

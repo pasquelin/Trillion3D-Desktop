@@ -1175,18 +1175,16 @@ impl SettingsRegistry {
     /// come from.
     fn refuse_lists_past_cap(&mut self, dense_lists: &[DenseList], report: &mut FreezeReport) {
         let cap = self.own.max_list_items;
-        let mut project = core::mem::take(&mut self.project);
-        self.refuse_in_snapshot(&mut project, cap, report);
-        self.project = project;
-        for at in 0..self.platforms.len() {
-            let mut snapshot = core::mem::take(&mut self.platforms[at].snapshot);
-            self.refuse_in_snapshot(&mut snapshot, cap, report);
-            self.platforms[at].snapshot = snapshot;
-        }
-        for at in 0..self.profile_files.len() {
-            let mut snapshot = core::mem::take(&mut self.profile_files[at].1);
-            self.refuse_in_snapshot(&mut snapshot, cap, report);
-            self.profile_files[at].1 = snapshot;
+        let index = &self.index;
+        let snapshots = core::iter::once(&mut self.project)
+            .chain(
+                self.platforms
+                    .iter_mut()
+                    .map(|platform| &mut platform.snapshot),
+            )
+            .chain(self.profile_files.iter_mut().map(|(_, snapshot)| snapshot));
+        for snapshot in snapshots {
+            refuse_in_snapshot(index, snapshot, cap, report);
         }
         for list in dense_lists {
             let store = if list.session {
@@ -1202,54 +1200,9 @@ impl SettingsRegistry {
                 .is_some_and(|entry| entry_past_cap(entry, cap))
                 && let Some(entry) = slot.take()
             {
-                let error = self.list_refusal(list.key, &entry);
+                let error = list_refusal(index, list.key, &entry);
                 report.file_errors.push((list.path.clone(), error));
             }
-        }
-    }
-
-    /// Removes from `snapshot` each list past `cap`, an error of its file each.
-    fn refuse_in_snapshot(
-        &self,
-        snapshot: &mut SourceSnapshot,
-        cap: u32,
-        report: &mut FreezeReport,
-    ) {
-        if !snapshot
-            .values
-            .iter()
-            .any(|(_, entry)| entry_past_cap(entry, cap))
-        {
-            return;
-        }
-        let path = snapshot
-            .origin
-            .as_ref()
-            .map_or_else(Box::default, |origin| origin.path.clone());
-        snapshot.values.retain(|(key, entry)| {
-            let past = entry_past_cap(entry, cap);
-            if past {
-                report
-                    .file_errors
-                    .push((path.clone(), self.list_refusal(*key, entry)));
-            }
-            !past
-        });
-    }
-
-    /// The error of the entry of `key`, a list past the cap of every list: the code and the
-    /// message of an entry the registry refuses, at its place.
-    fn list_refusal(&self, key: SettingKey, entry: &SourceEntry) -> FileError {
-        FileError {
-            code: codes::LIST_TOO_LONG,
-            at: match entry.origin {
-                ValueOrigin::File(place) => place,
-                _ => Default::default(),
-            },
-            message: Box::from(self.name(key)),
-            key: Some(key),
-            element: None,
-            further: Vec::new(),
         }
     }
 
@@ -1623,7 +1576,6 @@ fn layer_rank(layer: FileLayer) -> u8 {
     }) as u8
 }
 
-/// Fills a dense store from a snapshot.
 /// A list a file of the player or of the session gave, and that file: its store, by key,
 /// keeps no path.
 struct DenseList {
@@ -1649,6 +1601,52 @@ fn entry_past_cap(entry: &SourceEntry, cap: u32) -> bool {
     matches!(&entry.value, EntryValue::Value(value) if past(value, cap))
 }
 
+/// Removes from `snapshot` each list past `cap`, an error of its file each.
+fn refuse_in_snapshot(
+    index: &DeclIndex,
+    snapshot: &mut SourceSnapshot,
+    cap: u32,
+    report: &mut FreezeReport,
+) {
+    if !snapshot
+        .values
+        .iter()
+        .any(|(_, entry)| entry_past_cap(entry, cap))
+    {
+        return;
+    }
+    let path = snapshot
+        .origin
+        .as_ref()
+        .map_or_else(Box::default, |origin| origin.path.clone());
+    snapshot.values.retain(|(key, entry)| {
+        let past = entry_past_cap(entry, cap);
+        if past {
+            report
+                .file_errors
+                .push((path.clone(), list_refusal(index, *key, entry)));
+        }
+        !past
+    });
+}
+
+/// The error of the entry of `key`, a list past the cap of every list: the code and the
+/// message of an entry the registry refuses, at its place.
+fn list_refusal(index: &DeclIndex, key: SettingKey, entry: &SourceEntry) -> FileError {
+    FileError {
+        code: codes::LIST_TOO_LONG,
+        at: match entry.origin {
+            ValueOrigin::File(place) => place,
+            _ => Default::default(),
+        },
+        message: Box::from(index.name(key)),
+        key: Some(key),
+        element: None,
+        further: Vec::new(),
+    }
+}
+
+/// Fills a dense store from a snapshot.
 fn fill_dense(store: &mut [Option<SourceEntry>], snapshot: SourceSnapshot) {
     for (key, entry) in snapshot.values {
         if let Some(slot) = store.get_mut(key.index()) {
