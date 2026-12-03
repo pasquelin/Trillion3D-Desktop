@@ -1133,7 +1133,7 @@ impl GpuDevice {
             let header = tape.header();
             let named = header.region.lease();
             if header.queue != role
-                || header.region.is_image()
+                || header.region.names_image()
                 || named.is_some_and(|named| Some(named) != lease)
             {
                 return Err(GpuError::UsageMismatch {

@@ -179,6 +179,12 @@ impl PassRegion {
         self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION as u64
     }
 
+    /// Whether its pass belongs to an image: the region of an image, on the main queue or off
+    /// it.
+    pub(crate) const fn names_image(self) -> bool {
+        self.is_image() || self.is_image_off_main()
+    }
+
     /// The lease of a background region it names, if any: its region and its number.
     pub(crate) fn lease(self) -> Option<Lease> {
         Lease::of_word(self.index, self.expected)
@@ -1331,7 +1337,19 @@ mod tests {
             },
             1,
         );
-        assert!(quiet.finish().is_ok());
+        let quiet = quiet
+            .finish()
+            .unwrap_or_else(|error| panic!("a copy pass of the image: {error}"));
+        // A tape of an image, even off the main queue, is no background tape.
+        assert_eq!(
+            device
+                .submit_background(QueueRole::Copy, &[&quiet], &[], None)
+                .map(|_| ()),
+            Err(GpuError::UsageMismatch {
+                what: "a background tape of another queue or another region"
+            })
+        );
+        drop(quiet);
         // Every chunk given back by the refused tapes.
         assert_eq!(device.tape_chunks().free, device.tape_chunks().chunks);
         // A role folded on the main native queue is the main queue: it uploads.
