@@ -363,7 +363,7 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
 
 /// A scheduler of one worker of frame whose queues hold the fewest tasks their settings admit:
 /// what `jam` fills.
-fn short_queues() -> t3dd_tasks::SchedulerConfig {
+pub(super) fn short_queues() -> t3dd_tasks::SchedulerConfig {
     let mut config = config(1, None);
     config.global_queue_slots =
         Count::Set(*t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
@@ -382,7 +382,7 @@ fn workers_of(config: &t3dd_tasks::SchedulerConfig) -> u32 {
 
 /// Holds every worker of `rig` until `release`, then fills the queues of `bands`: the next run
 /// asked on them is refused.
-fn jam(
+pub(super) fn jam(
     rig: &Rig,
     release: &Arc<core::sync::atomic::AtomicBool>,
     config: &t3dd_tasks::SchedulerConfig,
