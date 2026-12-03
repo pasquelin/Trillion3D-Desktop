@@ -15,6 +15,8 @@
 
 ## Où on en est
 
+**Le 2026-12-03 : `gpu-L3`, écarts de la conformité finale corrigés (tête `6484bdcc`)** : M1 (essai d'allocation d'une image entière, 0 octet sur 16 images), M2 (la ligne 235 (3) tenue), M4, m1, m2 (champ neuf `readback.refused_full` de `gpu.memory.status`, sa ligne au §9 à écrire), m4, m5, m6, m9. Reste : le code `gpu.processor_memory_refused` (lignes 236-237 de `gpu.md`, seconde conformité en cours), une relecture des corrections faites après la relecture complète, la conformité, le contrôle complet. Écart suivi, **ouvert** : (m3) l'exemple `p2-image-d-essai` réécrit l'échappement JSON (`examples/p2-image-d-essai/src/main.rs:765`), seule écriture du socle privée à `t3dd_settings` (`crates/t3dd_settings/src/file/text.rs:289`) : un besoin commun à mettre au socle par un amendement (avec G-1 du gardien, l'écriture de l'hexadécimal).
+
 **Le 2026-12-03 : `gpu-L3`, conformité finale (tête `d2b62bc4`) : à reprendre**, aucun grave, 5 moyens, 9 mineurs ; relecture complète en quatre tours (le quatrième propre). M1, M2, M4 et sept mineurs renvoyés à l'auteur ; M3 et M5 (exception au §14, verrous du backend de référence au §6) à l'architecte. Écarts suivis, **ouverts** : (m7) une conversion de flottant 32 vers 16 bits écrite dans le backend de référence (`crates/t3dd_gpu/src/reference/execute.rs:458`) : besoin commun à demander à `t3dd_math` ; (m8) la phrase du manuel `docs/manual/gpu-readback.md:101-102` à accorder à `gpu.md` ligne 234. Rapport : `.claude/worktrees/comptes-rendus/conformite/gpu-L3-finale-2026-12-03.md`.
 
 **Le 2026-12-03 : `commandes-L3-second-temps` (premier pas) fusionné dans `develop` (`ec596502`)**, `develop` poussé. Écarts suivis : voir l'entrée de sa conformité finale ci-dessous (M1, m1, m2).
