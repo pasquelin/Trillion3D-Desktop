@@ -4,6 +4,7 @@
 
 #[cfg(feature = "author-files")]
 mod author_read;
+mod choice_lists;
 mod common;
 #[cfg(feature = "author-files")]
 mod edit;

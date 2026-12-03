@@ -544,7 +544,7 @@ fn freeze(
     let mut builder = SettingsBuilder::new(&[], launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets)?;
     steps.push(BootStep::SetsInscribed);
-    let own = RegistrySettings::default();
+    let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
     machine.take_given(&given)?;
@@ -615,19 +615,21 @@ fn freeze(
         .map_err(|refused| error::freeze("settings", &refused))?;
     steps.push(BootStep::SettingsFrozen);
     let file_settings = resolved::<FileSettings>(&registry, FileSettings::DECL);
-    let refused_files: Vec<(String, String)> = files
-        .unreadable
-        .into_iter()
-        .chain(report.file_errors.iter().map(|(path, refused)| {
-            (
+    let mut refused_files: Vec<(String, String)> = files.unreadable;
+    for (path, refused) in &report.file_errors {
+        // Each fault on its own line: the error, then each further fault of its sort.
+        let mut said = |at: t3dd_settings::FilePosition, message: &str| {
+            refused_files.push((
                 path.to_string(),
                 format!(
-                    "{}: line {}, column {}: {}",
-                    refused.code, refused.at.line, refused.at.column, refused.message
+                    "{}: line {}, column {}: {message}",
+                    refused.code, at.line, at.column
                 ),
-            )
-        }))
-        .collect();
+            ));
+        };
+        said(refused.at, &refused.message);
+        refused.write_further(&mut said);
+    }
     if let Some((path, why)) = refused_files.first() {
         if file_settings.strict_files {
             return Err(error::file(path, why));

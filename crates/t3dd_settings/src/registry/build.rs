@@ -20,7 +20,7 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
-use crate::own::RegistrySettings;
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings, entry_past_cap};
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
@@ -507,12 +507,17 @@ impl SettingsBuilder {
         registry.order_scopes(&order);
         step_done("declarations");
         let mut report = FreezeReport::default();
-        registry.install_files(self.files, &mut report);
+        // The files are judged at the most the cap of every list admits, since the project may
+        // raise it; each list is judged again at the cap resolved, once the settings of the
+        // registry are.
+        registry.own.max_list_items = LIST_ITEMS_MOST;
+        let held_lists = registry.install_files(self.files, &mut report);
         step_done("files");
         // The settings of the registry alone first: the command line, the profiles and the
         // limits read them. Then the command line, then everything, then what depends on the
         // shape of the files, then everything again.
         registry.settle_own(&order);
+        registry.refuse_lists_past_cap(held_lists, &mut report);
         step_done("first resolution");
         registry.take_command_line(&self.command_line)?;
         step_done("command line");
@@ -667,6 +672,8 @@ impl SettingsRegistry {
             session: Vec::new(),
             user: Vec::new(),
             user_origin: None,
+            user_refused_lists: Vec::new(),
+            session_list_files: Vec::new(),
             project: SourceSnapshot::default(),
             platforms: Vec::new(),
             applying: Vec::new(),
@@ -1063,11 +1070,28 @@ impl SettingsRegistry {
     }
 
     /// Makes the dense stores and installs the files, in a fixed order: the project, the
-    /// platforms by name, the files of profiles by path, the user, the session.
-    fn install_files(&mut self, mut files: Vec<ParsedSettingsFile>, report: &mut FreezeReport) {
+    /// platforms by name, the files of profiles by path, the user, the session. The entries of
+    /// a list setting the user and the session give, held with the file each comes from (a
+    /// store by key keeps no path), in the order of the files: they go in once judged.
+    fn install_files(
+        &mut self,
+        mut files: Vec<ParsedSettingsFile>,
+        report: &mut FreezeReport,
+    ) -> Vec<HeldList> {
+        let mut held_lists = Vec::new();
         let count = self.settings.len();
         self.session = vec![None; count];
         self.user = vec![None; count];
+        // One place for each list the session may pose, in the table of the files of its lists:
+        // an import never grows it on the frame.
+        let session_lists = self
+            .settings
+            .iter()
+            .filter(|info| {
+                info.kind.shape == Shape::List && info.decl.sources.contains(Source::Session)
+            })
+            .count();
+        self.session_list_files.reserve_exact(session_lists);
         self.common = (0..count)
             .map(|_| Resolved::new(SettingValue::Empty, Position::Default { derived: false }))
             .collect();
@@ -1097,6 +1121,25 @@ impl SettingsRegistry {
                 });
             }
             let mut snapshot = prepared.snapshot;
+            if matches!(prepared.layer, FileLayer::User | FileLayer::Session) {
+                // The entries of a list setting wait for the cap, in the order of the files: no
+                // setting of the registry is a list, so none of them is read before.
+                let path = snapshot
+                    .origin
+                    .as_ref()
+                    .map_or_else(Box::default, |origin| origin.path.clone());
+                let session = prepared.layer == FileLayer::Session;
+                let lists = snapshot.values.extract_if(.., |(key, _)| {
+                    self.info(*key)
+                        .is_some_and(|info| info.kind.shape == Shape::List)
+                });
+                held_lists.extend(lists.map(|(key, entry)| HeldList {
+                    session,
+                    key,
+                    path: path.clone(),
+                    entry,
+                }));
+            }
             match prepared.layer {
                 FileLayer::Project => self.project = snapshot,
                 FileLayer::Platform(name) => {
@@ -1134,6 +1177,159 @@ impl SettingsRegistry {
         }
         self.platforms
             .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+        held_lists
+    }
+
+    /// Refuses each list a file gave past the cap of every list resolved, with the code and the
+    /// message of a refused entry, at its place, naming its own file: the files were judged at
+    /// the most the cap admits, before it was resolved. `held_lists`, the entries of a list
+    /// setting of the user and of the session, go in in the order of their files, each judged in
+    /// its own: one refused leaves the entry of a file before it, as a launch always did.
+    fn refuse_lists_past_cap(&mut self, held_lists: Vec<HeldList>, report: &mut FreezeReport) {
+        let cap = self.own.max_list_items;
+        self.refuse_held_lists(cap, &mut report.file_errors, false);
+        for mut list in held_lists {
+            if entry_past_cap(&list.entry.value, cap) {
+                let error = list_refusal(&self.index, list.key, list.entry.origin);
+                report.file_errors.push((list.path, error));
+                if !list.session {
+                    remember_refused(&mut self.user_refused_lists, list.key);
+                }
+                continue;
+            }
+            let store = if list.session {
+                // The file of a list of the session, which its store by key does not keep.
+                set_list_file(&mut self.session_list_files, list.key, &mut list.path);
+                &mut self.session
+            } else {
+                &mut self.user
+            };
+            if let Some(slot) = store.get_mut(list.key.index()) {
+                *slot = Some(list.entry);
+            }
+        }
+    }
+
+    /// Refuses, in every layer the registry holds, each list past `cap`: the project, the
+    /// platforms, the files of profiles and the profiles compiled from them, the player, the
+    /// session and its entries aimed at a world, an output or a user profile, born or not, and
+    /// in each live context its scene or the file of its user profile. Each refusal goes to
+    /// `refused` with the file of its entry (none for a value a command or the command line
+    /// gave), with the code and the message of an entry the registry refuses; the setting of a
+    /// list of the player or of a user profile refused is kept for the next write of its file.
+    /// With `marks`, each setting refused is marked where its entry reached: it falls to the
+    /// next source in the same pass. The one judgment of the layers at a cap, the freeze's and
+    /// that of a swap that lowers the cap; a pass over their entries, linear in their items.
+    pub(crate) fn refuse_held_lists(
+        &mut self,
+        cap: u32,
+        refused: &mut Vec<(Box<str>, FileError)>,
+        marks: bool,
+    ) {
+        let common = refused.len();
+        let index = &self.index;
+        let leaving = &mut self.leaving;
+        let snapshots = core::iter::once(&mut self.project)
+            .chain(
+                self.platforms
+                    .iter_mut()
+                    .map(|platform| &mut platform.snapshot),
+            )
+            .chain(self.profile_files.iter_mut().map(|(_, snapshot)| snapshot));
+        for snapshot in snapshots {
+            refuse_in_snapshot(index, snapshot, cap, refused, leaving);
+        }
+        // The profiles compiled from the files: each value names the file it is written in.
+        for profile in self.book.profiles_mut() {
+            let files = &profile.files;
+            refuse_lists_in(
+                index,
+                &mut profile.values,
+                cap,
+                |(_, entry)| files.get(entry.file).cloned().unwrap_or_default(),
+                (refused, leaving),
+            );
+        }
+        // The player names its file; a list of the session read from a file names it by the
+        // table of the lists of the session.
+        let player = refused.len();
+        let user_file = self.user_origin.as_ref().map(|origin| &*origin.path);
+        refuse_in_store(
+            index,
+            &mut self.user,
+            cap,
+            |_| user_file,
+            (refused, leaving),
+        );
+        for (_, error) in &refused[player..] {
+            if let Some(key) = error.key {
+                remember_refused(&mut self.user_refused_lists, key);
+            }
+        }
+        let session_files = &self.session_list_files;
+        refuse_in_store(
+            index,
+            &mut self.session,
+            cap,
+            |key| crate::registry::sorted_get(session_files, key).map(|path| &**path),
+            (refused, leaving),
+        );
+        // The command line aimed at a context not born yet.
+        refuse_lists_in(
+            index,
+            &mut self.deferred,
+            cap,
+            |_| Box::default(),
+            (refused, leaving),
+        );
+        if marks {
+            for (_, error) in &refused[common..] {
+                if let Some(key) = error.key {
+                    self.mark_everywhere(key);
+                }
+            }
+        }
+        // Each live context: its scene or the file of its profile, and its entries of the
+        // session, which a command or the command line gave.
+        let contexts = (0..self.tracks.len())
+            .map(Ctx::Track)
+            .chain((0..self.outputs.len()).map(Ctx::Output))
+            .chain((0..self.users.len()).map(Ctx::User));
+        for ctx in contexts {
+            let index = &self.index;
+            let leaving = &mut self.leaving;
+            let Some(context) = (match ctx {
+                Ctx::Track(at) => self.tracks.get_mut(at),
+                Ctx::Output(at) => self.outputs.get_mut(at),
+                Ctx::User(at) => self.users.get_mut(at),
+                Ctx::Common => None,
+            }) else {
+                continue;
+            };
+            let first = refused.len();
+            refuse_in_snapshot(index, &mut context.own, cap, refused, leaving);
+            if matches!(ctx, Ctx::User(_)) {
+                for (_, error) in &refused[first..] {
+                    if let Some(key) = error.key {
+                        remember_refused(&mut context.refused_lists, key);
+                    }
+                }
+            }
+            refuse_lists_in(
+                index,
+                &mut context.session,
+                cap,
+                |_| Box::default(),
+                (refused, leaving),
+            );
+            if marks {
+                for (_, error) in &refused[first..] {
+                    if let Some(key) = error.key {
+                        self.mark(key, ctx);
+                    }
+                }
+            }
+        }
     }
 
     /// Writes the command line into the session, in the order of the arguments; an entry
@@ -1504,6 +1700,190 @@ fn layer_rank(layer: FileLayer) -> u8 {
         FileLayer::Scene(_) => Rank::Scene,
         FileLayer::Session => Rank::Session,
     }) as u8
+}
+
+/// The entry of a list setting a file of the player or of the session gave, and that file
+/// (its store, by key, keeps no path): held at the freeze until the cap is resolved.
+struct HeldList {
+    /// Of the session; of the player otherwise.
+    session: bool,
+    /// Its setting.
+    key: SettingKey,
+    /// Its file.
+    path: Box<str>,
+    /// The entry.
+    entry: SourceEntry,
+}
+
+/// An entry a layer holds, with its setting: what the judgment at a cap reads of it.
+trait HeldEntry {
+    /// Its setting.
+    fn key(&self) -> SettingKey;
+    /// Its value.
+    fn value(&self) -> &EntryValue;
+    /// Where it was posed.
+    fn origin(&self) -> ValueOrigin;
+    /// Its value, taken out as it leaves.
+    fn into_value(self) -> EntryValue;
+}
+
+impl HeldEntry for (SettingKey, SourceEntry) {
+    fn key(&self) -> SettingKey {
+        self.0
+    }
+    fn value(&self) -> &EntryValue {
+        &self.1.value
+    }
+    fn origin(&self) -> ValueOrigin {
+        self.1.origin
+    }
+    fn into_value(self) -> EntryValue {
+        self.1.value
+    }
+}
+
+impl HeldEntry for (SettingKey, crate::registry::profiles::ProfileEntry) {
+    fn key(&self) -> SettingKey {
+        self.0
+    }
+    fn value(&self) -> &EntryValue {
+        &self.1.value
+    }
+    fn origin(&self) -> ValueOrigin {
+        self.1.origin
+    }
+    fn into_value(self) -> EntryValue {
+        self.1.value
+    }
+}
+
+impl HeldEntry for (Address, SettingKey, SourceEntry) {
+    fn key(&self) -> SettingKey {
+        self.1
+    }
+    fn value(&self) -> &EntryValue {
+        &self.2.value
+    }
+    fn origin(&self) -> ValueOrigin {
+        self.2.origin
+    }
+    fn into_value(self) -> EntryValue {
+        self.2.value
+    }
+}
+
+/// Takes out of `entries` each list past `cap`, the others kept in their order. Each one goes
+/// to `refused` with the file `file_of` names for it, and its value to `leaving`, to be freed
+/// off the frame.
+fn refuse_lists_in<E: HeldEntry>(
+    index: &DeclIndex,
+    entries: &mut Vec<E>,
+    cap: u32,
+    file_of: impl Fn(&E) -> Box<str>,
+    (refused, leaving): (&mut Vec<(Box<str>, FileError)>, &mut Vec<SettingValue>),
+) {
+    for entry in entries.extract_if(.., |entry| entry_past_cap(entry.value(), cap)) {
+        let error = list_refusal(index, entry.key(), entry.origin());
+        refused.push((file_of(&entry), error));
+        if let EntryValue::Value(value) = entry.into_value() {
+            crate::registry::release_into(value, leaving);
+        }
+    }
+}
+
+/// Takes out of `snapshot` each list past `cap`, an error of its file each (`refuse_lists_in`).
+fn refuse_in_snapshot(
+    index: &DeclIndex,
+    snapshot: &mut SourceSnapshot,
+    cap: u32,
+    refused: &mut Vec<(Box<str>, FileError)>,
+    leaving: &mut Vec<SettingValue>,
+) {
+    let file = snapshot.origin.as_ref().map(|origin| &*origin.path);
+    refuse_lists_in(
+        index,
+        &mut snapshot.values,
+        cap,
+        |(_, entry)| file_of(entry.origin, file),
+        (refused, leaving),
+    );
+}
+
+/// Takes out of `store`, a source by key, each list past `cap` (`refuse_lists_in`); `file`
+/// gives the file a setting's entry read from a file comes from.
+fn refuse_in_store<'f>(
+    index: &DeclIndex,
+    store: &mut [Option<SourceEntry>],
+    cap: u32,
+    file: impl Fn(SettingKey) -> Option<&'f str>,
+    (refused, leaving): (&mut Vec<(Box<str>, FileError)>, &mut Vec<SettingValue>),
+) {
+    for (at, slot) in store.iter_mut().enumerate() {
+        let (Some(key), Some(entry)) = (crate::registry::key_at(at), slot.as_ref()) else {
+            continue;
+        };
+        if !entry_past_cap(&entry.value, cap) {
+            continue;
+        }
+        refused.push((
+            file_of(entry.origin, file(key)),
+            list_refusal(index, key, entry.origin),
+        ));
+        if let Some(SourceEntry {
+            value: EntryValue::Value(value),
+            ..
+        }) = slot.take()
+        {
+            crate::registry::release_into(value, leaving);
+        }
+    }
+}
+
+/// The file an entry posed at `origin` names: `file` for a line of a file, none for a value a
+/// command or the command line gave.
+fn file_of(origin: ValueOrigin, file: Option<&str>) -> Box<str> {
+    match (origin, file) {
+        (ValueOrigin::File(_), Some(file)) => Box::from(file),
+        _ => Box::default(),
+    }
+}
+
+/// The error of the entry of `key` posed at `origin`, a list past the cap of every list: the
+/// code and the message of an entry the registry refuses, at its place.
+fn list_refusal(index: &DeclIndex, key: SettingKey, origin: ValueOrigin) -> FileError {
+    FileError {
+        code: codes::LIST_TOO_LONG,
+        at: match origin {
+            ValueOrigin::File(place) => place,
+            _ => Default::default(),
+        },
+        message: Box::from(index.name(key)),
+        key: Some(key),
+        element: None,
+        further: Vec::new(),
+    }
+}
+
+/// Keeps `key` among the settings whose list a file of the player gave and the registry
+/// refused for the cap, once.
+pub(crate) fn remember_refused(refused: &mut Vec<SettingKey>, key: SettingKey) {
+    if !refused.contains(&key) {
+        refused.push(key);
+    }
+}
+
+/// Sets `path` as the file the list of the session of `key` comes from: it moves into the
+/// table, and the path it replaces, if any, takes its place in `path`; nothing is copied. The
+/// freeze reserved a place for each list the session may pose: nothing grows the table.
+pub(crate) fn set_list_file(
+    files: &mut Vec<(SettingKey, Box<str>)>,
+    key: SettingKey,
+    path: &mut Box<str>,
+) {
+    match files.binary_search_by_key(&key, |(held, _)| *held) {
+        Ok(at) => core::mem::swap(&mut files[at].1, path),
+        Err(at) => files.insert(at, (key, core::mem::take(path))),
+    }
 }
 
 /// Fills a dense store from a snapshot.

@@ -7,6 +7,9 @@ mod base;
 mod container;
 mod math;
 mod primitive;
+mod variant;
+
+pub use variant::ChosenVariant;
 
 use crate::error::ReflectError;
 

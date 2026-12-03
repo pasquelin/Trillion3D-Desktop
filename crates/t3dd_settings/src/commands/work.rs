@@ -173,5 +173,7 @@ fn invalid(code: t3dd_base::ErrorCode, message: String) -> SettingsFileError {
         at: FilePosition { line: 1, column: 1 },
         message: message.into_boxed_str(),
         key: None,
+        element: None,
+        further: Vec::new(),
     })
 }
