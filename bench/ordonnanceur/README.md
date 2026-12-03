@@ -200,8 +200,11 @@ n'a pas sa référence égale à sa tête ; porte une autre tête ou d'autres r�
 (tous ceux du banc, écrits par variable dans `bench_settings.settings_by_variable`, sauf
 `T3DD_ORDONNANCEUR_REFERENCE`, qui y vaut la tête, et `T3DD_ORDONNANCEUR_CONTROL` lui-même ;
 et ceux de la partie « machine », `settings`) ; ou n'est pas du même jour (en UTC, comme
-`date_utc`). Le résultat de la mesure cite ce fichier (`decision.control.file`,
-`bench_settings.control`). De même, un résultat dont l'enveloppe dit `"machine_at_rest": false`, ou qui est
+`date_utc`). **Le résultat de la mesure garde son contrôle entier**, sans dépendre d'un fichier
+qui part avec le dossier brut : `decision.control.control` (et `bench_settings.control.control`)
+recopie la date du contrôle, son commit du banc, sa tête, sa décision et, par chemin, ses
+lectures au p50 et au p99 ; `read_from` ne fait que dire d'où il a été lu pendant la séance.
+De même, un résultat dont l'enveloppe dit `"machine_at_rest": false`, ou qui est
 rangé en échec par `bench/shared` (`failed.json`), ne tranche rien, quelle que soit l'issue
 qu'il écrit : la mesure se rejoue. Le résultat écrit l'issue (`decision.issue`,
 `decision.words`, `decision.control`) et, par chemin, les deux médianes, les p99 de chaque
@@ -279,7 +282,7 @@ autre tête, donner `--output`.
 | `threshold_ns` | ns par tir | seuil de la règle du bruit entre les deux bâtis (`noise_threshold`) |
 | `tick_ns` | ns par tir | le pas de l'horloge (le plus grand lu) divisé par N |
 | `decision.issue` | 1, 2 ou 3 | l'issue du point 30 (e) |
-| `decision.control` | | pour le contrôle : `passed`, `failed_on`, `below_the_clock_on` ; pour une mesure : le fichier du contrôle, `accepted`, et `why_not` s'il ne sert pas |
+| `decision.control` | | pour le contrôle : `passed`, `failed_on`, `below_the_clock_on` ; pour une mesure : `accepted`, `read_from` (d'où il a été lu), et `control` (ce qu'elle en garde : date, commit, tête, décision, lectures par chemin) ou `why_not` s'il ne sert pas |
 | `launches[].paths[].table` | nombres | ce que la table a compté après le chemin (rondes, tirs, périodes sautées) : un contrôle, pas une mesure |
 
 ## Comparaison avec Unreal
@@ -343,10 +346,9 @@ donne les lectures du contrôle (`paths[].p50`, `paths[].p99`, `decision.control
 La référence est donnée par la même règle que son défaut, pour qu'elle reste écrite telle
 quelle dans les variables du résultat (`environment`) ; son commit est de toute façon écrit dans
 les réglages (`bench_settings.reference.commit`). Les deux bâtis (référence et tête) sont faits
-et joués par chaque commande. Le résultat versé, le contrôle qu'il cite est versé à côté de lui
-sous le nom de sa variante (`bench/resultats/P1/ordonnanceur-tir-control.json`) ; puis effacer
-`bench/resultats/brut/ordonnanceur/` et `target/bench/ordonnanceur/` (DEC-131) ; les copies et
-leurs builds sont déjà effacés.
+et joués par chaque commande. Le résultat versé (il garde son contrôle entier), effacer
+`bench/resultats/brut/ordonnanceur/`, le fichier du contrôle compris, et
+`target/bench/ordonnanceur/` (DEC-131) ; les copies et leurs builds sont déjà effacés.
 
 ## Durée
 

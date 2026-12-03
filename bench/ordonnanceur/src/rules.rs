@@ -277,8 +277,10 @@ pub fn read_path(launches: &[Launch], path: &str, step: Option<f64>) -> Value {
 pub enum Control {
     /// This run is the control: its two builds hold the same crate.
     ThisRun,
-    /// A measure whose control is read and passed: the file of the control, as given.
-    Passed { file: String },
+    /// A measure whose control is read and passed: the file it was read from, as given, which
+    /// is not kept once the result is versed; and what the measure keeps of it ([`control_kept`]), so that its
+    /// result holds its control whole.
+    Passed { file: String, kept: Value },
     /// A measure without a passed control: the file named, when one was, and why it does not
     /// serve.
     Missing {
@@ -307,6 +309,7 @@ impl Control {
         if why.is_empty() {
             Control::Passed {
                 file: file.to_owned(),
+                kept: control_kept(envelope),
             }
         } else {
             Control::Missing {
@@ -320,12 +323,35 @@ impl Control {
     pub fn written(&self) -> Value {
         match self {
             Control::ThisRun => json!({ "this_run_is_the_control": true }),
-            Control::Passed { file } => json!({ "file": file, "accepted": true }),
+            Control::Passed { file, kept } => {
+                json!({ "read_from": file, "accepted": true, "control": kept })
+            }
             Control::Missing { file, why } => {
-                json!({ "file": file, "accepted": false, "why_not": why })
+                json!({ "read_from": file, "accepted": false, "why_not": why })
             }
         }
     }
+}
+
+/// What a measure keeps of the result `envelope` of its control, in its own result: the file
+/// of the control lives in the raw folder and goes with it once the result is versed, so the
+/// result holds what its decision rests on: the control's date, its commit of the bench, its
+/// heads, its decision, and for each path its readings at p50 and at p99.
+fn control_kept(envelope: &Value) -> Value {
+    let result = &envelope["result"];
+    let paths: Vec<Value> = result["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|path| json!({ "path": path["path"], "p50": path["p50"], "p99": path["p99"] }))
+        .collect();
+    json!({
+        "date_utc": envelope["date_utc"],
+        "commit": envelope["commit"],
+        "head": envelope["bench_settings"]["head"],
+        "decision": result["decision"],
+        "paths": paths,
+    })
 }
 
 /// The day of a date in RFC 3339 (`2026-12-03` of `2026-12-03T08:00:00Z`); none when it is too
@@ -643,6 +669,7 @@ mod tests {
     fn passed() -> Control {
         Control::Passed {
             file: "control.json".to_owned(),
+            kept: Value::Null,
         }
     }
 
@@ -770,7 +797,15 @@ mod tests {
                 CONTROL: Value::Null,
                 "T3DD_ORDONNANCEUR_LOTS": 500,
             }},
-            "result": { "decision": { "control": { "passed": passed }, "words": "" } },
+            "result": {
+                "decision": { "control": { "passed": passed }, "words": "" },
+                "paths": [{
+                    "path": "one-shot",
+                    "p50": { "verdict": "in the noise" },
+                    "p99": { "verdict": "in the noise" },
+                    "head": {},
+                }],
+            },
         })
     }
 
@@ -791,10 +826,31 @@ mod tests {
         let other_day = judged(&control_file("h", true, "2026-12-02T23:00:00Z"));
         assert_eq!(decision(&loss, &other_day)["issue"], json!(UNDECIDED));
         let good = judged(&control_file("h", true, "2026-12-03T08:00:00Z"));
-        assert_eq!(good, passed(), "{good:?}");
+        assert!(matches!(good, Control::Passed { .. }), "{good:?}");
         let decided = decision(&loss, &good);
         assert_eq!(decided["issue"], json!(SLOWER), "{decided}");
-        assert_eq!(decided["control"]["file"], json!("control.json"));
+    }
+
+    /// A measure's result holds what its control said, not only the name of a file that goes
+    /// with the raw folder: the control's date, commit, decision and readings by path.
+    #[test]
+    fn a_measure_keeps_its_control_whole() {
+        let date = "2026-12-03T08:00:00Z";
+        let good = judged(&control_file("h", true, date));
+        let written = decision(&loss(), &good)["control"].clone();
+        assert_eq!(written["accepted"], json!(true), "{written}");
+        let kept = &written["control"];
+        assert_eq!(kept["date_utc"], json!(date), "{written}");
+        assert_eq!(kept["commit"], json!(BENCH_COMMIT));
+        assert_eq!(kept["decision"]["control"]["passed"], json!(true));
+        assert_eq!(
+            kept["paths"],
+            json!([{
+                "path": "one-shot",
+                "p50": { "verdict": "in the noise" },
+                "p99": { "verdict": "in the noise" },
+            }])
+        );
     }
 
     /// A control that ran at another commit of the bench checked another rule: it does not
