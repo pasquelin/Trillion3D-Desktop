@@ -1,0 +1,1283 @@
+//! The state of the loop, published by the conductor at the end of each of its cycles and read
+//! by the commands without a lock (`docs/design/frame.md` §5, §9): one ring of records per
+//! track and per output stage, and one for the conductor, each read at its newest record.
+//!
+//! The conductor marks each track and each stage it changes (`TouchedMarks`, a bit each, under
+//! the room reserved when the track or the stage is added); the board builds the record of the
+//! tracks and stages marked alone, from the conductor's own state, and writes it only when it
+//! changed: a track the cycle did not touch costs its share of a word of bits. The ring of a
+//! track or a stage is made the first time its number is seen, as the table of tracks grows, off
+//! the steady state; then a cycle allocates nothing. The readers find the rings through a table
+//! set once per number, read without a lock.
+
+use core::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use t3dd_base::{Nanos, TrackId};
+use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
+
+use crate::clock::{ClockMode, Due, StepMode, tick_start};
+use crate::clock_source::{ClockSourceKind, ClockSourceState};
+use crate::conductor::{
+    ConductorStatus, FrameConductor, LatenessReader, LotKind, MainServiceLoad, OutputId,
+    WaitMethod, WaitPrecision,
+};
+use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
+
+/// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
+/// and the ones written meanwhile; only the newest is ever read.
+const BOARD_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
+
+/// Fixed (structure): the numbers of one chunk of the table of the readers, made when its
+/// first number is seen.
+const CHUNK: usize = 256;
+
+/// Fixed (structure): the chunks of the table of the readers, enough for every number a track
+/// or a stage may have.
+const CHUNKS: usize = (u16::MAX as usize + 1) / CHUNK;
+
+/// Fixed (format): the word of an absent value. No step, instant, track or stage reaches it.
+const ABSENT: u64 = u64::MAX;
+
+/// The word of `value`, or `ABSENT`.
+fn opt(value: Option<u64>) -> u64 {
+    value.unwrap_or(ABSENT)
+}
+
+/// The value of `word`, unless it is `ABSENT`.
+fn read_opt(word: u64) -> Option<u64> {
+    (word != ABSENT).then_some(word)
+}
+
+/// Writes the words of a record, in their order.
+struct WordsOut<'a> {
+    out: &'a mut [u64],
+    at: usize,
+}
+
+impl WordsOut<'_> {
+    fn put(&mut self, word: u64) {
+        if let Some(slot) = self.out.get_mut(self.at) {
+            *slot = word;
+        }
+        self.at += 1;
+    }
+}
+
+/// Reads the words of a record back, in the order they were written.
+struct WordsIn<'a> {
+    words: &'a [u64],
+    at: usize,
+}
+
+impl WordsIn<'_> {
+    fn take(&mut self) -> u64 {
+        let word = self.words.get(self.at).copied().unwrap_or(ABSENT);
+        self.at += 1;
+        word
+    }
+
+    fn flag(&mut self) -> bool {
+        self.take() != 0
+    }
+
+    fn small(&mut self) -> u32 {
+        u32::try_from(self.take()).unwrap_or(u32::MAX)
+    }
+
+    /// The number of a track or a stage.
+    fn number(&mut self) -> u16 {
+        u16::try_from(self.take()).unwrap_or(u16::MAX)
+    }
+
+    /// The number of a track or a stage, unless it is absent.
+    fn opt_number(&mut self) -> Option<u16> {
+        read_opt(self.take()).and_then(|word| u16::try_from(word).ok())
+    }
+}
+
+/// What a track is to the others, as the board keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoleWord {
+    /// The world that holds the truth.
+    Authority,
+    /// A copy in lockstep with the track it follows.
+    Mirror,
+    /// A world that predicts and corrects itself.
+    Predicting,
+    /// A preview or the editor's world.
+    View,
+}
+
+impl RoleWord {
+    /// Fixed (structure): every role, in the order of their words.
+    const ALL: [Self; 4] = [Self::Authority, Self::Mirror, Self::Predicting, Self::View];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authority => "authority",
+            Self::Mirror => "mirror",
+            Self::Predicting => "predicting",
+            Self::View => "view",
+        }
+    }
+}
+
+/// Whether a track plays, as the board keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StateWord {
+    /// It plays its steps when they are due.
+    Awake,
+    /// Its steps are proven empty and are not played.
+    Asleep,
+    /// It plays no step.
+    Paused,
+}
+
+impl StateWord {
+    /// Fixed (structure): every state, in the order of their words.
+    const ALL: [Self; 3] = [Self::Awake, Self::Asleep, Self::Paused];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Awake => "awake",
+            Self::Asleep => "asleep",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+/// When the next step of a track is due, as the board keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DueWord {
+    /// At a real instant.
+    At,
+    /// At once.
+    Now,
+    /// With the next image of the phase master.
+    NextImage,
+    /// At the next beat of the external source.
+    NextBeat,
+}
+
+impl DueWord {
+    /// Fixed (structure): every cause, in the order of their words.
+    const ALL: [Self; 4] = [Self::At, Self::Now, Self::NextImage, Self::NextBeat];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::At => "at",
+            Self::Now => "now",
+            Self::NextImage => "next_image",
+            Self::NextBeat => "next_beat",
+        }
+    }
+}
+
+/// The variant of `all` numbered `word`, `absent` when the word names none.
+fn variant<T: Copy, const N: usize>(all: [T; N], word: u64, absent: T) -> T {
+    usize::try_from(word)
+        .ok()
+        .and_then(|rank| all.get(rank).copied())
+        .unwrap_or(absent)
+}
+
+/// The word of the variant `value` of `all`.
+fn rank_of<T: Copy + PartialEq, const N: usize>(all: [T; N], value: T) -> u64 {
+    all.iter()
+        .position(|&each| each == value)
+        .map_or(ABSENT, |rank| rank as u64)
+}
+
+/// Fixed (structure): every clock mode, in the order of their words.
+const CLOCK_MODES: [ClockMode; 4] = [
+    ClockMode::Realtime,
+    ClockMode::AsFastAsPossible,
+    ClockMode::Lockstep,
+    ClockMode::External,
+];
+
+/// Fixed (structure): every step mode, in the order of their words.
+const STEP_MODES: [StepMode; 2] = [StepMode::Fixed, StepMode::Variable];
+
+/// Fixed (structure): every way the conductor waits, in the order of their words.
+const WAIT_METHODS: [WaitMethod; 4] = [
+    WaitMethod::Park,
+    WaitMethod::ParkThenSpin,
+    WaitMethod::HelperSleep,
+    WaitMethod::FutexDeadline,
+];
+
+/// Fixed (structure): every kind of external source, in the order of their words.
+const SOURCE_KINDS: [ClockSourceKind; 6] = [
+    ClockSourceKind::Test,
+    ClockSourceKind::Genlock,
+    ClockSourceKind::Timecode,
+    ClockSourceKind::Ptp,
+    ClockSourceKind::XrRuntime,
+    ClockSourceKind::Audio,
+];
+
+/// The tracks and the output stages the conductor changed since the board last read them: a
+/// bit each, in sets reserved when a track or a stage is added, never in a cycle. Every place of
+/// the conductor that writes what the record of a track or of a stage reads marks it, whether a
+/// board is set or not; the board builds the records of the marked alone, then clears them.
+#[derive(Debug, Default)]
+pub(crate) struct TouchedMarks {
+    tracks: BitSet,
+    stages: BitSet,
+    /// The room of the two sets after their last reservation: in a construction of debugging,
+    /// the board checks that no mark grew them in a cycle.
+    #[cfg(debug_assertions)]
+    room: (usize, usize),
+}
+
+impl TouchedMarks {
+    /// Room for the marks of `tracks` tracks and `stages` stages: when a track or a stage is
+    /// added, off the steady state. A set already as large is kept.
+    pub(crate) fn reserve(&mut self, tracks: usize, stages: usize) {
+        widen(&mut self.tracks, tracks);
+        widen(&mut self.stages, stages);
+        #[cfg(debug_assertions)]
+        {
+            self.room = (self.tracks.capacity(), self.stages.capacity());
+        }
+    }
+
+    /// Marks the track `track`: a test of the room reserved, then the word read and written.
+    #[inline]
+    pub(crate) fn track(&mut self, track: TrackId) {
+        self.tracks.insert(usize::from(track.to_raw()));
+    }
+
+    /// Marks the stage of rank `rank`.
+    #[inline]
+    pub(crate) fn stage(&mut self, rank: usize) {
+        self.stages.insert(rank);
+    }
+
+    /// Marks every track of `table`: what a change of the whole table, off the frame, does.
+    pub(crate) fn every_track(&mut self, table: &TrackTable) {
+        for (track, _) in table.iter() {
+            self.track(track);
+        }
+    }
+
+    /// Marks the `stages` stages.
+    pub(crate) fn every_stage(&mut self, stages: usize) {
+        for rank in 0..stages {
+            self.stage(rank);
+        }
+    }
+
+    /// Clears the marks, their room kept: what the board does once it read them.
+    pub(crate) fn clear(&mut self) {
+        self.tracks.clear();
+        self.stages.clear();
+    }
+}
+
+/// Gives `set` room for the numbers under `bits`, off the steady state; its numbers are kept.
+fn widen(set: &mut BitSet, bits: usize) {
+    if set.capacity() < bits {
+        let mut wider = BitSet::with_capacity(bits);
+        wider.union_with(set);
+        *set = wider;
+    }
+}
+
+/// The state of one track, as its last cycle left it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TrackRecord {
+    /// Whether the track exists: a removed track leaves one record that says it is gone.
+    pub live: bool,
+    /// Its number.
+    pub track: u16,
+    /// The number of its interned name.
+    pub name: u32,
+    /// Its role.
+    pub role: RoleWord,
+    /// The track its role follows, if any.
+    pub authority: Option<u16>,
+    /// The group it pauses and resumes with, if any.
+    pub group: Option<u16>,
+    /// Whether it plays.
+    pub state: StateWord,
+    /// Asleep, the first step not played; paused, the first step it has not played.
+    pub state_tick: Option<u64>,
+    /// Asleep, the step it wakes at by itself, if one was asked.
+    pub wakes_at: Option<u64>,
+    /// Its next step.
+    pub next_tick: u64,
+    /// The simulated instant its next step starts at, in nanoseconds.
+    pub sim_ns: u64,
+    /// The numerator of its rate.
+    pub rate_num: u32,
+    /// The denominator of its rate.
+    pub rate_den: u32,
+    /// Fixed or variable steps.
+    pub step_mode: StepMode,
+    /// How its steps become due.
+    pub clock_mode: ClockMode,
+    /// The bits of its speed against real time.
+    pub speed_bits: u64,
+    /// The most steps one lot plays, in effect.
+    pub max_ticks_per_job: u32,
+    /// The most steps due and not begun before the rest is dropped, in effect.
+    pub max_backlog_ticks: u32,
+    /// The most steps published and not taken, in effect.
+    pub max_pending_ticks: u32,
+    /// In lockstep, the steps of one image, in effect.
+    pub lockstep_substeps: u32,
+    /// The times it dropped time.
+    pub drops: u64,
+    /// The steps it dropped.
+    pub dropped_ticks: u64,
+    /// The real time it dropped, in nanoseconds.
+    pub dropped_ns: u64,
+    /// The steps it played.
+    pub steps_played: u64,
+    /// The steps it skipped asleep.
+    pub steps_slept: u64,
+    /// The sleeps it asked in a mode of its clock that keeps it awake.
+    pub sleeps_held: u64,
+    /// The slots of its ring asked (`frame.pipeline.slots`).
+    pub slots_asked: u32,
+    /// The slots of its ring in effect.
+    pub slots: u32,
+    /// Whether a lot of it is in flight.
+    pub in_flight: bool,
+    /// Its lots of steps launched.
+    pub step_lots: u64,
+    /// Its lots of service launched.
+    pub service_lots: u64,
+    /// Its lots of steps the scheduler refused.
+    pub step_lots_refused: u64,
+    /// Its lots of service the scheduler refused.
+    pub service_lots_refused: u64,
+    /// How many entries wait in its dated queue.
+    pub dated: u32,
+    /// What its next step waits for.
+    pub due: DueWord,
+    /// The real instant its next step is due, when it is due at one.
+    pub due_at: Option<u64>,
+}
+
+impl FixedRecord for TrackRecord {
+    /// Fixed (format): the words of the record of a track, one per field.
+    const WORDS: usize = 36;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+    fn to_words(&self, out: &mut [u64]) {
+        let mut out = WordsOut { out, at: 0 };
+        out.put(u64::from(self.live));
+        out.put(u64::from(self.track));
+        out.put(u64::from(self.name));
+        out.put(rank_of(RoleWord::ALL, self.role));
+        out.put(opt(self.authority.map(u64::from)));
+        out.put(opt(self.group.map(u64::from)));
+        out.put(rank_of(StateWord::ALL, self.state));
+        out.put(opt(self.state_tick));
+        out.put(opt(self.wakes_at));
+        out.put(self.next_tick);
+        out.put(self.sim_ns);
+        out.put(u64::from(self.rate_num));
+        out.put(u64::from(self.rate_den));
+        out.put(rank_of(STEP_MODES, self.step_mode));
+        out.put(rank_of(CLOCK_MODES, self.clock_mode));
+        out.put(self.speed_bits);
+        out.put(u64::from(self.max_ticks_per_job));
+        out.put(u64::from(self.max_backlog_ticks));
+        out.put(u64::from(self.max_pending_ticks));
+        out.put(u64::from(self.lockstep_substeps));
+        out.put(self.drops);
+        out.put(self.dropped_ticks);
+        out.put(self.dropped_ns);
+        out.put(self.steps_played);
+        out.put(self.steps_slept);
+        out.put(self.sleeps_held);
+        out.put(u64::from(self.slots_asked));
+        out.put(u64::from(self.slots));
+        out.put(u64::from(self.in_flight));
+        out.put(self.step_lots);
+        out.put(self.service_lots);
+        out.put(self.step_lots_refused);
+        out.put(self.service_lots_refused);
+        out.put(u64::from(self.dated));
+        out.put(rank_of(DueWord::ALL, self.due));
+        out.put(opt(self.due_at));
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let mut words = WordsIn { words, at: 0 };
+        Self {
+            live: words.flag(),
+            track: words.number(),
+            name: words.small(),
+            role: variant(RoleWord::ALL, words.take(), RoleWord::Authority),
+            authority: words.opt_number(),
+            group: words.opt_number(),
+            state: variant(StateWord::ALL, words.take(), StateWord::Awake),
+            state_tick: read_opt(words.take()),
+            wakes_at: read_opt(words.take()),
+            next_tick: words.take(),
+            sim_ns: words.take(),
+            rate_num: words.small(),
+            rate_den: words.small(),
+            step_mode: variant(STEP_MODES, words.take(), StepMode::Fixed),
+            clock_mode: variant(CLOCK_MODES, words.take(), ClockMode::Realtime),
+            speed_bits: words.take(),
+            max_ticks_per_job: words.small(),
+            max_backlog_ticks: words.small(),
+            max_pending_ticks: words.small(),
+            lockstep_substeps: words.small(),
+            drops: words.take(),
+            dropped_ticks: words.take(),
+            dropped_ns: words.take(),
+            steps_played: words.take(),
+            steps_slept: words.take(),
+            sleeps_held: words.take(),
+            slots_asked: words.small(),
+            slots: words.small(),
+            in_flight: words.flag(),
+            step_lots: words.take(),
+            service_lots: words.take(),
+            step_lots_refused: words.take(),
+            service_lots_refused: words.take(),
+            dated: words.small(),
+            due: variant(DueWord::ALL, words.take(), DueWord::Now),
+            due_at: read_opt(words.take()),
+        }
+    }
+}
+
+/// The state of one output stage, as the last cycle left it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutputRecord {
+    /// Its number.
+    pub output: u16,
+    /// Whether it sets the phase of the simulation.
+    pub master: bool,
+    /// Its images launched.
+    pub images: u64,
+    /// Its images the scheduler refused.
+    pub images_refused: u64,
+    /// The steps it skipped to show newer ones.
+    pub steps_skipped: u64,
+    /// The time of its last image on the processor, in nanoseconds.
+    pub cpu_ns: u64,
+    /// The time of its last image on the graphics card, when the stage reported it.
+    pub gpu_ns: Option<u64>,
+    /// The time from the start of its image before the last to the start of its last one.
+    pub period_ns: u64,
+}
+
+impl FixedRecord for OutputRecord {
+    /// Fixed (format): the words of the record of an output stage, one per field.
+    const WORDS: usize = 8;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+    fn to_words(&self, out: &mut [u64]) {
+        let mut out = WordsOut { out, at: 0 };
+        out.put(u64::from(self.output));
+        out.put(u64::from(self.master));
+        out.put(self.images);
+        out.put(self.images_refused);
+        out.put(self.steps_skipped);
+        out.put(self.cpu_ns);
+        out.put(opt(self.gpu_ns));
+        out.put(self.period_ns);
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let mut words = WordsIn { words, at: 0 };
+        Self {
+            output: words.number(),
+            master: words.flag(),
+            images: words.take(),
+            images_refused: words.take(),
+            steps_skipped: words.take(),
+            cpu_ns: words.take(),
+            gpu_ns: read_opt(words.take()),
+            period_ns: words.take(),
+        }
+    }
+}
+
+/// The state of the conductor that a cycle seldom changes, as its last cycle left it: written
+/// only when it changed. What changes at each cycle is in `CycleCounts`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConductorRecord {
+    /// Its lots refused by the scheduler, by kind (steps, service, image).
+    pub run_refused: [u64; LotKind::ALL.len()],
+    /// Its lots that failed, by kind.
+    pub stage_failed: [u64; LotKind::ALL.len()],
+    /// The cycles the main track's service lot was held back.
+    pub settings_held_back: u64,
+    /// The lots of no step launched for a paused track with settings to apply.
+    pub settings_only_lots: u64,
+    /// The sleeping tracks woken by settings.
+    pub woken_by_settings: u64,
+    /// The lots that found no slot of their track to write in.
+    pub slot_blocked: u64,
+    /// The lots held back by `max_pending_ticks`.
+    pub pending_blocked: u64,
+    /// The graphs of service the scheduler refused to install.
+    pub service_graphs_refused: u64,
+    /// The main track, if any.
+    pub main_track: Option<u16>,
+    /// The stage that sets the phase, if any.
+    pub phase_master: Option<u16>,
+    /// Whether the name of the phase master named no stage and the loop fell back.
+    pub master_fell_back: bool,
+    /// How it waits.
+    pub wait_method: WaitMethod,
+    /// The period of an image it aims at, in nanoseconds, if any.
+    pub frame_period_ns: Option<u64>,
+    /// The kind of the external source that drives the loop, if one does.
+    pub source: Option<ClockSourceKind>,
+    /// The numerator of the rate of its beats.
+    pub source_num: u32,
+    /// The denominator of the rate of its beats.
+    pub source_den: u32,
+    /// Whether the source is lost.
+    pub source_lost: bool,
+    /// The times it was lost.
+    pub source_losses: u64,
+    /// The times it came back.
+    pub source_restorations: u64,
+    /// The drains of the journal refused at rest, in the process.
+    pub drains_refused: u64,
+    /// The swaps of the game code done.
+    pub swaps: u64,
+    /// The swaps of the game code that failed.
+    pub swaps_failed: u64,
+    /// The swaps whose pause or photo passed its cap.
+    pub swaps_overran: u64,
+    /// The lots of service of the main track whose node S2 ended past the budget of the lot.
+    pub overran: u64,
+    /// What the last lot of service of the main track took up to the end of node S2, in
+    /// nanoseconds.
+    pub s2_ns: u64,
+    /// The times node S1 read the budget of the lot again in the copies of the main track.
+    pub budget_reads: u64,
+    /// The tracks born at node S2 and added.
+    pub births: u64,
+    /// The births refused: by the table, by node S2, or when added.
+    pub births_refused: u64,
+    /// The graphs of steps a lot of service bound that the scheduler refused to install.
+    pub step_graphs_refused: u64,
+    /// The reloads of the clock of a track put in place.
+    pub clock_reloads: u64,
+    /// The reloads of the clock of a track its world refused, waiting for its next lot of
+    /// service.
+    pub clock_reloads_refused: u64,
+    /// The cycles that found an image asked by the system.
+    pub system_image_requests: u64,
+    /// The requests of an image by the system that woke the conductor at rest: never in play,
+    /// so never on an ordinary cycle.
+    pub system_image_wakes: u64,
+}
+
+impl FixedRecord for ConductorRecord {
+    /// Fixed (format): the words of the record of the conductor, one per field.
+    const WORDS: usize = 37;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+    fn to_words(&self, out: &mut [u64]) {
+        let mut out = WordsOut { out, at: 0 };
+        for count in self.run_refused.iter().chain(&self.stage_failed) {
+            out.put(*count);
+        }
+        out.put(self.settings_held_back);
+        out.put(self.settings_only_lots);
+        out.put(self.woken_by_settings);
+        out.put(self.slot_blocked);
+        out.put(self.pending_blocked);
+        out.put(self.service_graphs_refused);
+        out.put(opt(self.main_track.map(u64::from)));
+        out.put(opt(self.phase_master.map(u64::from)));
+        out.put(u64::from(self.master_fell_back));
+        out.put(rank_of(WAIT_METHODS, self.wait_method));
+        out.put(opt(self.frame_period_ns));
+        out.put(
+            self.source
+                .map_or(ABSENT, |kind| rank_of(SOURCE_KINDS, kind)),
+        );
+        out.put(u64::from(self.source_num));
+        out.put(u64::from(self.source_den));
+        out.put(u64::from(self.source_lost));
+        out.put(self.source_losses);
+        out.put(self.source_restorations);
+        out.put(self.drains_refused);
+        out.put(self.swaps);
+        out.put(self.swaps_failed);
+        out.put(self.swaps_overran);
+        out.put(self.overran);
+        out.put(self.s2_ns);
+        out.put(self.budget_reads);
+        out.put(self.births);
+        out.put(self.births_refused);
+        out.put(self.step_graphs_refused);
+        out.put(self.clock_reloads);
+        out.put(self.clock_reloads_refused);
+        out.put(self.system_image_requests);
+        out.put(self.system_image_wakes);
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let mut words = WordsIn { words, at: 0 };
+        let mut run_refused = [0; LotKind::ALL.len()];
+        for count in &mut run_refused {
+            *count = words.take();
+        }
+        let mut stage_failed = [0; LotKind::ALL.len()];
+        for count in &mut stage_failed {
+            *count = words.take();
+        }
+        Self {
+            run_refused,
+            stage_failed,
+            settings_held_back: words.take(),
+            settings_only_lots: words.take(),
+            woken_by_settings: words.take(),
+            slot_blocked: words.take(),
+            pending_blocked: words.take(),
+            service_graphs_refused: words.take(),
+            main_track: words.opt_number(),
+            phase_master: words.opt_number(),
+            master_fell_back: words.flag(),
+            wait_method: variant(WAIT_METHODS, words.take(), WaitMethod::Park),
+            frame_period_ns: read_opt(words.take()),
+            source: read_opt(words.take())
+                .map(|word| variant(SOURCE_KINDS, word, ClockSourceKind::Test)),
+            source_num: words.small(),
+            source_den: words.small(),
+            source_lost: words.flag(),
+            source_losses: words.take(),
+            source_restorations: words.take(),
+            drains_refused: words.take(),
+            swaps: words.take(),
+            swaps_failed: words.take(),
+            swaps_overran: words.take(),
+            overran: words.take(),
+            s2_ns: words.take(),
+            budget_reads: words.take(),
+            births: words.take(),
+            births_refused: words.take(),
+            step_graphs_refused: words.take(),
+            clock_reloads: words.take(),
+            clock_reloads_refused: words.take(),
+            system_image_requests: words.take(),
+            system_image_wakes: words.take(),
+        }
+    }
+}
+
+/// What changes at each cycle of the conductor, read apart from its record: written by plain
+/// relaxed stores, read without any agreement between them (counters that go up, but
+/// `in_flight`, a number of the moment, and two instants).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct CycleCounts {
+    /// The instant of the cycle.
+    pub(crate) now: u64,
+    /// The instant it sleeps until; none: until woken.
+    pub(crate) deadline: Option<u64>,
+    /// Its cycles.
+    pub(crate) cycles: u64,
+    /// Its wakes at a deadline.
+    pub(crate) wakes_at_deadline: u64,
+    /// Its wakes before a deadline.
+    pub(crate) wakes_woken: u64,
+    /// The lots in flight.
+    pub(crate) in_flight: u64,
+    /// The beats of the external source received.
+    pub(crate) source_beats: u64,
+    /// The sleeps skipped because a lot was already back, or, at rest, because the system had
+    /// asked for an image already: moved in play, by a lot back before the sleep.
+    pub(crate) sleeps_skipped: u64,
+}
+
+/// The words of `CycleCounts`, one each.
+#[derive(Debug, Default)]
+struct CycleWords {
+    now: AtomicU64,
+    deadline: AtomicU64,
+    cycles: AtomicU64,
+    wakes_at_deadline: AtomicU64,
+    wakes_woken: AtomicU64,
+    in_flight: AtomicU64,
+    source_beats: AtomicU64,
+    sleeps_skipped: AtomicU64,
+}
+
+impl CycleWords {
+    /// Writes `counts`: eight relaxed stores, no barrier.
+    fn store(&self, counts: &CycleCounts) {
+        self.now.store(counts.now, Ordering::Relaxed);
+        self.deadline.store(opt(counts.deadline), Ordering::Relaxed);
+        self.cycles.store(counts.cycles, Ordering::Relaxed);
+        self.wakes_at_deadline
+            .store(counts.wakes_at_deadline, Ordering::Relaxed);
+        self.wakes_woken
+            .store(counts.wakes_woken, Ordering::Relaxed);
+        self.in_flight.store(counts.in_flight, Ordering::Relaxed);
+        self.source_beats
+            .store(counts.source_beats, Ordering::Relaxed);
+        self.sleeps_skipped
+            .store(counts.sleeps_skipped, Ordering::Relaxed);
+    }
+
+    /// Reads them, each on its own.
+    fn load(&self) -> CycleCounts {
+        CycleCounts {
+            now: self.now.load(Ordering::Relaxed),
+            deadline: read_opt(self.deadline.load(Ordering::Relaxed)),
+            cycles: self.cycles.load(Ordering::Relaxed),
+            wakes_at_deadline: self.wakes_at_deadline.load(Ordering::Relaxed),
+            wakes_woken: self.wakes_woken.load(Ordering::Relaxed),
+            in_flight: self.in_flight.load(Ordering::Relaxed),
+            source_beats: self.source_beats.load(Ordering::Relaxed),
+            sleeps_skipped: self.sleeps_skipped.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Readers set once per number, found without a lock: chunks of `CHUNK` numbers, each made the
+/// first time one of its numbers is seen.
+struct ReaderTable<R: FixedRecord> {
+    chunks: Box<[OnceLock<Chunk<R>>]>,
+}
+
+/// The readers of `CHUNK` numbers, each set once.
+type Chunk<R> = Box<[OnceLock<RingReader<R>>]>;
+
+impl<R: FixedRecord> ReaderTable<R> {
+    fn new() -> Self {
+        Self {
+            chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// The place of the number `at`.
+    fn place(&self, at: usize) -> Option<&OnceLock<RingReader<R>>> {
+        self.chunks.get(at / CHUNK)?.get()?.get(at % CHUNK)
+    }
+
+    /// Sets the reader of the number `at`, making its chunk if needed: off the steady state.
+    fn set(&self, at: usize, reader: RingReader<R>) {
+        let Some(chunk) = self.chunks.get(at / CHUNK) else {
+            return;
+        };
+        let places = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
+        if let Some(place) = places.get(at % CHUNK) {
+            // Set once: a number seen again keeps its ring.
+            let _ = place.set(reader);
+        }
+    }
+
+    /// The newest record of every number set, in the order of the numbers.
+    fn newest(&self, mut visit: impl FnMut(R)) {
+        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
+            for reader in chunk.iter().filter_map(OnceLock::get) {
+                if let Some(record) = newest(reader) {
+                    visit(record);
+                }
+            }
+        }
+    }
+}
+
+/// The newest record of `reader`: read again when the writer overwrote it meanwhile.
+fn newest<R: FixedRecord>(reader: &RingReader<R>) -> Option<R> {
+    loop {
+        match reader.get(reader.newest()) {
+            RingRead::Record(record) => return Some(record),
+            RingRead::NotYet => return None,
+            RingRead::Overwritten => {}
+        }
+    }
+}
+
+/// What the readers share: the ring of the conductor and the tables of the rings of the
+/// tracks and of the stages.
+struct BoardShared {
+    conductor: RingReader<ConductorRecord>,
+    cycle: CycleWords,
+    /// The lateness of the wakes of the conductor, given once its board is set.
+    lateness: OnceLock<LatenessReader>,
+    tracks: ReaderTable<TrackRecord>,
+    outputs: ReaderTable<OutputRecord>,
+    /// The records of tracks the board built: what proves a track not touched costs no record.
+    #[cfg(test)]
+    built: AtomicU64,
+}
+
+/// The reading end of the board, which the host publishes with the registry of the commands:
+/// cloned at will, read from any thread, without a lock.
+#[derive(Clone)]
+pub struct StatusReader {
+    shared: Arc<BoardShared>,
+}
+
+impl StatusReader {
+    /// The newest record of the conductor; none before its first cycle.
+    pub fn conductor(&self) -> Option<ConductorRecord> {
+        newest(&self.shared.conductor)
+    }
+
+    /// What the last cycle of the conductor changed at once: its instant, its counts.
+    pub(crate) fn cycle(&self) -> CycleCounts {
+        self.shared.cycle.load()
+    }
+
+    /// The precision of the wakes of the conductor, its centiles computed now, on the calling
+    /// thread; none before the board is set on a conductor.
+    pub(crate) fn wait_precision(&self) -> Option<WaitPrecision> {
+        self.shared.lateness.get().map(LatenessReader::precision)
+    }
+
+    /// The newest record of every track that exists, in the order of their numbers.
+    pub(crate) fn tracks(&self, mut visit: impl FnMut(TrackRecord)) {
+        self.shared.tracks.newest(|record| {
+            if record.live {
+                visit(record);
+            }
+        });
+    }
+
+    /// The newest record of the track `track`, if it exists.
+    pub(crate) fn track(&self, track: TrackId) -> Option<TrackRecord> {
+        self.shared
+            .tracks
+            .place(usize::from(track.to_raw()))
+            .and_then(OnceLock::get)
+            .and_then(newest)
+            .filter(|record| record.live)
+    }
+
+    /// The newest record of every output stage, in the order of their numbers.
+    pub(crate) fn outputs(&self, visit: impl FnMut(OutputRecord)) {
+        self.shared.outputs.newest(visit);
+    }
+}
+
+/// The writing end of a ring of the board, with the record it wrote last.
+struct Written<R: FixedRecord> {
+    ring: SequencedRing<R>,
+    last: R,
+}
+
+impl<R: FixedRecord + PartialEq> Written<R> {
+    /// Writes `record` when it is not the last one written.
+    fn write(&mut self, record: R) {
+        if record != self.last {
+            self.ring.push(record);
+            self.last = record;
+        }
+    }
+}
+
+/// The writing end of the board, held by the conductor (`FrameConductor::set_status_board`),
+/// which writes it at the end of each cycle.
+pub struct StatusBoard {
+    shared: Arc<BoardShared>,
+    conductor: SequencedRing<ConductorRecord>,
+    /// The record of the conductor written last; none before the first.
+    conductor_last: Option<ConductorRecord>,
+    /// How the conductor waits, read once from its waiter.
+    wait_method: WaitMethod,
+    tracks: Vec<Option<Written<TrackRecord>>>,
+    outputs: Vec<Option<Written<OutputRecord>>>,
+}
+
+impl StatusBoard {
+    /// A board, and its reading end, which the host publishes.
+    pub fn new() -> (Self, StatusReader) {
+        let conductor = SequencedRing::new(BOARD_RECORDS);
+        let shared = Arc::new(BoardShared {
+            conductor: conductor.reader(),
+            cycle: CycleWords::default(),
+            lateness: OnceLock::new(),
+            tracks: ReaderTable::new(),
+            outputs: ReaderTable::new(),
+            #[cfg(test)]
+            built: AtomicU64::new(0),
+        });
+        let reader = StatusReader {
+            shared: Arc::clone(&shared),
+        };
+        (
+            Self {
+                shared,
+                conductor,
+                conductor_last: None,
+                wait_method: WaitMethod::Park,
+                tracks: Vec::new(),
+                outputs: Vec::new(),
+            },
+            reader,
+        )
+    }
+
+    /// Writes the state `conductor` holds at the cycle at `now`, which sleeps until
+    /// `deadline`: the counts of the cycle, each track and stage it marked whose record
+    /// changed, then the record of the conductor if it changed. The marks are cleared by the
+    /// conductor once it is written.
+    pub(crate) fn publish(
+        &mut self,
+        conductor: &mut FrameConductor,
+        now: Nanos,
+        deadline: Option<Nanos>,
+    ) {
+        let previous = self.service_counts();
+        let service = conductor
+            .main_service_load()
+            .map_or(previous, |load| ServiceCounts::of(load));
+        let conductor = &*conductor;
+        // Read once for the counts of the cycle and the record of the conductor.
+        let status = conductor.status();
+        let source = conductor.clock_source();
+        self.shared
+            .cycle
+            .store(&cycle_counts(conductor, &status, source, now, deadline));
+        let marks = conductor.touched();
+        for at in marks.tracks.iter() {
+            let Ok(raw) = u16::try_from(at) else {
+                break;
+            };
+            let id = TrackId::from_raw(raw);
+            match conductor.tracks().get(id) {
+                Some(track) => {
+                    #[cfg(test)]
+                    self.shared.built.fetch_add(1, Ordering::Relaxed);
+                    let record = track_record(conductor, id, track);
+                    write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                }
+                // Removed: said once.
+                None => self.retire_track(at),
+            }
+        }
+        for rank in marks.stages.iter() {
+            if let Some(record) = output_record(conductor, rank) {
+                write_at(&mut self.outputs, &self.shared.outputs, rank, record);
+            }
+        }
+        #[cfg(debug_assertions)]
+        self.guard(conductor);
+        let record = conductor_record(conductor, &status, source, service, self.wait_method);
+        if self.conductor_last != Some(record) {
+            self.conductor.push(record);
+            self.conductor_last = Some(record);
+        }
+    }
+
+    /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:
+    /// when the board is set on the conductor, off the frame. The commands compute its
+    /// centiles; a cycle never walks its classes.
+    pub(crate) fn read_lateness(&mut self, lateness: LatenessReader) {
+        self.wait_method = lateness.method();
+        // Set once: the board is set on one conductor, once, and never given back.
+        let _ = self.shared.lateness.set(lateness);
+    }
+
+    /// The guard of a construction of debugging: every track and stage not marked is built
+    /// again and must equal what the board wrote last, and no mark grew the room reserved. A
+    /// place of the conductor that changes a track or a stage without marking it fails the test
+    /// that takes its path.
+    #[cfg(debug_assertions)]
+    fn guard(&self, conductor: &FrameConductor) {
+        let marks = conductor.touched();
+        assert_eq!(
+            (marks.tracks.capacity(), marks.stages.capacity()),
+            marks.room,
+            "a mark past the room reserved grew the marks in a cycle"
+        );
+        for (id, track) in conductor.tracks().iter() {
+            let at = usize::from(id.to_raw());
+            if marks.tracks.contains(at) {
+                continue;
+            }
+            let written = self.tracks.get(at).and_then(Option::as_ref);
+            assert_eq!(
+                written.map(|written| written.last),
+                Some(track_record(conductor, id, track)),
+                "the track {at} changed and was not marked"
+            );
+        }
+        for (at, written) in self.tracks.iter().enumerate() {
+            let Some(written) = written else {
+                continue;
+            };
+            let gone = u16::try_from(at)
+                .ok()
+                .is_none_or(|raw| conductor.tracks().get(TrackId::from_raw(raw)).is_none());
+            assert!(
+                !gone || !written.last.live || marks.tracks.contains(at),
+                "the track {at} was removed and not marked"
+            );
+        }
+        for rank in 0..conductor.stage_count() {
+            if marks.stages.contains(rank) {
+                continue;
+            }
+            let written = self.outputs.get(rank).and_then(Option::as_ref);
+            assert_eq!(
+                written.map(|written| written.last),
+                output_record(conductor, rank),
+                "the stage {rank} changed and was not marked"
+            );
+        }
+    }
+
+    /// The counts of the main service the board wrote last: the main track's state is not at
+    /// home while its lot of service runs, and its counts are kept until it comes back.
+    fn service_counts(&self) -> ServiceCounts {
+        self.conductor_last
+            .map_or_else(ServiceCounts::default, |record| ServiceCounts {
+                swaps: record.swaps,
+                swaps_failed: record.swaps_failed,
+                swaps_overran: record.swaps_overran,
+                overran: record.overran,
+                s2_ns: record.s2_ns,
+                budget_reads: record.budget_reads,
+            })
+    }
+
+    /// Writes once, for the track numbered `at` that the board saw and the table no longer
+    /// holds, that it is gone.
+    fn retire_track(&mut self, at: usize) {
+        if let Some(written) = self.tracks.get_mut(at).and_then(Option::as_mut)
+            && written.last.live
+        {
+            let gone = TrackRecord {
+                live: false,
+                ..written.last
+            };
+            written.write(gone);
+        }
+    }
+}
+
+/// Writes `record` at the number `at` of `rings`, making its ring the first time the number is
+/// seen, and telling the readers in `table`.
+fn write_at<R: FixedRecord + PartialEq>(
+    rings: &mut Vec<Option<Written<R>>>,
+    table: &ReaderTable<R>,
+    at: usize,
+    record: R,
+) {
+    if rings.len() <= at {
+        rings.resize_with(at + 1, || None);
+    }
+    let Some(place) = rings.get_mut(at) else {
+        return;
+    };
+    match place {
+        Some(written) => written.write(record),
+        None => {
+            let mut ring = SequencedRing::new(BOARD_RECORDS);
+            ring.push(record);
+            table.set(at, ring.reader());
+            *place = Some(Written { ring, last: record });
+        }
+    }
+}
+
+/// The count of the kind `kind` in `counts`, kept in the order of `LotKind::rank`.
+pub(super) fn count_of(counts: &[u64], kind: LotKind) -> u64 {
+    counts.get(kind.rank()).copied().unwrap_or_default()
+}
+
+/// The record of the track `id`, `track` in the table of `conductor`.
+fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> TrackRecord {
+    let clock = &track.clock;
+    let (role, authority) = match track.role {
+        TrackRole::Authority => (RoleWord::Authority, None),
+        TrackRole::Mirror { authority } => (RoleWord::Mirror, Some(authority.to_raw())),
+        TrackRole::Predicting { authority } => {
+            (RoleWord::Predicting, authority.map(TrackId::to_raw))
+        }
+        TrackRole::View => (RoleWord::View, None),
+    };
+    let (state, state_tick, wakes_at) = match track.state {
+        TrackState::Awake => (StateWord::Awake, None, None),
+        TrackState::Asleep { since, until } => {
+            (StateWord::Asleep, Some(since.0), until.map(|tick| tick.0))
+        }
+        TrackState::Paused { at } => (StateWord::Paused, Some(at.0), None),
+    };
+    let (due, due_at) = match clock.next_due() {
+        Due::At(at) => (DueWord::At, Some(at.0)),
+        Due::Now => (DueWord::Now, None),
+        Due::NextImage => (DueWord::NextImage, None),
+        Due::NextBeat => (DueWord::NextBeat, None),
+    };
+    let next = clock.next_tick();
+    let limits = clock.limits();
+    let dropped = clock.dropped();
+    let counts = conductor.track_counts(id).unwrap_or_default();
+    let narrow = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    TrackRecord {
+        live: true,
+        track: id.to_raw(),
+        name: track.name.raw(),
+        role,
+        authority,
+        group: track.group().map(|group| group.to_raw()),
+        state,
+        state_tick,
+        wakes_at,
+        next_tick: next.0,
+        sim_ns: tick_start(clock.anchor(), next).0,
+        rate_num: clock.rate().num(),
+        rate_den: clock.rate().den(),
+        step_mode: clock.step_mode(),
+        clock_mode: clock.mode(),
+        speed_bits: clock.real_anchor().speed.as_f64().to_bits(),
+        max_ticks_per_job: limits.max_ticks_per_job,
+        max_backlog_ticks: limits.max_backlog_ticks,
+        max_pending_ticks: limits.max_pending_ticks,
+        lockstep_substeps: clock.lockstep_substeps(),
+        drops: dropped.events,
+        dropped_ticks: dropped.ticks,
+        dropped_ns: dropped.real_ns,
+        steps_played: counts.steps,
+        steps_slept: track.steps_slept(),
+        sleeps_held: counts.sleeps_held,
+        slots_asked: narrow(counts.slots_asked),
+        slots: narrow(counts.slots),
+        in_flight: counts.in_flight,
+        step_lots: count_of(&counts.lots, LotKind::Step),
+        service_lots: count_of(&counts.lots, LotKind::Service),
+        step_lots_refused: count_of(&counts.refused, LotKind::Step),
+        service_lots_refused: count_of(&counts.refused, LotKind::Service),
+        dated: narrow(track.queue.len()),
+        due,
+        due_at,
+    }
+}
+
+/// The record of the stage of rank `rank` of `conductor`, if it has one.
+fn output_record(conductor: &FrameConductor, rank: usize) -> Option<OutputRecord> {
+    let raw = u16::try_from(rank).ok()?;
+    let output = OutputId(raw);
+    let load = conductor.frame_load(output)?;
+    let (images, images_refused) = conductor.output_images(output)?;
+    Some(OutputRecord {
+        output: raw,
+        master: conductor
+            .phase_master()
+            .is_some_and(|(master, _)| master == output),
+        images,
+        images_refused,
+        steps_skipped: conductor.steps_skipped(output).unwrap_or_default(),
+        cpu_ns: load.cpu_ns,
+        gpu_ns: load.gpu_ns,
+        period_ns: load.period_ns,
+    })
+}
+
+/// What the cycle of `conductor` at `now`, which sleeps until `deadline`, changed at once; its
+/// counts `status` and the state of its external source `source`.
+fn cycle_counts(
+    conductor: &FrameConductor,
+    status: &ConductorStatus,
+    source: Option<ClockSourceState>,
+    now: Nanos,
+    deadline: Option<Nanos>,
+) -> CycleCounts {
+    CycleCounts {
+        now: now.0,
+        deadline: deadline.map(|at| at.0),
+        cycles: status.cycles,
+        wakes_at_deadline: status.wakes_at_deadline,
+        wakes_woken: status.wakes_woken,
+        in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+        source_beats: source.map_or(0, |state| state.beats),
+        sleeps_skipped: status.sleeps_skipped,
+    }
+}
+
+/// What the record of the conductor reads in the state of the main service, held by the main
+/// track: kept as written last while that state is out in a lot of service.
+#[derive(Clone, Copy, Default)]
+struct ServiceCounts {
+    swaps: u64,
+    swaps_failed: u64,
+    swaps_overran: u64,
+    overran: u64,
+    s2_ns: u64,
+    budget_reads: u64,
+}
+
+impl ServiceCounts {
+    /// The counts `load` holds.
+    fn of(load: &MainServiceLoad) -> Self {
+        Self {
+            swaps: load.swaps,
+            swaps_failed: load.swaps_failed,
+            swaps_overran: load.swaps_overran,
+            overran: load.overran,
+            s2_ns: load.s2_ns,
+            budget_reads: load.budget_reads,
+        }
+    }
+}
+
+/// The record of `conductor`, with its counts `status`, the state of its external source
+/// `source` and the counts of its main service `service`, which waits by `wait_method`.
+fn conductor_record(
+    conductor: &FrameConductor,
+    status: &ConductorStatus,
+    source: Option<ClockSourceState>,
+    service: ServiceCounts,
+    wait_method: WaitMethod,
+) -> ConductorRecord {
+    let master = conductor.phase_master();
+    ConductorRecord {
+        run_refused: status.run_refused,
+        stage_failed: status.stage_failed,
+        settings_held_back: status.settings_held_back,
+        settings_only_lots: status.settings_only_lots,
+        woken_by_settings: status.woken_by_settings,
+        slot_blocked: status.slot_blocked,
+        pending_blocked: status.pending_blocked,
+        service_graphs_refused: status.service_graphs_refused,
+        main_track: conductor.main_track().map(TrackId::to_raw),
+        phase_master: master.map(|(output, _)| output.0),
+        master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
+        wait_method,
+        frame_period_ns: conductor.target_frame_period().map(|period| period.0),
+        source: source.map(|state| state.kind),
+        source_num: source.map_or(0, |state| state.cadence.num()),
+        source_den: source.map_or(0, |state| state.cadence.den()),
+        source_lost: source.is_some_and(|state| state.lost),
+        source_losses: source.map_or(0, |state| state.losses),
+        source_restorations: source.map_or(0, |state| state.restorations),
+        drains_refused: crate::idle::drains_refused(),
+        swaps: service.swaps,
+        swaps_failed: service.swaps_failed,
+        swaps_overran: service.swaps_overran,
+        overran: service.overran,
+        s2_ns: service.s2_ns,
+        budget_reads: service.budget_reads,
+        births: status.births,
+        births_refused: status.births_refused,
+        step_graphs_refused: status.step_graphs_refused,
+        clock_reloads: status.clock_reloads,
+        clock_reloads_refused: status.clock_reloads_refused,
+        system_image_requests: status.system_image_requests,
+        system_image_wakes: status.system_image_wakes,
+    }
+}
+
+#[cfg(test)]
+mod tests;

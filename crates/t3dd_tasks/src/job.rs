@@ -7,13 +7,15 @@
 //! at any time. A token a full shelf refuses waits in the list of resumes of that shelf, taken
 //! back by the next take there. Only the jobs of priority `Background` give way to energy.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{CacheAligned, TaskScratch};
-use t3dd_base::{HasErrorCode, NanoDuration};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{
     BackgroundRunner, CommandError, JobId, JobPoll, JobPriority, JobStep, JobTask, Registry,
@@ -22,7 +24,7 @@ use t3dd_command::{
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
-use crate::commands::{JOB_SLOTS_MOST, TaskSettings};
+use crate::commands::{JOB_SLOTS_MOST, MOST_PARTICIPANT_PLACES, TaskSettings};
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
     notify_shelf, put_cell,
@@ -34,20 +36,8 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 // steps — holds in the place of a token: a step never names another place.
 const _: () = {
     let most_commands = t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST;
-    let (most, frame, service) = (
-        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
-        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
-        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
-    );
-    // The places of the participants: the most participants, or the workers past them.
-    let workers = if most > frame + service {
-        most
-    } else {
-        frame + service
-    };
-    let participants = workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
     assert!(
-        most_commands as u64 + participants + JOB_SLOTS_MOST as u64
+        most_commands as u64 + MOST_PARTICIPANT_PLACES + JOB_SLOTS_MOST as u64
             <= crate::queue::TOKEN_PLACE_MASK + 1
     );
 };
@@ -72,7 +62,10 @@ pub struct JobConfig {
 
 /// A job in steps of the engine (§3.13): each call does a piece and answers `Continue` or
 /// `Done`; it resumes from a cursor in its own data, owns what it reads and writes, never
-/// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps.
+/// waits, reads `TaskContext::should_yield` often and `is_cancelled` between two steps. A step
+/// that panics ends its job in fault: the panic is written to the journal, the job is dropped,
+/// its handle reads `SteppedJobState::Failed` — cancelled or not —, and the thread that played
+/// the step goes on.
 pub trait SteppedJob: Send + 'static {
     /// One step.
     fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep;
@@ -110,10 +103,62 @@ pub enum SteppedJobState {
         /// The stage it published last, if any.
         stage: Option<&'static str>,
     },
-    /// It ended. A handle whose place served another job twice since reads `Finished`.
+    /// It ended. A handle whose place has ended another job since reads `Finished`.
     Finished,
     /// It was cancelled before it ended.
     Cancelled,
+    /// A step panicked: the job ended in fault, even when it was cancelled.
+    Failed {
+        /// Why: `task.job_panicked`.
+        code: ErrorCode,
+    },
+}
+
+/// How a job ended, as the word of the end of its place keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ending {
+    /// It ended by itself, or its place was found empty.
+    Finished,
+    /// It was cancelled.
+    Cancelled,
+    /// A step panicked: this wins over a cancel.
+    Failed,
+}
+
+/// Fixed (structure): the bits of the outcome, under the generation in the word of the end of
+/// a place.
+const ENDING_BITS: u32 = 2;
+/// Fixed (structure): the mask of the outcome in the word of the end.
+const ENDING_MASK: u64 = (1 << ENDING_BITS) - 1;
+/// Fixed (structure): the outcome `Finished`.
+const ENDED_FINISHED: u64 = 0;
+/// Fixed (structure): the outcome `Cancelled`.
+const ENDED_CANCELLED: u64 = 1;
+/// Fixed (structure): the outcome `Failed`.
+const ENDED_FAILED: u64 = 2;
+
+// A generation holds in the bits a word leaves above its phase: shifted above the outcome
+// instead, it still holds in the word of the end.
+const _: () = assert!(ENDING_BITS <= crate::atomics::PHASE_BITS);
+
+impl Ending {
+    /// Its bits in the word of the end: a `match` without a joker.
+    const fn bits(self) -> u64 {
+        match self {
+            Self::Finished => ENDED_FINISHED,
+            Self::Cancelled => ENDED_CANCELLED,
+            Self::Failed => ENDED_FAILED,
+        }
+    }
+
+    /// The outcome of a cancel read at the end.
+    const fn of_cancel(cancelled: bool) -> Self {
+        if cancelled {
+            Self::Cancelled
+        } else {
+            Self::Finished
+        }
+    }
 }
 
 /// What the jobs did, for `task.status`.
@@ -274,7 +319,7 @@ struct JobPlace {
     priority: AtomicU8,
     /// It blocks in the system (read at its spawn).
     blocking: AtomicBool,
-    /// The last job that ended here: its generation, shifted, and whether it was cancelled.
+    /// The last job that ended here: its generation, shifted, and how it ended (`Ending`).
     ended: AtomicU64,
 }
 
@@ -321,6 +366,10 @@ const RESUME_PLACES: [usize; 5] = [
     DEFERRED_BLOCKING_RESUMES,
 ];
 
+/// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
+/// holds at most: one, the flag of the retirement being lowered once per task.
+const RETIREMENT_TOKENS: usize = 1;
+
 /// The background shelves that have a list of resumes: one per place, each place below
 /// their count and no two shelves on one place (checked when this compiles).
 const RESUMED_SHELVES: usize = {
@@ -359,7 +408,8 @@ pub(crate) trait OverflowShelf {
     fn push_shelf(&self, token: u64) -> Result<(), u64>;
     /// Takes the oldest token of the shelf.
     fn pop_shelf(&self) -> Option<u64>;
-    /// Keeps `token` in the list: never full, a place or a lane being there once at most.
+    /// Keeps `token` in the list: never full, a place, a lane or the retirement being there
+    /// once at most.
     fn push_list(&self, token: u64);
     /// Takes the oldest token of the list.
     fn pop_list(&self) -> Option<u64>;
@@ -581,7 +631,10 @@ impl OverflowShelf for EngineShelf<'_> {
 
     fn push_list(&self, token: u64) {
         let kept = self.list.push(token).is_ok();
-        debug_assert!(kept, "a list of resumes holds a place per job and lane");
+        debug_assert!(
+            kept,
+            "a list of resumes holds a place per job and lane, and one for the retirement"
+        );
     }
 
     fn pop_list(&self) -> Option<u64> {
@@ -681,7 +734,7 @@ impl JobTable {
             respect_energy: AtomicBool::new(config.respect_energy),
             pause_at_thermal: AtomicU8::new(thermal_code(Some(config.pause_at_thermal))),
             overruns_before_demotion: AtomicU32::new(config.step_overruns_before_demotion),
-            resumes: Resumes::new(total as usize + lanes as usize),
+            resumes: Resumes::new(total as usize + lanes as usize + RETIREMENT_TOKENS),
             overflowed: AtomicU64::new(0),
             registry_gone: AtomicU64::new(0),
             step_overruns: AtomicU64::new(0),
@@ -963,6 +1016,20 @@ fn claim(
     Some((place, generation))
 }
 
+/// Drops every job in steps still in the table: the stop of the scheduler, once its workers
+/// left. A job holds what may hold the scheduler — the registry of the commands, whose runner
+/// holds the shared state —, so it never falls with the table: it falls here, and what it
+/// guards gives its outcome as it drops. A step that still runs keeps its job, which it puts
+/// back; a token posted for a job taken out finds its place empty and ends it. At the stop
+/// only: one walk of the places of the jobs in steps.
+pub(crate) fn drop_left(shared: &Shared) {
+    let table = &shared.jobs;
+    let commands = usize::try_from(table.command_places).unwrap_or(usize::MAX);
+    for held in table.places.iter().skip(commands) {
+        drop(held.work.pop());
+    }
+}
+
 /// Puts `work` back in its place, empty while its step ran: never refused.
 fn put_work(held: &JobPlace, work: Work) {
     let kept = held.work.push(work).is_ok();
@@ -976,15 +1043,18 @@ fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Wo
     requeue(shared, held, place, generation, true);
 }
 
-/// Ends the job of `place`: its place is free again, its end kept for its handle.
-fn end(shared: &Shared, place: u32, cancelled: bool) {
+/// Ends the job of `place` as `ending`: its place is free again, its end kept for its handle
+/// in one write.
+fn end(shared: &Shared, place: u32, ending: Ending) {
     let table = &shared.jobs;
     let Some(held) = table.place(place) else {
         return;
     };
     let generation = generation_of(held.word.load(Ordering::Acquire));
-    held.ended
-        .store((generation << 1) | u64::from(cancelled), Ordering::Release);
+    held.ended.store(
+        (generation << ENDING_BITS) | ending.bits(),
+        Ordering::Release,
+    );
     held.word
         .store(word(generation + 1, FREE), Ordering::Release);
     let free = if place < table.command_places {
@@ -1063,7 +1133,7 @@ pub(crate) fn run_step(
     held.word
         .store(word(generation, RUNNING), Ordering::Release);
     let Some(work) = held.work.pop() else {
-        end(shared, place, false);
+        end(shared, place, Ending::Finished);
         return;
     };
     // A worker of service takes every background shelf at any time: the token it posts again
@@ -1075,21 +1145,39 @@ pub(crate) fn run_step(
                 // The registry is gone: the job goes with it.
                 table.registry_gone.fetch_add(1, Ordering::Relaxed);
                 drop(task);
-                end(shared, place, false);
+                end(shared, place, Ending::Finished);
                 return;
             };
             let name = task.command();
             let started = shared.clock.now();
-            let poll = owner.step_job(task);
-            drop(owner);
-            count_step(shared, name, shared.clock.now().saturating_since(started));
-            match poll {
-                JobPoll::Continue(task) => {
-                    put_work(held, Work::Command { task, registry });
-                    requeue(shared, held, place, generation, tell);
+            // The step under the catch of a panic, as a node's batch is (§3.24): the registry
+            // catches its handler itself and answers its call, so that this one sees a panic of
+            // the registry's own code only. A job that goes on is put back in its place within
+            // the catch — the place, emptied for the step, has room —, so that the job the step
+            // answers is never copied out of the catch: the step costs what it cost without it.
+            let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                match owner.step_job(task) {
+                    JobPoll::Continue(task) => {
+                        put_work(held, Work::Command { task, registry });
+                        true
+                    }
+                    // Parked, the registry keeps it and gives it back to `spawn` at its wake.
+                    JobPoll::Done | JobPoll::Parked => false,
                 }
-                // Parked, the registry keeps it and gives it back to `spawn` at its wake.
-                JobPoll::Done | JobPoll::Parked => end(shared, place, false),
+            }));
+            drop(owner);
+            let continues = match caught {
+                Ok(continues) => continues,
+                Err(payload) => {
+                    command_step_panicked(shared, place, name, payload);
+                    return;
+                }
+            };
+            count_step(shared, name, shared.clock.now().saturating_since(started));
+            if continues {
+                requeue(shared, held, place, generation, tell);
+            } else {
+                end(shared, place, Ending::Finished);
             }
         }
         Work::Stepped(mut job) => {
@@ -1098,7 +1186,7 @@ pub(crate) fn run_step(
             {
                 // Never begun: taken out without running.
                 drop(job);
-                end(shared, place, true);
+                end(shared, place, Ending::Cancelled);
                 return;
             }
             held.started.store(true, Ordering::Relaxed);
@@ -1115,7 +1203,14 @@ pub(crate) fn run_step(
                 node: None,
                 job: Some(place),
             };
-            let step = job.step(&ctx);
+            // The step under the catch of a panic, as a node's batch is (§3.24).
+            let step = match std::panic::catch_unwind(AssertUnwindSafe(|| job.step(&ctx))) {
+                Ok(step) => step,
+                Err(payload) => {
+                    stepped_step_panicked(shared, place, job, payload);
+                    return;
+                }
+            };
             let name = job.name();
             let overran = count_step(shared, name, shared.clock.now().saturating_since(started));
             demote_on_overruns(shared, held, name, overran);
@@ -1129,12 +1224,75 @@ pub(crate) fn run_step(
                     end(
                         shared,
                         place,
-                        cancelled::<Hardware>(&held.cancel, generation),
+                        Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation)),
                     );
                 }
             }
         }
     }
+}
+
+/// The step of the job of the command `name`, in `place`, panicked with `payload` (§3.13). The
+/// registry catches a panic of the handler and answers the call itself: a panic that comes
+/// here is one of the registry's own code, out of the handler — a defect of the engine. The job
+/// went with it, dropped as the panic unwound through the registry, and nothing out of the job
+/// can answer its call. The panic is written to the journal, the place of the scheduler ends in
+/// fault, and the participant goes back to its loop. Off every image: once per job, at its
+/// fault.
+#[cold]
+fn command_step_panicked(
+    shared: &Shared,
+    place: u32,
+    name: &'static str,
+    payload: Box<dyn Any + Send>,
+) {
+    t3dd_journal::journal!(
+        error,
+        "task",
+        "the registry panicked out of the handler of the command {} as it moved its job forward: a defect of the engine; the call stays without an answer, the job is lost, and the thread that played it goes on: {}",
+        name,
+        step_panic_message(payload.as_ref())
+    );
+    end(shared, place, Ending::Failed);
+}
+
+/// The step of the job in steps `job`, in `place`, panicked with `payload` (§3.13): the panic is
+/// written to the journal, then the job is dropped — what it guards gives its outcome; past its
+/// fault, a panic of its drop is caught too —, then its place ends in fault, so that its handle
+/// reads `Failed { code: task.job_panicked }` even when it was cancelled, and the participant
+/// goes back to its loop. Off every image: once per job, at its fault.
+#[cold]
+fn stepped_step_panicked(
+    shared: &Shared,
+    place: u32,
+    job: Box<dyn SteppedJob>,
+    payload: Box<dyn Any + Send>,
+) {
+    let name = job.name();
+    t3dd_journal::journal!(
+        error,
+        "task",
+        "a step of the job in steps {} panicked; the job is dropped, and the thread that played it goes on: {}",
+        name,
+        step_panic_message(payload.as_ref())
+    );
+    if let Err(again) = std::panic::catch_unwind(AssertUnwindSafe(move || drop(job))) {
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the job in steps {} panicked again as it was dropped: {}",
+            name,
+            step_panic_message(again.as_ref())
+        );
+    }
+    end(shared, place, Ending::Failed);
+}
+
+/// The message of a panic of a step of a job. The stack the hook of panics kept for it is let
+/// go: only a node keeps one.
+fn step_panic_message(payload: &(dyn Any + Send)) -> &str {
+    drop(crate::diagnostics::take_panic_stack());
+    t3dd_base::panic_text(payload)
 }
 
 /// Counts an overrun of a job in steps in a row; past `task.step_overruns_before_demotion`,
@@ -1267,6 +1425,13 @@ impl BackgroundRunner for JobRunner {
     fn cancelled(&self, job: JobId) {
         command_job_cancelled(&self.shared, job);
     }
+
+    /// The registry caught the panic of the handler of a job on this thread and wrote it to
+    /// the journal: the stack the hook of panics kept for it is let go, as for any step of a
+    /// job (`step_panic_message`). Once per panic, off every image.
+    fn handler_panicked(&self) {
+        drop(crate::diagnostics::take_panic_stack());
+    }
 }
 
 /// What starts the jobs in steps of the engine (amendment 21 point 6): clonable, it holds the
@@ -1331,7 +1496,9 @@ impl JobSpawner {
         }
     }
 
-    /// What the job of `handle` is now.
+    /// What the job of `handle` is now. Its end — `Finished`, `Cancelled`, or `Failed` when a
+    /// step panicked, which wins over a cancel — reads as long as its place has not ended
+    /// another job since; past that, the handle reads `Finished`.
     pub fn job_state(&self, handle: JobHandle) -> SteppedJobState {
         let Some(held) = self.shared.jobs.place(handle.place) else {
             return SteppedJobState::Finished;
@@ -1348,10 +1515,15 @@ impl JobSpawner {
             }
         }
         let ended = held.ended.load(Ordering::Acquire);
-        if ended >> 1 == handle.generation && ended & 1 == 1 {
-            SteppedJobState::Cancelled
-        } else {
-            SteppedJobState::Finished
+        if ended >> ENDING_BITS != handle.generation {
+            return SteppedJobState::Finished;
+        }
+        match ended & ENDING_MASK {
+            ENDED_CANCELLED => SteppedJobState::Cancelled,
+            ENDED_FAILED => SteppedJobState::Failed {
+                code: crate::participant::codes::JOB_PANICKED,
+            },
+            _ => SteppedJobState::Finished,
         }
     }
 }
@@ -1602,5 +1774,62 @@ mod energy_tests {
         for (at, level) in THERMAL_LEVELS.into_iter().enumerate() {
             assert_eq!(rank(level), at, "{level:?}");
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod panic_tests {
+    use std::backtrace::Backtrace;
+
+    use t3dd_command::BackgroundRunner;
+
+    use crate::participant::{Count, Scheduler, SchedulerConfig, given_machine};
+    use crate::threads::NoThreads;
+
+    /// This thread taken off the capture of stacks when it drops, even past a panic.
+    struct CaptureOn;
+
+    impl Drop for CaptureOn {
+        fn drop(&mut self) {
+            crate::diagnostics::capture_for_this_thread(None);
+        }
+    }
+
+    /// Runs `run` on this thread capturing the stacks of its panics, as a thread of the
+    /// scheduler does: what it gives, and the stack its panics left on the thread, if any.
+    pub(crate) fn stack_left_by<R>(run: impl FnOnce() -> R) -> (R, Option<Backtrace>) {
+        crate::diagnostics::install_panic_hook();
+        let switch = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(true));
+        crate::diagnostics::capture_for_this_thread(Some(&switch));
+        let _on = CaptureOn;
+        let given = run();
+        (given, crate::diagnostics::take_panic_stack())
+    }
+
+    /// The registry caught the panic of a handler on this thread and told the runner: the
+    /// stack the hook kept for that panic is let go, not kept until the next panic.
+    #[test]
+    fn a_stack_the_registry_caught_is_let_go() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        let runner = scheduler.job_runner(std::sync::Weak::new());
+        let (caught, left) = stack_left_by(|| {
+            let caught = std::panic::catch_unwind(|| panic!("a handler of the test panics"));
+            runner.handler_panicked();
+            caught
+        });
+        assert!(caught.is_err());
+        assert!(
+            left.is_none(),
+            "the stack of a panic the registry caught outlives it"
+        );
     }
 }

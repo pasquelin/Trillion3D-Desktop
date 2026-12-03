@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
-use t3dd_reflect::{ValueToSerde, value_as};
+use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, DestroyCtx, EditCtx, ObserveCtx, with_resource_mut};
@@ -37,9 +37,6 @@ const STEP_KEY: &str = "$step";
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
 
-/// Fixed (format): the longest key of request of a call, a limit of the protocol.
-const REQUEST_KEY_MAX_BYTES: u32 = 128;
-
 /// The arguments of `command.call`.
 #[crate::command_args]
 #[reflect(name = "command.call_args", default)]
@@ -54,8 +51,9 @@ pub struct CallByNameArgs {
     pub dry_run: bool,
     /// How long to wait for a job, in milliseconds.
     pub wait_ms: u32,
-    /// The key of request: a call sent again with the same key answers the first result.
-    #[reflect(length(1..=REQUEST_KEY_MAX_BYTES))]
+    /// The key of request: a call sent again with the same key answers the first result. Its
+    /// length is counted in bytes, never in characters, up to the bound of its length.
+    #[reflect(length(1..=crate::gate::REQUEST_KEY_MAX_BYTES))]
     pub request_key: Option<String>,
 }
 
@@ -219,6 +217,25 @@ pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Val
     }
 }
 
+/// The call that the arguments `args` of `command.call` name, as the gate unwraps it: refused
+/// when they are not those of `command.call`, or when it names itself. The one place of these
+/// two refusals, for the gate and for the check of a script.
+pub(crate) fn named_call(args: &dyn Reflect) -> Result<&CallByNameArgs, CommandError> {
+    let inner = value_as::<CallByNameArgs>(args).ok_or_else(|| {
+        built(
+            codes::INVALID_ARGUMENTS,
+            "command.call takes {\"name\", \"args\"}".to_owned(),
+        )
+    })?;
+    if inner.name == CALL_BY_NAME {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            "command.call does not call itself".to_owned(),
+        ));
+    }
+    Ok(inner)
+}
+
 impl Registry {
     /// `command.call`: the command it names, through every step of the gate.
     pub(crate) fn call_by_name(
@@ -226,17 +243,6 @@ impl Registry {
         source: &mut CallSource,
         request: &CallRequest<'_>,
     ) -> CallTicket {
-        let inner = match &request.args {
-            crate::gate::CallArgs::Json(text) => self
-                .find(CALL_BY_NAME)
-                .and_then(|id| self.decl(id))
-                .ok_or_else(crate::gate::internal)
-                .and_then(|decl| crate::gate::read_args(decl, text))
-                .map(|args| value_as::<CallByNameArgs>(args.as_ref()).cloned()),
-            crate::gate::CallArgs::Value(value) => {
-                Ok(value_as::<CallByNameArgs>(value.as_ref()).cloned())
-            }
-        };
         let mut refused = |error: CommandError| {
             let mut envelope = Box::new(Envelope::new(
                 source.next_invocation(),
@@ -244,25 +250,31 @@ impl Registry {
                 source.origin,
                 source.author,
             ));
+            // Its command named, a field of its arguments is written by its name.
+            envelope.command = self.find(CALL_BY_NAME);
             envelope.fail(error);
             CallTicket::Ready(envelope)
         };
-        let inner = match inner {
-            Ok(Some(inner)) => inner,
-            Ok(None) => {
-                return refused(built(
-                    codes::INVALID_ARGUMENTS,
-                    "command.call takes {\"name\", \"args\"}".to_owned(),
-                ));
+        let read;
+        let args = match &request.args {
+            crate::gate::CallArgs::Json(text) => {
+                let outcome = self
+                    .find(CALL_BY_NAME)
+                    .and_then(|id| self.decl(id))
+                    .ok_or_else(crate::gate::internal)
+                    .and_then(|decl| crate::gate::read_args(decl, text));
+                read = match outcome {
+                    Ok(read) => read,
+                    Err(error) => return refused(error),
+                };
+                read.as_ref()
             }
+            crate::gate::CallArgs::Value(value) => value.as_ref(),
+        };
+        let inner = match named_call(args) {
+            Ok(inner) => inner,
             Err(error) => return refused(error),
         };
-        if inner.name == CALL_BY_NAME {
-            return refused(built(
-                codes::INVALID_ARGUMENTS,
-                "command.call does not call itself".to_owned(),
-            ));
-        }
         let mut call =
             CallRequest::json(&inner.name, &inner.args).wait(inner.wait_ms.max(request.wait_ms));
         call.at = request.at;
@@ -273,12 +285,49 @@ impl Registry {
         if let Some(track) = request.track {
             call = call.on(track);
         }
+        // One key holds the call, the one its answer carries: a call again by the other alone
+        // would find nothing, and apply again.
+        if let (Some(inside), Some(outside)) = (inner.request_key.as_deref(), request.request_key)
+            && inside != outside
+        {
+            return refused(two_keys());
+        }
+        // Counted in bytes, as the gate counts it: refused here, at its field.
+        if inner
+            .request_key
+            .as_deref()
+            .is_some_and(|key| !crate::gate::key_in_bounds(key))
+        {
+            return refused(at_request_key(crate::gate::key_out_of_bounds()));
+        }
         let key = inner.request_key.as_deref().or(request.request_key);
         if let Some(key) = key {
             call = call.key(key);
         }
         self.call(source, call)
     }
+}
+
+/// `command.call` given a key of request in the call and another in its arguments: refused at
+/// the field `request_key` of its arguments.
+fn two_keys() -> CommandError {
+    at_request_key(CommandError::new(
+        codes::INVALID_ARGUMENTS,
+        t3dd_base::message!("command.call is given two different keys of request"; hint = "give the key of request once: in the call or in command.call"),
+    ))
+}
+
+/// `error`, at the field `request_key` of the arguments of `command.call`.
+fn at_request_key(error: CommandError) -> CommandError {
+    let mut field = t3dd_base::FieldPath::EMPTY;
+    let rank = <CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC
+        .field_rank("request_key")
+        .and_then(|rank| u32::try_from(rank).ok());
+    if let Some(rank) = rank {
+        // One step from the value as a whole always fits.
+        let _pushed = field.push(rank);
+    }
+    error.at_field(field)
 }
 
 /// The check of the scopes of a batch: every step, against the grants of the caller.

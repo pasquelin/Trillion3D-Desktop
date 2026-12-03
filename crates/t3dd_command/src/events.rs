@@ -250,7 +250,9 @@ pub(crate) enum CoreTopic {
     Applied,
     /// `confirmation.requested {token, command}`.
     ConfirmationRequested,
-    /// `confirmation.resolved {token, approved}`.
+    /// `confirmation.resolved {token, outcome}`: 1 approved; any other outcome, 0 refused, 2
+    /// expired or 3 withdrawn by the end or the stop of its replay, or one unknown, is not an
+    /// approval.
     ConfirmationResolved,
     /// `gesture.closed {gesture, reason}`: 0 closed, 1 expired.
     GestureClosed,
@@ -613,11 +615,24 @@ impl Registry {
         Ok(())
     }
 
-    /// The end of a connection: its subscriptions given back, its waits dropped.
+    /// The end of a connection: its subscriptions given back, its waits dropped, and the keys
+    /// of request of the calls that will never be answered let go.
     pub fn end_source(&self, source: &mut crate::endpoint::CallSource) {
         self.end_subscriptions(source.id());
-        // Its calls waiting for a person, approved ones too, leave the table with it.
-        self.confirmations.drop_source(source.id());
+        // Its calls waiting for a person, approved ones too, leave the table with it; so do its
+        // waits that only a service of the waits answers (events, the report of a job). The
+        // calls queued for a boundary, its jobs and its prepared calls are answered all the
+        // same, through the outbound queue: their keys stay in flight.
+        // A source with no key in flight builds no list. The keys are let go out of the lock of
+        // the confirmations, which a call of the gate may wait for on another thread.
+        if source.holds_keys_in_flight() {
+            let mut parked = Vec::new();
+            self.confirmations
+                .drop_source(source.id(), Some(&mut parked));
+            source.drop_keys_in_flight(&parked);
+        } else {
+            self.confirmations.drop_source(source.id(), None);
+        }
         source.subscriptions.clear();
         source.waits.clear();
     }

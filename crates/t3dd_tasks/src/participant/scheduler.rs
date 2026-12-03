@@ -36,6 +36,7 @@ use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
+use crate::opener::TaskOpener;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -746,6 +747,7 @@ impl Scheduler {
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
             signals: crate::diagnostics::TaskSignals::new(config),
+            priming: crate::priming::PrimingTable::new(config.priming_max_entries),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -1143,7 +1145,9 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` when every place of attached thread is taken.
+    /// `task.too_many_threads` when every place of attached thread is taken;
+    /// `task.wait_inside_task` from inside a task, `task.wait_on_worker` on a worker outside a
+    /// task: at once, nothing taken.
     pub fn attach_current_thread(
         &self,
         role: AttachedRole,
@@ -1271,6 +1275,13 @@ impl Scheduler {
     /// What starts the jobs in steps of the engine.
     pub fn job_spawner(&self) -> JobSpawner {
         JobSpawner::new(Arc::clone(&self.shared))
+    }
+
+    /// What opens, off the frame, what a background work keeps beyond its end — lanes,
+    /// dedicated threads, tasks of fixed payload, timers — handed to the works the owner of
+    /// the scheduler chooses (the preparations of the modules).
+    pub fn task_opener(&self) -> TaskOpener {
+        TaskOpener::new(&self.shared)
     }
 
     /// The state of energy: at start and at each change of the facts
@@ -1450,8 +1461,9 @@ impl Scheduler {
     /// at work yet — which a loaded machine may keep off the cores for long: it leaves at the
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
     /// the sink of the performance hint, no measure — and
-    /// `StopReport::workers_left` counts it. The tasks still queued are dropped with the last
-    /// holder of the scheduler's state.
+    /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
+    /// queued are dropped by the stop, never run; the other tasks still queued, which hold
+    /// only words, go with the last holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
         self.stop_workers()
     }
@@ -1467,6 +1479,8 @@ impl Scheduler {
                 begin_waiting(shared);
             }
             write_stop::<Hardware>(&shared.stopping);
+            // After the stop and its barrier: the priming tasks leave the table.
+            crate::priming::clear(shared);
             shared.gate_open.store(true, Ordering::Release);
             // The first look, before the wakes below: a worker of service woken first would
             // take its mark off, and be waited for until it leaves.
@@ -1486,6 +1500,13 @@ impl Scheduler {
             }
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
+            // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
+            // not with the shared state, which one of them may hold; whoever waits for a boxed
+            // task dropped is woken, and reads it finished.
+            crate::job::drop_left(shared);
+            shared
+                .pool
+                .drop_left(|waiter| super::unpark_participant(shared, waiter));
         }
         StopReport {
             workers_left: workers_in_place(shared),

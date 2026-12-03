@@ -20,7 +20,7 @@ const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
 /// was looked for, past [`FACT_WAIT`].
-fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
+pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
     let looked_until = std::time::Instant::now() + FACT_WAIT;
     loop {
         if let Some(found) = fact() {
@@ -594,24 +594,283 @@ fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
 }
 
 #[test]
-fn a_marked_answer_replayed_by_its_key_carries_no_mark() -> Outcome {
+fn a_marked_answer_keeps_its_key_in_flight_and_its_end_is_kept() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(11);
-    source.keep_request_keys(1);
-    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    source.keep_request_keys(1, u64::MAX);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{SHORT_WAIT_MS}}}");
     let call = || CallRequest::json("event.read", &args).key("again");
     let first = registry
         .call(&mut source, call())
         .ready()
         .ok_or("at once")?;
     assert!(first.answer_follows, "{first:?}");
-    source.remember(&first);
-    // Called again with the same key: the answer kept, which no wait answers again.
+    source.remember(&first, 0);
+    // Called again while its wait holds: it joins the first call, and reads nothing.
+    assert!(matches!(
+        registry.call(&mut source, call()),
+        CallTicket::Queued(joined) if joined == first.invocation
+    ));
+    // The answer of end, its deadline passed, carries the key of its call: kept, and given to a
+    // call again, without the mark.
+    let end = end_of(&registry, &mut source, first.invocation)?;
+    assert_eq!(end.request_key, first.request_key);
+    source.remember(&end, 0);
     let again = registry
         .call(&mut source, call())
         .ready()
-        .ok_or("at once")?;
-    assert_eq!(again.invocation, first.invocation);
+        .ok_or("the answer kept")?;
+    assert_eq!(
+        (again.invocation, again.status),
+        (first.invocation, Status::Done)
+    );
     assert!(!again.answer_follows, "{again:?}");
+    Ok(())
+}
+
+/// The answer of end of the call `invocation` of `source`, once a service of its waits gives it:
+/// an answer that announces another is handed to `source` on the way, as its host does.
+fn end_of(
+    registry: &Registry,
+    source: &mut CallSource,
+    invocation: InvocationId,
+) -> Result<Box<Envelope>, String> {
+    looked_for("the end of the read", || {
+        let answered = registry.service_waits(source);
+        for marked in answered.iter().filter(|answered| answered.answer_follows) {
+            source.remember(marked, 0);
+        }
+        answered
+            .into_iter()
+            .find(|answered| answered.invocation == invocation && !answered.answer_follows)
+    })
+}
+
+/// The arguments of a read of `job.finished` after the first, waiting a short while.
+fn short_read_args() -> String {
+    format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{SHORT_WAIT_MS}}}")
+}
+
+/// Whether `ticket` gives back the page kept of `first`: done, under its invocation.
+fn kept_page_of(ticket: CallTicket, first: InvocationId) -> bool {
+    ticket
+        .ready()
+        .is_some_and(|kept| kept.invocation == first && kept.status == Status::Done)
+}
+
+#[test]
+fn a_parked_read_with_a_key_keeps_its_page_once_approved() -> Outcome {
+    let registry = registry()?;
+    let mut agent = CallSource::new(
+        12,
+        crate::ids::CallOrigin::Link,
+        crate::endpoint::Grants::NONE.under_confirmation(crate::decl::Effect::Observe),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    );
+    agent.keep_request_keys(1, u64::MAX);
+    let args = short_read_args();
+    let call = || CallRequest::json("event.read", &args).key("parked");
+    let asked = registry.call(&mut agent, call()).ready().ok_or("at once")?;
+    assert_eq!(asked.error_code(), Some(crate::codes::NEEDS_CONFIRMATION));
+    agent.remember(&asked, 0);
+    let token = registry
+        .confirmations
+        .waiting(0)
+        .first()
+        .map(|parked| parked.token)
+        .ok_or("parked")?;
+    let approved = registry
+        .call(
+            &mut interface(),
+            CallRequest::json(
+                "confirmation.approve",
+                &format!("{{\"token\":\"{token:x}\"}}"),
+            ),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    // Taken again by its source, it reads, waits, and ends with no call of a host waiting for
+    // it: its end carries its key all the same, and is kept.
+    let end = end_of(&registry, &mut agent, asked.invocation)?;
+    assert_eq!(end.request_key.as_deref(), Some("parked"));
+    agent.remember(&end, 0);
+    assert!(kept_page_of(
+        registry.call(&mut agent, call()),
+        asked.invocation
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_key_inside_command_call_holds_its_wait() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(13);
+    source.keep_request_keys(1, u64::MAX);
+    let args = read_by_name("inside");
+    let call = || CallRequest::json("command.call", &args);
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first, 0);
+    let end = end_of(&registry, &mut source, first.invocation)?;
+    assert_eq!(end.request_key.as_deref(), Some("inside"));
+    source.remember(&end, 0);
+    assert!(kept_page_of(
+        registry.call(&mut source, call()),
+        first.invocation
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_call_with_two_different_keys_is_refused() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(14);
+    source.keep_request_keys(1, u64::MAX);
+    let args = read_by_name("inside");
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &args).key("outside"),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(crate::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(refused.request_key.is_none(), "{refused:?}");
+    // Nothing was noted: the same key given once runs.
+    let once = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &args).key("inside"),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert!(once.answer_follows, "{once:?}");
+    Ok(())
+}
+
+/// The arguments of `command.call` that read events under the key of request `key`.
+fn read_by_name(key: &str) -> String {
+    format!(
+        "{{\"name\":\"event.read\",\"args\":{},\"request_key\":\"{key}\"}}",
+        short_read_args()
+    )
+}
+
+/// The JSON of `envelope`, as an endpoint writes it.
+fn json_of(
+    registry: &Registry,
+    envelope: &crate::Envelope,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    envelope.write_json(registry, &mut out)?;
+    Ok(String::from_utf8(out)?)
+}
+
+#[test]
+fn a_refused_call_by_name_names_its_field() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(17);
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name("inside")).key("outside"),
+        )
+        .ready()
+        .ok_or("at once")?;
+    let json = json_of(&registry, &refused)?;
+    assert!(json.contains("\"field\":\"/request_key\""), "{json}");
+    Ok(())
+}
+
+#[test]
+fn an_inner_key_past_its_bytes_is_refused_with_its_field() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(18);
+    source.keep_request_keys(1, u64::MAX);
+    // Within the bound in characters the schema says, past it in bytes: two bytes each.
+    let most = usize::try_from(crate::REQUEST_KEY_MAX_BYTES)?;
+    let key = "é".repeat(most / "é".len() + 1);
+    assert!(key.chars().count() <= most && key.len() > most);
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name(&key)),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(crate::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    let json = json_of(&registry, &refused)?;
+    assert!(json.contains("\"field\":\"/request_key\""), "{json}");
+    assert!(json.contains(&format!("1 to {most} bytes")), "{json}");
+    // Nothing was noted: a key in its bounds runs.
+    let once = registry
+        .call(
+            &mut source,
+            CallRequest::json("command.call", &read_by_name("inside")),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert!(once.answer_follows, "{once:?}");
+    Ok(())
+}
+
+#[test]
+fn a_read_of_a_source_ended_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(16);
+    source.keep_request_keys(1, u64::MAX);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    let call = || CallRequest::json("event.read", &args).key("ended");
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first, 0);
+    // No call waits for a person: the key of the read goes with its wait, read in place.
+    registry.end_source(&mut source);
+    assert!(source.request_keys.is_empty());
+    let again = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("run anew, at once")?;
+    assert_ne!(again.invocation, first.invocation);
+    Ok(())
+}
+
+#[test]
+fn a_dropped_wait_frees_its_key() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(15);
+    source.keep_request_keys(1, u64::MAX);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    let call = || CallRequest::json("event.read", &args).key("dropped");
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first, 0);
+    // Its caller left: nothing answers it any more, and its key goes with its wait.
+    source.drop_wait(first.invocation);
+    let again = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("run anew, at once")?;
+    assert_ne!(again.invocation, first.invocation);
+    assert!(again.answer_follows, "{again:?}");
     Ok(())
 }

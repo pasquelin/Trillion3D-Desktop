@@ -25,6 +25,7 @@ thread, and never slow a frame down.
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
+| `task.priming.list` | the priming tasks enlisted (see below) |
 | `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), whether it counts, and the tasks it saw allocate — a task run inside another counts for itself, not for the other; it reads the count of the whole process, so play the probed graph on one participant. The option alone counts nothing: the program must also install the counting allocator of `t3dd_alloc` (`t3dd_alloc::install_counting_allocator!`) and give it to the scheduler with `t3dd_tasks::install_allocation_probe`; until then `counting` is `false` and no task is listed |
 | `task.topology.simulate` | what the rule of the workers would give on another machine you describe: its levels, their cores, a quota; nothing is read nor changed |
 
@@ -57,6 +58,55 @@ did not give a thread the class asked; its first number is the thread's place in
 give the names. An event about a node of a graph replaced since names no node: all its
 numbers but the slot are 0, its generation with them.
 
+## Preparing every worker once
+
+Some modules need each worker thread to make something once before it runs the game — a
+small structure kept per thread, which would otherwise be made inside an image, the first
+time the thread needs it. Such a module enlists a **priming task**, from code, when it is
+turned on. Every thread that runs tasks plays it once and only once, never between two tasks
+of an image: a worker already there plays it at its next rest (it is woken for that), a
+worker added later plays it before its first task, an attached thread at its next wait or
+pump. A thread the engine dedicates to one job (a device, a socket) is not primed: its module
+prepares it itself. When the module is turned off, its enlistment goes with it.
+
+A module enlists from two places only. Its preparation calls
+`PrepareContext::enlist_priming`, and keeps the `Priming` it gets in its prepared value, then
+in its running state. One of its dedicated threads calls `DedicatedContext::enlist_priming`,
+at any time, and keeps the `Priming` or hands it to its module. Either way the enlistment
+carries the name of the module, and dropping the `Priming` withdraws it. A dedicated thread
+opened by no module may enlist too: its enlistment belongs to no module, and lasts until it is
+dropped or the scheduler stops. Neither context can be kept or copied: the preparation's lives
+for the call of `prepare`, the thread's for the run of its body, and the compiler refuses code
+that sends one away or clones it. So no system, and no call of the module at its service
+point (its installation, a change of its settings, its stop), can enlist.
+
+`task.priming.list` shows each enlistment: its module and task, whether it is `pending`,
+`played` by every worker, or `failed` (a fault or a panic: it is then withdrawn, the workers
+go on, and the journal says why), how many workers played it, and its longest play.
+`task.worker.list` shows the last priming each worker played and whether one waits for it;
+`task.status` counts the enlistments live and pending. The topics `task.priming.played` and
+`task.priming.failed` tell when an enlistment is played everywhere or fails, a fault on a
+thread that plays it after it was told played included. Under a full
+load of images, a frame worker that never rests may not play it for a while: the enlistment
+stays `pending`, and nothing is wrong, only that worker may make its structure once, inside
+an image. The table of enlistments is made at start: `task.priming.max_entries` (8 by
+default) bounds them, and 0 refuses them all.
+
+## Waiting from your code
+
+A thread of yours that you attach to the scheduler (a tool, a test, the main thread) may
+wait for a task or for a run of a graph; while it waits, it runs work. A task never waits:
+inside a task, a wait — or attaching the thread — is refused at once with the error
+`task.wait_inside_task`; declare a dependency, a child task or a milestone instead. A
+worker thread is never attached: from code the scheduler calls on a worker outside a task
+(your sink of the performance hint), attaching it is refused at once with
+`task.wait_on_worker`. Neither refusal waits: the thread gets the error and goes on.
+To know whether the current thread is working for an image, call `calling_thread`: it answers
+a frame worker, the conductor (a thread attached with the role `Conductor`), a task of the
+frame bands running on any other thread, or another thread (dedicated threads, your own
+threads, the main thread outside such a task); it only reads, on any thread, and no task
+pays anything for it.
+
 ## When a system panics
 
 In a shipped game, a panic inside one of your systems does not stop the game. The system's
@@ -73,6 +123,12 @@ panic happens and written, its names resolved, at the engine's next service poin
 image and no graph is running, never during the frame; a graph replaced in the meantime
 keeps it. To fail at the first panic — for a continuous integration — set
 `task.panic.on_system = "stop"`.
+
+A step of a background job that panics does not stop its worker either: the job ends in
+failure and its step is never run again — its handle reads `Failed` with the code
+`task.job_panicked`, even if it was cancelled, as long as its place has not run another
+job since, and a job of a command answers its caller `command.internal` — and the worker
+goes on with the next job. `task.panic.on_system` does not apply to the step of a job.
 
 ## Is the machine slowing the game down?
 

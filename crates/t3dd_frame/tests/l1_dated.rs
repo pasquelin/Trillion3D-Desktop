@@ -52,6 +52,7 @@ static TRIAL_SET: SettingSetDecl = SettingSetDecl {
         writer: Writer::Author,
         scope: Scope::Track,
         simulation: true,
+        admin: false,
         takes_effect: TakesEffect::NextBoundary,
         group: None,
         selects: None,

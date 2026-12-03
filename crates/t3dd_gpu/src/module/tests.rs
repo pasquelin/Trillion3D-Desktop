@@ -1,0 +1,3229 @@
+//! The tests of the module `gpu`, run by the host of the modules as a game runs it: declared,
+//! prepared in the background on a scheduler, installed in a world, served, stopped. The
+//! realizations are the reference backend over adapters each test gives.
+
+use core::any::TypeId;
+use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Instant;
+
+use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{NanoDuration, SessionSeed, TickIndex, TrackId};
+use t3dd_command::{
+    BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
+    Capabilities, CommandSettingsValues, Envelope, GlobalCommands, Grants, HistoryBounds,
+    HistoryStore, HostFacts, MAIN_TRACK, Plan, PlayLimits, Registry, RegistryBuilder,
+    ShippedOutput, Status, TrackCommands, WorldAccess, WorldRead,
+};
+use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_module::{
+    ChangeCause, InitialState, LoadFingerprint, ModuleHost, ModuleHostValues, ModuleState,
+    ModuleStateSettings, PrepareInputs, PresentModule, ServeLent, ServeReport, ServiceContext,
+};
+use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names::{HOST_PROFILE, OS_VERSION};
+use t3dd_settings::{FactSet, FactValue, KNOWN_FACTS, SettingSetValue, name_matches};
+use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+use super::*;
+use crate::backend::{DeviceBackend, GpuBackend};
+use crate::commands::status::{
+    AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
+};
+use crate::commands::{READ_THE_JOURNAL, RereadResult};
+use crate::memory::budget::MemoryPressure;
+use crate::model::capability::GpuCapabilities;
+use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo, GpuApiLevel};
+use crate::reference::{
+    ALL_LINKS, REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceBackend, ReferenceDevice,
+    SIMULATED_BUDGET_BYTES, simulated_adapter, simulated_profile,
+};
+use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
+
+/// What a test gives back: a failure is said by its message.
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The facts `gpu.*` the table of the known facts names, each once, given by the module.
+fn gpu_fact_count() -> usize {
+    KNOWN_FACTS
+        .iter()
+        .filter(|fact| {
+            fact.provider == commands::MODULE_NAME && name_matches(facts::GPU_FACTS, fact.name)
+        })
+        .count()
+}
+
+/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
+/// it: a slow machine does not change the result.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// The track of the tests.
+const TRACK: TrackId = TrackId::from_raw(0);
+
+/// What an adapter under the floor misses in these tests, and why.
+const BELOW: FloorVerdict = FloorVerdict::Below {
+    missing: "gpu.family.apple7",
+    reason: "Mac with an Intel processor (family Mac2)",
+};
+
+/// An adapter `id` of `kind` and `floor`, of the column of Vulkan, carrying every link.
+fn adapter(id: u64, kind: AdapterKind, floor: FloorVerdict) -> GpuAdapterInfo {
+    simulated_adapter(
+        AdapterId(id),
+        kind,
+        floor,
+        simulated_profile(ApiFamily::Vulkan, ALL_LINKS),
+    )
+    .unwrap_or_else(|error| panic!("the name of an adapter is interned: {error:?}"))
+}
+
+/// The reference backend over `adapters`, boxed.
+fn backend_of(adapters: Vec<GpuAdapterInfo>) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Ok(Box::new(ReferenceBackend::new(adapters)))
+}
+
+/// A card at the floor and one under it: the module opens the first.
+fn card_and_old_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(vec![
+        adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
+        adapter(0x2a, AdapterKind::Discrete, BELOW),
+    ])
+}
+
+/// The realizations the tests make, named as `auto` takes them.
+const fn realization(
+    make: fn(&BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError>,
+) -> Realization {
+    Realization {
+        backend: BackendChoice::Vulkan,
+        make,
+    }
+}
+
+/// The values of the host of the tests; its switches, outcomes and reasons kept at the
+/// defaults the host declares (a count past what `usize` holds saturates).
+fn values() -> ModuleHostValues {
+    let declared = ModuleStateSettings::default();
+    let outcomes = usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX);
+    ModuleHostValues {
+        history_records: NonZeroUsize::MIN.saturating_add(255),
+        install_budget_fraction: 0.25,
+        prepare_warn: NanoDuration(100_000_000),
+        max_dedicated_threads: 8,
+        switch_requests_per_module: declared.switch_requests_per_module,
+        switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(outcomes.saturating_sub(1)),
+        blocked_reasons_kept: usize::try_from(declared.blocked_reasons_kept).unwrap_or(usize::MAX),
+    }
+}
+
+/// The directory of the tests: no module beyond those present.
+static DIRECTORY: &[KnownModule] = &[];
+
+/// The entry of the generated list for `module`, under the name `gpu`.
+const fn present(module: &'static GpuModule) -> PresentModule {
+    PresentModule {
+        name: ModuleName("gpu"),
+        extra_domains: &[],
+        requires: &[],
+        hosts: HostSet::of(&[HostKind::Game]),
+        switch_needs_admin: false,
+        needs: &[],
+        initial_state: InitialState {
+            development: true,
+            shipped: true,
+        },
+        module,
+        reloadable: false,
+        fingerprint: LoadFingerprint {
+            toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+            build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+            api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+        },
+    }
+}
+
+/// A scheduler of two workers of frame and one of service, on a machine given rather than
+/// read.
+fn scheduler() -> Outcome<Scheduler> {
+    let description = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("Performance", 4)],
+        128,
+        16_384,
+    );
+    let topology = CpuTopology::from_description(&description)?;
+    let config = SchedulerConfig {
+        frame_workers: Count::Set(2),
+        service_workers: Count::Set(1),
+        max_participants: Count::Set(4),
+        stack_bytes_frame: 256 << 10,
+        stack_bytes_service: 256 << 10,
+        arena_initial_bytes: Some(64 << 10),
+        ..SchedulerConfig::default()
+    };
+    Ok(Scheduler::start_with(
+        &config,
+        &topology,
+        Box::new(NativeThreads),
+    )?)
+}
+
+/// A world whose types hold the resources the modules of `host` declare, as the facade
+/// declares them before it freezes the types.
+fn new_world(host: &ModuleHost) -> Outcome<World> {
+    let mut types = TypeRegistry::new();
+    for (_, declared) in host.declarations() {
+        for set in declared.resource_sets() {
+            types.declare_resources(set);
+        }
+    }
+    world_of(types)
+}
+
+/// A world of the types `types`.
+fn world_of(types: TypeRegistry) -> Outcome<World> {
+    let rules = EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: STEP_NS,
+    });
+    Ok(World::new(&types.freeze()?, &rules)?)
+}
+
+/// The module of `host` installed in `world` by the first service point: the context of its
+/// service points. An installation that failed is the error.
+fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world,
+    };
+    if serve_point(host, &mut ctx).failed > 0 {
+        return Err("the installation of the module failed".into());
+    }
+    Ok(ctx)
+}
+
+/// The capabilities `host` gives.
+fn given(host: &ModuleHost) -> Vec<&'static str> {
+    let mut given = Vec::new();
+    host.capabilities(&mut given);
+    given
+}
+
+/// The facts the board of `host` holds, taken.
+fn facts_of(host: &ModuleHost) -> FactSet {
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    published
+}
+
+/// Fixed (structure): the memory allowed to the process of the tests, in bytes.
+const MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
+
+/// The settings of the commands of the tests.
+fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES)
+}
+
+/// Fixed (structure): the steps a second of the main track of the tests plays.
+const STEPS_PER_SECOND: u32 = 120;
+/// The duration of one of its steps, in nanoseconds.
+const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+
+/// The host the registries of the commands of the tests serve: it has a GPU.
+fn host_facts() -> HostFacts {
+    HostFacts {
+        kind: HostKind::Game,
+        profile: HostProfile::Development,
+        output: ShippedOutput::Development,
+        capabilities: Capabilities::GPU,
+        caller_may_wait: true,
+        session_seed: SessionSeed(0x5e),
+        steps_per_second: STEPS_PER_SECOND,
+        project_fingerprint: 0x5e7,
+    }
+}
+
+/// The frozen registry of the commands of the tests: the set of the device the module
+/// declares, whose topics its preparation takes.
+fn commands() -> Outcome<Arc<Registry>> {
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+    builder.add_set(&commands::memory::SET)?;
+    Ok(Arc::new(builder.freeze()?))
+}
+
+/// What a host of the tests starts with: the facts and the copies of the settings each
+/// preparation reads, and whether the module starts on.
+struct Start {
+    facts: FactSet,
+    settings: Vec<Box<dyn SettingSetValue>>,
+    on: bool,
+}
+
+impl Start {
+    /// A host without a window, under `gpu.headless = none`, the module on.
+    fn headless_none() -> Self {
+        Self {
+            facts: FactSet::new().with(
+                HOST_PROFILE,
+                FactValue::Text(HostProfile::Headless.as_str().into()),
+            ),
+            settings: vec![Box::new(GpuSettings {
+                headless: HeadlessChoice::None,
+                ..GpuSettings::default()
+            })],
+            on: true,
+        }
+    }
+
+    /// The module on, with these settings, no fact.
+    fn on(settings: Vec<Box<dyn SettingSetValue>>) -> Self {
+        Self {
+            facts: FactSet::new(),
+            settings,
+            on: true,
+        }
+    }
+}
+
+/// The host of the module `present`, declared and prepared on `scheduler`.
+fn host_of(
+    present: &'static PresentModule,
+    start: &Start,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+) -> Result<ModuleHost, EngineError> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    prepare(&mut host, start, scheduler, commands, clock)?;
+    Ok(host)
+}
+
+/// Prepares `host` on `scheduler`, its preparations reading `commands` and what `start` gives.
+fn prepare(
+    host: &mut ModuleHost,
+    start: &Start,
+    scheduler: &Scheduler,
+    commands: &Arc<Registry>,
+    clock: MonotonicClock,
+) -> Result<(), EngineError> {
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| start.on,
+        &mut |_| {
+            start.settings.iter().fold(
+                PrepareInputs::new(Arc::clone(commands), start.facts.clone(), clock),
+                |inputs, copy| inputs.with_settings(copy.clone_set()),
+            )
+        },
+        &mut |_| {},
+    )?;
+    host.attach_commands(Arc::clone(commands));
+    Ok(())
+}
+
+/// A service point of the tests, as the facade makes it once the graphs of steps of the
+/// generation the modules want are installed: no settings service, no budget.
+fn serve_point(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> ServeReport {
+    serve_point_lending(host, ctx, None)
+}
+
+/// A service point of the tests that lends `settings`, the settings service whose pass it
+/// gives to the modules; no budget.
+fn serve_point_lending(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    settings: Option<&mut t3dd_settings::commands::SettingsService>,
+) -> ServeReport {
+    let wanted = host.board().wanted_generation();
+    host.graphs_in_force(wanted);
+    host.serve(
+        ctx,
+        ServeLent {
+            settings,
+            budget: None,
+        },
+    )
+}
+
+/// Serves `host` until `done`, at most `WAIT_LIMIT`: whether it came.
+fn serve_until(
+    host: &mut ModuleHost,
+    ctx: &mut ServiceContext<'_>,
+    mut done: impl FnMut(&ModuleHost) -> bool,
+) -> bool {
+    let start = Instant::now();
+    while !done(host) {
+        if start.elapsed() > WAIT_LIMIT {
+            return false;
+        }
+        serve_point(host, ctx);
+        std::thread::yield_now();
+    }
+    true
+}
+
+/// The status the commands read in `world`.
+fn status(world: &World) -> Outcome<GpuStatus> {
+    Ok(world.resource::<GpuState>()?.status.clone())
+}
+
+/// The adapters the commands list in `world`.
+fn adapters_listed(world: &World) -> Outcome<Vec<AdapterEntry>> {
+    Ok(world.resource::<GpuState>()?.adapters.adapters.clone())
+}
+
+/// The settings of the choice of adapter, `choice` and the processor's adapters allowed.
+fn choosing(choice: &str) -> Box<dyn SettingSetValue> {
+    Box::new(GpuAdapterSettings {
+        choice: choice.to_owned(),
+        allow_software: true,
+    })
+}
+
+static OPENS: GpuModule = GpuModule::new(&[realization(card_and_old_card)], None);
+static P_OPENS: PresentModule = present(&OPENS);
+
+#[test]
+fn a_choice_that_names_nothing_falls_back_to_auto_and_says_it() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    for (choice, code) in [
+        // A rank past the list.
+        ("rank:7", codes::ADAPTER_NOT_FOUND),
+        // An identifier the list does not hold.
+        ("id:5", codes::ADAPTER_NOT_FOUND),
+        // An adapter under the floor: never opened.
+        ("id:2a", codes::ADAPTER_BELOW_FLOOR),
+    ] {
+        let start = Start::on(vec![choosing(choice)]);
+        let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        assert_eq!(
+            host.board().state_of("gpu"),
+            Some(ModuleState::On),
+            "{choice}"
+        );
+        let said = status(ctx.world)?;
+        assert_eq!(said.state, "open");
+        assert_eq!(said.adapter, "id:1f", "{choice}: the rule of auto opened");
+        assert_eq!(
+            said.choice_fallback,
+            Some(ChoiceFallback {
+                asked: choice.to_owned(),
+                code: code.as_str().to_owned(),
+            }),
+            "{choice}"
+        );
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(
+            world.resource::<GpuState>().is_err(),
+            "{choice}: nothing stays"
+        );
+        // Stopped, every fact `gpu.*` it published goes absent.
+        let published = facts_of(&host);
+        let left: Vec<(&str, &FactValue)> = published.members(facts::GPU_FACTS).collect();
+        assert_eq!(left.len(), gpu_fact_count(), "{choice}");
+        assert!(
+            left.iter().all(|(_, value)| **value == FactValue::Absent),
+            "{choice}: {left:?}"
+        );
+    }
+    // A choice that names an adapter at the floor opens it, without a fallback.
+    let start = Start::on(vec![choosing("rank:0")]);
+    let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(status(ctx.world)?.choice_fallback, None);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn driver_identity_takes_the_os_version_fact() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut seen = Vec::new();
+    for version in ["15.2.1", "16.0"] {
+        let start = Start {
+            facts: FactSet::new().with(OS_VERSION, FactValue::Text(version.into())),
+            settings: Vec::new(),
+            on: true,
+        };
+        let mut host = host_of(&P_OPENS, &start, &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let packed = OsVersion::parse(version).map(OsVersion::packed);
+        let listed: Vec<u64> = adapters_listed(ctx.world)?
+            .iter()
+            .map(|adapter| adapter.os_version)
+            .collect();
+        // Every adapter listed carries it, under the floor or not.
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|&os| Some(os) == packed), "{version}");
+        seen.push(listed[0]);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+    }
+    // Another version, another identity.
+    assert_ne!(seen[0], seen[1]);
+    // Absent, the identity holds no version, and the status says so.
+    let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(status(ctx.world)?.os_version, "absent");
+    assert!(
+        adapters_listed(ctx.world)?
+            .iter()
+            .all(|adapter| adapter.os_version == 0)
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A backend whose list of adapters changes from one listing to the next: `list` gives that of
+/// the listing at its rank, counted by `listed`, from the adapters of `inner`.
+struct Changing {
+    inner: ReferenceBackend,
+    listed: &'static AtomicUsize,
+    list: fn(usize, &mut ReferenceBackend) -> Result<Vec<GpuAdapterInfo>, GpuError>,
+}
+
+impl GpuBackend for Changing {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
+        let rank = self.listed.fetch_add(1, Ordering::Relaxed);
+        (self.list)(rank, &mut self.inner)
+    }
+
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
+        self.inner.open(adapter, capabilities, options)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The times the backend of `arriving` was made, and listed its adapters.
+static ARRIVING_MADE: AtomicUsize = AtomicUsize::new(0);
+static ARRIVING_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// A backend whose first listing finds only an adapter under the floor, and every later one a
+/// card at the floor: an adapter that came. Its making is counted.
+fn arriving(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    ARRIVING_MADE.fetch_add(1, Ordering::Relaxed);
+    Ok(Box::new(Changing {
+        inner: ReferenceBackend::new(vec![adapter(
+            0x1f,
+            AdapterKind::Discrete,
+            FloorVerdict::Meets,
+        )]),
+        listed: &ARRIVING_LISTED,
+        list: |rank, inner| {
+            if rank == 0 {
+                return Ok(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)]);
+            }
+            inner.adapters()
+        },
+    }))
+}
+
+/// Only an adapter under the floor.
+fn old_card_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)])
+}
+
+static WAITS: GpuModule = GpuModule::new(&[realization(old_card_only)], None);
+static P_WAITS: PresentModule = present(&WAITS);
+static COMES: GpuModule = GpuModule {
+    asks_service_when_blocked: true,
+    ..GpuModule::new(&[realization(arriving)], None)
+};
+static P_COMES: PresentModule = present(&COMES);
+
+#[test]
+fn no_usable_adapter_blocks_the_module_by_name() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    // No adapter it may open: the start goes on, the module waits, blocked, by its name, and
+    // places nothing; served, it stays so.
+    let mut host = host_of(&P_WAITS, &Start::on(Vec::new()), &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let blocked = Some(ModuleState::Blocked {
+        capability: "gpu.adapter",
+    });
+    for _ in 0..5 {
+        serve_point(&mut host, &mut ctx);
+        assert_eq!(host.board().state_of("gpu"), blocked);
+    }
+    assert!(ctx.world.resource::<GpuState>().is_err());
+    assert!(given(&host).is_empty());
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+
+    // An adapter comes: asked its service, the module reads the adapters of the system it kept
+    // again, never makes another, and runs, without being switched on again.
+    let mut host = host_of(&P_COMES, &Start::on(Vec::new()), &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert!(serve_until(&mut host, &mut ctx, |host| {
+        host.board().state_of("gpu") == Some(ModuleState::On)
+    }));
+    assert_eq!(ARRIVING_MADE.load(Ordering::Relaxed), 1);
+    assert_eq!(ARRIVING_LISTED.load(Ordering::Relaxed), 2);
+    assert_eq!(status(ctx.world)?.adapter, "id:1f");
+    assert_eq!(given(&host), ["gpu"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// Fixed (format): what the realization without a driver could not make.
+const NO_DRIVER_OBJECT: &str = "the instance of the test";
+
+/// A realization whose driver is absent: it makes no backend.
+fn no_driver(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Err(GpuError::NativeRefused {
+        object: NO_DRIVER_OBJECT,
+    })
+}
+
+/// Only an adapter on the processor, at the floor.
+fn processor_only(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(vec![adapter(
+        0x3c,
+        AdapterKind::Software,
+        FloorVerdict::Meets,
+    )])
+}
+
+/// One realization under the floor, one without a driver, one on the processor. Used by one
+/// test only: the journal is shared by every test of the binary running at once, and the lines
+/// that test counts are its own because no other module has the realizations `console` and
+/// `d3d12`, nor gives its counts, and the one of `metal` without a driver is written only by
+/// it and by `NO_DRIVER`, which the same test prepares after it; another test that prepared
+/// either would make those counts wrong.
+static MIXED: GpuModule = GpuModule::new(
+    &[
+        Realization {
+            backend: BackendChoice::Console,
+            make: old_card_only,
+        },
+        Realization {
+            backend: BackendChoice::Metal,
+            make: no_driver,
+        },
+        Realization {
+            backend: BackendChoice::D3d12,
+            make: processor_only,
+        },
+    ],
+    None,
+);
+static P_MIXED: PresentModule = present(&MIXED);
+static NO_DRIVER: GpuModule = GpuModule::new(
+    &[Realization {
+        backend: BackendChoice::Metal,
+        make: no_driver,
+    }],
+    None,
+);
+
+/// Fixed (structure): the drains a search of the journal waits for, each one not overlapping
+/// another: the second starts after the first has ended, past any record written before the
+/// search.
+const DRAINS_BEFORE_SEARCH: u32 = 2;
+
+/// The messages of a channel of the journal that hold a text.
+struct TextSearch<'a> {
+    text: &'a str,
+    found: usize,
+}
+
+impl t3dd_journal::JournalSink for TextSearch<'_> {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+            self.found += 1;
+        }
+    }
+
+    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+}
+
+/// The records of the channel `channel` numbered past `after` that hold `text`, once every
+/// record written before this call is in the history. Waits for drains, never for a time.
+fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
+    let start = Instant::now();
+    let mut drained = 0;
+    while drained < DRAINS_BEFORE_SEARCH {
+        if start.elapsed() > WAIT_LIMIT {
+            return Err("the journal was never drained".into());
+        }
+        if t3dd_journal::drain().busy {
+            std::thread::yield_now();
+        } else {
+            drained += 1;
+        }
+    }
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(channel),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut search = TextSearch { text, found: 0 };
+    t3dd_journal::read_after(after, &filter, &mut search);
+    Ok(search.found)
+}
+
+/// Fixed (format): the channel of the journal of the host of the modules.
+const HOST_CHANNEL: &str = "module";
+
+/// What the journal says of the realization without a driver as a preparation skips it.
+const NO_DRIVER_SAID: &str = "the realization metal lists no adapter";
+
+#[test]
+fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
+    let values = Values {
+        adapter: GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software: false,
+        },
+        ..Values::default()
+    };
+    let reason = |module: &GpuModule| match module.open(&values, None, Kept::default()) {
+        Err(Unopened::Blocked { reason, .. }) => Ok(reason),
+        Err(Unopened::Failed(error)) => Err(format!("blocked, not failed: {error}")),
+        Ok(_) => Err(String::from("blocked, not opened")),
+    };
+    // One realization lists a card under the floor, one has no driver, one lists an adapter on
+    // the processor that is refused: the reason adds up what each saw, and the refusal of the
+    // one without a driver is in the journal of the module.
+    let before = t3dd_journal::newest_sequence();
+    assert_eq!(
+        reason(&MIXED)?,
+        GpuError::NoUsableAdapter {
+            listed: 2,
+            below_floor: 1,
+            software_refused: 1,
+        }
+    );
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
+    // No realization that makes its backend: blocked all the same, having listed nothing, its
+    // refusal in the journal.
+    let before = t3dd_journal::newest_sequence();
+    assert_eq!(
+        reason(&NO_DRIVER)?,
+        GpuError::NoUsableAdapter {
+            listed: 0,
+            below_floor: 0,
+            software_refused: 0,
+        }
+    );
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, NO_DRIVER_SAID)?, 1);
+    // Prepared by the host: the module says in its journal what each adapter listed misses, at
+    // its rank, and gives the host its reason, whole in the line the host says as it blocks the
+    // module.
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::on(vec![Box::new(values.adapter.clone())]);
+    let before = t3dd_journal::newest_sequence();
+    let mut host = host_of(&P_MIXED, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(
+        host.board().state_of("gpu"),
+        Some(ModuleState::Blocked {
+            capability: ADAPTER_CAPABILITY
+        })
+    );
+    let reason = text_of(&GpuError::NoUsableAdapter {
+        listed: 2,
+        below_floor: 1,
+        software_refused: 1,
+    });
+    let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    let FloorVerdict::Below { missing, reason } = BELOW else {
+        return Err("the adapter of the test is under the floor".into());
+    };
+    let under = format!(
+        "the realization console did not take the adapter rank:0 (reference): it misses {missing} ({reason})"
+    );
+    let software = "the realization d3d12 did not take the adapter rank:0 (reference): it runs on the processor, and gpu.adapter.allow_software refuses it";
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, &under)?, 1);
+    assert_eq!(journal_lines_after(before, GPU_CHANNEL, software)?, 1);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// A system that lists no adapter: its backend is made all the same.
+fn lists_nothing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    backend_of(Vec::new())
+}
+
+/// Used by one test only: the line it counts in the journal, shared by every test of the
+/// binary running at once, is written by no other module.
+static LISTS_NONE: GpuModule = GpuModule::new(&[realization(lists_nothing)], None);
+
+/// The listings of the backend of `emptied`.
+static EMPTIED_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// A system kept by a blocked preparation, whose first listing finds an adapter under the
+/// floor and every later one nothing: the adapter was taken out.
+fn emptied() -> Outcome<Kept> {
+    let backend = Changing {
+        inner: ReferenceBackend::new(Vec::new()),
+        listed: &EMPTIED_LISTED,
+        list: |rank, inner| {
+            if rank == 0 {
+                return Ok(vec![adapter(0x2a, AdapterKind::Discrete, BELOW)]);
+            }
+            inner.adapters()
+        },
+    };
+    let mut kept = Kept::default();
+    kept.put(
+        BackendChoice::Vulkan,
+        GpuSystem::new(Box::new(backend), None)?,
+    );
+    Ok(kept)
+}
+
+#[test]
+fn a_realization_that_lists_no_adapter_says_so() -> Outcome {
+    let values = Values::default();
+    // Its backend made, or its system kept and read again, the realization lists nothing: the
+    // module is blocked, having listed nothing, and says so once in its journal, as one whose
+    // backend is not made.
+    let said = format!("the realization vulkan lists no adapter: {NONE_LISTED}");
+    for (case, kept) in [("made", Kept::default()), ("kept", emptied()?)] {
+        let before = t3dd_journal::newest_sequence();
+        let Err(Unopened::Blocked { reason, .. }) = LISTS_NONE.open(&values, None, kept) else {
+            return Err(format!("{case}: a realization that lists nothing blocks").into());
+        };
+        assert_eq!(
+            reason,
+            GpuError::NoUsableAdapter {
+                listed: 0,
+                below_floor: 0,
+                software_refused: 0,
+            },
+            "{case}"
+        );
+        assert_eq!(
+            journal_lines_after(before, GPU_CHANNEL, &said)?,
+            1,
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    // The module declares the type of its state; a world whose types were frozen without it,
+    // by a facade that did not pass the declared resources, refuses the installation: the
+    // module stays off and places nothing.
+    let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
+    let mut world = world_of(TypeRegistry::new())?;
+    let before = t3dd_journal::newest_sequence();
+    let installation = installed(&mut host, &mut world);
+    assert!(installation.is_err());
+    // Refused for that cause: the world does not know the type of the state.
+    let said = format!(
+        "the installation of the module gpu failed ({})",
+        t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
+    );
+    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
+    assert!(world.resource::<GpuState>().is_err());
+    assert!(given(&host).is_empty());
+    scheduler.stop();
+    Ok(())
+}
+
+static EMPTY: GpuModule = GpuModule::new(&[], None);
+static P_EMPTY: PresentModule = present(&EMPTY);
+static REFERENCE_ONLY: GpuModule = GpuModule::new(&[], Some(REFERENCE_REALIZATION));
+static P_REFERENCE_ONLY: PresentModule = present(&REFERENCE_ONLY);
+
+#[test]
+fn a_backend_absent_from_the_binary_fails_by_name() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let asking = |backend| -> Box<dyn SettingSetValue> {
+        Box::new(GpuSettings {
+            backend,
+            ..GpuSettings::default()
+        })
+    };
+    // A binary without any realization: `auto` finds none, and says it.
+    let Err(error) = host_of(&P_EMPTY, &Start::on(Vec::new()), &scheduler, &commands) else {
+        panic!("auto without a realization fails");
+    };
+    assert!(error.to_string().contains("gpu.backend_absent"), "{error}");
+    // `auto` tries the realizations of the platform only, never the reference backend.
+    let Err(error) = host_of(
+        &P_REFERENCE_ONLY,
+        &Start::on(Vec::new()),
+        &scheduler,
+        &commands,
+    ) else {
+        panic!("auto never takes the reference backend");
+    };
+    assert!(error.to_string().contains("gpu.backend_absent"), "{error}");
+    // A realization the binary does not hold: refused by its name, never another taken.
+    let start = Start::on(vec![asking(BackendChoice::Metal)]);
+    let Err(error) = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands) else {
+        panic!("metal is absent");
+    };
+    assert!(error.to_string().contains("gpu.backend_absent"), "{error}");
+    // Each refusal says what the binary holds and advises from it, never what just failed.
+    let refused = |module: &GpuModule, asked| module.tried(asked).err().map(|e| e.to_string());
+    let auto_empty = refused(&EMPTY, BackendChoice::Auto);
+    let auto_reference = refused(&REFERENCE_ONLY, BackendChoice::Auto);
+    assert_eq!(
+        auto_empty.as_deref(),
+        Some(
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: none; choose a binary that holds the realization of its platform"
+        )
+    );
+    assert_eq!(
+        auto_reference.as_deref(),
+        Some(
+            "gpu.backend_absent: no realization of its platform is in this binary, and auto takes only those; this binary holds: reference; choose gpu.backend = reference, or a binary that holds the realization of its platform"
+        )
+    );
+    assert_eq!(
+        refused(&REFERENCE_ONLY, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: reference; choose gpu.backend = reference, or a binary that holds metal"
+        )
+    );
+    // A binary that holds a realization of its platform advises `auto` for a named value.
+    assert_eq!(
+        refused(&OPENS, BackendChoice::Metal).as_deref(),
+        Some(
+            "gpu.backend_absent: the realization metal is not in this binary; this binary holds: vulkan; choose gpu.backend = auto or vulkan, or a binary that holds metal"
+        )
+    );
+    for text in [auto_empty, auto_reference].into_iter().flatten() {
+        assert!(!text.contains("gpu.backend = auto"), "{text}");
+    }
+    // The one it holds opens, on its one adapter, which runs on the processor.
+    let start = Start::on(vec![asking(BackendChoice::Reference), choosing("auto")]);
+    let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let said = status(ctx.world)?;
+    assert_eq!(said.realization, "reference");
+    assert_eq!(said.adapter, REFERENCE_ADAPTER.to_string());
+    let listed = adapters_listed(ctx.world)?;
+    let kinds: Vec<(&str, &str)> = listed
+        .iter()
+        .map(|entry| (entry.kind.as_str(), entry.floor.as_str()))
+        .collect();
+    assert_eq!(kinds, [("software", "meets")]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // The adapters on the processor refused, the rule of `auto` finds none: blocked by its
+    // name.
+    let start = Start::on(vec![
+        asking(BackendChoice::Reference),
+        Box::new(GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software: false,
+        }),
+    ]);
+    let mut host = host_of(&P_REFERENCE_ONLY, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    assert_eq!(
+        host.board().state_of("gpu"),
+        Some(ModuleState::Blocked {
+            capability: "gpu.adapter"
+        })
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The times `made_headless` made its backend: the module of the host without a window that
+/// holds it must make none.
+static HEADLESS_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// A card at the floor, its making counted for the host without a window.
+fn made_headless(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    HEADLESS_MADE.fetch_add(1, Ordering::Relaxed);
+    card_and_old_card(options)
+}
+
+/// The times `made_off` made its backend: the module switched off that holds it must make
+/// none.
+static OFF_MADE: AtomicUsize = AtomicUsize::new(0);
+
+/// A card at the floor, its making counted for the module switched off.
+fn made_off(options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    OFF_MADE.fetch_add(1, Ordering::Relaxed);
+    card_and_old_card(options)
+}
+
+static HEADLESS: GpuModule = GpuModule::new(&[realization(made_headless)], None);
+static P_HEADLESS: PresentModule = present(&HEADLESS);
+static STAYS_OFF: GpuModule = GpuModule::new(&[realization(made_off)], None);
+static P_STAYS_OFF: PresentModule = present(&STAYS_OFF);
+
+/// Fixed (structure): the service points the test of the module off serves.
+const OFF_SERVICE_POINTS: usize = 1_000;
+
+#[test]
+fn gpu_off_costs_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let threads = scheduler.thread_list().len();
+    let start = Start {
+        on: false,
+        ..Start::on(Vec::new())
+    };
+    let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..OFF_SERVICE_POINTS {
+            serve_point(&mut host, &mut ctx);
+        }
+    });
+    // Chosen and off: no allocation at its service points, no backend made (a thread of the
+    // layer is opened by a backend or its device, so none either), no thread asked of the
+    // scheduler, no state in the world, no capability, no fact.
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::Off));
+    assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(scheduler.thread_list().len(), threads);
+    assert!(ctx.world.resource::<GpuState>().is_err());
+    assert!(given(&host).is_empty());
+    let published = facts_of(&host);
+    assert_eq!(published.len(), 0);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn a_host_without_a_window_under_none_withholds_the_gpu() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::headless_none();
+    let mut host = host_of(&P_HEADLESS, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    // Installed, not blocked; no backend made, no device; the capability withheld.
+    assert_eq!(host.board().state_of("gpu"), Some(ModuleState::On));
+    assert_eq!(HEADLESS_MADE.load(Ordering::Relaxed), 0);
+    assert_eq!(status(ctx.world)?.state, "off");
+    assert!(given(&host).is_empty());
+    // No fact of a device that is not.
+    let published = facts_of(&host);
+    assert_eq!(published.members(facts::GPU_FACTS).count(), 0);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// Fixed (format): a family of its own, the name of no generation of API.
+const OWN_FAMILY: &str = "own_family";
+
+/// Two cards and an adapter on the processor; one card under the floor. The card the module
+/// opens has a family of its own.
+fn two_cards_and_the_processor(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let mut opened = adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets);
+    opened.profile.family = OWN_FAMILY;
+    backend_of(vec![
+        opened,
+        adapter(0x2a, AdapterKind::Discrete, BELOW),
+        adapter(0x3c, AdapterKind::Software, FloorVerdict::Meets),
+    ])
+}
+
+static PUBLISHES: GpuModule = GpuModule::new(&[realization(two_cards_and_the_processor)], None);
+static P_PUBLISHES: PresentModule = present(&PUBLISHES);
+
+#[test]
+fn the_facts_of_the_device_are_published_once_it_is_open() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    for (allow_software, count) in [(true, 2), (false, 1)] {
+        let start = Start::on(vec![Box::new(GpuAdapterSettings {
+            choice: String::from("auto"),
+            allow_software,
+        })]);
+        let host = host_of(&P_PUBLISHES, &start, &scheduler, &commands)?;
+        let published = facts_of(&host);
+        let names: Vec<&str> = published
+            .members(facts::GPU_FACTS)
+            .map(|(name, _)| name)
+            .collect();
+        // Every fact of the table, named once.
+        assert_eq!(names.len(), gpu_fact_count(), "{names:?}");
+        let fact = |name| published.get(name).clone();
+        // The adapters `auto` may take: at the floor, on the processor only where allowed.
+        assert_eq!(
+            fact("gpu.adapter_count"),
+            FactValue::Unsigned(count),
+            "{allow_software}"
+        );
+        // The generation spoken under the reference backend, and the family of the card, each
+        // its own.
+        assert_eq!(fact("gpu.api"), FactValue::Text("reference".into()));
+        assert_eq!(fact("gpu.family"), FactValue::Text(OWN_FAMILY.into()));
+        assert_eq!(fact("gpu.unified_memory"), FactValue::Bool(true));
+        assert_eq!(fact("gpu.tile_based"), FactValue::Bool(false));
+        // Under Direct3D 12 only: published absent.
+        assert_eq!(fact("gpu.render_pass_tier"), FactValue::Absent);
+        // The asynchronous compute is never presumed; mesh and rays take their native paths.
+        assert_eq!(fact("gpu.queue.async_native"), FactValue::Bool(false));
+        assert_eq!(fact("gpu.mesh"), FactValue::Bool(true));
+        assert_eq!(fact("gpu.rays"), FactValue::Bool(true));
+        // The card carries every level: the rule of `gpu.indirect.max_level` caps it.
+        assert_eq!(
+            fact("gpu.indirect_level"),
+            FactValue::Unsigned(u64::from(INDIRECT_MAX_LEVEL_RULE_CAP))
+        );
+        assert_eq!(
+            fact("gpu.memory.budget_bytes"),
+            FactValue::Unsigned(SIMULATED_BUDGET_BYTES)
+        );
+        assert_eq!(
+            fact("gpu.memory.device_bytes"),
+            FactValue::Unsigned(SIMULATED_BUDGET_BYTES)
+        );
+    }
+    scheduler.stop();
+    Ok(())
+}
+
+/// A card of the column of Metal that carries Metal 4.
+fn metal4_card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    let mut card = adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets);
+    card.profile = simulated_profile(ApiFamily::Metal, ALL_LINKS);
+    card.driver.api = GpuApiLevel::Metal4;
+    backend_of(vec![card])
+}
+
+static SPEAKS: GpuModule = GpuModule::new(
+    &[Realization {
+        backend: BackendChoice::Metal,
+        make: metal4_card,
+    }],
+    None,
+);
+static P_SPEAKS: PresentModule = present(&SPEAKS);
+
+#[test]
+fn the_generation_spoken_is_not_the_one_the_adapter_carries() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let start = Start::on(vec![Box::new(GpuMetalSettings {
+        api: MetalApi::Metal3,
+    })]);
+    let mut host = host_of(&P_SPEAKS, &start, &scheduler, &commands)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    // Asked to speak Metal 3, the device speaks it: the fact and the status say it, and the
+    // list of the adapters still says what the card carries.
+    let published = facts_of(&host);
+    assert_eq!(published.get("gpu.api"), &FactValue::Text("metal3".into()));
+    assert_eq!(status(ctx.world)?.api, "metal3");
+    let listed = adapters_listed(ctx.world)?;
+    assert_eq!(listed[0].api, "metal4");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// What the boundary of the main track of the tests reads: its table of reads.
+struct BoundaryWorld {
+    reads: BoundaryReads,
+}
+
+impl WorldRead for BoundaryWorld {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&self.reads);
+        true
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for BoundaryWorld {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id != TypeId::of::<BoundaryReads>() {
+            return false;
+        }
+        f(&mut self.reads);
+        true
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The gate of the commands of the tests: a person who may call every class, the boundary of
+/// the main track, then node S2 on the world of the module, as a service lot runs them.
+struct Gate {
+    registry: Arc<Registry>,
+    main: TrackCommands,
+    boundary: BoundaryWorld,
+    history: HistoryStore,
+    global: GlobalCommands,
+    source: CallSource,
+    tick: u64,
+}
+
+impl Gate {
+    /// The gate of `registry`.
+    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
+        let limits = play_limits()?;
+        let main = registry.open_track(MAIN_TRACK, &limits)?;
+        let boundary = BoundaryWorld {
+            reads: BoundaryReads::new(&main),
+        };
+        let mut source = CallSource::interface(1);
+        source.set_grants(Grants::interface().grant_all());
+        Ok(Self {
+            registry: Arc::clone(registry),
+            main,
+            boundary,
+            history: HistoryStore::new(HistoryBounds {
+                max_steps: 100,
+                max_bytes: 1 << 20,
+            }),
+            global: registry.open_global().ok_or("the state of node S2 opens")?,
+            source,
+            tick: 0,
+        })
+    }
+
+    /// Calls `name` with `args`; its answer, once the service lot that runs it is over.
+    fn run(&mut self, world: &mut World, name: &str, args: &str) -> Outcome<Envelope> {
+        self.call(world, CallRequest::json(name, args))
+    }
+
+    /// Calls `request`; its answer, once the service lot that runs it is over.
+    fn call(&mut self, world: &mut World, request: CallRequest<'_>) -> Outcome<Envelope> {
+        let name = request.name;
+        let ticket = self.registry.call(&mut self.source, request);
+        let invocation = match ticket {
+            CallTicket::Ready(envelope) => return Ok(*envelope),
+            CallTicket::Queued(invocation) => invocation,
+        };
+        let limits = play_limits()?;
+        t3dd_command::apply_surface_writes(
+            &self.registry,
+            BoundaryInput {
+                world: &mut self.boundary,
+                steps: &mut self.history,
+                tick: TickIndex(self.tick),
+                opens_step: true,
+                track: MAIN_TRACK,
+                budget: BoundaryBudget::with_defaults(STEP_NS),
+                play_limits: limits,
+                commands: &mut self.main,
+                hook: None,
+            },
+        );
+        t3dd_command::apply_global_writes(
+            &self.registry,
+            self.global
+                .input(world, &mut self.history, TickIndex(self.tick), None, None),
+        );
+        self.tick += 1;
+        while let Some(envelope) = self.registry.take_outbound() {
+            if envelope.invocation == invocation {
+                return Ok(*envelope);
+            }
+        }
+        Err(format!("{name} answers after its service lot").into())
+    }
+
+    /// The result of `name` called with `args`, read as `T`.
+    fn result<T: Reflect + Clone>(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        args: &str,
+    ) -> Outcome<T> {
+        let envelope = self.run(world, name, args)?;
+        if envelope.status != Status::Done {
+            return Err(format!("{name}: {:?}", envelope.error).into());
+        }
+        envelope
+            .result_as::<T>()
+            .cloned()
+            .ok_or_else(|| format!("{name} answers its result").into())
+    }
+}
+
+/// The limits of the game actions of the tests.
+fn play_limits() -> Outcome<PlayLimits> {
+    Ok(PlayLimits::with_rules(
+        NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+    ))
+}
+
+/// The host of `present` and the registry of its commands, the board of the host published
+/// with it, as the facade builds them; the host has the capabilities `capabilities`.
+fn host_with_commands(
+    present: &'static PresentModule,
+    start: &Start,
+    scheduler: &Scheduler,
+    capabilities: Capabilities,
+) -> Outcome<(ModuleHost, Arc<Registry>)> {
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[present], DIRECTORY, values(), clock)?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &settings,
+        HostFacts {
+            capabilities,
+            ..host_facts()
+        },
+    );
+    builder.add_set(&commands::SET)?;
+    builder.add_set(&commands::memory::SET)?;
+    builder.publish(Box::new(host.board()))?;
+    let registry = Arc::new(builder.freeze()?);
+    prepare(&mut host, start, scheduler, &registry, clock)?;
+    Ok((host, registry))
+}
+
+/// The times the backend of `growing` listed its adapters.
+static GROWING_LISTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Fixed (format): what the backend of `growing` cannot list from its third listing on.
+const LISTING_OBJECT: &str = "the list of the adapters of the test";
+
+/// A backend whose first listing finds one card, its second a second card too, and every later
+/// one is refused.
+fn growing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Ok(Box::new(Changing {
+        inner: ReferenceBackend::new(vec![
+            adapter(0x1f, AdapterKind::Discrete, FloorVerdict::Meets),
+            adapter(0x3c, AdapterKind::Discrete, FloorVerdict::Meets),
+        ]),
+        listed: &GROWING_LISTED,
+        list: |rank, inner| {
+            let mut listed = inner.adapters()?;
+            match rank {
+                0 => listed.truncate(1),
+                1 => {}
+                _ => {
+                    return Err(GpuError::NativeRefused {
+                        object: LISTING_OBJECT,
+                    });
+                }
+            }
+            Ok(listed)
+        },
+    }))
+}
+
+static SERVES: GpuModule = GpuModule::new(&[realization(growing)], None);
+static P_SERVES: PresentModule = present(&SERVES);
+
+#[test]
+fn the_commands_of_the_module_enter_the_registry() -> Outcome {
+    let scheduler = scheduler()?;
+    let (_host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    for (name, plan, needs_gpu) in [
+        ("gpu.status", false, false),
+        ("gpu.adapter.list", false, true),
+        ("gpu.adapter.reread", true, true),
+        ("gpu.capability.list", false, true),
+        ("gpu.capability.get", false, true),
+    ] {
+        let decl = registry
+            .find(name)
+            .and_then(|id| registry.decl(id))
+            .ok_or_else(|| format!("{name} is declared"))?;
+        assert_eq!(decl.plan.is_some(), plan, "{name}: its plan");
+        assert_eq!(
+            decl.requires.contains(Capabilities::GPU),
+            needs_gpu,
+            "{name}: the capability gpu"
+        );
+        assert!(!decl.examples.is_empty(), "{name}: an example");
+    }
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn the_commands_read_the_state_of_the_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(
+        (
+            said.state.as_str(),
+            said.realization.as_str(),
+            said.api.as_str()
+        ),
+        ("open", "vulkan", "reference")
+    );
+    assert_eq!(said.adapter, "id:1f");
+    // Every adapter, under the floor with what it misses, each as the choice takes it.
+    let listed: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let seen: Vec<(&str, &str, &str, bool)> = listed
+        .adapters
+        .iter()
+        .map(|entry| {
+            (
+                entry.id.as_str(),
+                entry.rank.as_str(),
+                entry.missing.as_str(),
+                entry.opened,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("id:1f", "rank:0", "", true),
+            ("id:2a", "rank:1", "gpu.family.apple7", false)
+        ]
+    );
+    // Each capability of the table, and the blocked ones alone when asked.
+    let every: CapabilityList = gate.result(ctx.world, "gpu.capability.list", "{}")?;
+    assert_eq!(every.capabilities.len(), Technique::COUNT);
+    assert_eq!(every.indirect_level, INDIRECT_MAX_LEVEL_RULE_CAP);
+    let blocked: CapabilityList =
+        gate.result(ctx.world, "gpu.capability.list", r#"{"filter":"blocked"}"#)?;
+    assert!(!blocked.capabilities.is_empty());
+    assert!(
+        blocked
+            .capabilities
+            .iter()
+            .all(|entry| entry.state == "blocked" && !entry.reason.is_empty())
+    );
+    assert!(blocked.capabilities.len() < every.capabilities.len());
+    // A state the table does not have is refused before it is read.
+    let unknown = gate.run(ctx.world, "gpu.capability.list", r#"{"filter":"nothing"}"#)?;
+    assert_eq!(
+        unknown.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    );
+    // One capability, and what may force it.
+    let binding: CapabilityEntry =
+        gate.result(ctx.world, "gpu.capability.get", r#"{"name":"binding"}"#)?;
+    assert_eq!(binding.state, "taken");
+    assert_eq!(binding.path, "descriptor_heap");
+    assert_eq!(binding.forced_by, Technique::Binding.row().forced_by);
+    let unknown = gate.run(ctx.world, "gpu.capability.get", r#"{"name":"nothing"}"#)?;
+    assert_eq!(unknown.error_code(), Some(t3dd_command::codes::NOT_FOUND));
+    // The longest name of the table is taken; one byte more is refused before it is looked
+    // for.
+    let longest = Technique::ALL
+        .into_iter()
+        .map(Technique::name)
+        .max_by_key(|name| name.len())
+        .ok_or("the table names its capabilities")?;
+    let named = |name: &str| format!(r#"{{"name":"{name}"}}"#);
+    let entry: CapabilityEntry = gate.result(ctx.world, "gpu.capability.get", &named(longest))?;
+    assert_eq!(entry.name, longest);
+    let longer = gate.run(
+        ctx.world,
+        "gpu.capability.get",
+        &named(&format!("{longest}x")),
+    )?;
+    assert_eq!(
+        longer.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+#[test]
+fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, registry) = host_with_commands(
+        &P_SERVES,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let published = facts_of(&host);
+    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(1));
+    let mut gate = Gate::new(&registry)?;
+    // Asked twice: each answer at once, pending, with its own number; the reading waits for
+    // the service of the module.
+    for number in [1, 2] {
+        let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+        assert_eq!(
+            asked,
+            RereadResult {
+                pending: true,
+                reread: number
+            }
+        );
+    }
+    let before: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(before.adapters.len(), 1);
+    assert_eq!(before.last_reread, 0);
+    // Served: one reading does both, the change said, the count published again.
+    let served = serve_point(&mut host, &mut ctx);
+    assert_eq!(served.served, 1);
+    let after: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(after.adapters.len(), 2);
+    assert_eq!(after.last_reread, 2);
+    assert_eq!(after.last_change.added, ["id:3c"]);
+    assert!(after.last_change.removed.is_empty());
+    let published = facts_of(&host);
+    assert_eq!(published.get("gpu.adapter_count"), &FactValue::Unsigned(2));
+    // Nothing asked, nothing read: the service is not asked again.
+    let served = serve_point(&mut host, &mut ctx);
+    assert_eq!(served.served, 0);
+    assert_eq!(GROWING_LISTED.load(Ordering::Relaxed), 2);
+    // A reading refused: the list kept, the refusal said, and no change said that did not
+    // happen.
+    let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    serve_point(&mut host, &mut ctx);
+    let refused: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    assert_eq!(refused.last_reread, asked.reread);
+    assert_eq!(refused.adapters.len(), 2);
+    assert_eq!(refused.last_change.refused, codes::NATIVE_REFUSED.as_str());
+    assert!(refused.last_change.added.is_empty());
+    assert!(refused.last_change.removed.is_empty());
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The refusal `envelope` carries: its code, its text and the command it advises.
+fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Option<&'static str>)> {
+    envelope.error.as_ref().map(|error| {
+        let message = &error.0.message;
+        (
+            error.code(),
+            message.to_string(),
+            message.template().hint_command,
+        )
+    })
+}
+
+#[test]
+fn the_commands_say_why_they_cannot_answer() -> Outcome {
+    let scheduler = scheduler()?;
+    // Blocked: the status says it and what the module misses.
+    let (mut host, registry) = host_with_commands(
+        &P_WAITS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(
+        (said.state.as_str(), said.detail.as_str()),
+        ("blocked", "gpu.adapter")
+    );
+    // Where the verdict of each adapter is read; no version of the system, no identity holding
+    // one.
+    assert_eq!(said.hint_command, READ_THE_JOURNAL);
+    assert_eq!(said.os_version, "");
+    // Blocked, the commands that read the adapters say where their verdicts are, and how to
+    // read them again.
+    let readers = [
+        ("gpu.adapter.list", "{}"),
+        ("gpu.adapter.reread", "{}"),
+        ("gpu.capability.list", "{}"),
+        ("gpu.capability.get", r#"{"name":"binding"}"#),
+    ];
+    for (name, args) in readers {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(
+            refusal_of(&refused),
+            Some((
+                t3dd_command::codes::UNAVAILABLE,
+                String::from(
+                    "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on"
+                ),
+                Some(READ_THE_JOURNAL)
+            )),
+            "{name}"
+        );
+    }
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Stopped, the board saying it off and the gate of the commands not yet: the status and
+    // the commands that read the adapters say where a switch-on that failed is.
+    let off = (
+        t3dd_command::codes::MODULE_OFF,
+        String::from(
+            "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+        ),
+        Some(READ_THE_JOURNAL),
+    );
+    let every = [("gpu.status", "{}")].into_iter().chain(readers);
+    for (name, args) in every.clone() {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
+    }
+    // Switched off at the gate too: the gate lets the five through, and each gives the same
+    // text, never the answer of the gate, which knows nothing of a switch-on that failed.
+    registry.set_module_on("gpu", false);
+    for (name, args) in every {
+        let refused = gate.run(ctx.world, name, args)?;
+        assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
+    }
+    // A host without the capability gpu: what needs a device is refused by its mode; the status
+    // answers.
+    let start = Start::headless_none();
+    let (mut host, registry) =
+        host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    for name in [
+        "gpu.adapter.list",
+        "gpu.adapter.reread",
+        "gpu.capability.list",
+    ] {
+        let refused = gate.run(ctx.world, name, "{}")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::UNSUPPORTED_IN_MODE),
+            "{name}"
+        );
+    }
+    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    assert_eq!(said.state, "off");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    Ok(())
+}
+
+/// Fixed (format): the command whose dry run is tried.
+const REREAD: &str = "gpu.adapter.reread";
+
+/// A call of `gpu.adapter.reread`, without arguments.
+fn reread_request() -> CallRequest<'static> {
+    CallRequest::json(REREAD, "{}")
+}
+
+/// The answers of a call of `gpu.adapter.reread` through `gate` and of its dry run, on `world`.
+fn reread_and_dry_run(gate: &mut Gate, world: &mut World) -> Outcome<(Envelope, Envelope)> {
+    let called = gate.call(world, reread_request())?;
+    let dry = gate.call(world, reread_request().dry_run())?;
+    Ok((called, dry))
+}
+
+#[test]
+fn a_dry_reread_refuses_as_the_call() -> Outcome {
+    let scheduler = scheduler()?;
+    // Open: the dry run answers its plan, and asks no reading: neither the service of the
+    // module, nor a number, which the first call made after it still gets.
+    let (mut host, registry) = host_with_commands(
+        &P_OPENS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let planned = gate.call(ctx.world, reread_request().dry_run())?;
+    let served = serve_point(&mut host, &mut ctx).served;
+    let called: RereadResult = gate.result(ctx.world, REREAD, "{}")?;
+    assert_eq!(called.reread, 1);
+    assert_eq!(served, 0);
+    assert_eq!(planned.status, Status::Done, "{:?}", planned.error);
+    assert!(planned.result_as::<Plan>().is_some());
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    // Blocked: the dry run refuses as the call does, by the same code, text and advice.
+    let (mut host, registry) = host_with_commands(
+        &P_WAITS,
+        &Start::on(Vec::new()),
+        &scheduler,
+        Capabilities::GPU,
+    )?;
+    let mut world = new_world(&host)?;
+    let mut ctx = installed(&mut host, &mut world)?;
+    let mut gate = Gate::new(&registry)?;
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    // Off: the same.
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(called.error_code(), Some(t3dd_command::codes::MODULE_OFF));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    // Off at the gate too: the same, the text of the module still.
+    registry.set_module_on("gpu", false);
+    let (gated, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
+    assert_eq!(refusal_of(&gated), refusal_of(&called));
+    assert_eq!(refusal_of(&dry), refusal_of(&called));
+    scheduler.stop();
+    Ok(())
+}
+
+/// What the journal says when the open device refuses a threshold of its own allocations.
+const THRESHOLD_REFUSED_SAID: &str = "refused by the open device";
+
+#[test]
+fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
+    let opened = OPENS
+        .open(&Values::default(), None, Kept::default())
+        .map_err(|_| "the device opens")?;
+    let device = &opened.device;
+    let realization: &ReferenceDevice = device
+        .realization()
+        .downcast_ref()
+        .ok_or("a device of the reference backend")?;
+    // The threshold of an allocation of its own, set: taken at once.
+    let set = device.objects.dedicated_min_bytes() + 1;
+    let heap = GpuHeapSettings {
+        dedicated_min_bytes: Some(set),
+        ..GpuHeapSettings::default()
+    };
+    carry_memory_setting(device, &heap);
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
+    // A share the device refuses: the former threshold kept, and said.
+    let refused = GpuHeapSettings {
+        dedicated_min_bytes: None,
+        dedicated_min_permille: *GpuHeapSettings::DEDICATED_MIN_PERMILLE_RANGE.start() - 1,
+        ..GpuHeapSettings::default()
+    };
+    let sequence = t3dd_journal::newest_sequence();
+    carry_memory_setting(device, &refused);
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
+    assert_eq!(
+        journal_lines_after(sequence, GPU_CHANNEL, THRESHOLD_REFUSED_SAID)?,
+        1
+    );
+    // The thresholds of the pressure: half the budget in use is normal under the defaults,
+    // critical once the thresholds come under it, from the next service point on.
+    device.serve_objects();
+    let status = device.memory_status();
+    let used = status.used_bytes.unwrap_or(status.taken_bytes);
+    assert!(used > 0, "the device holds memory of its own");
+    realization.set_budget(used * 2);
+    device.serve_objects();
+    assert_eq!(device.memory_status().pressure, MemoryPressure::Normal);
+    let lowered = GpuMemorySettings {
+        warning_permille: *GpuMemorySettings::WARNING_PERMILLE_RANGE.start(),
+        critical_permille: *GpuMemorySettings::CRITICAL_PERMILLE_RANGE.start(),
+        ..GpuMemorySettings::default()
+    };
+    carry_memory_setting(device, &lowered);
+    device.serve_objects();
+    assert_eq!(device.memory_status().pressure, MemoryPressure::Critical);
+    // The page of the resources listed: opened with its default, then taken at once.
+    assert_eq!(device.list_limit(), GpuMemorySettings::default().list_limit);
+    let paged = GpuMemorySettings {
+        list_limit: *GpuMemorySettings::LIST_LIMIT_RANGE.start(),
+        ..GpuMemorySettings::default()
+    };
+    carry_memory_setting(device, &paged);
+    assert_eq!(device.list_limit(), paged.list_limit);
+    // A set that takes effect elsewhere changes nothing of the device.
+    carry_memory_setting(device, &GpuSettings::default());
+    assert_eq!(device.objects.dedicated_min_bytes(), set);
+    Ok(())
+}
+
+/// The service of the objects by the module `gpu` running: the lots of service a destruction
+/// asks, and those a service point asks for what it left, on a device of the reference backend
+/// the test reaches through the state of the module.
+mod objects_served {
+    use core::sync::atomic::AtomicU64;
+    use std::sync::Weak;
+
+    use t3dd_base::{Rate, RateAnchor};
+    use t3dd_command::{EVENT_PAYLOAD_WORDS, EventSorter, SourceId, TopicId};
+    use t3dd_ecs::StepTime;
+    use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+    use t3dd_module::ServiceRequester;
+    use t3dd_settings::commands::SettingsService;
+    use t3dd_settings::fact_names::GPU_MEMORY_BUDGET_BYTES;
+    use t3dd_settings::{
+        EntryValue, ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
+        Source, WriteRequest,
+    };
+
+    use super::*;
+    use crate::binding::{SamplerDesc, ViewDesc, ViewResource};
+    use crate::commands::memory::{
+        DescriptionResult, MemoryReport, MemoryStatusResult, PRESSURE_CHANGED, QueueListResult,
+        ResourceEntryResult, ResourceListResult, TRIMMED,
+    };
+    use crate::commands::status::NoDevice;
+    use crate::memory::heap::TrimReport;
+    use crate::memory::kinds::{
+        DeviceObject, MemoryKind, Placement, TextureDesc, TextureFormat, TextureUsage,
+    };
+    use crate::model::handles::BufferId;
+    use crate::queue::QueueRole;
+    use crate::reference::CaseContent;
+    use crate::retire::tests::{
+        CreationStop, DEVICE_ENDED, EndLog, SYSTEM_ENDED, budget_read_from, buffer_desc,
+        ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes, reference, stopped_at, view_of,
+    };
+    use crate::settings::memory::{OBJECTS_LOWEST, RETIRE_CAPACITY_LOWEST};
+
+    /// The module `gpu` running, installed in its world, the registry of its commands, and what
+    /// its test reaches through its state: its device and what asks its service. The device is
+    /// declared first, so that a test that fails still lets it go before the module drops it,
+    /// then its system.
+    struct ServingHost {
+        device: Arc<GpuDevice>,
+        requester: ServiceRequester,
+        host: ModuleHost,
+        registry: Arc<Registry>,
+        settings: SettingsService,
+        world: World,
+        scheduler: Scheduler,
+    }
+
+    impl ServingHost {
+        /// The module `gpu` of `present` running, the facts of its opening taken.
+        fn start(present: &'static PresentModule) -> Outcome<Self> {
+            Self::start_with(present, Vec::new())
+        }
+
+        /// The module `gpu` of `present` running with `settings`, the facts of its opening
+        /// taken.
+        fn start_with(
+            present: &'static PresentModule,
+            settings: Vec<Box<dyn SettingSetValue>>,
+        ) -> Outcome<Self> {
+            let scheduler = scheduler()?;
+            let (mut host, registry) =
+                host_with_commands(present, &Start::on(settings), &scheduler, Capabilities::GPU)?;
+            let mut world = new_world(&host)?;
+            installed(&mut host, &mut world)?;
+            facts_of(&host);
+            let device = device_of(&world)?;
+            let requester = requester_of(&world)?;
+            Ok(Self {
+                device,
+                requester,
+                host,
+                registry,
+                settings: gpu_settings()?,
+                world,
+                scheduler,
+            })
+        }
+
+        /// The gate of the commands of its registry.
+        fn gate(&self) -> Outcome<Gate> {
+            Gate::new(&self.registry)
+        }
+
+        /// Writes `value` to the setting `name` from the session, through the registry of the
+        /// settings, then gives the pass to a lot of service, as node S3 takes it: the sets of
+        /// the modules it told.
+        fn change(&mut self, name: &str, value: SettingValue) -> Outcome<u32> {
+            let written = self.settings.apply(
+                WRITE_INVOCATION,
+                SettingsEntry::Write(WriteRequest {
+                    target: SettingTarget::Name(Box::from(name)),
+                    value: EntryValue::Value(value),
+                    source: Source::Session,
+                    dry_run: false,
+                }),
+            );
+            if !matches!(written, ReplyOutcome::Written(Ok(_))) {
+                return Err(format!("{name}: {written:?}").into());
+            }
+            self.settings.close_pass(&self.registry);
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut self.world,
+            };
+            let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
+            Ok(report.settings_told)
+        }
+
+        /// A lot of service of the main track: the modules served in it.
+        fn lot(&mut self) -> u32 {
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut self.world,
+            };
+            serve_point(&mut self.host, &mut ctx).served
+        }
+
+        /// Whether a lot of service is asked.
+        fn asked(&self) -> bool {
+            self.host.board().pending()
+        }
+
+        /// Stops the module, then the scheduler; its device let go first.
+        fn stop(self) {
+            let Self {
+                scheduler,
+                mut host,
+                mut world,
+                device,
+                ..
+            } = self;
+            drop(device);
+            let mut ctx = ServiceContext {
+                track: TRACK,
+                world: &mut world,
+            };
+            host.stop_all(&mut ctx, ChangeCause::HostStop);
+            scheduler.stop();
+        }
+    }
+
+    /// Fixed (structure): the source of calls the settings service of the tests keeps for its
+    /// saves, which no test makes.
+    const SAVES_SOURCE: u32 = 7;
+
+    /// Fixed (structure): the invocation of the writes of settings of the tests, which no
+    /// command makes.
+    const WRITE_INVOCATION: u64 = 1;
+
+    /// The settings service of a game, its registry holding the sets and the keys the module
+    /// declares, frozen.
+    fn gpu_settings() -> Outcome<SettingsService> {
+        let declared = OPENS.declare()?;
+        let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
+        for keyed in declared.keyed_sets() {
+            builder.declare_keys(keyed.name, &keyed.keys);
+        }
+        for set in declared.setting_sets() {
+            builder.add_set(ModuleName("gpu"), set)?;
+        }
+        let (registry, _) = builder.freeze()?;
+        let compiler = registry.profile_compiler();
+        Ok(SettingsService::new(
+            registry,
+            compiler,
+            CallSource::interface(SAVES_SOURCE).id(),
+        ))
+    }
+
+    /// The buffers, the views and the samplers `device` holds.
+    fn held(device: &GpuDevice) -> (u32, u32, u32) {
+        let objects = &device.objects;
+        (
+            objects.buffers.held_count(),
+            objects.views.held_count(),
+            objects.samplers.held_count(),
+        )
+    }
+
+    #[test]
+    fn a_destroyed_object_is_given_back_by_the_running_module() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        assert!(!running.asked());
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The destruction asks a lot of service; the module gives the buffer back in it.
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!(held(&device), before);
+        // Nothing left: nothing asked.
+        assert!(!running.asked());
+        assert_eq!(running.lot(), 0);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_resource_freed_of_its_views_leaves_without_a_new_destroy() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(buffer));
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        device.destroy(DeviceObject::View(view))?;
+        // The lot the destructions asked: the buffer waits on its view, whose case is nulled;
+        // that asks the next lot.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            reference(&device).resource_case(view.index()),
+            Some(CaseContent::NeutralBuffer)
+        );
+        assert!(running.asked());
+        // The view released puts the buffer back, which asks the next lot.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        assert!(running.asked());
+        // The buffer released: nothing left, nothing asked.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!(held(&device), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_view_or_a_sampler_destroyed_alone_is_given_back_by_the_running_module() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let before = held(&device);
+        let view = view_of(&device, ViewResource::Buffer(buffer));
+        let sampler = device.create_sampler(&SamplerDesc::default())?;
+        let realization = reference(&device);
+        device.destroy(DeviceObject::View(view))?;
+        // The lot the destruction asked nulls the case of the view, and asks the next one,
+        // which gives the view back: its case free in its table, nothing more asked.
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            realization.resource_case(view.index()),
+            Some(CaseContent::NeutralBuffer)
+        );
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(!running.asked());
+        // A sampler alone, the same.
+        device.destroy(DeviceObject::Sampler(sampler))?;
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            realization.sampler_case(sampler.index()),
+            Some(CaseContent::NeutralTexture)
+        );
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_wait_on_the_card_asks_no_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let before = held(&device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let named = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(named));
+        let realization = reference(&device);
+        let main = device.queues().native(QueueRole::Main);
+        let submitted = realization.simulate_submission(main);
+        // The view first, so that the lot tries it before the buffer holds the head.
+        device.destroy(DeviceObject::View(view))?;
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        // The card has not reached what both wait for: the lot their destructions asked
+        // refuses to null the case of the view and to release the buffer, and asks nothing
+        // more.
+        assert_eq!(running.lot(), 1);
+        assert!(!running.asked());
+        assert_eq!(running.lot(), 0);
+        assert!(device.resource(DeviceObject::Buffer(buffer)).is_some());
+        assert!(matches!(
+            realization.resource_case(view.index()),
+            Some(CaseContent::Object { .. })
+        ));
+        // The card reaches it, and what sees it asks the service: the buffer leaves and the
+        // case is nulled, which asks the lot that gives the view back.
+        realization.simulate_progress(main, submitted);
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(held(&device).1, before.1);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Where the next creation of a view of the devices of `view_stops` stops.
+    static VIEW_STOP: CreationStop = CreationStop::new();
+
+    /// A card whose creations stop at `VIEW_STOP` once a test arms it.
+    fn view_stops(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(stopped_at(&VIEW_STOP)))
+    }
+
+    static REFUSED_VIEW: GpuModule = GpuModule::new(&[realization(view_stops)], None);
+    static P_REFUSED_VIEW: PresentModule = present(&REFUSED_VIEW);
+
+    /// What a creation stopped at `stop`, made by `create` on another thread, saw on the
+    /// thread of the test: `between` runs once the dependant is taken, before the creation is
+    /// let go to be refused; then the creation's result. Nothing is asserted before the second
+    /// meeting, so that a failure never leaves the other thread waiting; a creation that ends
+    /// without the stop, or a `between` that panics, still makes the meetings it owes.
+    fn refused_meanwhile<T: Send, S>(
+        stop: &CreationStop,
+        create: impl FnOnce() -> Result<T, GpuError> + Send,
+        between: impl FnOnce() -> S,
+    ) -> Outcome<(S, Result<T, GpuError>)> {
+        std::thread::scope(|scope| {
+            let making = scope.spawn(|| {
+                let _owed = stop.creating();
+                create()
+            });
+            stop.meet();
+            let seen = {
+                let _owed = stop.between();
+                between()
+            };
+            let made = making.join().map_err(|_| "the creation stopped panicked")?;
+            Ok((seen, made))
+        })
+    }
+
+    #[test]
+    fn a_view_refused_while_its_resource_retires_gives_the_resource_back() -> Outcome {
+        let mut running = ServingHost::start(&P_REFUSED_VIEW)?;
+        let device = Arc::clone(&running.device);
+        let before = (held(&device), device.memory_status().taken_bytes);
+        let buffer = device.create_buffer(&buffer_desc(own_bytes(&device)), None)?;
+        VIEW_STOP.arm();
+        let view = ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: false,
+        };
+        // The view has taken its dependant on the buffer: the buffer destroyed, the lot its
+        // destruction asked parks it, and asks nothing more.
+        let ((destroyed, served, parked, asked), made) = refused_meanwhile(
+            &VIEW_STOP,
+            || device.create_view(&view),
+            || {
+                let destroyed = device.destroy(DeviceObject::Buffer(buffer));
+                let served = running.lot();
+                (
+                    destroyed,
+                    served,
+                    device.waiting_on_views(),
+                    running.asked(),
+                )
+            },
+        )?;
+        assert_eq!(destroyed, Ok(()));
+        assert_eq!((served, parked, asked), (1, 1, false));
+        // The view refused gives the buffer back aside, which asks the lot that releases it.
+        assert!(matches!(made, Err(GpuError::NativeRefused { .. })));
+        assert_eq!(device.waiting_on_views(), 0);
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        assert_eq!((held(&device), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Where the next creation of a placed resource of the devices of `placement_stops` stops.
+    static PLACEMENT_STOP: CreationStop = CreationStop::new();
+
+    /// A card whose creations stop at `PLACEMENT_STOP` once a test arms it.
+    fn placement_stops(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(stopped_at(&PLACEMENT_STOP)))
+    }
+
+    static REFUSED_PLACEMENT: GpuModule = GpuModule::new(&[realization(placement_stops)], None);
+    static P_REFUSED_PLACEMENT: PresentModule = present(&REFUSED_PLACEMENT);
+
+    /// Fixed (test): the bytes of the heap of the test, which holds its placed buffer.
+    const HEAP_BYTES: u64 = 1 << 20;
+
+    #[test]
+    fn a_placement_refused_while_its_heap_retires_gives_the_heap_back() -> Outcome {
+        let mut running = ServingHost::start(&P_REFUSED_PLACEMENT)?;
+        let device = Arc::clone(&running.device);
+        let before = (held(&device), device.memory_status().taken_bytes);
+        let heap = device.create_heap(&heap_desc(HEAP_BYTES))?;
+        PLACEMENT_STOP.arm();
+        let desc = buffer_desc(256);
+        // The placement has taken its dependant on the heap: the heap destroyed, the lot its
+        // destruction asked parks it, and asks nothing more.
+        let ((destroyed, served, kept, asked), made) = refused_meanwhile(
+            &PLACEMENT_STOP,
+            || device.create_buffer(&desc, Some(Placement { heap, offset: 0 })),
+            || {
+                let destroyed = device.destroy(DeviceObject::Heap(heap));
+                let served = running.lot();
+                let kept = device.resource(DeviceObject::Heap(heap)).is_some();
+                (destroyed, served, kept, running.asked())
+            },
+        )?;
+        assert_eq!(destroyed, Ok(()));
+        assert_eq!((served, kept, asked), (1, true, false));
+        // The placement refused gives the heap back aside, which asks the lot that releases it.
+        assert!(matches!(made, Err(GpuError::NativeRefused { .. })));
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(device.resource(DeviceObject::Heap(heap)), None);
+        assert_eq!((held(&device), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_refused_at_its_first_range_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let heaps = || device.objects.heaps.held_count();
+        let before = (heaps(), device.memory_status().taken_bytes);
+        // The block made for the buffer refuses its first range: the buffer is refused, and the
+        // block, empty, enters the queue of retirements.
+        let blocks = &device.objects.blocks;
+        blocks.refuse_new_take.store(true, Ordering::Relaxed);
+        let refused = device.create_buffer(&buffer_desc(256), None);
+        blocks.refuse_new_take.store(false, Ordering::Relaxed);
+        assert!(refused.is_err());
+        assert_eq!(heaps(), before.0 + 1);
+        // It asks the lot that gives the block back.
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!((heaps(), device.memory_status().taken_bytes), before);
+        assert!(!running.asked());
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_moves` read: the simulated one until a test moves it.
+    static MOVED_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test moves from outside the device.
+    fn budget_moves(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&MOVED_BUDGET)))
+    }
+
+    static MOVES: GpuModule = GpuModule::new(&[realization(budget_moves)], None);
+    static P_MOVES: PresentModule = present(&MOVES);
+
+    #[test]
+    fn a_budget_read_changed_is_published_as_a_fact() -> Outcome {
+        let mut running = ServingHost::start(&P_MOVES)?;
+        // The budget the system gives moves: the next lot of service of the module reads it
+        // and publishes it.
+        let budget = SIMULATED_BUDGET_BYTES / 2;
+        MOVED_BUDGET.store(budget, Ordering::Relaxed);
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        let published = facts_of(&running.host);
+        assert_eq!(
+            published.get(GPU_MEMORY_BUDGET_BYTES),
+            &FactValue::Unsigned(budget)
+        );
+        // The budget unchanged: a lot of service publishes nothing.
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(facts_of(&running.host).len(), 0);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_destruction_and_the_service_it_asks_allocate_nothing() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let device = Arc::clone(&running.device);
+        let round = |running: &mut ServingHost| -> Outcome<(BufferId, u64)> {
+            let buffer = device.create_buffer(&buffer_desc(256), None)?;
+            let view = view_of(&device, ViewResource::Buffer(buffer));
+            let mut refused = 0;
+            let counted = allocation_counter::measure(|| {
+                for object in [DeviceObject::Buffer(buffer), DeviceObject::View(view)] {
+                    refused += usize::from(device.destroy(object).is_err());
+                }
+                // The neutral value, the view (which gives back the buffer parked on it, and
+                // asks), the buffer: each service point asks the next.
+                for _ in 0..3 {
+                    device.serve_objects();
+                }
+            });
+            assert_eq!(refused, 0);
+            assert!(running.asked());
+            running.lot();
+            Ok((buffer, counted.count_total))
+        };
+        // Warm, then once more: the destructions and the service points they ask allocate
+        // nothing on their thread.
+        round(&mut running)?;
+        let (buffer, allocated) = round(&mut running)?;
+        assert_eq!(allocated, 0);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `ends_noted` and of their systems say.
+    static ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `ENDS`.
+    fn ends_noted(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&ENDS)))
+    }
+
+    static ENDING: GpuModule = GpuModule::new(&[realization(ends_noted)], None);
+    static P_ENDING: PresentModule = present(&ENDING);
+
+    /// The device of the module, as the state in `world` reaches it.
+    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
+        Ok(world
+            .resource::<GpuState>()?
+            .device()
+            .map_err(|_| "the state reaches the device of the module")?)
+    }
+
+    /// What asks the service of the module, as the state in `world` holds it.
+    fn requester_of(world: &World) -> Outcome<ServiceRequester> {
+        Ok(world
+            .resource::<GpuState>()?
+            .asked
+            .requester
+            .clone()
+            .ok_or("the state holds what asks the service of the module")?)
+    }
+
+    /// The reference the state in `world` holds to the device of the module: a weak one, the
+    /// strong one taken to make it dropped at once.
+    fn weak_device(world: &World) -> Outcome<Weak<GpuDevice>> {
+        Ok(Arc::downgrade(&device_of(world)?))
+    }
+
+    #[test]
+    fn the_device_drops_before_its_system_on_every_end() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let ended = [DEVICE_ENDED, SYSTEM_ENDED];
+        // The stop: the state taken out of the world, then the module dropped.
+        let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert_eq!(ENDS.taken(), ended, "at the stop");
+        assert!(weak.upgrade().is_none());
+        // A panic at the service point: the module dropped, then its state taken out.
+        let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let weak = weak_device(ctx.world)?;
+        let requester = requester_of(ctx.world)?;
+        ENDS.panic_at_next_service();
+        requester.request();
+        serve_point(&mut host, &mut ctx);
+        assert_eq!(ENDS.taken(), ended, "at the panic");
+        assert!(weak.upgrade().is_none());
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        // The host dropped without a stop: the module dropped, its state left in the world.
+        let mut host = host_of(&P_ENDING, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        let weak = weak_device(&world)?;
+        drop(host);
+        assert_eq!(ENDS.taken(), ended, "at the drop of the host");
+        assert!(weak.upgrade().is_none());
+        assert!(matches!(
+            world.resource::<GpuState>()?.device(),
+            Err(NoDevice::Closed)
+        ));
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn gpu_status_says_what_waits_on_its_views() -> Outcome {
+        let scheduler = scheduler()?;
+        let (mut host, registry) = host_with_commands(
+            &P_OPENS,
+            &Start::on(Vec::new()),
+            &scheduler,
+            Capabilities::GPU,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let mut gate = Gate::new(&registry)?;
+        let waiting = |gate: &mut Gate, world: &mut World| -> Outcome<u32> {
+            let said: GpuStatus = gate.result(world, "gpu.status", "{}")?;
+            Ok(said.retire.waiting_on_views)
+        };
+        let device = device_of(ctx.world)?;
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(buffer));
+        // The buffer destroyed: the lot of service parks it on its view.
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        serve_point(&mut host, &mut ctx);
+        assert_eq!(waiting(&mut gate, ctx.world)?, 1);
+        // The view destroyed and its three lots served (its neutral value, the view, the
+        // buffer): nothing waits.
+        device.destroy(DeviceObject::View(view))?;
+        for _ in 0..3 {
+            serve_point(&mut host, &mut ctx);
+        }
+        assert_eq!(waiting(&mut gate, ctx.world)?, 0);
+        assert_eq!(device.resource(DeviceObject::Buffer(buffer)), None);
+        drop(device);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// Fixed (format): the command of the trim.
+    const TRIM: &str = "gpu.memory.trim";
+
+    /// A block of the device of `running` emptied: its one buffer given back by a lot of
+    /// service. What the memory of the device was then.
+    fn block_emptied(running: &mut ServingHost) -> Outcome<MemoryReport> {
+        let device = Arc::clone(&running.device);
+        let buffer = device.create_buffer(&buffer_desc(256), None)?;
+        device.destroy(DeviceObject::Buffer(buffer))?;
+        running.lot();
+        let report = device.memory_report();
+        assert_eq!((report.blocks, report.block_taken_bytes), (1, 0));
+        Ok(report)
+    }
+
+    /// Fixed (format): the command that says the memory of the device.
+    const STATUS: &str = "gpu.memory.status";
+
+    /// The blocks open and the heaps held, as `gpu.memory.status` says them through `gate`.
+    fn blocks_said(gate: &mut Gate, world: &mut World) -> Outcome<(u32, u32)> {
+        let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
+        Ok((said.blocks, said.heaps))
+    }
+
+    #[test]
+    fn a_trim_answers_what_it_gave_back() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let before = block_emptied(&mut running)?;
+        let counted = (before.blocks, before.heaps);
+        assert_eq!(blocks_said(&mut gate, &mut running.world)?, counted);
+        // The dry run says its bytes and its block, and changes nothing.
+        let planned = gate.call(&mut running.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        let plan = planned
+            .result_as::<Plan>()
+            .ok_or("the dry run answers its plan")?;
+        assert!(
+            plan.summary
+                .starts_with(&format!("{} bytes in 1 empty blocks", before.block_bytes)),
+            "{}",
+            plan.summary
+        );
+        assert_eq!(blocks_said(&mut gate, &mut running.world)?, counted);
+        assert!(!running.asked());
+        // The call trims, answers what it gave back, and asks the lot that gives it back:
+        // after it, the memory counts a block less.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(
+            trimmed,
+            TrimReport {
+                given_back_bytes: before.block_bytes,
+                refused_blocks: 0,
+            }
+        );
+        assert!(running.asked());
+        assert_eq!(running.lot(), 1);
+        assert_eq!(
+            blocks_said(&mut gate, &mut running.world)?,
+            (before.blocks - 1, before.heaps - 1)
+        );
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_trim_says_its_blocks() -> Outcome {
+        let fewest = GpuRetireSettings {
+            capacity: RETIRE_CAPACITY_LOWEST,
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        block_emptied(&mut running)?;
+        fill_the_retire_queue(&running.device);
+        // The queue of retirements full: the block is refused, said, and stays open.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(
+            trimmed,
+            TrimReport {
+                given_back_bytes: 0,
+                refused_blocks: 1,
+            }
+        );
+        assert_eq!(running.device.memory_report().blocks, 1);
+        running.stop();
+        Ok(())
+    }
+
+    /// The five commands of the device, each with arguments it takes.
+    const DEVICE_COMMANDS: [(&str, &str); 5] = [
+        (TRIM, "{}"),
+        (STATUS, "{}"),
+        ("gpu.queue.list", "{}"),
+        (LIST, "{}"),
+        (GET, r#"{"handle":"buffer:0v1"}"#),
+    ];
+
+    #[test]
+    fn the_memory_commands_say_why_they_cannot_answer() -> Outcome {
+        let scheduler = scheduler()?;
+        // What each of the five commands of the device answers on `host`: its code and the
+        // command it advises.
+        let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<Vec<_>> {
+            let mut host = host;
+            let mut world = new_world(&host)?;
+            let mut ctx = installed(&mut host, &mut world)?;
+            let mut gate = Gate::new(registry)?;
+            let mut said = Vec::new();
+            for (name, args) in DEVICE_COMMANDS {
+                let refusal = refusal_of(&gate.run(ctx.world, name, args)?);
+                said.push(refusal.map(|(code, _, hint)| (code, hint)));
+            }
+            host.stop_all(&mut ctx, ChangeCause::HostStop);
+            Ok(said)
+        };
+        let every = |answer| vec![answer; DEVICE_COMMANDS.len()];
+        // Off: no state.
+        let off = Start {
+            on: false,
+            ..Start::on(Vec::new())
+        };
+        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::GPU)?;
+        assert_eq!(
+            refused(host, &registry)?,
+            every(Some((
+                t3dd_command::codes::MODULE_OFF,
+                Some(READ_THE_JOURNAL)
+            )))
+        );
+        // Blocked: no state either.
+        let on = Start::on(Vec::new());
+        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
+        assert_eq!(
+            refused(host, &registry)?,
+            every(Some((
+                t3dd_command::codes::UNAVAILABLE,
+                Some(READ_THE_JOURNAL)
+            )))
+        );
+        // A state without a device: the reason gpu.status says.
+        let headless = Start::headless_none();
+        let (mut host, registry) =
+            host_with_commands(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let mut gate = Gate::new(&registry)?;
+        let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+        // Its detail stays the reason of this host, never the device closed.
+        assert_eq!(
+            (status.state.as_str(), status.detail.as_str()),
+            (
+                "off",
+                "gpu.headless is none: no device in a host without a window"
+            )
+        );
+        let unsupported = Some((
+            t3dd_command::codes::UNSUPPORTED_IN_MODE,
+            status.detail,
+            Some("gpu.status"),
+        ));
+        for (name, args) in DEVICE_COMMANDS {
+            let without = gate.run(ctx.world, name, args)?;
+            assert_eq!(refusal_of(&without), unsupported, "{name}");
+        }
+        let planned = gate.call(ctx.world, CallRequest::json(TRIM, "{}").dry_run())?;
+        assert_eq!(refusal_of(&planned), unsupported);
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        // The host dropped without a stop: the state left in the world reaches a device closed.
+        let (mut host, registry) =
+            host_with_commands(&P_OPENS, &on, &scheduler, Capabilities::GPU)?;
+        let mut world = new_world(&host)?;
+        installed(&mut host, &mut world)?;
+        drop(host);
+        let mut gate = Gate::new(&registry)?;
+        let closed_text = String::from("the device of the module gpu is closed");
+        for (name, args) in DEVICE_COMMANDS {
+            let closed = gate.run(&mut world, name, args)?;
+            assert_eq!(
+                refusal_of(&closed),
+                Some((
+                    t3dd_command::codes::UNAVAILABLE,
+                    closed_text.clone(),
+                    Some("gpu.status")
+                )),
+                "{name}"
+            );
+        }
+        // gpu.status, which the refusals advise, says the device closed in the same words.
+        let status: GpuStatus = gate.result(&mut world, "gpu.status", "{}")?;
+        assert_eq!(
+            (status.state.as_str(), status.detail.as_str()),
+            ("off", closed_text.as_str())
+        );
+        assert!(status.realization.is_empty() && status.hint_command.is_empty());
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_memory_commands_read_the_device_of_the_module() -> Outcome {
+        let scheduler = scheduler()?;
+        let (mut host, registry) = host_with_commands(
+            &P_OPENS,
+            &Start::on(Vec::new()),
+            &scheduler,
+            Capabilities::GPU,
+        )?;
+        let mut world = new_world(&host)?;
+        let mut ctx = installed(&mut host, &mut world)?;
+        let mut gate = Gate::new(&registry)?;
+        // The queues first, before the test reaches the device.
+        let queues: QueueListResult = gate.result(ctx.world, "gpu.queue.list", "{}")?;
+        let roles: Vec<&str> = queues
+            .queues
+            .iter()
+            .map(|queue| queue.role.as_str())
+            .collect();
+        assert_eq!(roles, QueueRole::ALL.map(QueueRole::as_str));
+        let weak = weak_device(ctx.world)?;
+        assert!(weak.strong_count() == 1, "after gpu.queue.list");
+        // A buffer, a texture and its view, made on the device the state reaches; then the
+        // test lets it go: the module alone owns it.
+        let owned = buffer_desc(256);
+        let shaped = made_texture();
+        let (buffer, texture, view) = {
+            let device = weak.upgrade().ok_or("the device of the module is open")?;
+            let buffer = device.create_buffer(&owned, None)?;
+            let texture = device.create_texture(&shaped, None)?;
+            let view = view_of(&device, ViewResource::Texture(texture));
+            (buffer, texture, view)
+        };
+        let alone = |weak: &Weak<GpuDevice>| weak.strong_count() == 1;
+        assert!(alone(&weak));
+        // The memory, without and with groups.
+        let said: MemoryStatusResult = gate.result(ctx.world, STATUS, "{}")?;
+        assert!(said.buffers >= 1 && said.textures >= 1, "{said:?}");
+        assert_eq!(said.groups, None);
+        assert!(alone(&weak), "after {STATUS}");
+        let account = owned.account.stats().name;
+        let said: MemoryStatusResult = gate.result(ctx.world, STATUS, r#"{"by":"account"}"#)?;
+        let group = said
+            .groups
+            .unwrap_or_default()
+            .into_iter()
+            .find(|group| group.key == account)
+            .ok_or("a group of the account of the tests")?;
+        assert_eq!(group.bytes, owned.bytes + shaped.packed_bytes());
+        assert!(alone(&weak), "after {STATUS} by account");
+        // The list: the buffer and the texture of the account.
+        let listed: ResourceListResult =
+            gate.result(ctx.world, LIST, &format!(r#"{{"account":"{account}"}}"#))?;
+        let handles: Vec<&str> = listed
+            .resources
+            .iter()
+            .map(|line| line.handle.as_str())
+            .collect();
+        assert_eq!(
+            handles,
+            [
+                handle_of("buffer", buffer.raw()),
+                handle_of("texture", texture.raw())
+            ]
+        );
+        assert!(alone(&weak), "after {LIST}");
+        // The texture, with the case of its view.
+        let got: ResourceEntryResult = gate.result(
+            ctx.world,
+            GET,
+            &get_args(&handle_of("texture", texture.raw())),
+        )?;
+        assert_eq!(got.views, vec![view.raw().index()]);
+        assert!(alone(&weak), "after {GET}");
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        assert!(weak.upgrade().is_none());
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_seen` read.
+    static SEEN_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test moves from outside the device.
+    fn budget_seen(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&SEEN_BUDGET)))
+    }
+
+    static SEES: GpuModule = GpuModule::new(&[realization(budget_seen)], None);
+    static P_SEES: PresentModule = present(&SEES);
+
+    /// Fixed (test): the share of the budget the memory in use takes in
+    /// `a_memory_setting_changed_while_running_is_seen_through_the_module`: half of it, under
+    /// the default thresholds, over the lowest bound of the warning.
+    const BUDGET_PER_USE: u64 = 2;
+
+    #[test]
+    fn a_memory_setting_changed_while_running_is_seen_through_the_module() -> Outcome {
+        let mut running = ServingHost::start(&P_SEES)?;
+        let mut gate = running.gate()?;
+        let pressure = |gate: &mut Gate, world: &mut World| -> Outcome<String> {
+            let said: MemoryStatusResult = gate.result(world, STATUS, "{}")?;
+            Ok(said.pressure)
+        };
+        // The memory in use at half the budget: normal under the default thresholds.
+        let said: MemoryStatusResult = gate.result(&mut running.world, STATUS, "{}")?;
+        let used = said.used_bytes.unwrap_or(said.taken_bytes);
+        assert!(used > 0, "the device holds memory of its own");
+        SEEN_BUDGET.store(used * BUDGET_PER_USE, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        assert_eq!(pressure(&mut gate, &mut running.world)?, "normal");
+        // The warning lowered by the registry, the module running: after a lot of service, the
+        // memory says the pressure it classes now.
+        let lowest = *GpuMemorySettings::WARNING_PERMILLE_RANGE.start();
+        running.change(
+            "gpu.memory.warning_permille",
+            SettingValue::Unsigned(u64::from(lowest)),
+        )?;
+        running.requester.request();
+        running.lot();
+        assert_eq!(pressure(&mut gate, &mut running.world)?, "warning");
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the most events a test of the memory reads at once; more fails it, never
+    /// cut in silence.
+    const EVENTS_HEARD_AT_MOST: usize = 16;
+
+    /// The words of an event, those not said 0.
+    type Words = [u64; EVENT_PAYLOAD_WORDS];
+
+    /// What a test hears of the two topics of the memory, subscribed before anything is
+    /// emitted.
+    struct Heard {
+        topics: [TopicId; 2],
+        sorter: EventSorter,
+        last: u64,
+    }
+
+    impl Heard {
+        /// Subscribes to the topics of the memory of `registry`, and takes its sorter.
+        fn of(registry: &Registry) -> Outcome<Self> {
+            let topic = |name: &str| {
+                registry
+                    .topic(name)
+                    .ok_or_else(|| format!("no topic {name}"))
+            };
+            let topics = [topic(PRESSURE_CHANGED.name)?, topic(TRIMMED.name)?];
+            registry
+                .subscribe(SourceId::live(1), &topics)
+                .ok_or("the subscription was refused")?;
+            let sorter = registry.event_sorter().ok_or("the sorter was taken")?;
+            Ok(Self {
+                topics,
+                sorter,
+                last: 0,
+            })
+        }
+
+        /// The events heard since the last call, in their order: the name of the topic and the
+        /// words.
+        fn since(&mut self, registry: &Registry) -> Vec<(&'static str, Words)> {
+            registry.sort_events(&mut self.sorter);
+            let read = registry.read_events(&self.topics, self.last, EVENTS_HEARD_AT_MOST + 1);
+            assert!(read.events.len() <= EVENTS_HEARD_AT_MOST);
+            self.last = read.last;
+            read.events
+                .iter()
+                .map(|record| {
+                    let name = if record.topic == self.topics[0].0 {
+                        PRESSURE_CHANGED.name
+                    } else {
+                        TRIMMED.name
+                    };
+                    (name, record.payload)
+                })
+                .collect()
+        }
+
+        /// The events of `gpu.memory.trimmed` heard since the last call: their words.
+        fn trimmed(&mut self, registry: &Registry) -> Vec<Words> {
+            self.since(registry)
+                .into_iter()
+                .filter(|(name, _)| *name == TRIMMED.name)
+                .map(|(_, words)| words)
+                .collect()
+        }
+    }
+
+    /// `words`, the rest 0.
+    fn words(said: &[u64]) -> Words {
+        let mut words = [0; EVENT_PAYLOAD_WORDS];
+        words[..said.len()].copy_from_slice(said);
+        words
+    }
+
+    /// The budget the devices of `budget_pressed` read.
+    static PRESSED_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test lowers from outside the device.
+    fn budget_pressed(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&PRESSED_BUDGET)))
+    }
+
+    static PRESSED: GpuModule = GpuModule::new(&[realization(budget_pressed)], None);
+    static P_PRESSED: PresentModule = present(&PRESSED);
+
+    /// Fixed (test): a budget under anything a device holds.
+    const BUDGET_UNDER_ALL: u64 = 1;
+
+    #[test]
+    fn a_pressure_change_is_emitted_once() -> Outcome {
+        let mut running = ServingHost::start(&P_PRESSED)?;
+        let mut heard = Heard::of(&running.registry)?;
+        // The budget falls under what the device holds: the next lot classes the pressure
+        // critical, and says it once, with what classed it.
+        PRESSED_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        let status = running.device.memory_status();
+        let classed = status.used_bytes.unwrap_or(status.taken_bytes);
+        let read = u64::from(status.used_bytes.is_some());
+        assert_eq!(
+            heard.since(&running.registry),
+            [(
+                PRESSURE_CHANGED.name,
+                words(&[2, BUDGET_UNDER_ALL, classed, read])
+            )]
+        );
+        // Unchanged: a lot of service says nothing.
+        running.requester.request();
+        running.lot();
+        assert_eq!(heard.since(&running.registry), []);
+        running.stop();
+        Ok(())
+    }
+
+    /// The budget the devices of `budget_critical` read.
+    static CRITICAL_BUDGET: AtomicU64 = AtomicU64::new(SIMULATED_BUDGET_BYTES);
+
+    /// A card whose budget a test lowers from outside the device.
+    fn budget_critical(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(budget_read_from(&CRITICAL_BUDGET)))
+    }
+
+    static CRITICAL: GpuModule = GpuModule::new(&[realization(budget_critical)], None);
+    static P_CRITICAL: PresentModule = present(&CRITICAL);
+
+    #[test]
+    fn a_trim_under_critical_pressure_is_emitted() -> Outcome {
+        let mut running = ServingHost::start(&P_CRITICAL)?;
+        let mut heard = Heard::of(&running.registry)?;
+        let before = block_emptied(&mut running)?;
+        // A critical pressure: the next lot gives the empty block back itself, and says it.
+        CRITICAL_BUDGET.store(BUDGET_UNDER_ALL, Ordering::Relaxed);
+        running.requester.request();
+        running.lot();
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[before.block_bytes, 0, 0])]
+        );
+        assert_eq!(running.device.memory_report().blocks, 0);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_trim_by_the_command_is_emitted_once() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let mut heard = Heard::of(&running.registry)?;
+        let before = block_emptied(&mut running)?;
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        // The lot the trim asked says it, once.
+        running.lot();
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[before.block_bytes, 0, 1])]
+        );
+        running.requester.request();
+        running.lot();
+        assert_eq!(heard.trimmed(&running.registry), Vec::<Words>::new());
+        running.stop();
+        Ok(())
+    }
+
+    /// Moves the boundary of `world` past its version by a step that writes nothing: what a
+    /// write made after it is marked at.
+    fn boundary_moved(world: &mut World) -> Outcome {
+        let start = world.version().0.saturating_add(1);
+        let step = VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        };
+        world.open_step(
+            step,
+            StepTime {
+                tick: TickIndex(start),
+                anchor: RateAnchor::at_birth(Rate::new(STEPS_PER_SECOND, 1)?),
+                variable_step: false,
+            },
+        )?;
+        if world.written_in(step, &NodeSet::with_capacity(0)) {
+            return Err("an empty step wrote nothing".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_service_point_without_a_trim_of_the_command_leaves_the_state_unwritten() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let state = running
+            .world
+            .types()
+            .resources()
+            .key_of::<GpuState>()
+            .ok_or("the world declares the state of the module")?;
+        boundary_moved(&mut running.world)?;
+        let written = running.world.resource_version(state);
+        // A lot nothing was deposited for: the state is read, never written.
+        running.requester.request();
+        assert_eq!(running.lot(), 1);
+        assert_eq!(running.world.resource_version(state), written);
+        // A trim deposited, then the boundary moved: the lot that takes it writes the state.
+        block_emptied(&mut running)?;
+        let _: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        boundary_moved(&mut running.world)?;
+        let deposited = running.world.resource_version(state);
+        running.lot();
+        assert!(running.world.resource_version(state) > deposited);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn two_refused_trims_count_their_block_once() -> Outcome {
+        let fewest = GpuRetireSettings {
+            capacity: RETIRE_CAPACITY_LOWEST,
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        let mut heard = Heard::of(&running.registry)?;
+        block_emptied(&mut running)?;
+        fill_the_retire_queue(&running.device);
+        // Two trims before one lot, each refused the same block.
+        for _ in 0..2 {
+            let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+            assert_eq!(trimmed.refused_blocks, 1);
+        }
+        running.lot();
+        assert_eq!(heard.trimmed(&running.registry), [words(&[0, 1, 1])]);
+        running.stop();
+        Ok(())
+    }
+
+    /// What the ends of the devices of `ends_unprepared` and of their systems say.
+    static UNPREPARED_ENDS: EndLog = EndLog::new();
+
+    /// A card whose device and system note their ends in `UNPREPARED_ENDS`.
+    fn ends_unprepared(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ends_noted_in(&UNPREPARED_ENDS)))
+    }
+
+    static UNPREPARED: GpuModule = GpuModule::new(&[realization(ends_unprepared)], None);
+    static P_UNPREPARED: PresentModule = present(&UNPREPARED);
+
+    #[test]
+    fn a_registry_without_the_topics_of_the_module_fails_its_preparation() -> Outcome {
+        let scheduler = scheduler()?;
+        // The registry frozen with the set of the adapters alone.
+        let settings = command_settings();
+        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        builder.add_set(&commands::SET)?;
+        let registry = Arc::new(builder.freeze()?);
+        let Err(error) = host_of(&P_UNPREPARED, &Start::on(Vec::new()), &scheduler, &registry)
+        else {
+            panic!("a preparation without the topics of the module passed");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(t3dd_command::codes::NOT_FOUND.as_str()),
+            "{error}"
+        );
+        // The device it opened dropped before its system.
+        assert_eq!(UNPREPARED_ENDS.taken(), [DEVICE_ENDED, SYSTEM_ENDED]);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn the_topics_of_the_module_enter_the_registry() -> Outcome {
+        let host = ModuleHost::declare(&[&P_OPENS], DIRECTORY, values(), MonotonicClock::start())?;
+        let settings = command_settings();
+        let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host_facts());
+        for (_, declared) in host.declarations() {
+            for set in declared.command_sets() {
+                builder.add_set(set)?;
+            }
+        }
+        let registry = builder.freeze()?;
+        for name in ["gpu.memory.pressure_changed", "gpu.memory.trimmed"] {
+            let payload = registry
+                .topic_decls()
+                .find(|(decl, _)| decl.name == name)
+                .map(|(decl, _)| decl.payload.stable_name);
+            assert_eq!(payload, Some("gpu.event_words"), "{name}");
+        }
+        Ok(())
+    }
+
+    /// Fixed (format): the command that lists the resources.
+    const LIST: &str = "gpu.resource.list";
+    /// Fixed (format): the command that says one resource.
+    const GET: &str = "gpu.resource.get";
+
+    /// The arguments of `gpu.resource.get` for `handle`.
+    fn get_args(handle: &str) -> String {
+        format!(r#"{{"handle":"{handle}"}}"#)
+    }
+
+    /// The handle of a resource of `sort` and of `raw`, as the commands write it.
+    fn handle_of(sort: &str, raw: t3dd_base::RawHandle) -> String {
+        format!("{sort}:{}v{}", raw.index(), raw.generation())
+    }
+
+    /// Fixed (test): the texture `a_resource_is_described_as_it_was_made` makes, each field
+    /// apart from the others: its width, height, levels and layers.
+    const MADE_SHAPE: (u32, u32, u32, u32) = (64, 32, 3, 2);
+
+    /// A texture of `MADE_SHAPE`, of the account and the name of the buffers of the tests.
+    fn made_texture() -> TextureDesc {
+        let owned = buffer_desc(256);
+        let (width, height, mips, layers) = MADE_SHAPE;
+        TextureDesc {
+            width,
+            height,
+            mips,
+            layers,
+            samples: 1,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+            kind: MemoryKind::Device,
+            account: owned.account,
+            name: owned.name,
+        }
+    }
+
+    #[test]
+    fn a_resource_is_described_as_it_was_made() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let owned = buffer_desc(256);
+        let (width, height, mips, layers) = MADE_SHAPE;
+        let texture = device.create_texture(&made_texture(), None)?;
+        let view = view_of(&device, ViewResource::Texture(texture));
+        let buffer = device.create_buffer(&owned, None)?;
+        drop(device);
+        // The texture: its format, its size, its levels, its uses, and the case of its view.
+        let handle = handle_of("texture", texture.raw());
+        let said: ResourceEntryResult = gate.result(&mut running.world, GET, &get_args(&handle))?;
+        assert_eq!(said.entry.handle, handle);
+        assert_eq!(said.entry.kind, "texture");
+        assert_eq!(said.views, vec![view.raw().index()]);
+        assert_eq!(
+            said.description,
+            Some(DescriptionResult {
+                usage: vec!["copy_destination".into(), "shader_read".into()],
+                format: Some("rgba16_float".into()),
+                width: Some(width),
+                height: Some(height),
+                mips: Some(mips),
+                layers: Some(layers),
+                samples: Some(1),
+            })
+        );
+        // A buffer: its uses alone, no view.
+        let said: ResourceEntryResult = gate.result(
+            &mut running.world,
+            GET,
+            &get_args(&handle_of("buffer", buffer.raw())),
+        )?;
+        assert_eq!(
+            said.description,
+            Some(DescriptionResult {
+                usage: vec![
+                    "copy_destination".into(),
+                    "shader_read".into(),
+                    "shader_write".into()
+                ],
+                ..DescriptionResult::default()
+            })
+        );
+        assert_eq!(said.views, Vec::<u32>::new());
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_resource_command_says_its_refusals() -> Outcome {
+        // The fewest buffers, so that a slot given back is soon taken again.
+        let fewest = GpuHandleSettings {
+            max_buffers: Some(OBJECTS_LOWEST),
+            ..GpuHandleSettings::default()
+        };
+        let mut running = ServingHost::start_with(&P_OPENS, vec![Box::new(fewest)])?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let named = device.create_buffer(&buffer_desc(256), None)?;
+        let view = view_of(&device, ViewResource::Buffer(named));
+        // Out of the form, the handle of a view and of a sampler included.
+        let view_handle = handle_of("view", view.raw());
+        for handle in [
+            "buffer",
+            "buffer:1",
+            "buffer:1v0",
+            "buffer:+1v1",
+            "sampler:0v1",
+            view_handle.as_str(),
+        ] {
+            let refused = gate.run(&mut running.world, GET, &get_args(handle))?;
+            assert_eq!(
+                refused.error_code(),
+                Some(t3dd_command::codes::INVALID_ARGUMENTS),
+                "{handle}"
+            );
+        }
+        // A buffer destroyed, given back by a lot of service, its slot taken again: not found.
+        let gone = device.create_buffer(&buffer_desc(256), None)?;
+        device.destroy(DeviceObject::Buffer(gone))?;
+        running.lot();
+        let mut taken_again = false;
+        for _ in 0..OBJECTS_LOWEST {
+            let next = device.create_buffer(&buffer_desc(256), None)?;
+            if next.raw().index() == gone.raw().index() {
+                taken_again = true;
+                break;
+            }
+        }
+        assert!(
+            taken_again,
+            "the slot of the buffer given back is taken again"
+        );
+        let refused = gate.run(
+            &mut running.world,
+            GET,
+            &get_args(&handle_of("buffer", gone.raw())),
+        )?;
+        assert_eq!(
+            refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
+            Some((t3dd_command::codes::NOT_FOUND, Some(LIST)))
+        );
+        // An account no module declared.
+        let refused = gate.run(
+            &mut running.world,
+            LIST,
+            r#"{"account":"no.module.declares.this"}"#,
+        )?;
+        assert_eq!(
+            refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
+            Some((t3dd_command::codes::NOT_FOUND, Some("gpu.memory.status")))
+        );
+        // A page above the highest bound of its setting: refused by the gate.
+        let above = GpuMemorySettings::LIST_LIMIT_RANGE.end() + 1;
+        let refused = gate.run(&mut running.world, LIST, &format!(r#"{{"limit":{above}}}"#))?;
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::INVALID_ARGUMENTS)
+        );
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// Fixed (test): the buffers `a_page_of_resources_follows_its_setting` lists.
+    const LISTED_BUFFERS: usize = 3;
+    /// Fixed (test): the page it sets, under them.
+    const PAGE_SET: u64 = 2;
+
+    #[test]
+    fn a_page_of_resources_follows_its_setting() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let desc = buffer_desc(256);
+        for _ in 0..LISTED_BUFFERS {
+            running.device.create_buffer(&desc, None)?;
+        }
+        // The page set by the registry, the module running.
+        running.change("gpu.memory.list_limit", SettingValue::Unsigned(PAGE_SET))?;
+        let account = desc.account.stats().name;
+        let page =
+            |cursor: u64| format!(r#"{{"kind":"buffer","account":"{account}","cursor":{cursor}}}"#);
+        let first: ResourceListResult = gate.result(&mut running.world, LIST, &page(0))?;
+        assert_eq!(first.resources.len(), usize::try_from(PAGE_SET)?);
+        assert_ne!(first.next_cursor, 0);
+        let second: ResourceListResult =
+            gate.result(&mut running.world, LIST, &page(first.next_cursor))?;
+        assert_eq!(
+            first.resources.len() + second.resources.len(),
+            LISTED_BUFFERS
+        );
+        assert_eq!(second.next_cursor, 0);
+        running.stop();
+        Ok(())
+    }
+}

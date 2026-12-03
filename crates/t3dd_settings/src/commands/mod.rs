@@ -20,6 +20,7 @@
 //!   frozen catalogue and its search (`SettingsSearch`), at S2 on the service, or prepared at
 //!   S2, carried out by a job and applied at S2.
 
+mod admin_writes;
 mod answer;
 mod catalog;
 mod declared;
@@ -38,7 +39,7 @@ mod topics;
 mod work;
 
 pub(crate) use answer::refusal_text;
-pub use catalog::{SchemaBytes, SettingsCatalog, settings_manual};
+pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{
     DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS, UserSettings, declare_sets,

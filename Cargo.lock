@@ -3,16 +3,6 @@
 version = 4
 
 [[package]]
-name = "ab_glyph"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
-dependencies = [
- "ab_glyph_rasterizer",
- "owned_ttf_parser",
-]
-
-[[package]]
 name = "ab_glyph_rasterizer"
 version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -101,12 +91,6 @@ checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
  "rustversion",
 ]
-
-[[package]]
-name = "arrayref"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "arrayvec"
@@ -1420,6 +1404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "memory-stats"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1521,6 +1514,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -2005,15 +2011,6 @@ name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
-
-[[package]]
-name = "owned_ttf_parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
-dependencies = [
- "ttf-parser",
-]
 
 [[package]]
 name = "p0-profilage"
@@ -2633,19 +2630,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "sctk-adwaita"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
-dependencies = [
- "ab_glyph",
- "log",
- "memmap2",
- "smithay-client-toolkit",
- "tiny-skia",
-]
-
-[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2844,12 +2828,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
-name = "strict-num"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
-
-[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3007,6 +2985,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command_macros",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
 ]
@@ -3100,6 +3079,7 @@ name = "t3dd_frame"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "atomic_refcell",
  "rustix 1.1.6",
  "t3dd_alloc",
  "t3dd_base",
@@ -3107,6 +3087,7 @@ dependencies = [
  "t3dd_command",
  "t3dd_ecs",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
@@ -3129,6 +3110,20 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_gpu"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_journal",
+ "t3dd_module",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
 
 [[package]]
 name = "t3dd_gpu_d3d12"
@@ -3137,6 +3132,14 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_gpu_metal"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_gpu_module"
+version = "0.0.0"
+dependencies = [
+ "t3dd_gpu",
+ "t3dd_module",
+]
 
 [[package]]
 name = "t3dd_gpu_vulkan"
@@ -3153,6 +3156,19 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_input"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_module",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
+]
 
 [[package]]
 name = "t3dd_io"
@@ -3173,6 +3189,23 @@ dependencies = [
 [[package]]
 name = "t3dd_lighting"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_link"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "mio",
+ "nix",
+ "serde_json",
+ "socket2",
+ "sysctl",
+ "t3dd_base",
+ "t3dd_command",
+ "t3dd_journal",
+ "t3dd_reflect",
+ "t3dd_settings",
+]
 
 [[package]]
 name = "t3dd_material"
@@ -3225,7 +3258,28 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
  "raw-window-handle",
+ "t3dd_platform",
  "winit",
+]
+
+[[package]]
+name = "t3dd_module"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "boxcar",
+ "loom",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_command",
+ "t3dd_ecs",
+ "t3dd_frame",
+ "t3dd_journal",
+ "t3dd_reflect",
+ "t3dd_settings",
+ "t3dd_tasks",
+ "t3dd_topology",
 ]
 
 [[package]]
@@ -3495,31 +3549,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiny-skia"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab"
-dependencies = [
- "arrayref",
- "arrayvec",
- "bytemuck",
- "cfg-if",
- "log",
- "tiny-skia-path",
-]
-
-[[package]]
-name = "tiny-skia-path"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93"
-dependencies = [
- "arrayref",
- "bytemuck",
- "strict-num",
-]
-
-[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3711,12 +3740,6 @@ dependencies = [
  "cc",
  "windows-targets 0.53.5",
 ]
-
-[[package]]
-name = "ttf-parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typenum"
@@ -4410,7 +4433,6 @@ dependencies = [
  "raw-window-handle",
  "redox_syscall 0.4.1",
  "rustix 0.38.44",
- "sctk-adwaita",
  "smithay-client-toolkit",
  "smol_str",
  "tracing",

@@ -1,0 +1,67 @@
+//! The opening of a device of the reference backend.
+
+use core::any::Any;
+
+use crate::backend::{DeviceBackend, DeviceOptions, RuntimeConstraints};
+use crate::model::capability::GpuCapabilities;
+use crate::model::error::GpuError;
+use crate::model::handles::AdapterId;
+use crate::model::identity::GpuAdapterInfo;
+use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::retire::ReferenceObjects;
+use crate::system::find_adapter;
+
+/// A device of the reference backend: the adapter it simulates, the capabilities it was
+/// opened with and the options it read. Each holds its own state; nothing is shared between
+/// two of them.
+#[derive(Debug)]
+pub struct ReferenceDevice {
+    /// Its native objects, their counters and their cases: given back before its own state.
+    pub(super) objects: ReferenceObjects,
+    /// Its upload ring.
+    pub(super) ring: ReferenceRing,
+    adapter: AdapterId,
+    capabilities: GpuCapabilities,
+    runtime: Option<RuntimeConstraints>,
+}
+
+impl ReferenceDevice {
+    /// The adapter it simulates.
+    pub fn adapter(&self) -> AdapterId {
+        self.adapter
+    }
+
+    /// The capabilities it opened: what the system chose, exactly.
+    pub fn capabilities(&self) -> &GpuCapabilities {
+        &self.capabilities
+    }
+
+    /// What a headset's runtime imposed at its opening.
+    pub fn runtime(&self) -> Option<&RuntimeConstraints> {
+        self.runtime.as_ref()
+    }
+}
+
+impl DeviceBackend for ReferenceDevice {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
+pub(super) fn open(
+    adapters: &[GpuAdapterInfo],
+    adapter: AdapterId,
+    capabilities: &GpuCapabilities,
+    options: &DeviceOptions,
+) -> Result<Box<dyn DeviceBackend>, GpuError> {
+    find_adapter(adapters, adapter)?;
+    let (objects, ring) = objects_of(capabilities, &options.objects)?;
+    Ok(Box::new(ReferenceDevice {
+        objects,
+        ring,
+        adapter,
+        capabilities: *capabilities,
+        runtime: options.runtime.clone(),
+    }))
+}

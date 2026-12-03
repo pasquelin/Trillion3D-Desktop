@@ -20,8 +20,10 @@ mod model;
 mod model_close;
 #[cfg(test)]
 mod model_milestone;
+#[cfg(test)]
+mod model_retire;
 
-pub use api::{InstallRefused, NodeReading};
+pub use api::{GraphCompiler, InstallRefused, NodeReading};
 pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};
 pub use config::{GraphConfig, MOST_GRAPHS, PanicPolicy};
 pub use error::{GraphError, codes};
@@ -42,7 +44,7 @@ pub(crate) use run::{
     wait_for_run,
 };
 pub(crate) use spec::NoInput;
-pub(crate) use table::{GraphCache, GraphRuntime};
+pub(crate) use table::{GraphCache, GraphRuntime, run_retirement};
 
 /// A task of a graph, as its reference carries it (§3.5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

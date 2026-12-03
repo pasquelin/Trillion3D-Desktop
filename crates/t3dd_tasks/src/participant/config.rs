@@ -337,6 +337,8 @@ pub struct SchedulerConfig {
     pub lanes: crate::lane::LaneConfig,
     /// The timers (lot L4).
     pub timers: crate::timer::TimerConfig,
+    /// `task.priming.max_entries`: the cases of the table of the priming tasks, made at start.
+    pub priming_max_entries: u32,
     /// The background jobs (lot L4).
     pub jobs: crate::job::JobConfig,
 }

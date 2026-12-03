@@ -18,6 +18,7 @@ mod history;
 mod jobs;
 mod lot;
 mod play;
+mod replay_confirmation;
 
 use core::any::{Any, TypeId};
 use std::collections::VecDeque;
@@ -799,6 +800,8 @@ pub(crate) fn call_on_track(
 pub(crate) struct RecordingRunner {
     pub(crate) jobs: Mutex<VecDeque<JobTask>>,
     pub(crate) bands: Mutex<Vec<JobPriority>>,
+    /// How many times the registry told it that the handler of a job panicked.
+    pub(crate) panics_told: std::sync::atomic::AtomicUsize,
 }
 
 /// The runner, shared between the registry and the test.
@@ -813,6 +816,12 @@ impl BackgroundRunner for SharedRunner {
             jobs.push_back(job);
         }
         Ok(())
+    }
+
+    fn handler_panicked(&self) {
+        self.0
+            .panics_told
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

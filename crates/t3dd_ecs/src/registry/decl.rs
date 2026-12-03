@@ -719,12 +719,9 @@ mod tests {
         assert_eq!(given.map(|glow| glow.0), Some(0));
         // What a refusal says: a text of its own, or one written by a format.
         let refused = |make: fn() -> ComponentDecl| {
-            std::panic::catch_unwind(make).err().and_then(|panic| {
-                panic
-                    .downcast_ref::<&str>()
-                    .map(|said| (*said).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-            })
+            std::panic::catch_unwind(make)
+                .err()
+                .map(|panic| t3dd_base::panic_text(panic.as_ref()).to_owned())
         };
         assert_eq!(
             refused(|| ComponentDecl::of::<f32>().with_companion::<Note>()).as_deref(),

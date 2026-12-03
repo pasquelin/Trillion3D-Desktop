@@ -182,7 +182,10 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         // A key whose module gives its default names the constant of that default, under the
         // full name of the key (`docs/design/reglages.md`, amendment 20).
-        if let Some(default) = index.key_default(key) {
+        // A default the manifest of its module gives names no constant.
+        if let Some(default) = index.key_default(key)
+            && !super::catalog::given_by_manifest(default.text)
+        {
             for constant in constants_in(default.text) {
                 result
                     .named_constants
@@ -398,11 +401,7 @@ fn default_lacks(
         Err(ReflectError::TooLong | ReflectError::TooShort) => {
             lacks.push("a default within its length");
         }
-        Err(
-            ReflectError::PatternMismatch
-            | ReflectError::PatternUnsupported
-            | ReflectError::PatternTooComplex,
-        ) => lacks.push("a default that matches its pattern"),
+        Err(ReflectError::PatternMismatch) => lacks.push("a default that matches its pattern"),
         Err(_) => lacks.push("a default of the kind of its setting"),
     }
     released.clear();

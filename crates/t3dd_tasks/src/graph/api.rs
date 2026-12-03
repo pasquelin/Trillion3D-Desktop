@@ -5,7 +5,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
 use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
@@ -74,6 +74,40 @@ pub struct NodeReading {
     pub suspended: bool,
 }
 
+/// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`), for a
+/// work of the background that compiles while the owner of the scheduler keeps it. It holds a
+/// copy of the two values it reads from `Scheduler`, which never change once the scheduler
+/// started — the places of the participants, the clock — and compiles as `Scheduler` does;
+/// binding and installing stay with `Scheduler` and the service lot. It holds nothing of the
+/// shared state: kept past the stop, it keeps nothing of the scheduler alive. Its cost: a
+/// copy of a count and of a clock.
+#[derive(Clone, Copy, Debug)]
+pub struct GraphCompiler {
+    participant_slots: usize,
+    clock: MonotonicClock,
+}
+
+impl GraphCompiler {
+    /// Time 1 (§3.7): compiles `spec`, as `Scheduler::compile_graph` does.
+    ///
+    /// # Errors
+    ///
+    /// Those of `Scheduler::compile_graph`.
+    pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
+        compile(spec)
+    }
+
+    /// The places of the participants, as `Scheduler::participant_slots` gives them.
+    pub fn participant_slots(&self) -> usize {
+        self.participant_slots
+    }
+
+    /// The clock of the scheduler, as `Scheduler::clock` gives it.
+    pub fn clock(&self) -> MonotonicClock {
+        self.clock
+    }
+}
+
 impl Scheduler {
     /// Time 1 (§3.7): compiles `spec`, off the frame and without the world. The same spec
     /// always gives the same graph.
@@ -85,6 +119,14 @@ impl Scheduler {
     /// `task.gpu_variant_on_deterministic_node`.
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         compile(spec)
+    }
+
+    /// What compiles a graph without the scheduler in hand: a work of the background holds it.
+    pub fn graph_compiler(&self) -> GraphCompiler {
+        GraphCompiler {
+            participant_slots: self.shared.participant_count(),
+            clock: self.shared.clock,
+        }
     }
 
     /// Reserves a slot of graph (§3.7): the table grows by a segment when it must. Off the

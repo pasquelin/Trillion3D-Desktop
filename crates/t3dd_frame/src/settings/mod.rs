@@ -15,12 +15,20 @@ mod publish;
 mod service;
 
 pub use conductor::{
-    CONDUCTOR_SETS, FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings,
-    FrameMailboxSettings, FrameOutputSettings, FramePacingSettings, FramePipelineSettings,
-    FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
-    FrameWaitSettings,
+    FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+};
+pub use history::{
+    FAMILY_KEYS, FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS,
+    declare_sets_to_show,
 };
 pub use idle::FrameIdleSettings;
+pub use publish::{
+    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
+    FramePublishProbeSettings, FramePublishSettings, PUBLISH_SETS, PUBLISH_THREADS_MOST,
+    publish_threads,
+};
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,
 };

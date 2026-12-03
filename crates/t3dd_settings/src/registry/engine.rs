@@ -3077,6 +3077,7 @@ impl SettingsRegistry {
     /// Resolves again what the facts changed: the platforms whose conditions follow, and the
     /// settings marked.
     fn facts_changed(&mut self, invocation: u64, subscribed: bool, out: &mut VersionOut) {
+        self.facts_generation = self.facts_generation.wrapping_add(1);
         self.apply_platforms(true);
         self.drain(Cause::Fact, invocation, subscribed, out);
     }
@@ -4952,10 +4953,10 @@ fn bounds_refusal(
         ReflectError::TooShort => Refusal::OutOfRange {
             admitted: leaf.length.map_or(Admitted::Nothing, Admitted::Length),
         },
-        ReflectError::PatternMismatch
-        | ReflectError::PatternUnsupported
-        | ReflectError::PatternTooComplex => Refusal::OutOfRange {
-            admitted: leaf.pattern.map_or(Admitted::Nothing, Admitted::Pattern),
+        ReflectError::PatternMismatch => Refusal::OutOfRange {
+            admitted: leaf.pattern.map_or(Admitted::Nothing, |pattern| {
+                Admitted::Pattern(pattern.text())
+            }),
         },
         _ => Refusal::WrongType { expected: kind },
     }

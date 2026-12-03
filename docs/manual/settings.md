@@ -163,6 +163,73 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it.
 
+## Settings marked admin
+
+Some settings decide what a caller may do: they grant scopes (`mcp.grants`), lift a
+confirmation (`mcp.confirm_classes`), decide which file or which facts these values come from
+(`setting.user_file`, `setting.dev_user_dir`, `setting.facts_override`, the limits of the files
+of settings), choose a program the engine runs (`project.cargo.program`, `project.rustc.program`,
+`project.vcs.program`), a folder whose files the engine reads back (`persist.backup_dir`,
+`job.checkpoint_dir`) or a file it writes at a path no command shows (`journal.file`,
+`session.calls_file`, `setting.schema_path`). They are **marked admin**: `setting.describe`
+answers `admin: true`, the schema carries `x-t3dd-admin`, and the reference below says it under
+each of them.
+
+A command writes such a setting only with the scope `admin` of its caller. Without it (an agent
+connected through MCP, a connection of the socket out of a terminal, a host launched with a
+`--grant` that does not hold `admin`), the call **waits for a person, even when its class is
+granted**: it answers `command.needs_confirmation`, with a token and a plan that names the
+setting, the value asked and what the setting decides. A person approves it at the moment
+(`confirmation.approve` with its token, from the editor or a terminal of the host) or refuses it
+(`confirmation.reject`); nothing changes until then, and no setting and no scope other than
+`admin` removes that wait. It counts for every command that sets, clears or moves the value, in
+any source (`setting.set`, `setting.clear`, `setting.user.set`, `setting.user.clear`,
+`setting.save`, `setting.import` with values, `setting.project.set`, `setting.project.clear`,
+`setting.platform.set`, `setting.platform.clear`), for a prefix or `all` that covers such a
+setting (the plan names the settings marked it covers: name the others, or give a narrower
+prefix, to leave them out), and for `setting.fact.simulate` or `setting.fact.clear` of a fact
+their defaults read. `setting.fact.clear` without names gives back every simulated fact, so it
+waits for a person whenever a setting marked admin has a default that reads a fact, whichever
+facts were simulated: name the facts to give back, and it waits only for those such a default
+reads. A dry run of such a call says, for each setting marked admin it covers,
+its value before and after (`name: before to after`, or `name: stays value`), whether the call
+writes it by name, clears it or moves the facts its default reads; nothing is written, and no
+person is asked for a dry run.
+
+Who writes without a confirmation: a connection from a terminal of the host, which holds
+`admin` by default, the editor, and a host launched with `--grant admin`. When no person is
+there (a host without a window, a CI), the call waits `confirmation.ttl_ms`, then answers
+`command.confirmation_expired`, nothing changed.
+
+A setting marked admin takes no value from a profile: the line of a profile that sets one is
+refused when the profiles are read (`setting.profile_admin_setting`, which
+`setting.profile.check` lists) and kept as refused; `setting.profile.create` and
+`setting.profile.set` refuse such a value with the same code, their dry runs too, for every
+caller, one with `admin` included, and write nothing. Its value is written in the player's file,
+the session, `--set` or by a command. A script that holds such a write, called without
+`admin`, is refused before anything plays: call that write alone, and a person confirms it.
+This holds for the write on a line of its own, called by `command.call`, or held by a script
+that a line plays, at any depth; a dry run of it through `command.call` writes nothing, asks
+no one, and lets the script play.
+
+When a person confirms a script given whole, its replay holds the classes its lines ask,
+those of a script given whole that one of them plays included: nothing waits a second time.
+A script that plays another read from a path is the exception: the person saw only the path,
+so its replay holds only the class of each line that waits, never what the reading of the file
+or the lines in it would ask. The classes a replay holds count for every line it plays, those
+of the file included: a line of the file whose class a line the person saw had granted plays
+without a person, and a line of the file that would wait for a person refuses that file. When
+the reading of the file would itself wait for a person, the replay pauses at that line and a
+person is asked: `confirmation.list` shows the request with the job of the replay and its line,
+and `job.status` of the replay shows the token it waits for. Approved, the line plays and the
+replay goes on; refused or not confirmed in time, the line fails, and the replay stops there
+unless `stop_on_error` is off. The job of the replay stays running meanwhile; cancelling it
+(`job.cancel`) withdraws the request. To
+have every line seen by the person who confirms, give the script whole, not its path.
+
+The files read when the program starts and the `--set` of its launch are applied as written:
+they are those of the person who launches it.
+
 ## Commands
 
 Every setting is read and written by the same commands, from the terminal (`t3dd call`), MCP
@@ -286,27 +353,27 @@ of the registry itself. Each module adds its own.
 
 - `setting.author_files`: Whether this build reads and edits the author's TOML files. Off in a shipped game, which reads only its prepared table and the player's file. Why this default: measured, reading the author's TOML files against reading the prepared table.
 - `setting.delta_capacity`: How many changed fields the buffer of one world holds without growing. Why this default: a first choice, to be measured.
-- `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project.
+- `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.event_values`: Whether `setting.changed` carries the former and the new value of a scalar. Why this default: a client that follows the changes need not read each value again.
 - `setting.fact_settle_ms`: How long a fact that gives back resources (more cores, more memory) must hold before it applies; a fact that takes resources away applies at once. Why this default: a first choice, to be measured.
-- `setting.facts_override`: A file of facts read instead of the machine (tests, another kind of machine); empty to read the machine. Why this default: the facts are read on the machine unless a file is given.
-- `setting.file_max_bytes`: The largest settings file, checked before its text is parsed. Why this default: a file of the player holds some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings and keeps a task from parsing without end.
-- `setting.file_max_depth`: How deep objects and lists may nest in a settings file, checked before any value is read. Why this default: the depth serde_json accepts by default, 128, with which the commands read their arguments.
+- `setting.facts_override`: A file of facts read instead of the machine (tests, another kind of machine); empty to read the machine. Why this default: the facts are read on the machine unless a file is given. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
+- `setting.file_max_bytes`: The largest settings file, checked before its text is parsed. Why this default: a file of the player holds some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings and keeps a task from parsing without end. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
+- `setting.file_max_depth`: How deep objects and lists may nest in a settings file, checked before any value is read. Why this default: the depth serde_json accepts by default, 128, with which the commands read their arguments. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.freeze_warn_ms`: Past this time, the journal names the slow steps of building the settings registry. A warning threshold, not a budget. Why this default: what a person perceives as immediate.
 - `setting.list_page_size`: How many entries a page of `setting.list`, of `setting.get` by prefix and of `setting.export` holds when a call gives no limit; `setting.search` has its own, `setting.search_page_size`. Why this default: a page an agent reads in one call without filling its context.
-- `setting.max_list_items`: The longest list a setting holds; a longer list is data, not a setting. Why this default: past a thousand items a list is data, not a setting.
+- `setting.max_list_items`: The longest list a setting holds; a longer list is data, not a setting. Why this default: past a thousand items a list is data, not a setting. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.max_profile_depth`: The longest chain of parents of a profile. Why this default: past eight parents an author no longer reads a chain.
-- `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at.
+- `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.profile_limit_policy`: What happens to a profile value beyond a device limit: brought to the limit with a warning, or refused. Why this default: a profile written for a big machine stays usable on a small one, and says so.
 - `setting.queue_capacity`: How many entries (facts, reloads) may wait for the settings task between two service batches; past it, a caller is told to try again. Why this default: a first choice, to be measured.
 - `setting.schema_directive`: Whether an author's file (TOML) the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. The player's file, in JSON, has no such line. Why this default: one line of comment gives the schema to any editor of TOML.
-- `setting.schema_path`: The schema an author's file (TOML) names on its first line, and where `setting.schema.generate` writes it when a call names no path: a path of the project, relative, without a control character, folders separated by `/` alone, none empty nor `.` nor `..`, its greatest length counted in bytes too, since its text is written after `#:schema` at the head of every new file of the author. Why this default: one schema for every file of the author, kept in the folder the engine keeps in the project, apart from the files it describes.
+- `setting.schema_path`: The schema an author's file (TOML) names on its first line, and where `setting.schema.generate` writes it when a call names no path: a path of the project, relative, without a control character, folders separated by `/` alone, none empty nor `.` nor `..`, its greatest length counted in bytes too, since its text is written after `#:schema` at the head of every new file of the author. Why this default: one schema for every file of the author, kept in the folder the engine keeps in the project, apart from the files it describes. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.search_page_size`: How many hits a page of `setting.search` holds when a call gives no limit. The index of the search is made once, when the registry freezes: a new value applies at the next start of the host. Why this default: the page of setting.list, which it replaces for the search.
 - `setting.strict_files`: Whether a wrong line in a settings file stops the start. Off for a game, which starts with the other lines; the CI turns it on with `--set`. Why this default: a game must not refuse to start for one wrong line; the CI must refuse it.
 - `setting.suggestion_max_distance`: How many edits of one letter still make a name a typo of another. Why this default: one forgotten letter and one swap of two neighbours.
 - `setting.suggestions`: How many names close to an unknown name an answer proposes, at most. Why this default: enough for a typo and a rename, read at a glance.
 - `setting.unreadable_user_file_suffix`: What an unreadable user file is renamed with, before the date: it is set aside, never read again, never removed. Why this default: the name of a file set aside says why: never read again, never removed.
-- `setting.user_file`: The player's file, in JSON, a path in the user's storage. Empty when the system has no configuration folder: nothing of the player is then written. Why this default: the folder of configuration of the user each system defines (Application Support on macOS, the known folder APPDATA on Windows, XDG_CONFIG_HOME of the XDG Base Directory specification on Linux).
+- `setting.user_file`: The player's file, in JSON, a path in the user's storage. Empty when the system has no configuration folder: nothing of the player is then written. Why this default: the folder of configuration of the user each system defines (Application Support on macOS, the known folder APPDATA on Windows, XDG_CONFIG_HOME of the XDG Base Directory specification on Linux). Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.user_save_delay_ms`: How long the player's values stay unchanged before their file is written: dragging a slider writes once, at the end of the gesture. Why this default: a first choice, to be measured.
 
 ### `setting.user`

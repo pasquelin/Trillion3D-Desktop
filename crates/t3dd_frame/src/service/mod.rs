@@ -13,7 +13,9 @@
 //!   the route dated at the first step not planned of their track, those of a profile given
 //!   back at once, the shell of the version given back), the hook of the service lot (the swap
 //!   of the game code), S5 (what the settings service released is freed) and S6 (the deadline
-//!   of the settings service, `next_due`, written in the return of the lot). S1, S2 and the
+//!   of the service of the main track, written in the return of the lot: the nearer of the
+//!   deadline of the settings service, `next_due`, and of the due of service of the modules,
+//!   `MainServiceLoad::modules_due`). S1, S2 and the
 //!   hook are in the graph of the main track only: only its lot carries the service. The nodes
 //!   of the modules and of the scene (S3, S4) belong to their lots. S5 trims the world of the
 //!   track (`World::trim`) when the demand of the lot carries the trim, and only then.
@@ -34,7 +36,7 @@ mod tests;
 pub(crate) use birth::errors::not_prepared as birth_not_prepared;
 pub use birth::{BornTrack, CompiledTrackGraphs, TrackBirth};
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
-pub use template::{CompiledService, ServiceBindRefused, ServiceTemplate};
+pub use template::{CompiledService, ServiceBindRefused, ServicePlace, ServiceTemplate};
 
 /// The codes of the domain `frame` about the graphs of service: the conductor gives them.
 pub mod codes {

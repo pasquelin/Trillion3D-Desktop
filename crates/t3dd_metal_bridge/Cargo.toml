@@ -21,11 +21,11 @@ couche = 2
 design = "docs/design/gpu.md"
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
-# Metal and the presentation layer of the system, and nothing of the engine. It uses no crate
-# of the engine. Its code exists only on the Apple systems that have Metal (macOS, iOS and
-# iPadOS, tvOS, visionOS; not watchOS): the crate is behind the same condition, at the root of
-# `src/lib.rs`, and empty on every other system. No Cargo feature is tied to a
-# platform (DEC-117): the target alone chooses.
+# Metal and the presentation layer of the system, and nothing of the engine. Its library uses
+# no crate of the engine; its tests use `t3dd_platform`. Its code exists only on the Apple
+# systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
+# behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
+# Cargo feature is tied to a platform (DEC-117): the target alone chooses.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
@@ -96,10 +96,13 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 # block; its windows are made by winit, with the
 # options of the window of the editor, so that the binary holds no `unsafe`
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
-# not use it.
+# not use it. The plan of the place of the buttons the binary drives the bridge with is the real
+# one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
+# only, which ships nothing; the library of the crate uses no crate of the engine.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2"] }
 winit = { workspace = true }
+t3dd_platform = { path = "../t3dd_platform" }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).

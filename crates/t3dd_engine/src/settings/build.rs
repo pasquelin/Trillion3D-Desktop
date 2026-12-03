@@ -8,10 +8,7 @@ use t3dd_profiling::{
     ZONE_TEXT_MAX_BYTES_MOST,
 };
 use t3dd_reflect::{
-    PATTERN_INTERVAL_CAPACITY, PATTERN_INTERVAL_CAPACITY_MAX, PATTERN_INTERVAL_CAPACITY_MIN,
-    PATTERN_KEPT_ON_STACK, PATTERN_KEPT_ON_STACK_MAX, PATTERN_KEPT_ON_STACK_MIN,
-    PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN,
-    PATTERN_STACK_ROOM_BYTES, PATTERN_STACK_ROOM_BYTES_MAX, PATTERN_STACK_ROOM_BYTES_MIN, Reflect,
+    PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, Reflect,
 };
 use t3dd_settings::{SettingSetDecl, Settings};
 
@@ -52,37 +49,13 @@ pub struct ReflectSettings {
 #[reflect(name = "reflect.pattern_settings", version = 1, default)]
 #[settings(domain = "reflect.pattern", group = none)]
 pub struct PatternSettings {
-    /// The compiled patterns kept on the stack of a check.
-    #[reflect(range(PATTERN_KEPT_ON_STACK_MIN..=PATTERN_KEPT_ON_STACK_MAX), unit = "count(patterns)")]
-    #[setting(default = compiled(PATTERN_KEPT_ON_STACK), machine = none,
-              origin = "reasoning: a value nests a few patterns; past them a pattern is compiled again",
-              writer = author,
-              takes_effect = build(reason = "the stack of a check is sized when the engine is compiled"))]
-    pub kept_on_stack: u64,
-
-    /// The room a check takes on the stack of its thread.
-    #[reflect(range(PATTERN_STACK_ROOM_BYTES_MIN..=PATTERN_STACK_ROOM_BYTES_MAX), unit = "bytes")]
-    #[setting(default = compiled(PATTERN_STACK_ROOM_BYTES), machine = none,
-              origin = "reasoning: the patterns kept and their programs, with the room of the walk",
-              writer = author,
-              takes_effect = build(reason = "the stack of a check is sized when the engine is compiled"))]
-    pub stack_room_bytes: u64,
-
     /// The instructions of one compiled pattern.
     #[reflect(range(PATTERN_PROGRAM_CAPACITY_MIN..=PATTERN_PROGRAM_CAPACITY_MAX), unit = "count(instructions)")]
     #[setting(default = compiled(PATTERN_PROGRAM_CAPACITY), machine = none,
               origin = "reasoning: the patterns of the engine compile in a few dozen instructions",
               writer = author,
-              takes_effect = build(reason = "a program is a fixed array compiled in"))]
+              takes_effect = build(reason = "the derivation compiles each pattern when its crate compiles"))]
     pub program_capacity: u64,
-
-    /// The intervals of the classes of one compiled pattern.
-    #[reflect(range(PATTERN_INTERVAL_CAPACITY_MIN..=PATTERN_INTERVAL_CAPACITY_MAX), unit = "count(intervals)")]
-    #[setting(default = compiled(PATTERN_INTERVAL_CAPACITY), machine = none,
-              origin = "reasoning: the classes of the patterns of the engine hold a few intervals",
-              writer = author,
-              takes_effect = build(reason = "the intervals are a fixed array compiled in"))]
-    pub interval_capacity: u64,
 }
 
 /// The settings `profiling.*`: what the profiler of this build records.

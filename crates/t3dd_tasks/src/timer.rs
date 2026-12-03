@@ -394,11 +394,13 @@ impl<A: Atomics> TimerWords<A> {
     /// Whether a timer is armed here, its task running or not, its period being changed
     /// (`SETTING`) or not (amendment 24 points 7 and 11).
     pub(crate) fn is_armed(&self) -> bool {
-        matches!(
-            phase_of(self.word.load(Ordering::Acquire)),
-            SETTING | ARMED | FIRING | REARMED | RETIMING
-        )
+        armed_word(self.word.load(Ordering::Acquire))
     }
+}
+
+/// Whether the word `now` of a case holds an armed timer (`TimerWords::is_armed`).
+fn armed_word(now: u64) -> bool {
+    matches!(phase_of(now), SETTING | ARMED | FIRING | REARMED | RETIMING)
 }
 
 /// The deadline of the keeper set from the table (amendment 21 point 12): a barrier, the
@@ -622,6 +624,33 @@ pub(crate) fn disarm_timer(shared: &Shared, handle: TimerHandle, poser: Option<u
     if disarmed {
         table_changed::<Hardware>(&table.version);
         settle(shared, poser);
+    }
+    disarmed
+}
+
+/// Disarms every timer armed of the module `module` (`TaskOpener::close_owned`): how many it
+/// disarmed. Off the frame: one walk of the cases, atomic reads; the case of
+/// `wake_service_at` belongs to no module.
+pub(crate) fn close_owned_timers(shared: &Shared, module: ModuleName) -> u32 {
+    let table = &shared.timers;
+    let mut disarmed = 0_u32;
+    for case in table.armable() {
+        let now = case.words.word.load(Ordering::Acquire);
+        if !armed_word(now) {
+            continue;
+        }
+        // The entry read after the word: a case freed and taken again meanwhile has another
+        // generation, which the disarm refuses.
+        let Some(entry) = copy_cell(&case.entry) else {
+            continue;
+        };
+        if entry.module == module && case.words.disarm(generation_of(now)) {
+            disarmed = disarmed.saturating_add(1);
+        }
+    }
+    if disarmed > 0 {
+        table_changed::<Hardware>(&table.version);
+        settle(shared, None);
     }
     disarmed
 }

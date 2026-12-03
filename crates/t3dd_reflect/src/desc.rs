@@ -5,6 +5,7 @@
 
 use t3dd_base::{ColorSpace, TimecodeFormat};
 
+use crate::pattern::TextPattern;
 use crate::reflect::{Reflect, Reflected, desc_of};
 use crate::shape::shape_hash;
 use crate::texts::{FieldTexts, TypeTexts, VariantTexts};
@@ -419,8 +420,8 @@ pub struct FieldDesc {
     pub range: Option<NumericRange>,
     /// The bounds of the length of a text or a list.
     pub length: Option<LengthRange>,
-    /// The pattern a text matches (the subset of `pattern`).
-    pub pattern: Option<&'static str>,
+    /// The pattern a text matches, compiled with the crate that writes it.
+    pub pattern: Option<&'static TextPattern>,
     /// The unit of the quantity.
     pub unit: Option<Unit>,
     /// The color space a color is written and read in.
@@ -492,8 +493,9 @@ impl FieldDesc {
         }
     }
 
-    /// With a pattern.
-    pub const fn with_pattern(self, pattern: &'static str) -> Self {
+    /// With a pattern, compiled with the crate that writes it: by `text_pattern!` for a
+    /// descriptor written by hand.
+    pub const fn with_pattern(self, pattern: &'static TextPattern) -> Self {
         Self {
             pattern: Some(pattern),
             ..self

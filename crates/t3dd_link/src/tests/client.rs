@@ -1,0 +1,107 @@
+//! The client against a host played by the test: a read that runs out of time before an answer
+//! keeps the connection, one that runs out within an answer breaks it, never reading a false
+//! message; an attach to a host that never welcomes gives up.
+
+use std::sync::mpsc;
+
+use super::*;
+
+/// Fixed (structure): how long a read of these tests waits for a host that, by the test's own
+/// word, sends nothing meanwhile: its end is certain, never a race.
+const SILENT_READ: Duration = Duration::from_millis(10);
+
+/// Fixed (structure): the length of the envelope of the answers of the played host.
+const ENVELOPE_BYTES: usize = 64;
+
+/// Fixed (structure): the length of a name of a client past what the two buffers of a socket
+/// hold together.
+const GREETING_PAST_THE_SOCKETS: usize = 1 << 20;
+
+/// Writes after `out` an answer to the call `id`, its envelope of `ENVELOPE_BYTES` bytes.
+fn push_answer(out: &mut Vec<u8>, id: u64) {
+    let mut answer = wire::start_answer(out, id);
+    let body = answer.body();
+    body.resize(body.len() + ENVELOPE_BYTES, b' ');
+    assert!(answer.end(u64::MAX));
+}
+
+#[test]
+fn a_read_that_runs_out_within_an_answer_breaks_the_link() -> Outcome {
+    let played = PlayedHost::new("runs-out", LinkSettings::default().max_message_bytes)?;
+    let (tell, told) = mpsc::channel::<()>();
+    let (sent, heard) = mpsc::channel::<()>();
+    let host = played.serve(move |stream| {
+        welcome(stream)?;
+        // Silent until the test says, then a whole answer.
+        told.recv().map_err(std::io::Error::other)?;
+        let mut whole = Vec::new();
+        push_answer(&mut whole, 0);
+        send_raw(stream, &whole)?;
+        // Then the first half of an answer, and silence.
+        told.recv().map_err(std::io::Error::other)?;
+        let mut half = Vec::new();
+        push_answer(&mut half, 1);
+        half.truncate(half.len() / 2);
+        send_raw(stream, &half)?;
+        sent.send(()).map_err(std::io::Error::other)?;
+        ended(stream)
+    });
+    let mut client = played.attach(&ClientIdentity::default())?;
+    // No answer begun within the time of a read: said so, and the connection goes on.
+    client.set_read_timeout(Some(SILENT_READ))?;
+    assert!(matches!(client.receive(), Err(LinkError::TimedOut)));
+    client.set_read_timeout(Some(READ_GUARD))?;
+    tell.send(())?;
+    assert_eq!(client.receive()?.id, Some(0));
+    // An answer that stops halfway: the link is broken, never a message read from its middle.
+    tell.send(())?;
+    heard.recv()?;
+    client.set_read_timeout(Some(SILENT_READ))?;
+    assert!(matches!(client.receive(), Err(LinkError::Interrupted)));
+    // The client closed the connection: the host reads its end while the client still lives.
+    assert!(host.join().map_err(|_| "the played host panicked")??);
+    drop(client);
+    Ok(())
+}
+
+#[test]
+fn a_busy_refusal_before_the_greeting_is_written_is_read() -> Outcome {
+    let played = PlayedHost::new("busy", LinkSettings::default().max_message_bytes)?;
+    // A host whose every place is taken: it refuses at once, and closes, reading nothing.
+    let host = played.serve_unread(|stream| {
+        let mut refusal = Vec::new();
+        wire::write_refused(&mut refusal, None, "command.busy", "every place is taken");
+        send_raw(stream, &refusal)?;
+        Ok(true)
+    });
+    // A greeting longer than what the sockets hold: its write fails once the host is gone, and
+    // what the host said is read all the same.
+    let identity = ClientIdentity {
+        client: "c".repeat(GREETING_PAST_THE_SOCKETS),
+        ..ClientIdentity::default()
+    };
+    let attached = played.attach(&identity);
+    assert!(host.join().map_err(|_| "the played host panicked")??);
+    assert!(
+        matches!(&attached, Err(LinkError::Refused { code, .. }) if code == "command.busy"),
+        "{attached:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
+    let played = PlayedHost::new("silent", LinkSettings::default().max_message_bytes)?;
+    // A host that reads the greeting, then says nothing until the client goes.
+    let host = played.serve(ended);
+    let identity = ClientIdentity {
+        wait: Some(SILENT_READ),
+        ..ClientIdentity::default()
+    };
+    assert!(matches!(
+        played.attach(&identity),
+        Err(LinkError::NotWelcomed)
+    ));
+    assert!(host.join().map_err(|_| "the played host panicked")??);
+    Ok(())
+}

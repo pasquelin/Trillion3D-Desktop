@@ -1,5 +1,6 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
-//! crate counts in, and the one reading of a numeric build setting.
+//! crate counts in, the one reading of a numeric build setting, and the one reading of the
+//! text of a caught panic.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -27,6 +28,7 @@ mod label;
 mod message;
 mod module;
 pub mod noise;
+mod panic_text;
 mod rate;
 #[cfg(test)]
 mod test_support;
@@ -53,7 +55,7 @@ pub use extension::{
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
-    ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
+    ASSET_ID_TEXT_BYTES, AssetId, DisplayKey, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
 pub use label::{
@@ -63,6 +65,7 @@ pub use label::{
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+pub use panic_text::panic_text;
 pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,

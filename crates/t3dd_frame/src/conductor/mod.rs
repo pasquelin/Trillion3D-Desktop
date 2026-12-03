@@ -1,7 +1,7 @@
 //! The conductor: its cycle, its waiters and their precision, the handle that wakes it,
 //! the completion port and its end-of-run hooks, the lots it launches and their
-//! back-pressure, the track hook, the lockstep cycle, the output stages and their load,
-//! and the mode driven by a host, which never waits.
+//! back-pressure, the track hook, the lockstep cycle, the output stages and their load, the
+//! images the system asks for, and the mode driven by a host, which never waits.
 //!
 //! `docs/design/frame.md` §3.5, §3.6, §3.8, §3.15, §3.16, §3.17.
 //!
@@ -24,6 +24,7 @@ mod lot;
 mod mail;
 mod output;
 mod port;
+mod request;
 mod service;
 mod waiter;
 
@@ -44,8 +45,12 @@ pub use lot::{
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
 pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
+pub use request::ImageRequestHandle;
 pub use service::{NoServices, ServiceBundle, ServiceDemand, ServiceSource};
-pub use waiter::{ConductorWaiter, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
+pub use waiter::{
+    ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
+    WakeCause, WakeHandle,
+};
 
 /// The codes of the domain `frame` that the conductor gives.
 pub mod codes {

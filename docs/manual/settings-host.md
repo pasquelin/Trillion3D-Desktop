@@ -52,6 +52,11 @@ instance, in a client that takes a command and its arguments:
 Any other argument is refused, by name: nothing is ignored in silence. Each form also accepts
 `--flag=value`.
 
+Writing `mcp.grants` or `mcp.confirm_classes`, like any setting marked admin (see the manual of
+the settings), needs the scope `admin`: without it, the write waits for a person who confirms it
+at the moment. This host has no person to confirm: such a write is never applied. To change
+these settings, launch the host with `--grant admin`, or write the player's file by hand.
+
 ## What it reads at the start
 
 In this order, the strongest last:
@@ -87,9 +92,12 @@ folder of the program. A path outside these folders is refused.
 A file that cannot be read, or a value out of its bounds, is said on the standard error and in
 the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
 says the file, the line, the column and the admitted range, and the program returns a failure.
-A start refused writes nothing on the standard output. A player's file that is no file of
-settings at all (past `setting.file_max_bytes` as the project, the session and the command
-line set it, or not UTF-8) is also set aside when the host starts, unless
+A start refused writes nothing on the standard output. One host runs at a time in a program: a
+second start while one runs is refused first, before anything is read or touched
+(`engine.host_already_running`, naming the kind and profile of the host that runs); once that
+host has stopped, another starts, and the journal wakes the loop of the new one. A player's
+file that is no file of settings at all (past `setting.file_max_bytes` as the project, the
+session and the command line set it, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
 `setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
 a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never
@@ -143,6 +151,7 @@ a person, never from the engine itself.
 |----------|--------------|
 | the settings of `memory.*`, `journal.*`, `name.*`, of the commands and `setting.*` that take effect at once (`setting.describe` says it of each) | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once; `name.max_bytes` holds for the names interned after it |
 | `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
+| `engine.service_only.drain_retry_us` | the next time the loop goes to sleep: the delay after which a drain of the journal the scheduler refused is posted again. By default it follows the budget of a lot, never under 100 µs |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once. A critical threshold above the threshold of the warning, however it comes (written, or by a rule that follows a share, a ceiling or the memory allowed), is refused at the write |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
 | a setting that takes effect at the next launch (`reload(host)`, such as `id.session_seed`, `journal.history_records`, `name.intern_shards`) | kept and listed by `setting.pending.list`; in force at the next start when it was written into a file (`setting.project.set`, `setting.user.set`); a value of the session ends with the program |
@@ -153,17 +162,26 @@ a person, never from the engine itself.
 
 `engine.host.status` answers what the host's loop and its server did: the lots run, those that
 changed a set, the times the loop slept (each counted once it woke to work) and the times the
-registry called its wake, whether it serves, and the counters of the server's gate (envelopes
-no call waited for, rounds and sleeps of its router, calls waiting for a place).
+registry called its wake, the times the journal woke it (`journal_wakes`) and the drains of
+the journal the loop posted (`drains_posted`), whether it serves, and the counters of the
+server's gate (envelopes no call waited for, rounds and sleeps of its router, calls waiting for
+a place). At rest, each lot follows a sleep: a wake of the journal runs no lot and counts no
+sleep, the loop posts the drain on its way back to sleep; nor does a drain posted again after a
+refusal of the scheduler, which counts in `drains_posted` once posted.
 
 ## What it costs
 
 - **At rest**, the program sleeps: no timer runs to see a call. Its service loop runs when a
   call arrives (the registry wakes it the moment the call is queued), when a job ends or room is
-  made for an answer, when the journal receives a record, when a task of the service gives back
-  what it read, or at its next due: a delayed save of the player's file, and the reading of the
-  memory pressure, whose interval grows while nothing happens (none with
-  `memory.pressure.poll_interval_ms = 0`).
+  made for an answer, when a task of the service gives back what it read, or at its next due: a
+  delayed save of the player's file, and the reading of the memory pressure, whose interval
+  grows while nothing happens (none with `memory.pressure.poll_interval_ms = 0`). The first
+  record of the journal written at rest wakes the loop too, which posts the drain of the journal
+  and sleeps again, without running a lot.
+- **A drain of the journal the scheduler refuses** (its queue of the service, or its reserve of
+  tasks, full) is posted again `engine.service_only.drain_retry_us` later: the loop wakes at
+  that delay, posts the drain and sleeps again, still without running a lot. It wakes so only
+  while the refusal lasts; the records of the journal wait in their rings until then.
 - **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
   at the lot the call wakes, within a lot of the loop.
 - **The workers of the service** of this host take the class `economy` where the machine has

@@ -46,6 +46,7 @@ mod apple {
     use core::time::Duration;
     use std::time::Instant;
 
+    use objc2::MainThreadOnly;
     use objc2::rc::Retained;
     use objc2::runtime::NSObjectProtocol;
     use objc2_app_kit::{
@@ -54,10 +55,16 @@ mod apple {
     };
     use objc2_foundation::{NSPoint, NSRect};
     use t3dd_metal_bridge::{
-        BarState, BridgeError, ButtonRow, ButtonsPlacement, FullScreenHead, HeadAnswer,
-        HeadGivenBack, MainThreadMarker, TitleBarPlace, hold_full_screen_head,
-        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
-        show_full_screen_signs,
+        BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, FullScreenHead, HeadAnswer,
+        HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep, HeadWrite, HeldBarRead,
+        MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead, TitleBarStep,
+        TitleBarWrite, UnheldWhy, hold_full_screen_head, place_system_buttons, read_menu_band,
+        release_full_screen_head, restore_system_buttons, show_full_screen_signs,
+    };
+    use t3dd_platform::{
+        ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
+        HeadReading, HeldBarReading, PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision,
+        TitleBarReading, TitleBarWriting, button_group,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -75,13 +82,15 @@ mod apple {
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
-    /// tolerance of half a point.
-    const ROW: ButtonRow = ButtonRow {
+    /// tolerance of half a point beside it.
+    const ROW: SystemButtonsRow = SystemButtonsRow {
         top_pt: 6.0,
         height_pt: 40.0,
         left_pt: 6.0,
-        tolerance_pt: 0.5,
     };
+
+    /// How far a frame read may be from its target and still be at it, in points.
+    const TOLERANCE: f64 = 0.5;
 
     /// The middle of the row, in points down from the window's top.
     const ROW_CENTRE: f64 = ROW.top_pt + ROW.height_pt / 2.0;
@@ -91,7 +100,7 @@ mod apple {
 
     /// A row of the same height that ends lower (at 52 points): the one placed before the row of
     /// the header when the header gets lower (presentation.md 15.13 (d)).
-    const ROW_ENDING_LOWER: ButtonRow = ButtonRow {
+    const ROW_ENDING_LOWER: SystemButtonsRow = SystemButtonsRow {
         top_pt: 12.0,
         ..ROW
     };
@@ -157,7 +166,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 25] = [
+    const TESTS: [Test<Body>; 30] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -259,6 +268,11 @@ mod apple {
             body: Body::WithSession(full_screen_head_second_call_writes_nothing),
         },
         Test {
+            name: "full_screen_head_raise_undone",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_raise_undone),
+        },
+        Test {
             name: "full_screen_head_signs_follow_the_pointer",
             allocation: false,
             body: Body::WithSession(full_screen_head_signs_follow_the_pointer),
@@ -267,6 +281,21 @@ mod apple {
             name: "full_screen_head_given_back_then_system_buttons_back",
             allocation: false,
             body: Body::WithSession(full_screen_head_given_back_then_system_buttons_back),
+        },
+        Test {
+            name: "full_screen_head_one_set_of_buttons_after_the_full_screen",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_one_set_of_buttons_after_the_full_screen),
+        },
+        Test {
+            name: "full_screen_head_given_back_after_close",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_given_back_after_close),
+        },
+        Test {
+            name: "full_screen_head_dropped_gives_back_all_the_same",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_dropped_gives_back_all_the_same),
         },
         Test {
             name: "full_screen_head_buttons_act",
@@ -283,22 +312,210 @@ mod apple {
             allocation: true,
             body: Body::WithSession(full_screen_head_signs_allocate_nothing),
         },
+        Test {
+            name: "title_bar_guard_round_trip_exact",
+            allocation: false,
+            body: Body::WithSession(title_bar_guard_round_trip_exact),
+        },
     ];
 
-    /// The windows the loop of events makes, and the changes of focus it saw.
+    /// The plan the tests drive the bridge with: the real one, of `t3dd_platform`, its fields
+    /// copied from one type to the other and back, nothing computed (presentation.md 16.16 (c)).
+    enum RealPlan {
+        /// A placement in a row.
+        Row(ButtonsOnRow),
+        /// A putting back of a place kept.
+        Back(PlaceBack),
+    }
+
+    impl RealPlan {
+        /// The placement in `row`, at the tolerance of the tests.
+        fn on(row: &SystemButtonsRow) -> Self {
+            RealPlan::Row(ButtonsOnRow::new(*row, TOLERANCE))
+        }
+    }
+
+    fn reading(read: &TitleBarRead) -> TitleBarReading {
+        TitleBarReading {
+            window_pt: read.window_pt,
+            container_pt: read.container_pt,
+            container_in_frame_pt: read.container_in_frame_pt,
+            buttons_pt: read.buttons_pt,
+        }
+    }
+
+    fn writing(write: TitleBarWriting) -> TitleBarWrite {
+        TitleBarWrite {
+            container_pt: write.container_pt,
+            origins_pt: write.origins_pt,
+        }
+    }
+
+    impl TitleBarPlan for RealPlan {
+        fn judge_alone(&mut self) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.judge_alone(),
+                RealPlan::Back(plan) => plan.judge_alone(),
+            }
+        }
+
+        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+            let read = reading(read);
+            let kept = kept.map(|kept| PlaceKept {
+                height_pt: kept.height_pt,
+                from_right: kept.from_right,
+                offsets_pt: kept.offsets_pt,
+            });
+            let decision = match self {
+                RealPlan::Row(plan) => plan.first(&read),
+                RealPlan::Back(plan) => plan.first(&read, kept.as_ref()),
+            };
+            match decision {
+                TitleBarDecision::Refused => TitleBarStep::Refused,
+                TitleBarDecision::OtherForm => TitleBarStep::OtherForm,
+                TitleBarDecision::Keep => TitleBarStep::Keep,
+                TitleBarDecision::Write { write, before } => TitleBarStep::Write {
+                    write: writing(write),
+                    before: PlaceNumbers {
+                        height_pt: before.height_pt,
+                        from_right: before.from_right,
+                        offsets_pt: before.offsets_pt,
+                    },
+                },
+            }
+        }
+
+        fn holds(&mut self, back: &TitleBarRead) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.holds(&reading(back)),
+                RealPlan::Back(plan) => plan.holds(&reading(back)),
+            }
+        }
+
+        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+            writing(match self {
+                RealPlan::Row(plan) => plan.put_back(&reading(now)),
+                RealPlan::Back(plan) => plan.put_back(&reading(now)),
+            })
+        }
+
+        fn as_before(&mut self, back: &TitleBarRead) -> bool {
+            match self {
+                RealPlan::Row(plan) => plan.as_before(&reading(back)),
+                RealPlan::Back(plan) => plan.as_before(&reading(back)),
+            }
+        }
+    }
+
+    /// The plan of the head the tests drive the bridge with: the real one, of `t3dd_platform`, its
+    /// fields copied from one type to the other and back, nothing computed (presentation.md
+    /// 16.16 (c)).
+    struct RealHead(HeadOnRow);
+
+    impl RealHead {
+        /// The head held in the row of the tests, at their tolerance.
+        fn on_row() -> Self {
+            RealHead(HeadOnRow::new(ROW, TOLERANCE))
+        }
+    }
+
+    fn bar_values(values: BarValues) -> DetachedBarValues {
+        DetachedBarValues {
+            hidden: values.hidden,
+            ignores_mouse: values.ignores_mouse,
+        }
+    }
+
+    fn bar_values_back(values: DetachedBarValues) -> BarValues {
+        BarValues {
+            hidden: values.hidden,
+            ignores_mouse: values.ignores_mouse,
+        }
+    }
+
+    impl HeadPlan for RealHead {
+        fn judge_alone(&mut self) -> bool {
+            self.0.judge_alone()
+        }
+
+        fn first(&mut self, read: &HeadRead) -> HeadStep {
+            let reading = HeadReading {
+                window_pt: read.window_pt,
+                system_buttons_pt: read.system_buttons_pt,
+                buttons_pt: read.buttons_pt,
+                made: read.made,
+                minimise_enabled: read.minimise_enabled,
+                covered: read.covered,
+                bar: match read.bar {
+                    BarRead::Guarded(values) => DetachedBarReading::Guarded(bar_values(values)),
+                    BarRead::NotFound => DetachedBarReading::NotFound,
+                    BarRead::InWindow => DetachedBarReading::InWindow,
+                },
+                held_bar: match read.held_bar {
+                    HeldBarRead::None => HeldBarReading::None,
+                    HeldBarRead::Held {
+                        same_window,
+                        same_content,
+                        kept,
+                    } => HeldBarReading::Held {
+                        same_window,
+                        same_content,
+                        kept: bar_values(kept),
+                    },
+                },
+            };
+            match self.0.first(&reading) {
+                HeadDecision::Refused => HeadStep::Refused,
+                HeadDecision::NoSystemGap => HeadStep::Unheld(UnheldWhy::NoSystemGap),
+                HeadDecision::Keep => HeadStep::Keep,
+                HeadDecision::Write(write) => HeadStep::Write(HeadWrite {
+                    origins_pt: write.origins_pt,
+                    raise: write.raise,
+                    grey_minimise: write.grey_minimise,
+                    hide_bar: write.hide_bar,
+                    keep_bar: write.keep_bar.map(bar_values_back),
+                    give_back_held: write.give_back_held,
+                }),
+            }
+        }
+
+        fn holds(&mut self, back: &HeadBack) -> bool {
+            self.0.holds(&HeadReadBack {
+                buttons_pt: back.buttons_pt,
+                covered: back.covered,
+            })
+        }
+    }
+
+    /// The windows the loop of events makes, the changes of focus it saw, the windows it saw
+    /// destroyed, and the count of the events at which a caller asks for the buttons again
+    /// (presentation.md 15.4: a new size, a new scale, a new theme, the focus).
     #[derive(Default)]
     struct Windows {
         asked: Option<WindowAttributes>,
         made: Option<Result<Window, String>>,
         focus: Vec<(WindowId, bool)>,
+        destroyed: Vec<WindowId>,
+        layout_events: u32,
     }
 
     impl ApplicationHandler for Windows {
         fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
         fn window_event(&mut self, _loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-            if let WindowEvent::Focused(focused) = event {
-                self.focus.push((id, focused));
+            if matches!(
+                event,
+                WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+                    | WindowEvent::ThemeChanged(_)
+                    | WindowEvent::Focused(_)
+            ) {
+                self.layout_events += 1;
+            }
+            match event {
+                WindowEvent::Focused(focused) => self.focus.push((id, focused)),
+                WindowEvent::Destroyed => self.destroyed.push(id),
+                _ => {}
             }
         }
 
@@ -377,6 +594,17 @@ mod apple {
 
         /// Runs the loop until the window's frame has stayed the same for `turns` turns.
         fn still_for(&mut self, window: &NSWindow, turns: u32) -> Result<(), String> {
+            self.still_for_each_turn(window, turns, &mut |_| Ok(()))
+        }
+
+        /// Runs the loop until the window's frame has stayed the same for `turns` turns,
+        /// `each_turn` run after each turn.
+        fn still_for_each_turn(
+            &mut self,
+            window: &NSWindow,
+            turns: u32,
+            each_turn: &mut dyn FnMut(&mut Self) -> Result<(), String>,
+        ) -> Result<(), String> {
             let start = Instant::now();
             let mut last = window.frame();
             let mut same = 0;
@@ -385,6 +613,7 @@ mod apple {
                     return Err("the window never stood still".to_owned());
                 }
                 self.turn()?;
+                each_turn(self)?;
                 let now = window.frame();
                 same = if now == last { same + 1 } else { 0 };
                 last = now;
@@ -415,6 +644,17 @@ mod apple {
         /// does, its animation done. A change AppKit gives up (another animation under way, such
         /// as the change of space of a window just shown) is asked again; the delay bounds a fault.
         fn full_screen(&mut self, made: &Made, on: bool) -> Result<(), String> {
+            self.full_screen_each_turn(made, on, &mut |_| Ok(()))
+        }
+
+        /// The window taken to full screen (`true`) or out of it, as [`Session::full_screen`]
+        /// does, `each_turn` run after each turn of the loop while it waits.
+        fn full_screen_each_turn(
+            &mut self,
+            made: &Made,
+            on: bool,
+            each_turn: &mut dyn FnMut(&mut Self) -> Result<(), String>,
+        ) -> Result<(), String> {
             let start = Instant::now();
             let mut asked = 0;
             while made
@@ -428,7 +668,7 @@ mod apple {
                 }
                 made.appkit.toggleFullScreen(None);
                 asked += 1;
-                self.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
+                self.still_for_each_turn(&made.appkit, FULL_SCREEN_STILL_TURNS, each_turn)?;
             }
             if asked > 1 {
                 println!("    note: full screen {on} asked {asked} times");
@@ -453,19 +693,19 @@ mod apple {
             }
         }
 
-        /// The placement of `row` on the window, by the function.
-        fn place(&self, made: &Made, row: &ButtonRow) -> Result<ButtonsPlacement, String> {
-            place_system_buttons(&handle_of(&made.window)?, self.main, row)
+        /// The placement of `row` on the window, by the function, with the real plan.
+        fn place(&self, made: &Made, row: &SystemButtonsRow) -> Result<ButtonsPlacement, String> {
+            place_system_buttons(&handle_of(&made.window)?, self.main, &mut RealPlan::on(row))
                 .map_err(|error| format!("place_system_buttons refused: {error}"))
         }
 
-        /// The putting back of `place` on the window, by the function.
+        /// The putting back of `place` on the window, by the function, with the real plan.
         fn restore(&self, made: &Made, place: &TitleBarPlace) -> Result<ButtonsPlacement, String> {
             restore_system_buttons(
                 &handle_of(&made.window)?,
                 self.main,
                 place,
-                ROW.tolerance_pt,
+                &mut RealPlan::Back(PlaceBack::new(TOLERANCE)),
             )
             .map_err(|error| format!("restore_system_buttons refused: {error}"))
         }
@@ -476,14 +716,18 @@ mod apple {
             made: &Made,
             head: &mut Option<FullScreenHead>,
         ) -> Result<HeadAnswer, String> {
-            hold_full_screen_head(&handle_of(&made.window)?, self.main, &ROW, head)
-                .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+            hold_full_screen_head(
+                &handle_of(&made.window)?,
+                self.main,
+                &mut RealHead::on_row(),
+                head,
+            )
+            .map_err(|error| format!("hold_full_screen_head refused: {error}"))
         }
 
-        /// The head of the window given back, by the function.
-        fn release(&self, made: &Made, head: FullScreenHead) -> Result<HeadGivenBack, String> {
-            release_full_screen_head(&handle_of(&made.window)?, self.main, head)
-                .map_err(|error| format!("release_full_screen_head refused: {error}"))
+        /// The head given back, by the function: it takes no window and cannot fail.
+        fn release(&self, head: FullScreenHead) -> HeadGivenBack {
+            release_full_screen_head(self.main, head)
         }
 
         /// The window taken to full screen, its head held, `inside` run with the head and the
@@ -499,14 +743,47 @@ mod apple {
                 let ran = session
                     .hold(made, &mut head)
                     .and_then(|answer| inside(session, &mut head, answer));
-                let released = match head.take() {
-                    Some(head) => session.release(made, head).map(|_| ()),
-                    None => Ok(()),
-                };
-                match (ran, released) {
-                    (Ok(value), Ok(())) => Ok(value),
-                    (Err(first), _) | (Ok(_), Err(first)) => Err(first),
+                if let Some(head) = head.take() {
+                    session.release(head);
                 }
+                ran
+            })
+        }
+
+        /// A moment of a caller (presentation.md 16.6) on the window of `made`: the band read; out
+        /// of full screen, the head given back first, then the buttons placed on the row (F35); in
+        /// full screen, the head held on the row. What it saw, for the notes.
+        fn moment(&self, made: &Made, head: &mut Option<FullScreenHead>) -> Result<String, String> {
+            let band = read_menu_band(&handle_of(&made.window)?, self.main)
+                .map_err(|error| format!("read_menu_band refused: {error}"))?;
+            if band.full_screen {
+                return Ok(format!("in full screen: {:?}", self.hold(made, head)?));
+            }
+            let given = head.take().map(|head| self.release(head));
+            let placed = self.place(made, &ROW)?;
+            Ok(format!(
+                "out of full screen: given back {given:?}, placed {placed:?}"
+            ))
+        }
+
+        /// The window taken to full screen (`on`) or out of it by AppKit, as the green button
+        /// does, a moment run at each event at which a caller asks for the buttons again, and at
+        /// those only (presentation.md 15.4, 16.6), until the frame stands still; each moment
+        /// noted in `moments`.
+        fn full_screen_with_moments(
+            &mut self,
+            made: &Made,
+            on: bool,
+            head: &mut Option<FullScreenHead>,
+            moments: &mut Vec<String>,
+        ) -> Result<(), String> {
+            let mut seen = self.windows.layout_events;
+            self.full_screen_each_turn(made, on, &mut |session| {
+                if session.windows.layout_events != seen {
+                    seen = session.windows.layout_events;
+                    moments.push(session.moment(made, head)?);
+                }
+                Ok(())
             })
         }
     }
@@ -578,7 +855,7 @@ mod apple {
                 (self.height, other.height),
             ]
             .iter()
-            .all(|(a, b)| (a - b).abs() <= ROW.tolerance_pt)
+            .all(|(a, b)| (a - b).abs() <= TOLERANCE)
         }
     }
 
@@ -722,16 +999,21 @@ mod apple {
             .ok_or_else(|| "the button and the content share no view".to_owned())
     }
 
+    /// A rectangle in the coordinates of a window `window_height` high (origin at the bottom), from
+    /// its top-left corner.
+    fn from_top_left(window_height: f64, rect: NSRect) -> Frame {
+        Frame {
+            left: rect.origin.x,
+            top: window_height - rect.origin.y - rect.size.height,
+            width: rect.size.width,
+            height: rect.size.height,
+        }
+    }
+
     /// The frames of the title bar of `window`, as the test reads them.
     fn seen(window: &NSWindow) -> Result<Seen, String> {
         let size = window.frame().size;
-        let height = size.height;
-        let top_left = |rect: NSRect| Frame {
-            left: rect.origin.x,
-            top: height - rect.origin.y - rect.size.height,
-            width: rect.size.width,
-            height: rect.size.height,
-        };
+        let top_left = |rect: NSRect| from_top_left(size.height, rect);
         let buttons = buttons_of(window)?;
         let bar = buttons.iter().find_map(|button| {
             let frame = frame_view(window, button).ok()?;
@@ -758,7 +1040,7 @@ mod apple {
         let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
             check(
-                (button.centre_down() - ROW_CENTRE).abs() <= ROW.tolerance_pt,
+                (button.centre_down() - ROW_CENTRE).abs() <= TOLERANCE,
                 || {
                     format!(
                         "button {index} centred at {} down, the row at {ROW_CENTRE}",
@@ -768,7 +1050,7 @@ mod apple {
             )?;
         }
         let first = seen.across(&seen.buttons[0], side);
-        check((first - ROW.left_pt).abs() <= ROW.tolerance_pt, || {
+        check((first - ROW.left_pt).abs() <= TOLERANCE, || {
             format!(
                 "the first button at {first}{}, the margin is {}",
                 side.said(),
@@ -779,21 +1061,22 @@ mod apple {
             let gap = seen.across(&seen.buttons[index], side) - first;
             let system_gap = system.across(&system.buttons[index], side)
                 - system.across(&system.buttons[0], side);
-            check((gap - system_gap).abs() <= ROW.tolerance_pt, || {
+            check((gap - system_gap).abs() <= TOLERANCE, || {
                 format!("button {index} at {gap} from the first, the system had {system_gap}")
             })?;
         }
         Ok(())
     }
 
-    /// The parts of a placement: the group, whether it wrote, the place before; or the failure.
+    /// The parts of a placement: the group of the frames answered (the rectangle of the plan),
+    /// whether it wrote, the place before; or the failure.
     fn placed(answer: ButtonsPlacement) -> Result<([f64; 4], bool, Option<TitleBarPlace>), String> {
         match answer {
             ButtonsPlacement::Placed {
-                group_pt,
+                buttons_pt,
                 moved,
                 before,
-            } => Ok((group_pt, moved, before)),
+            } => Ok((button_group(&buttons_pt), moved, before)),
             other => Err(format!("{other:?} where Placed was due")),
         }
     }
@@ -877,31 +1160,38 @@ mod apple {
         let system = seen(&made.appkit)?;
         let low = system.buttons[0].height - 1.0;
         let rows = [
-            ButtonRow {
-                top_pt: f64::NAN,
-                ..ROW
-            },
-            ButtonRow {
-                left_pt: -1.0,
-                ..ROW
-            },
-            ButtonRow {
-                height_pt: low,
-                ..ROW
-            },
-            ButtonRow {
-                tolerance_pt: 0.0,
-                ..ROW
-            },
+            (
+                SystemButtonsRow {
+                    top_pt: f64::NAN,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (
+                SystemButtonsRow {
+                    left_pt: -1.0,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (
+                SystemButtonsRow {
+                    height_pt: low,
+                    ..ROW
+                },
+                TOLERANCE,
+            ),
+            (ROW, 0.0),
         ];
         let handle = handle_of(&made.window)?;
-        for row in rows {
-            let answer = place_system_buttons(&handle, session.main, &row);
+        for (row, tolerance) in rows {
+            let mut plan = RealPlan::Row(ButtonsOnRow::new(row, tolerance));
+            let answer = place_system_buttons(&handle, session.main, &mut plan);
             check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
-                format!("{row:?} answered {answer:?}")
+                format!("{row:?} at {tolerance} answered {answer:?}")
             })?;
             check(seen(&made.appkit)?.same(&system), || {
-                format!("a frame moved before the refusal of {row:?}")
+                format!("a frame moved before the refusal of {row:?} at {tolerance}")
             })?;
         }
         Ok(Outcome::Passed)
@@ -914,14 +1204,15 @@ mod apple {
     /// buttons are not the children of one view of it; a valid row, which would write, answers
     /// `Unplaced { as_before: true }` (the parent checked before the first write).
     ///
-    /// Close taken out of the bar: the container is not found; a row lower than a button is
-    /// refused all the same, the refusal coming with the reading of the buttons, before the
-    /// container is looked for (presentation.md 15.3 (4)); a valid row answers `Unplaced`.
+    /// Close taken out of the bar: the container is not found; a valid row and a row lower than a
+    /// button both answer `Unplaced { as_before: true }`, the plan judging the row on the reading,
+    /// after the search of the container (presentation.md 16.16 (a), the differences of order).
+    /// Minimize in the content: the container is found, and the low row is refused by the plan
+    /// before the parent of the buttons is checked.
     ///
     /// Red if a valid row answers anything but `Unplaced { as_before: true }`, if the low row
-    /// answers anything but the refusal (a refusal made after the search of the container answers
-    /// `Unplaced`), or if a frame moved: the container's (found by the test through minimize when
-    /// close is out) and the three buttons'.
+    /// answers otherwise than said, or if a frame moved: the container's (found by the test
+    /// through minimize when close is out) and the three buttons'.
     fn button_row_invalid_is_refused_on_a_bar_built_otherwise(session: &mut Session) -> Ran {
         /// How the bar is built otherwise.
         enum Otherwise {
@@ -952,12 +1243,24 @@ mod apple {
                 matches!(answer, ButtonsPlacement::Unplaced { as_before: true }),
                 || format!("{out} out of the bar: a valid row answered {answer:?}"),
             )?;
-            let low = ButtonRow {
+            let low = SystemButtonsRow {
                 height_pt: otherwise.buttons[taken].height - 1.0,
                 ..ROW
             };
-            let answer = place_system_buttons(&handle_of(&made.window)?, session.main, &low);
-            check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
+            let answer = place_system_buttons(
+                &handle_of(&made.window)?,
+                session.main,
+                &mut RealPlan::on(&low),
+            );
+            let due = match how {
+                Otherwise::MinimizeInTheContent => {
+                    matches!(answer, Err(BridgeError::ButtonRowInvalid))
+                }
+                Otherwise::CloseTakenOut => {
+                    matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true }))
+                }
+            };
+            check(due, || {
                 format!("{out} out of the bar: {low:?} answered {answer:?}")
             })?;
             check(seen(&made.appkit)?.same(&otherwise), || {
@@ -1020,16 +1323,13 @@ mod apple {
         check(system_bottom < ROW_BOTTOM, || {
             format!("the system's container ends at {system_bottom}, past the row's bottom")
         })?;
-        check(
-            bar.top + bar.height >= ROW_BOTTOM - ROW.tolerance_pt,
-            || {
-                format!(
-                    "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
+        check(bar.top + bar.height >= ROW_BOTTOM - TOLERANCE, || {
+            format!(
+                "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
                      was gained",
-                    bar.top + bar.height
-                )
-            },
-        )?;
+                bar.top + bar.height
+            )
+        })?;
         let downs = [
             ROW_CENTRE,
             (system_bottom + ROW_BOTTOM) / 2.0,
@@ -1107,7 +1407,7 @@ mod apple {
             .bar
             .ok_or("the container is not found after the placement")?;
         let highest = system_bar.height.max(ROW_BOTTOM);
-        check(bar.height <= highest + ROW.tolerance_pt, || {
+        check(bar.height <= highest + TOLERANCE, || {
             format!(
                 "the container is {} high, past {highest}: it overflows under the header",
                 bar.height
@@ -1353,14 +1653,69 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// A window of a size that is not a whole number of points.
+    const UNEVEN: LogicalSize<f64> = LogicalSize::new(800.5, 499.5);
+
+    /// The real plan of a placement, read back off the target, whose putting back is not finite:
+    /// the guard of the bridge writes back the frames it read.
+    struct PutBackNotFinite(RealPlan);
+
+    impl TitleBarPlan for PutBackNotFinite {
+        fn judge_alone(&mut self) -> bool {
+            self.0.judge_alone()
+        }
+
+        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+            self.0.first(read, kept)
+        }
+
+        fn holds(&mut self, _back: &TitleBarRead) -> bool {
+            false
+        }
+
+        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+            let mut put = self.0.put_back(now);
+            put.container_pt[3] = f64::NAN;
+            put
+        }
+
+        fn as_before(&mut self, _back: &TitleBarRead) -> bool {
+            false
+        }
+    }
+
+    /// `title_bar_guard_round_trip_exact` (presentation.md 16.16 (f)): on a window of a size that
+    /// is not a whole number of points, a placement whose putting back is not finite; the guard
+    /// writes back the frames read before the first write, through the change of coordinates of
+    /// every write, and the bridge compares the frames read back to them, to the bit. Red if the
+    /// answer is not `Unplaced { as_before: true }` (the round trip not exact), or if a frame
+    /// moved.
+    fn title_bar_guard_round_trip_exact(session: &mut Session) -> Ran {
+        let made = session.editor_window(UNEVEN)?;
+        let system = seen(&made.appkit)?;
+        let answer = place_system_buttons(
+            &handle_of(&made.window)?,
+            session.main,
+            &mut PutBackNotFinite(RealPlan::on(&ROW)),
+        );
+        check(
+            matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true })),
+            || format!("the guard answered {answer:?}"),
+        )?;
+        check(seen(&made.appkit)?.same(&system), || {
+            "a frame moved".to_owned()
+        })?;
+        Ok(Outcome::Passed)
+    }
+
     /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
     fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
         match answer {
             HeadAnswer::Held {
-                group_pt,
+                buttons_pt,
                 bar,
                 wrote,
-            } => Ok((group_pt, bar, wrote)),
+            } => Ok((button_group(&buttons_pt), bar, wrote)),
             other => Err(format!("{other:?} where Held was due")),
         }
     }
@@ -1370,27 +1725,21 @@ mod apple {
     const MINIMIZE: usize = 1;
     const ZOOM: usize = 2;
 
-    /// A rectangle in the window's coordinates (origin at the bottom), from its top-left corner.
-    fn from_top_left(window: &NSWindow, rect: NSRect) -> Frame {
-        let height = window.frame().size.height;
-        Frame {
-            left: rect.origin.x,
-            top: height - rect.origin.y - rect.size.height,
-            width: rect.size.width,
-            height: rect.size.height,
-        }
+    /// The buttons among the children of the content view of `window`: the ones made by AppKit.
+    fn buttons_in_content(window: &NSWindow) -> Result<Vec<Retained<NSButton>>, String> {
+        let content = window.contentView().ok_or("no content view")?;
+        Ok(content
+            .subviews()
+            .iter()
+            .filter_map(|child| child.downcast::<NSButton>().ok())
+            .collect())
     }
 
     /// The buttons made by AppKit in the content view of `window`, read by the test among the
     /// children of the content view, in their order from the starting side of `side`: close,
     /// minimize, zoom. Red if there are not three.
     fn made_buttons(window: &NSWindow, side: Side) -> Result<[Retained<NSButton>; 3], String> {
-        let content = window.contentView().ok_or("no content view")?;
-        let mut found: Vec<Retained<NSButton>> = content
-            .subviews()
-            .iter()
-            .filter_map(|child| child.downcast::<NSButton>().ok())
-            .collect();
+        let mut found = buttons_in_content(window)?;
         found.sort_by(|a, b| {
             let (a, b) = (a.frame().origin.x, b.frame().origin.x);
             match side {
@@ -1406,12 +1755,16 @@ mod apple {
 
     /// The frames of the buttons made, read by the test from the window's top-left corner.
     fn made_seen(window: &NSWindow, buttons: &[Retained<NSButton>; 3]) -> Seen {
+        let size = window.frame().size;
         Seen {
             bar: None,
             buttons: buttons.each_ref().map(|button| {
-                from_top_left(window, button.convertRect_toView(button.bounds(), None))
+                from_top_left(
+                    size.height,
+                    button.convertRect_toView(button.bounds(), None),
+                )
             }),
-            window_width: window.frame().size.width,
+            window_width: size.width,
         }
     }
 
@@ -1420,11 +1773,12 @@ mod apple {
     /// those of the window (presentation.md 16.4 step 8).
     fn hit_at_centre(window: &NSWindow, frame: &Frame) -> Result<Option<Retained<NSView>>, String> {
         let content = window.contentView().ok_or("no content view")?;
-        let height = window.frame().size.height;
-        Ok(content.hitTest(NSPoint::new(
+        Ok(hit_at(
+            &content,
+            window.frame().size.height,
             frame.left + frame.width / 2.0,
-            height - frame.centre_down(),
-        )))
+            frame.centre_down(),
+        ))
     }
 
     /// presentation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window
@@ -1466,24 +1820,27 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// presentation.md 16.10: the band read out of full screen, then in it (shown windows). Red
-    /// if, out of full screen, the room left above the window is not zero, or the height of the
-    /// menu bar shown is zero while the system says the menu bar is visible; in full screen on a
-    /// screen with a housing of a camera (its safe area not zero), if the system leaves less room
-    /// above the window than the safe area (the band to reserve would not be zero). The values are
-    /// noted (the unit of the height the main menu reports among them); on a screen without a
-    /// housing, its part says "skipped" in a note.
+    /// presentation.md 16.10 and 16.15 (a): the band read out of full screen, then in it (shown
+    /// windows). Red if, out of full screen, the band says full screen, or the height of the menu
+    /// bar shown is zero while the system says the menu bar is visible; then, judging the margin,
+    /// first if the band does not say full screen, and on a screen with a housing of a camera (its
+    /// safe area not zero) if the system leaves less room above the window than the safe area. The
+    /// room left is raw in and out of full screen: out of it, it is noted, never expected zero.
+    /// The values are noted (the unit of the height the main menu reports among them); on a screen
+    /// without a housing, its part says "skipped" in a note. The reserved band itself is computed
+    /// and tested outside the bridge (`t3dd_platform`, `reserved_menu_band`).
     fn menu_band_read(session: &mut Session) -> Ran {
         let made = session.editor_window(SIZE)?;
         let handle = handle_of(&made.window)?;
         let band = read_menu_band(&handle, session.main)
             .map_err(|error| format!("read_menu_band refused: {error}"))?;
         println!(
-            "    note: {}, out of full screen: {band:?}",
-            session.windows_seen()
+            "    note: {}, out of full screen: {band:?}; the room left above the window, raw: {}",
+            session.windows_seen(),
+            band.left_by_system_pt
         );
-        check(!band.full_screen && band.left_by_system_pt == 0.0, || {
-            format!("out of full screen: {band:?}")
+        check(!band.full_screen, || {
+            format!("out of full screen, said full screen: {band:?}")
         })?;
         if band.scale == 0.0 {
             println!("    note: the window has no screen: the band reads zeros");
@@ -1505,11 +1862,11 @@ mod apple {
         })?;
         println!("    note: in full screen: {band:?}");
         check(band.full_screen, || {
-            "in full screen, not said so".to_owned()
+            format!("the margin judged on a band not in full screen: {band:?}")
         })?;
         if band.safe_top_pt > 0.0 {
             check(
-                band.left_by_system_pt + ROW.tolerance_pt >= band.safe_top_pt,
+                band.left_by_system_pt + TOLERANCE >= band.safe_top_pt,
                 || {
                     format!(
                         "a screen with a housing, the system leaves less than its safe area: {band:?}"
@@ -1612,6 +1969,93 @@ mod apple {
         })
     }
 
+    /// The real plan of the head, whose read back never holds: what it wrote must be undone.
+    /// It keeps what the real plan gave to put above, and the read back it was given: what proves
+    /// the buttons were put above before being put back.
+    struct NeverHolds {
+        plan: RealHead,
+        raise: Option<[bool; 3]>,
+        back: Option<HeadBack>,
+    }
+
+    impl HeadPlan for NeverHolds {
+        fn judge_alone(&mut self) -> bool {
+            self.plan.judge_alone()
+        }
+
+        fn first(&mut self, read: &HeadRead) -> HeadStep {
+            let step = self.plan.first(read);
+            if let HeadStep::Write(write) = step {
+                self.raise = Some(write.raise);
+            }
+            step
+        }
+
+        fn holds(&mut self, back: &HeadBack) -> bool {
+            self.back = Some(*back);
+            false
+        }
+    }
+
+    /// The children of the content view of `window`, by address, from the lowest.
+    fn children_of(window: &NSWindow) -> Result<Vec<*const NSView>, String> {
+        let content = window.contentView().ok_or("no content view")?;
+        Ok(content
+            .subviews()
+            .iter()
+            .map(|child| Retained::as_ptr(&child))
+            .collect())
+    }
+
+    /// presentation.md 16.16 (b) and (f): a view put above the buttons of a head held (as the
+    /// surface recreated is); the real plan puts them above again, then the read back does not
+    /// hold: the call answers `Unheld { OffTarget }`, the three buttons were above the cover at the
+    /// read back, and the order of the children of the content view, read again, is the one of
+    /// before the call. Red if the rank is not undone, or if the buttons were never put above.
+    fn full_screen_head_raise_undone(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        session.with_head(&made, |session, head, answer| {
+            let _ = held(answer)?;
+            let content = made.appkit.contentView().ok_or("no content view")?;
+            let cover = NSView::initWithFrame(NSView::alloc(session.main), content.bounds());
+            content.addSubview(&cover);
+            let before = children_of(&made.appkit)?;
+            let mut plan = NeverHolds {
+                plan: RealHead::on_row(),
+                raise: None,
+                back: None,
+            };
+            let answer = handle_of(&made.window).and_then(|handle| {
+                hold_full_screen_head(&handle, session.main, &mut plan, head)
+                    .map_err(|error| format!("hold_full_screen_head refused: {error}"))
+            });
+            let after = children_of(&made.appkit);
+            // Taken out before any early return: the views after this test see no cover.
+            cover.removeFromSuperview();
+            let (answer, after) = (answer?, after?);
+            let why = UnheldWhy::OffTarget;
+            check(answer == HeadAnswer::Unheld { why }, || {
+                format!("{answer:?} where Unheld {{ OffTarget }} was due")
+            })?;
+            // The three buttons were put above the cover before being put back: the plan gave
+            // them to put above, and each took the hit test at the read back.
+            check(plan.raise == Some([true; 3]), || {
+                format!("the plan did not put the three above: {:?}", plan.raise)
+            })?;
+            let covered = plan.back.map(|back| back.covered);
+            check(covered == Some([false; 3]), || {
+                format!("the buttons were not above the cover at the read back: {covered:?}")
+            })?;
+            check(after == before, || {
+                format!("the order of the children changed: {before:?}, then {after:?}")
+            })?;
+            Ok(Outcome::Passed)
+        })
+    }
+
     /// presentation.md 16.10, 16.4 (costs): `read_menu_band` then a second `hold`, nothing changed,
     /// allocate nothing. Red if they allocate (a test of allocation, without debug assertions:
     /// the step `bridge-alloc`, with `--shown`).
@@ -1625,9 +2069,10 @@ mod apple {
         session.with_head(&made, |_, head, answer| {
             let _ = held(answer)?;
             let mut read = None;
+            let mut plan = RealHead::on_row();
             let counted = allocation_counter::measure(|| {
                 let band = read_menu_band(&handle, main);
-                read = Some((band, hold_full_screen_head(&handle, main, &ROW, head)));
+                read = Some((band, hold_full_screen_head(&handle, main, &mut plan, head)));
             });
             let (band, answer) = read.ok_or("the measure ran nothing")?;
             band.map_err(|error| format!("read_menu_band refused: {error}"))?;
@@ -1715,11 +2160,7 @@ mod apple {
             let mut head = None;
             let _ = held(session.hold(&made, &mut head)?)?;
             let buttons = made_buttons(&made.appkit, system.side())?;
-            let bar_content = made
-                .appkit
-                .standardWindowButton(NSWindowButton::CloseButton)
-                .and_then(|close| close.window())
-                .and_then(|window| window.contentView());
+            let bar_content = detached_bar(&made.appkit).map(|(_, content)| content);
             Ok((head, buttons, bar_content))
         })?;
         let head = head.ok_or("no head held")?;
@@ -1740,7 +2181,7 @@ mod apple {
                 None => "not found",
             }
         );
-        let given = session.release(&made, head)?;
+        let given = session.release(head);
         println!("    note: given back: {given:?}");
         for (index, button) in buttons.iter().enumerate() {
             check(button.window().is_none(), || {
@@ -1760,6 +2201,227 @@ mod apple {
         let _ = placed(session.place(&made, &ROW)?)?;
         at_row(&seen(&made.appkit)?, &system)?;
         Ok(Outcome::Passed)
+    }
+
+    /// Two sets of buttons on a window back from full screen (the fault seen in the window of the
+    /// editor). The window placed on the row, taken to full screen and back as the green button
+    /// does, the head held and given back by the calls a caller makes at each event that asks for
+    /// the buttons again, and at those only (presentation.md 15.4, 16.6). Red if, the window back
+    /// and still, a button made by AppKit is left in its content view beside the buttons of the
+    /// window, or a head is still held. Notes give each moment (in full screen or not, and the
+    /// answer): a last moment that still read the full screen says that no such event came once
+    /// the window had left it, so that nothing gave the head back.
+    fn full_screen_head_one_set_of_buttons_after_the_full_screen(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let mut head = None;
+        let mut moments = vec![session.moment(&made, &mut head)?];
+        let ran = session
+            .full_screen_with_moments(&made, true, &mut head, &mut moments)
+            .and_then(|()| session.full_screen_with_moments(&made, false, &mut head, &mut moments));
+        for (index, moment) in moments.iter().enumerate() {
+            println!("    note: moment {index}: {moment}");
+        }
+        let left_made = buttons_in_content(&made.appkit).map(|found| found.len());
+        let still_held = head.is_some();
+        if let Some(head) = head.take() {
+            session.release(head);
+        }
+        let out = session.full_screen(&made, false);
+        ran?;
+        out?;
+        let left_made = left_made?;
+        check(left_made == 0 && !still_held, || {
+            format!(
+                "two sets of buttons after the full screen: {left_made} buttons made left in the \
+                 content view, a head still held: {still_held}"
+            )
+        })?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.15 (b): the head held in full screen, the window closed by winit until
+    /// `Destroyed`, then the head given back, which takes no window. Red if the giving back panics
+    /// (the runner says so) or brings the binary down. Notes say, just before the call, how many
+    /// buttons made are still in a window, and after it whether the bar was given back (a bar
+    /// already freed by AppKit is not given back). The head is given back whatever failed before;
+    /// then the loop runs while the system leaves the space of the window closed.
+    fn full_screen_head_given_back_after_close(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let side = seen(&made.appkit)?.side();
+        let mut head = None;
+        let entered = session.full_screen(&made, true).and_then(|()| {
+            let answer = session.hold(&made, &mut head)?;
+            let buttons = made_buttons(&made.appkit, side)?;
+            held(answer).map(|_| buttons)
+        });
+        let Made { window, appkit } = made;
+        let id = window.id();
+        drop(window);
+        drop(appkit);
+        let closed = session.until("the window destroyed", |windows| {
+            windows.destroyed.contains(&id)
+        });
+        if let Some(head) = head.take() {
+            if let Ok(buttons) = &entered {
+                let in_a_window = buttons
+                    .iter()
+                    .filter(|button| button.window().is_some())
+                    .count();
+                println!(
+                    "    note: the window closed, before the giving back: {in_a_window} of the \
+                     three buttons made still in a window"
+                );
+            }
+            let given = session.release(head);
+            println!("    note: given back after the close: {given:?}");
+        }
+        for _ in 0..FULL_SCREEN_STILL_TURNS {
+            session.turn()?;
+        }
+        closed?;
+        let _ = entered?;
+        Ok(Outcome::Passed)
+    }
+
+    /// The window that holds our close button, if it is not ours (the detached bar of the full
+    /// screen), and its content view.
+    fn detached_bar(window: &NSWindow) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
+        let bar = window
+            .standardWindowButton(NSWindowButton::CloseButton)?
+            .window()?;
+        if Retained::as_ptr(&bar) == core::ptr::from_ref(window) {
+            return None;
+        }
+        let content = bar.contentView()?;
+        Some((bar, content))
+    }
+
+    /// A head dropped without the giving back (an owner that lets it go, a `?` that returns early)
+    /// gives back what it holds all the same. In full screen, two passes: the detached bar read,
+    /// the head held, then dropped; then the same with the bar replaced in part between two calls
+    /// ([`ContentReplaced`]: the window of the bar kept, its content view new). Red if a button
+    /// made is still in a window, or if, the head dropped, the content view of the bar and its
+    /// mouse are not as they were before the first call. The faults it catches: a head that gives
+    /// nothing back when dropped (the buttons made left beside those of the system after the full
+    /// screen); a bar replaced in part whose window is left ignoring the mouse, the value the head
+    /// wrote kept as the one from before. A bar the call did not hide is noted, and only the
+    /// buttons are judged.
+    fn full_screen_head_dropped_gives_back_all_the_same(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.editor_window(SIZE)?;
+        let side = seen(&made.appkit)?.side();
+        session.through_full_screen(&made, |session| {
+            for replaced in [false, true] {
+                head_dropped(session, &made, side, replaced)?;
+            }
+            Ok(Outcome::Passed)
+        })
+    }
+
+    /// A pass of [`full_screen_head_dropped_gives_back_all_the_same`]: the detached bar read, the
+    /// head held; if `replaced`, the content view of the bar replaced and the head held again;
+    /// then the head dropped and the bar judged against its values before the first call (a new
+    /// content view: shown, as it was made).
+    fn head_dropped(
+        session: &Session,
+        made: &Made,
+        side: Side,
+        replaced: bool,
+    ) -> Result<(), String> {
+        let before = detached_bar(&made.appkit);
+        let values_before = before
+            .as_ref()
+            .map(|(window, content)| (content.isHidden(), window.ignoresMouseEvents()));
+        let mut head = None;
+        let answer = session.hold(made, &mut head)?;
+        let buttons = made_buttons(&made.appkit, side)?;
+        let (_, bar, _) = held(answer)?;
+        let hidden = bar == BarState::Hidden;
+        let swapped = before
+            .as_ref()
+            .filter(|_| replaced && hidden)
+            .map(|(window, content)| ContentReplaced::new(window, content, session));
+        if let Some(swapped) = &swapped {
+            let (_, again, wrote) = held(session.hold(made, &mut head)?)?;
+            check(again == BarState::Hidden && wrote, || {
+                format!(
+                    "the bar replaced in part, the call that follows: the bar {again:?}, wrote \
+                     {wrote}"
+                )
+            })?;
+            println!(
+                "    note: the content view of the bar replaced; the one it had, given back: \
+                 hidden {}",
+                swapped.content.isHidden()
+            );
+        }
+        drop(head);
+        for (index, button) in buttons.iter().enumerate() {
+            check(button.window().is_none(), || {
+                format!("button {index} made is still in a window, the head dropped")
+            })?;
+        }
+        if !hidden {
+            println!("    note: the bar is {bar:?}: only the buttons are judged");
+            return Ok(());
+        }
+        let before = values_before.ok_or("no detached bar before the call that hid one")?;
+        let (window, content) =
+            detached_bar(&made.appkit).ok_or("the bar hidden is no longer found")?;
+        let after = (content.isHidden(), window.ignoresMouseEvents());
+        let wanted = if swapped.is_some() {
+            (false, before.1)
+        } else {
+            before
+        };
+        check(after == wanted, || {
+            format!(
+                "the bar (replaced in part: {}), the head dropped: (hidden, ignoring the mouse) \
+                 {after:?} where {wanted:?} was due",
+                swapped.is_some()
+            )
+        })?;
+        if let Some(swapped) = &swapped {
+            check(swapped.content.isHidden() == before.0, || {
+                "the content view the bar had before it was replaced is not given back".to_owned()
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The content view of a detached bar put inside a new view, made the content view of the bar
+    /// (its window kept): as AppKit gives the bar another content view during the full screen.
+    /// The content view it had is put back when this is dropped, whatever failed before.
+    struct ContentReplaced {
+        window: Retained<NSWindow>,
+        content: Retained<NSView>,
+    }
+
+    impl ContentReplaced {
+        fn new(window: &Retained<NSWindow>, content: &Retained<NSView>, session: &Session) -> Self {
+            let replacement = NSView::initWithFrame(NSView::alloc(session.main), content.frame());
+            window.setContentView(Some(&replacement));
+            replacement.addSubview(content);
+            ContentReplaced {
+                window: window.clone(),
+                content: content.clone(),
+            }
+        }
+    }
+
+    impl Drop for ContentReplaced {
+        fn drop(&mut self) {
+            self.content.removeFromSuperview();
+            self.window.setContentView(Some(&self.content));
+        }
     }
 
     /// presentation.md 16.10: close and zoom made have an action, minimize made is greyed, and our
