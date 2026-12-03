@@ -186,7 +186,8 @@ impl Registry {
                     return Some(envelope);
                 };
                 let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
-                    // Under the lock of the inboxes: the end of its replay counted it already.
+                    // Under the lock of the inboxes: the end of its replay handed its marks over
+                    // already, each with the calls it awaits, this one among them if it is one.
                     if plays {
                         self.answered_after_end(run, envelope.track, envelope.invocation);
                     }
