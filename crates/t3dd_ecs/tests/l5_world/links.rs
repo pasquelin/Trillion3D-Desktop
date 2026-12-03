@@ -137,27 +137,41 @@ fn relation_cascade_destroys_once() -> Outcome {
 
 #[test]
 fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
-    many_targets_destroyed(&mut |world, writer, doomed| {
-        deferred(world, writer, &mut |deferred| {
-            for &entity in doomed {
-                deferred.destroy(entity);
-            }
-        })
-        .map(drop)
-    })
+    many_targets_destroyed(&mut destroy_deferred)
 }
 
 #[test]
 fn a_source_of_many_targets_loses_each_target_destroyed_at_once() -> Outcome {
-    many_targets_destroyed(&mut |world, _, doomed| {
-        doomed
-            .iter()
-            .try_for_each(|&entity| world.destroy_now(entity))
-    })
+    many_targets_destroyed(&mut destroy_at_once)
 }
 
 /// What destroys a list of entities of a world, with its writer.
 type Destroyer<'a> = dyn FnMut(&mut World, WriterId, &[EntityHandle]) -> Result<(), EcsError> + 'a;
+
+/// Destroys `doomed` by records of `writer`, applied.
+fn destroy_deferred(
+    world: &mut World,
+    writer: WriterId,
+    doomed: &[EntityHandle],
+) -> Result<(), EcsError> {
+    deferred(world, writer, &mut |deferred| {
+        for &entity in doomed {
+            deferred.destroy(entity);
+        }
+    })
+    .map(drop)
+}
+
+/// Destroys `doomed` at once, one by one.
+fn destroy_at_once(
+    world: &mut World,
+    _: WriterId,
+    doomed: &[EntityHandle],
+) -> Result<(), EcsError> {
+    doomed
+        .iter()
+        .try_for_each(|&entity| world.destroy_now(entity))
+}
 
 /// A source holds and remembers five targets, two others hold or remember the middle one
 /// and one more each; `destroy` destroys the middle one, then one of its sources, then the
@@ -367,12 +381,22 @@ fn a_destroyed_target_follows_the_rule_of_its_link() -> Outcome {
 
 #[test]
 fn a_cascade_under_the_three_rules_allocates_nothing() -> Outcome {
+    cascade_allocates_nothing(&mut destroy_deferred)
+}
+
+#[test]
+fn a_cascade_destroyed_at_once_under_the_three_rules_allocates_nothing() -> Outcome {
+    cascade_allocates_nothing(&mut destroy_at_once)
+}
+
+/// Rounds in which `destroy` destroys a target with a mood, held twice, remembered, and the
+/// root of a cascade of parts two deep, then the one that remembers it and one holder: once
+/// warm, a round allocates nothing.
+fn cascade_allocates_nothing(destroy: &mut Destroyer<'_>) -> Outcome {
     let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let writer = writers[0];
     let keep = world.create_now(&mut Bundle::at(0.0))?;
     let mut destroyed = 0;
-    // A round: a target with a mood, held twice, remembered, and the root of a cascade of parts
-    // two deep; the target destroyed, then the one that remembers it and one holder.
     let mut round = |world: &mut World| -> Result<(), EcsError> {
         let target = world.create_now(&mut Bundle {
             mood: Some(Mood { level: 1.0 }),
@@ -390,17 +414,19 @@ fn a_cascade_under_the_three_rules_allocates_nothing() -> Outcome {
             deferred.relate(part, target, PartOf);
             deferred.relate(sub, part, PartOf);
         })?;
-        destroyed += deferred(world, writer, &mut |deferred| deferred.destroy(target))?.destroyed;
+        destroy(world, writer, &[target])?;
         // The pair left dangling goes with its source.
-        destroyed += deferred(world, writer, &mut |deferred| {
-            deferred.destroy(rememberer);
-            deferred.destroy(holder);
-        })?
-        .destroyed;
+        destroy(world, writer, &[rememberer, holder])?;
+        destroyed += made
+            .iter()
+            .chain([&target])
+            .filter(|&&entity| !world.contains(entity))
+            .count();
         Ok(())
     };
     assert_eq!(steady_allocations(&mut world, &mut round)?, 0);
-    assert_eq!(destroyed, 5 * (WARM_ROUNDS + 1));
+    // Each round destroys its five: the target, its two parts, and the two sources.
+    assert_eq!(destroyed, usize::try_from(5 * (WARM_ROUNDS + 1))?);
     assert_eq!(census.live(), [keep]);
     assert_eq!(world.status()?.links, 0);
     assert_eq!(world.status()?.keyed_values, 0);
