@@ -98,6 +98,8 @@ pub(crate) struct Probe {
     ends: Option<EndNote>,
     /// Whether its devices refuse to make a buffer of the upload ring, when a test sets it.
     rings_refused: Option<&'static AtomicBool>,
+    /// Whether its devices carry no kept form: `encode_kept` refuses, `gpu.path_blocked`.
+    kept_blocked: bool,
 }
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
@@ -335,6 +337,7 @@ impl GpuBackend for Probe {
                 what: DEVICE_ENDED,
             }),
             rings_refused: self.rings_refused,
+            kept_blocked: self.kept_blocked,
         }))
     }
 
@@ -355,6 +358,7 @@ struct ProbeDevice {
     stop: Option<&'static CreationStop>,
     ends: Option<EndNote>,
     rings_refused: Option<&'static AtomicBool>,
+    kept_blocked: bool,
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -380,6 +384,12 @@ impl SubmitBackend for ProbeDevice {
         handles: &HandleTable<'_>,
         queue: NativeQueue,
     ) -> Result<KeptBatch, GpuError> {
+        if self.kept_blocked {
+            return Err(GpuError::PathBlocked {
+                capability: "kept_forms",
+                reason: "a realization of the tests that carries no kept form",
+            });
+        }
         self.inner.encode_kept(tape, handles, queue)
     }
 
@@ -630,8 +640,22 @@ impl Probe {
             stop: None,
             ends: None,
             rings_refused: None,
+            kept_blocked: false,
         }
     }
+}
+
+/// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
+/// `gpu.path_blocked`, as the contract lets a realization do.
+#[cfg(feature = "conformance")]
+pub(crate) fn device_without_kept_forms() -> GpuDevice {
+    device_on(
+        Box::new(Probe {
+            kept_blocked: true,
+            ..Probe::forwarding()
+        }),
+        &DeviceOptions::default(),
+    )
 }
 
 /// The reference backend over one simulated adapter of Vulkan's column, whose devices read

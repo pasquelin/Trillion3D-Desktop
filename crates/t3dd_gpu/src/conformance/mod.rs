@@ -135,11 +135,21 @@ impl ConformanceCase {
         }
     }
 
-    /// Whether a realization may skip its commands and count them, where the reference
-    /// executes them: an allocation of its own is not resident before the service point that
-    /// follows its creation on some APIs (§3.8).
-    const fn may_be_skipped(self) -> bool {
-        matches!(self, Self::OwnAllocationInItsCreationImage)
+    /// Whether a realization may skip its commands for `reason` and count them, where the
+    /// reference executes them: an allocation of its own is not resident before the service
+    /// point that follows its creation on some APIs (§3.8); a realization that does not carry
+    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`).
+    const fn may_be_skipped(self, reason: SkipReason) -> bool {
+        matches!(
+            (self, reason),
+            (
+                Self::OwnAllocationInItsCreationImage,
+                SkipReason::NotResidentYet
+            ) | (
+                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry,
+                SkipReason::PathBlocked
+            )
+        )
     }
 
     /// Plays it on `stage`.
@@ -230,8 +240,8 @@ impl CaseComparison {
                     footprint: reference,
                 },
             ) => footprint == reference,
-            (CaseOutcome::SkippedAndCounted { .. }, CaseOutcome::Played { .. }) => {
-                self.case.may_be_skipped()
+            (CaseOutcome::SkippedAndCounted { reason }, CaseOutcome::Played { .. }) => {
+                self.case.may_be_skipped(reason)
             }
             _ => false,
         }

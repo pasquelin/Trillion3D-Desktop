@@ -179,11 +179,9 @@ pub(super) fn kept_form_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutco
         pass.fill_buffer(whole(filled, BUFFER_BYTES), SOURCE_WORD);
         Ok(())
     })?;
-    let queue = stage.native(QueueRole::Main);
-    let backend = stage.device.backend_ref();
-    let kept = backend
-        .encode_kept(&tape, &stage.device.handles(), queue)
-        .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
+    let Some(kept) = first_kept(stage, &tape)? else {
+        return Ok(KEPT_FORMS_BLOCKED);
+    };
     let played = run_then_refuse(stage, &kept, filled);
     // The form given back whatever the case found.
     let given = give_back(stage, kept.slot());
@@ -192,6 +190,27 @@ pub(super) fn kept_form_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutco
     Ok(CaseOutcome::Played {
         footprint: footprint(&bytes),
     })
+}
+
+/// What a case of kept forms gives where the realization does not carry them: skipped, as the
+/// contract of `encode_kept` lets it refuse them (`gpu.path_blocked`).
+const KEPT_FORMS_BLOCKED: CaseOutcome = CaseOutcome::SkippedAndCounted {
+    reason: SkipReason::PathBlocked,
+};
+
+/// The first kept form of a case, made from `tape` for the main queue; `None` where the
+/// realization does not carry kept forms (`gpu.path_blocked`).
+fn first_kept(stage: &Stage<'_>, tape: &CommandTape) -> Result<Option<KeptBatch>, CaseFailure> {
+    let queue = stage.native(QueueRole::Main);
+    match stage
+        .device
+        .backend_ref()
+        .encode_kept(tape, &stage.device.handles(), queue)
+    {
+        Ok(kept) => Ok(Some(kept)),
+        Err(GpuError::PathBlocked { .. }) => Ok(None),
+        Err(error) => Err(CaseFailure::refused("a kept form is made", error)),
+    }
 }
 
 /// Gives the kept form `slot` back: retired, then released once its last submission is
@@ -229,8 +248,11 @@ pub(super) fn discarded_kept_entry(stage: &mut Stage<'_>) -> Result<CaseOutcome,
         pass.fill_buffer(whole(filled, BUFFER_BYTES), SOURCE_WORD);
         Ok(())
     })?;
-    let mut live = Vec::new();
-    let played = discard_then_run(stage, &given, &taking, filled, &mut live);
+    let Some(first) = first_kept(stage, &given)? else {
+        return Ok(KEPT_FORMS_BLOCKED);
+    };
+    let mut live = vec![first.slot()];
+    let played = discard_then_run(stage, &first, &given, &taking, filled, &mut live);
     // Every form still live given back whatever the case found.
     let given_back = live
         .iter()
@@ -243,12 +265,13 @@ pub(super) fn discarded_kept_entry(stage: &mut Stage<'_>) -> Result<CaseOutcome,
     })
 }
 
-/// Makes the form of `given`, puts its entry in a list, fills the kept reservoir with forms of
-/// `given`, gives the first form back, makes the form of `taking` in its place, discards the
-/// list, then verifies, submits and reads the form of `taking`: the bytes read of `filled`.
-/// Every form made and still live is noted in `live`.
+/// Puts the entry of `first`, the form of `given`, in a list, fills the kept reservoir with
+/// forms of `given`, gives the first form back, makes the form of `taking` in its place,
+/// discards the list, then verifies, submits and reads the form of `taking`: the bytes read of
+/// `filled`. Every form made and still live is noted in `live`, which holds `first` already.
 fn discard_then_run(
     stage: &Stage<'_>,
+    first: &KeptBatch,
     given: &CommandTape,
     taking: &CommandTape,
     filled: BufferId,
@@ -257,13 +280,9 @@ fn discard_then_run(
     let queue = stage.native(QueueRole::Main);
     let backend = stage.device.backend_ref();
     let handles = stage.device.handles();
-    let first = backend
-        .encode_kept(given, &handles, queue)
-        .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
     let mut list = BatchList::with_places(0, 1);
-    let pushed = list.push_kept(&first);
-    live.push(first.slot());
-    pushed.map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
+    list.push_kept(first)
+        .map_err(|error| CaseFailure::refused("a list holds a kept form", error))?;
     // The reservoir filled: the form given back leaves the one free place.
     loop {
         match backend.encode_kept(given, &handles, queue) {
@@ -344,8 +363,10 @@ fn run_then_refuse(
 
 #[cfg(test)]
 mod tests {
-    use crate::conformance::ConformanceCase;
-    use crate::conformance::tests::played_on_the_reference;
+    use super::KEPT_FORMS_BLOCKED;
+    use crate::backend::submit::SkipReason;
+    use crate::conformance::tests::{PATIENCE, played_on_the_reference};
+    use crate::conformance::{CaseComparison, CaseOutcome, ConformanceCase, play};
 
     #[test]
     fn retired_resource_outlives_every_queue() {
@@ -365,5 +386,36 @@ mod tests {
     #[test]
     fn a_discarded_kept_entry_touches_only_its_token() {
         played_on_the_reference(ConformanceCase::DiscardedKeptEntry);
+    }
+
+    #[test]
+    fn a_realization_without_kept_forms_skips_their_cases() {
+        let device = crate::retire::tests::device_without_kept_forms();
+        for case in [
+            ConformanceCase::KeptFormAfterDestroy,
+            ConformanceCase::DiscardedKeptEntry,
+        ] {
+            let comparison = CaseComparison {
+                case,
+                played: play(&device, case, PATIENCE),
+                reference: CaseOutcome::Played { footprint: 1 },
+            };
+            assert_eq!(comparison.played, KEPT_FORMS_BLOCKED, "{}", case.name());
+            assert!(comparison.agrees(), "{}", case.name());
+        }
+        // Blocked is no reason for any other case, nor not resident for a kept one.
+        let skipped = |case, reason| CaseComparison {
+            case,
+            played: CaseOutcome::SkippedAndCounted { reason },
+            reference: CaseOutcome::Played { footprint: 1 },
+        };
+        assert!(!skipped(ConformanceCase::BufferCopy, SkipReason::PathBlocked).agrees());
+        assert!(
+            !skipped(
+                ConformanceCase::KeptFormAfterDestroy,
+                SkipReason::NotResidentYet
+            )
+            .agrees()
+        );
     }
 }
