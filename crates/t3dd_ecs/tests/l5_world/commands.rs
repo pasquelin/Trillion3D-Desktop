@@ -56,16 +56,13 @@ pub mod game {
     /// Panic: a fault in the code of a project.
     #[command(name = "game.fault.run", play = input, rate = 30 per second, alloc_free,
               example(args = r#"{"digit": 0}"#))]
-    pub fn panic_digit(_args: DigitArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn run_fault(_args: DigitArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
         panic!("a command sent by a system of the test panics");
     }
 
     /// What `game.fault.run` would change.
     #[plan]
-    pub fn panic_digit_plan(
-        _args: &DigitArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
+    pub fn run_fault_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 
@@ -285,7 +282,7 @@ fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
     world.begin_writes(writers[0], 1)?;
     world.write_deferred(writers[0], 0, 0, &mut |deferred| {
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
-        deferred.send::<game::PanicDigitCommand>(DigitArgs { digit: 0 });
+        deferred.send::<game::RunFaultCommand>(DigitArgs { digit: 0 });
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
     })?;
     world.begin_writes(writers[1], 1)?;
