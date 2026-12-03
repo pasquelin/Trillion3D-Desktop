@@ -770,7 +770,13 @@ fn each_hot_link_setting_changed_alone_rings_the_loop() -> Outcome {
         written += 1;
         assert_eq!(stepped.endpoint.hot_changes_written(), written);
         stepped.turn_now(start)?;
-        assert!(!stepped.events.is_empty(), "the loop was not rung");
+        assert!(
+            stepped
+                .events
+                .iter()
+                .any(|event| event.token() == crate::doorbell::WAKE),
+            "the loop was not rung"
+        );
         assert_eq!(stepped.endpoint.hot_changes_read(), written);
         assert!(stepped.endpoint.holds_hot(told_now), "{told_now:?}");
     }
