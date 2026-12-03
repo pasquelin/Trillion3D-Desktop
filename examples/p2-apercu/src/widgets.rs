@@ -375,10 +375,19 @@ pub(crate) enum Event<'a> {
 /// pointer may be going to) stays open: only a choice, a press elsewhere, Escape or the loss of
 /// the focus close it.
 pub(crate) const fn pointer_gone(mods: Mods) -> Event<'static> {
-    Event::Move((f32::MIN, f32::MIN), mods)
+    Event::Move(NOWHERE, mods)
 }
 
+/// Fixed (geometry): the point of [`pointer_gone`], outside every window.
+const NOWHERE: (f32, f32) = (f32::MIN, f32::MIN);
+
 impl Event<'_> {
+    /// Whether it is [`pointer_gone`]: a move to no point, which lights nothing out and drags
+    /// nothing to.
+    pub(crate) fn is_pointer_gone(&self) -> bool {
+        matches!(self, Self::Move(point, _) if *point == NOWHERE)
+    }
+
     /// Whether it comes from the pointer (a press, a move, a release, the wheel): what a part of
     /// a control takes; keys and text go only to the part that has the focus.
     pub(crate) fn is_pointer(&self) -> bool {

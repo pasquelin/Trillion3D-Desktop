@@ -166,7 +166,8 @@ impl ScrollBar {
                 let track = thumb.map_or_else(Rect::default, |thumb| thumb.track);
                 self.track.click(event, track);
                 match (self.grab, thumb) {
-                    (Some(grab), Some(thumb)) => {
+                    // The pointer gone from the window leaves the thumb where it was dragged to.
+                    (Some(grab), Some(thumb)) if !event.is_pointer_gone() => {
                         scrolled(Self::offset_at(&thumb, point.1 - grab, content, view))
                     }
                     _ => Intent::None,
@@ -304,7 +305,7 @@ pub(crate) fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64
 #[cfg(test)]
 mod tests {
     use super::{Look, Rect, ScrollBar, revealed};
-    use crate::widgets::{Event, Mods};
+    use crate::widgets::{Event, Intent, Mods};
 
     #[test]
     fn a_bar_is_lit_under_the_pointer_only_and_put_out_as_it_leaves_or_the_window_does() {
@@ -357,6 +358,33 @@ mod tests {
             "the pointer finds it in its widened room"
         );
         assert_eq!(columns(&bar), (87..98).collect::<Vec<i64>>());
+    }
+
+    #[test]
+    fn a_thumb_dragged_stays_where_it_is_when_the_pointer_leaves_the_window() {
+        let look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 100, 100);
+        let on_thumb = ((view.right() - look.scroll_inset - 2) as f32, 4.0);
+        let mut bar = ScrollBar::default();
+        let mut offset = 0.0;
+        for event in [
+            Event::Down(on_thumb, Mods::NONE),
+            Event::Move((on_thumb.0, 40.0), Mods::NONE),
+        ] {
+            if let Intent::Scrolled(place) = bar.event(event, &look, view, (1000.0, offset)) {
+                offset = place;
+            }
+        }
+        assert!(offset > 0.0, "dragged down");
+        let gone = bar.event(
+            crate::widgets::pointer_gone(Mods::NONE),
+            &look,
+            view,
+            (1000.0, offset),
+        );
+        assert_eq!(gone, Intent::None, "the view does not jump to its top");
+        assert!(bar.holds(), "still held until the button is up");
+        assert!(!bar.track.hover(), "its track no longer lit");
     }
 
     #[test]
