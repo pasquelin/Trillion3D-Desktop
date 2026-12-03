@@ -150,6 +150,10 @@ struct TrackEntry {
     /// In lockstep, the rate of the phase master (none: a master without a cadence) a stage
     /// added while its lot was out gave: its steps per image follow it when the lot comes back.
     master_moved: Option<Option<Rate>>,
+    /// Asleep until a step, the instant it wakes, as its lot of steps found it: the cycle
+    /// (`ConductorStatus::cycles`), the step, the instant. Read again by the deadline of that
+    /// cycle only.
+    wake_seen: Option<(u64, TickIndex, Nanos)>,
 }
 
 /// What the board of the state reads of the entry of a track, copied in one search.
@@ -1328,6 +1332,7 @@ impl FrameConductor {
             clock_waits: ClockWaits::default(),
             clock_fresh: false,
             master_moved: None,
+            wake_seen: None,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -3579,6 +3584,7 @@ impl FrameConductor {
         let period = self.target_period;
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
+        let cycle = self.status.cycles;
         let Some(sim) = self.tracks.get_mut(track) else {
             return StepsLaunch::Nothing;
         };
@@ -3621,7 +3627,10 @@ impl FrameConductor {
                 false
             }
             TrackState::Asleep { until, .. } => {
-                let reached = until.is_some_and(|until| due_to_wake(&sim.clock, until, now) <= now);
+                let wake = until.map(|until| (until, due_to_wake(&sim.clock, until, now)));
+                // Kept for the deadline of this cycle, which reads it again.
+                entry.wake_seen = wake.map(|(until, at)| (cycle, until, at));
+                let reached = wake.is_some_and(|(_, at)| at <= now);
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
                 // calls in its table, played at its next boundary. Read for a track asleep only.
                 if !reached
@@ -4145,7 +4154,15 @@ impl FrameConductor {
                 TrackState::Asleep {
                     until: Some(until), ..
                 } => {
-                    deadline = earlier(deadline, due_to_wake(&track.clock, until, now));
+                    // Found by its lot of steps in this cycle, for this step: nothing between
+                    // moved its clock.
+                    let at = match entry.wake_seen {
+                        Some((cycle, seen, at)) if cycle == self.status.cycles && seen == until => {
+                            at
+                        }
+                        _ => due_to_wake(&track.clock, until, now),
+                    };
+                    deadline = earlier(deadline, at);
                 }
                 TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
             }
