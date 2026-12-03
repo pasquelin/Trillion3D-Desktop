@@ -202,6 +202,15 @@ impl Options {
                 _ => return Err(format!("unknown option {option}")),
             }
         }
+        if options.lease_attempts == 0 {
+            return Err("--lease-attempts takes at least 1: with none, no region is asked".into());
+        }
+        if options.look_pause_ms == 0 {
+            return Err(
+                "--look-pause-ms takes at least 1: with none, a wait turns a core without rest"
+                    .into(),
+            );
+        }
         // The device of the example runs with the default settings: a wait past the default of
         // `gpu.wait.max_ms` would be refused by the device, after the work.
         let most = WatchOptions::default()

@@ -155,4 +155,12 @@ fn the_options_are_read_and_refused_by_name() {
         Ok(Some((3, 2, 250)))
     );
     assert!(parsed(&["--lease-attempts", "many"]).is_err());
+    // Zero is refused by name: no region asked, or a core turned during the waits.
+    let refused = |option: &str| {
+        parsed(&[option, "0"])
+            .err()
+            .is_some_and(|text| text.starts_with(option))
+    };
+    assert!(refused("--lease-attempts"));
+    assert!(refused("--look-pause-ms"));
 }
