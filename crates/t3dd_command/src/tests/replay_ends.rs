@@ -251,3 +251,19 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
     }
     Ok(())
 }
+
+#[test]
+fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
+    let registry = registry()?;
+    let runner = runner_of(&registry);
+    let mut track = Track::open(&registry, MAIN)?;
+    // The gate says the call it unwraps is a game action: the replay marks its track.
+    let by_name = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1}},\"track\":0}";
+    let script = script_of(&[by_name]);
+    for round in 1..=places(&track) + 1 {
+        let report = replay(&registry, &runner, &mut track, &script)?;
+        assert_eq!(report.status, "done", "replay {round}: {report:?}");
+        assert_eq!(track.world.value, i64::try_from(round)?, "replay {round}");
+    }
+    Ok(())
+}

@@ -808,13 +808,17 @@ impl ScriptRun {
                     }
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
-                    let plays = gives_game_action(registry, call).then_some(track);
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
                         ..stamp
                     });
-                    match registry.call(&mut self.source, request) {
+                    // A game action, the gate says as it stamps it: never a call joined to
+                    // another of the same key, which it does not stamp.
+                    self.source.stamped_play = false;
+                    let ticket = registry.call(&mut self.source, request);
+                    let plays = core::mem::take(&mut self.source.stamped_play).then_some(track);
+                    match ticket {
                         CallTicket::Queued(invocation) => {
                             self.waiting.push((invocation, rank, plays));
                             note_played(&mut self.played_on, plays);
@@ -1041,27 +1045,6 @@ fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
     {
         played_on.push(track);
     }
-}
-
-/// Whether the line `call` gives a game action: its command, or the one its `command.call`
-/// names, is one.
-fn gives_game_action(registry: &Registry, call: &ScriptCall) -> bool {
-    let decl = |name: &str| registry.find(name).and_then(|id| registry.decl(id));
-    let Some(named) = decl(&call.name) else {
-        return false;
-    };
-    let played = if named.name == crate::batch::CALL_BY_NAME {
-        crate::gate::read_args(named, &call.args)
-            .ok()
-            .and_then(|read| {
-                crate::batch::named_call(read.as_ref())
-                    .ok()
-                    .and_then(|inner| decl(&inner.name))
-            })
-    } else {
-        Some(named)
-    };
-    played.is_some_and(|decl| decl.play == crate::decl::PlayKind::Input)
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:
