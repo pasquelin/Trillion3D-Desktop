@@ -6759,10 +6759,15 @@ impl App {
                 self.draw_settings_or_fail(event_loop);
             }
             WindowEvent::RedrawRequested => self.draw_settings_or_fail(event_loop),
-            // No longer the active window: a press whose release was lost holds no drag.
+            // No longer the active window: a press whose release was lost holds no drag, and a
+            // pointer that left the window during it is said gone.
             WindowEvent::Focused(false) => {
-                if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.grip.let_go();
+                let gone = running
+                    .settings_pane
+                    .as_mut()
+                    .is_some_and(|pane| pane.grip.let_go());
+                if gone {
+                    running.settings_gone(mods);
                 }
             }
             // The focus back to the window (an alert over it closed, the application came back
@@ -7032,8 +7037,12 @@ impl App {
             // No longer the active window: nothing stays pressed nor lit; not while the self-test
             // plays, as the main window, which another application in front must not disturb.
             WindowEvent::Focused(false) => {
-                if let Some(window) = running.windows.get_mut(index) {
-                    window.pane.grip.let_go();
+                let gone = running
+                    .windows
+                    .get_mut(index)
+                    .is_some_and(|window| window.pane.grip.let_go());
+                if gone {
+                    running.window_left(index, mods);
                 }
                 if self.self_test.is_none() {
                     running.give_window(index, widgets::Event::FocusLost);
@@ -7176,8 +7185,12 @@ impl App {
                 }
             }
             WindowEvent::Focused(false) => {
-                if let Some(picker) = running.picker.as_mut() {
-                    picker.pane.grip.let_go();
+                let gone = running
+                    .picker
+                    .as_mut()
+                    .is_some_and(|picker| picker.pane.grip.let_go());
+                if gone {
+                    running.picker_gone(mods);
                 }
                 running.give_picker(widgets::Event::FocusLost);
             }

@@ -133,9 +133,11 @@ impl Grip {
     }
 
     /// The window no longer active: whatever press it followed is over, so that a release lost
-    /// on the way leaves no drag held and the pointer leaving puts out what it lit again.
-    pub(crate) fn let_go(&mut self) {
-        *self = Self::default();
+    /// on the way leaves no drag held and the pointer leaving puts out what it lit again. Whether
+    /// the pointer had left the window during that press: it is to be said gone now.
+    pub(crate) fn let_go(&mut self) -> bool {
+        self.held = false;
+        std::mem::take(&mut self.left)
     }
 
     /// The pointer left the window: whether it is to be said gone now (the button up), or kept,
@@ -372,10 +374,16 @@ mod tests {
     fn a_window_no_longer_active_lets_go_of_a_press_whose_release_was_lost() {
         let mut grip = Grip::default();
         grip.pressed(true);
-        grip.let_go();
+        assert!(!grip.let_go(), "the pointer never left: nothing to say");
         assert!(
             grip.left(),
             "the pointer leaving puts out what it lit again"
         );
+        // Dragged out of the window, which then loses the focus: the pointer is said gone then,
+        // and not again at the next release.
+        grip.pressed(true);
+        grip.left();
+        assert!(grip.let_go(), "gone now");
+        assert!(!grip.pressed(false), "nothing left to say");
     }
 }
