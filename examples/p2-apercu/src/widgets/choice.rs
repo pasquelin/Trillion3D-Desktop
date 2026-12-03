@@ -139,18 +139,17 @@ impl RadioList {
         })
     }
 
-    /// The answer of the list of `rounds` at `rect` whose part `part` of its line holds `point`:
-    /// the lines above it laid once each, none under it.
+    /// The answer of the list of `rounds` at `rect` whose line holds `point`: the lines above it
+    /// laid once each, none under it.
     fn under(
         (text, look): (&Text, &Look),
         rect: Rect,
         rounds: &[Round<'_>],
         point: (f32, f32),
-        part: fn(&Look, Rect) -> Rect,
     ) -> Option<usize> {
         Self::lines((text, look), rect, rounds)
             .take_while(|(line, _)| line.y as f32 <= point.1)
-            .position(|(line, _)| part(look, line).contains(point))
+            .position(|(line, _)| line.contains(point))
     }
 
     /// The round of the line at `line`.
@@ -160,14 +159,14 @@ impl RadioList {
     }
 
     /// What the pointer looks like over `point` of the list of `rounds` at `rect`: the hand over a
-    /// round, the arrow elsewhere.
+    /// line, which a click chooses, the arrow elsewhere.
     pub(crate) fn cursor_at(
         (text, look): (&Text, &Look),
         rect: Rect,
         rounds: &[Round<'_>],
         point: (f32, f32),
     ) -> Cursor {
-        if Self::under((text, look), rect, rounds, point, Self::round).is_some() {
+        if Self::under((text, look), rect, rounds, point).is_some() {
             Cursor::Pointer
         } else {
             Cursor::Default
@@ -183,7 +182,7 @@ impl RadioList {
         rect: Rect,
         (rounds, chosen): (&[Round<'_>], usize),
     ) -> Intent {
-        let under = |point| Self::under((text, look), rect, rounds, point, |_, line| line);
+        let under = |point| Self::under((text, look), rect, rounds, point);
         self.choice
             .event_under(event, (rounds.len(), under), chosen, (Key::Down, Key::Up))
     }

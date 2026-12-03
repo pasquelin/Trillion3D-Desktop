@@ -3385,14 +3385,18 @@ fn a_list_of_rounds_lays_each_answer_with_what_it_does_and_a_click_on_a_line_cho
     );
     assert_eq!(play(&mut list, last, 1), Intent::None, "the one chosen");
     assert_eq!(play(&mut list, first_name, 1), Intent::Chosen(0));
-    // The hand over a round, the arrow over the words.
+    // The hand over a round and over the words, which a click chooses too; the arrow out of the
+    // list.
     let round = (
         (rect.x + look.tick / 2) as f32,
         (rect.y + look.setting_padding + look.round.0 + look.tick / 2) as f32,
     );
     let cursor = |point| RadioList::cursor_at((&text, &look), rect, &ROUNDS, point);
     assert_eq!(cursor(round), Cursor::Pointer);
-    assert_eq!(cursor(first_name), Cursor::Default);
+    assert_eq!(cursor(first_name), Cursor::Pointer);
+    assert_eq!(cursor(last), Cursor::Pointer);
+    let under = (last.0, (rect.bottom() + 2) as f32);
+    assert_eq!(cursor(under), Cursor::Default);
 }
 
 #[test]
