@@ -189,7 +189,7 @@ mod tests {
             }
         }
         // A sweep from a fixed seed (splitmix64): spans of every width, speeds of every size.
-        let mut state = 0x5EED_0F_C10C_u64;
+        let mut state = 0x005E_ED0F_C10C_u64;
         let mut draw = || {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
             let mut z = state;
