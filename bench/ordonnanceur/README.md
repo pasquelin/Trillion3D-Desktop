@@ -345,6 +345,17 @@ dans le dépôt laisserait l'arbre modifié, et `bench/shared` refuserait la mes
 contrôle ne passe pas, la mesure ne se joue pas : la séance est une issue 3, et le compte rendu
 donne les lectures du contrôle (`paths[].p50`, `paths[].p99`, `decision.control`).
 
+**Le jour d'une séance est le jour UTC.** Le contrôle et la mesure doivent partir le même jour
+UTC (`date_utc` du contrôle, l'heure de départ de la mesure) : à Paris, une séance qui passe
+1 h du matin l'hiver (2 h l'été) voit sa mesure refusée (issue 3, jamais un verdict faux) ; la
+rejouer entière, contrôle compris. Les deux commandes ci-dessus nomment le fichier du contrôle
+par ce même jour UTC (`date -u`).
+
+**Un contrôle à rejouer le même jour** (raté, ou arrêté) : effacer d'abord son fichier
+(`rm "bench/resultats/brut/ordonnanceur/controle-$(date -u +%Y-%m-%d).json"`) ; `bench/shared`
+n'écrit jamais sur un résultat qui existe et refuserait le lancement (« the result exists
+already »).
+
 La référence est donnée par la même règle que son défaut, pour qu'elle reste écrite telle
 quelle dans les variables du résultat (`environment`) ; son commit est de toute façon écrit dans
 les réglages (`bench_settings.reference.commit`). Les deux bâtis (référence et tête) sont faits
