@@ -1576,14 +1576,14 @@ impl Config {
         if self.asking {
             return ConfigIntent::None;
         }
-        // Time passing: only its bars read the clock when no list is open (an open list reads
-        // it too, below); nothing is laid out for it.
-        if let Event::Tick(now) = event
-            && self.open_popup().is_none()
-        {
+        // Time passing: its bars read the clock, a list open or not; then, with no list open,
+        // nothing else reads it and nothing is laid out for it; an open list takes it below.
+        if let Event::Tick(now) = event {
             self.scroll.tick(now);
             self.nav.tick(now);
-            return ConfigIntent::None;
+            if self.open_popup().is_none() {
+                return ConfigIntent::None;
+            }
         }
         // An open list or a capture takes everything next.
         let layout = self.layout(text, look);
@@ -2714,6 +2714,51 @@ mod tests {
         config.event(Event::Tick(5), (&text, &look), &session);
         assert_eq!(text.laid() - before, 0, "no text laid out for time passing");
         assert_eq!(config.bars(), bars);
+    }
+
+    #[test]
+    fn the_bar_of_the_page_hides_on_time_even_while_a_list_is_open() {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let text = crate::widgets::test_kit::text(1.0);
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+            Some(PageId::Appearance),
+        );
+        // The page scrolled a moment ago: its bar shows.
+        config.scroll.tick(0);
+        let scrolled = Event::Wheel((5.0, 5.0), 10.0);
+        let view = Rect::new(0, 0, 100, 100);
+        config.scroll.event(scrolled, &look, view, (1000.0, 0.0));
+        assert!(config.scroll.lingers());
+        // A list of the page opened by a click.
+        let layout = config.layout(&text, &look);
+        config.place(&layout, &text, &look);
+        let Some(index) = config.visible.iter().find_map(|(item, _)| match item {
+            Item::Row(index) if matches!(config.rows[*index].control, Control::Choice(..)) => {
+                Some(*index)
+            }
+            _ => None,
+        }) else {
+            panic!("a list on the page");
+        };
+        let Some(list) = config.control_of(index, &text, &look) else {
+            panic!("seen whole");
+        };
+        click(&mut config, middle(list), setup, &session);
+        assert!(config.open_popup().is_some(), "the list open");
+        config.event(Event::Tick(look.scroll_linger + 1), setup, &session);
+        assert!(!config.scroll.lingers(), "the bar hidden all the same");
     }
 
     /// The middle of `rect`.
