@@ -3768,7 +3768,7 @@ mod tests {
 
     #[test]
     fn an_edit_of_a_text_allocates_nothing_from_its_first_key_to_its_give_up() {
-        let (_host, session) = opened();
+        let (mut host, mut session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let setup = (&text, &look);
@@ -3785,15 +3785,21 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "from nothing waiting");
         assert_eq!(config.rows[index].staged, None, "nothing waits");
-        // From nothing waiting, applied while typed: the rest of the edit allocates nothing.
+        // From nothing waiting, applied while typed, as the window does: the calls played, the
+        // values read again but the line edited. The rest of the edit allocates nothing, the
+        // line read once Escape ended it.
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("p"), setup, &session);
-        let _ = config.take_staged();
+        let calls = config.take_staged();
+        play(&mut host, &mut session, calls);
+        assert!(config.follow(&session));
+        assert_eq!(config.skipped, Some(index), "the line edited skipped");
         let counted = allocation_counter::measure(|| {
             let _ = config.event(Event::Text("q"), setup, &session);
             let _ = config.event(escape, setup, &session);
         });
         assert_eq!(counted.count_total, 0, "applied while typed");
+        assert_eq!(config.skipped, None, "the line edited read");
         for by_the_self_test in [false, true] {
             // A text waits: typed, or staged as the self-test does, from nothing waiting (the
             // room it is written in made by the staging).
