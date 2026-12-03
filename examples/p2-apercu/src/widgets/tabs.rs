@@ -635,9 +635,11 @@ impl NavList {
         count: usize,
         point: (f32, f32),
     ) -> super::Cursor {
+        // Only the line under the point is measured, never every page of a long list.
         let rows = self.rows(look, rect, count);
-        let over = rows.view.contains(point)
-            && (0..count).any(|index| Self::line(&rows, look, index).contains(point));
+        let over = rows
+            .at(point)
+            .is_some_and(|index| Self::line(&rows, look, index).contains(point));
         if over {
             super::Cursor::hand(false)
         } else {
@@ -807,13 +809,9 @@ impl NavList {
             let chevron = self.chevron(look, line, &page);
             let mut x = chevron.x;
             if let Some(open) = page.fold {
-                let icon = if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                };
                 let side = look.glyph_small;
-                text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, ink);
+                let top = line.y + (line.h - side) / 2;
+                text.icon(canvas, Icon::fold(open), x, top, side, ink);
                 x += side + look.gap / 2;
             }
             let (icon, label) = page.answer;

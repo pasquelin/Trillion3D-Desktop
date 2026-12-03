@@ -241,6 +241,16 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
+    /// The chevron before a branch, down when `open`, right when folded: one choice for every
+    /// tree, list of pages and section that folds.
+    pub(crate) const fn fold(open: bool) -> Self {
+        if open {
+            Self::ChevronDown
+        } else {
+            Self::ChevronRight
+        }
+    }
+
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
     pub(crate) const ALL: [Self; 106] = [

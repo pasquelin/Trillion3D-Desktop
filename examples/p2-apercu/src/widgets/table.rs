@@ -10,7 +10,7 @@
 
 use super::scroll::Rows;
 use super::{Event, Key, Look, Rect, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Style, Text};
 
@@ -246,7 +246,7 @@ impl ColumnHead {
 
 /// The style and the ink of the title of a column: the column the list is ordered by in medium,
 /// in the ink of the text, its arrow too; the others muted.
-pub(crate) fn title_look(look: &Look, sorted: bool) -> (Style, crate::canvas::Pixel) {
+pub(crate) fn title_look(look: &Look, sorted: bool) -> (Style, Pixel) {
     if sorted {
         (Style::LabelStrong, look.text)
     } else {
@@ -356,45 +356,63 @@ impl Table {
             let line = rows.place(row);
             let chosen = self.chosen == Some(row);
             if chosen {
-                // A point clear above and under, as a row of a tree.
-                let clear = look.row_clear.min(line.h / 2);
-                let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
-                paint::chosen(canvas, look, ground, look.radius_small);
+                paint::chosen_line(canvas, look, line);
             }
             // The quiet ink of the other columns reads in the color of text on the row chosen.
             let quiet = if chosen { look.text } else { look.muted };
-            for (index, column) in columns.iter().enumerate().take(MAX_COLUMNS) {
-                let Some((left, width)) = spans[index] else {
+            for (index, (column, span)) in columns.iter().zip(&spans).enumerate() {
+                let Some(span) = *span else {
                     continue;
                 };
-                let value = cells.cell(row, index);
-                let (cell_style, ink) = if index == 0 {
-                    (Style::Row, look.text)
-                } else if column.numeric {
-                    (Style::Figures, quiet)
-                } else {
-                    (look.menu_style, quiet)
-                };
-                let room = (width - 2 * look.field_padding).max(0);
-                let top = text.centred(cell_style, line.y, line.h);
-                if column.numeric {
-                    let fitted = text.fit_cut(cell_style, value, room, Cut::End);
-                    let x = left + width - look.field_padding - fitted.width();
-                    text.draw_fitted(canvas, (x, top), cell_style, ink, fitted);
-                } else {
-                    text.draw_within(
-                        canvas,
-                        (left + look.field_padding, top),
-                        cell_style,
-                        ink,
-                        value,
-                        room,
-                        Cut::End,
-                    );
-                }
+                let first = index == 0;
+                let ink = if first { look.text } else { quiet };
+                draw_cell(
+                    canvas,
+                    (text, look),
+                    (line, span),
+                    (cells.cell(row, index), ink),
+                    (first, column.numeric),
+                );
             }
         }
         canvas.restore(before);
+    }
+}
+
+/// Draws `value` in `ink` in the cell at `span` (its left and its width) of the line at `line`,
+/// inside the padding of a field, cut with an ellipsis: the first column in the style of a row,
+/// the others in that of a menu, a number in figures of one width set at the end of its cell.
+/// One drawing for every cell of a table and of a tree under columns.
+pub(super) fn draw_cell(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (line, (left, width)): (Rect, (i64, i64)),
+    (value, ink): (&str, Pixel),
+    (first, numeric): (bool, bool),
+) {
+    let style = if first {
+        Style::Row
+    } else if numeric {
+        Style::Figures
+    } else {
+        look.menu_style
+    };
+    let room = (width - 2 * look.field_padding).max(0);
+    let top = text.centred(style, line.y, line.h);
+    if numeric {
+        let fitted = text.fit_cut(style, value, room, Cut::End);
+        let x = left + width - look.field_padding - fitted.width();
+        text.draw_fitted(canvas, (x, top), style, ink, fitted);
+    } else {
+        text.draw_within(
+            canvas,
+            (left + look.field_padding, top),
+            style,
+            ink,
+            value,
+            room,
+            Cut::End,
+        );
     }
 }
 

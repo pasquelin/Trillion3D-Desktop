@@ -272,6 +272,14 @@ pub(crate) fn chosen(canvas: &mut Canvas, look: &Look, rect: Rect, radius: i64) 
     rounded(canvas, rect, radius, Some(look.accent_soft), None);
 }
 
+/// The ground of a line of a list chosen at `line` (a row of a tree, a line of a table): as
+/// [`chosen`], small corners, a point clear of the lines above and under.
+pub(crate) fn chosen_line(canvas: &mut Canvas, look: &Look, line: Rect) {
+    let clear = look.row_clear.min(line.h / 2);
+    let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
+    chosen(canvas, look, ground, look.radius_small);
+}
+
 /// Limits what is drawn to `rect` (within the clip already set); gives the clip before, for
 /// `Canvas::restore`: a list that scrolls draws its lines cut at its edges.
 pub(crate) fn clip(canvas: &mut Canvas, rect: Rect) -> crate::canvas::Clip {
@@ -363,12 +371,7 @@ pub(crate) fn shadow(
             if box_distance(point, resting, half, radius as f32) < -HALF {
                 continue;
             }
-            let distance = box_distance(
-                (x as f32 + HALF, y as f32 + HALF),
-                center,
-                half,
-                radius as f32,
-            );
+            let distance = box_distance(point, center, half, radius as f32);
             // A smooth fall from the edge of the box to the end of the blur.
             let t = ((distance + spread / 2.0) / spread).clamp(0.0, 1.0);
             let weight = 1.0 - t * t * (3.0 - 2.0 * t);

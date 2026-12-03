@@ -19,7 +19,7 @@
 //! column and its other cells in the others, quiet unless the row is chosen.
 
 use super::scroll::{Rows, Scroller};
-use super::table::{Column, Spans};
+use super::table::{Column, Spans, draw_cell};
 use super::{
     ButtonState, Cursor, Event, Intent, Key, Look, Mods, Rect, TextField, ToolButton, ToolHost,
     paint,
@@ -263,23 +263,16 @@ impl TreeRow {
     ) {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
-            let clear = look.row_clear.min(rect.h / 2);
-            let ground = Rect::new(rect.x, rect.y + clear, rect.w, rect.h - 2 * clear);
-            paint::chosen(canvas, look, ground, look.radius_small);
+            paint::chosen_line(canvas, look, rect);
         }
         let hidden = spec.shown == Some(false);
         let quiet = hidden || spec.greyed;
         let ink = if quiet { look.muted } else { look.text };
         if let Some(open) = spec.branch {
             let side = look.glyph_small;
-            let chevron = if open {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
             text.icon(
                 canvas,
-                chevron,
+                Icon::fold(open),
                 parts.chevron.x,
                 rect.y + (rect.h - side) / 2,
                 side,
@@ -724,26 +717,19 @@ impl ScrolledTree {
         (columns, spans): (&[Column<'_>], &Spans),
     ) {
         if chosen {
-            let clear = look.row_clear.min(line.h / 2);
-            let ground = Rect::new(line.x, line.y + clear, line.w, line.h - 2 * clear);
-            paint::chosen(canvas, look, ground, look.radius_small);
+            paint::chosen_line(canvas, look, line);
         }
         let quiet = if chosen { look.text } else { look.muted };
-        let style = look.menu_style;
-        let top = text.centred(style, line.y, line.h);
-        for (column, span) in spans.iter().enumerate().take(columns.len()).skip(1) {
-            let Some((left, width)) = span.filter(|(_, width)| *width > 0) else {
+        for (column, (head, span)) in columns.iter().zip(spans).enumerate().skip(1) {
+            let Some(span) = span.filter(|(_, width)| *width > 0) else {
                 continue;
             };
-            let room = (width - 2 * look.field_padding).max(0);
-            text.draw_within(
+            draw_cell(
                 canvas,
-                (left + look.field_padding, top),
-                style,
-                quiet,
-                branches.cell(index, column),
-                room,
-                Cut::End,
+                (text, look),
+                (line, span),
+                (branches.cell(index, column), quiet),
+                (false, head.numeric),
             );
         }
     }
