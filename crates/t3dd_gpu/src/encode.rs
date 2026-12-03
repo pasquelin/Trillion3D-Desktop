@@ -138,7 +138,7 @@ pub(crate) struct KeptNote {
     /// Its part of the kept table.
     pub(crate) part: u32,
     /// Its native object: what a list discards when the form is gone from its cell.
-    slot: NativeSlot,
+    pub(crate) slot: NativeSlot,
     /// The rank of its tape in the image.
     rank: u32,
     /// The blocks of its queue before it, written by the second pass of the plan.

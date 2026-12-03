@@ -44,7 +44,7 @@ use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::backend::objects::{NativeQueue, NativeWait};
-use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch};
+use crate::backend::submit::{BatchKind, BatchList, EncodeReport, KeptBatch, NativeBatch};
 use crate::device::GpuDevice;
 use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
 use crate::memory::upload_ring::BackgroundRegion;
@@ -543,7 +543,11 @@ impl GpuDevice {
                 continue;
             }
             let Some(form) = self.kept_form_of(note.part) else {
-                // Its tape holds it until the image ends: a fault of the layer.
+                // Its tape holds it until the image ends: a fault of the layer. Pushed by its
+                // slot all the same, so that the list the refused image discards gives back
+                // the epoch token its verification opened.
+                let held = KeptBatch::new(note.slot, note.queue);
+                work.push_kept_or_discard(self, list, &held, None);
                 work.refuse(codes::USAGE_MISMATCH);
                 continue;
             };
