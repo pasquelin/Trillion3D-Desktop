@@ -387,12 +387,20 @@ mod tests {
         assert_eq!(tiny.iterations_done, 3);
     }
 
-    /// A clock that counts its reads.
-    struct CountingClock(core::cell::Cell<u64>);
+    /// A clock that keeps its reads: the iterations done at each, one nanosecond each.
+    #[derive(Default)]
+    struct KeepingClock(core::cell::RefCell<Vec<u64>>);
 
-    impl ProbeClock for CountingClock {
+    impl KeepingClock {
+        /// The iterations done at each read, in order.
+        fn reads(&self) -> Vec<u64> {
+            self.0.borrow().clone()
+        }
+    }
+
+    impl ProbeClock for KeepingClock {
         fn read(&self, iterations_done: u64) -> Nanos {
-            self.0.set(self.0.get() + 1);
+            self.0.borrow_mut().push(iterations_done);
             Nanos(iterations_done)
         }
     }
@@ -403,20 +411,47 @@ mod tests {
     fn the_pieces_set_the_reads_of_the_clock() {
         let iterations = u32::try_from(PROBE_PIECES_MOST).unwrap_or(u32::MAX);
         for pieces in [PROBE_PIECES_LEAST, PROBE_PIECES_DEFAULT] {
-            let clock = CountingClock(core::cell::Cell::new(0));
+            let clock = KeepingClock::default();
             let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
             let run = run_in_pieces(iterations, pieces, &clock, None);
             assert!(run.is_whole());
-            assert_eq!(clock.0.get(), u64::from(pieces) + 1, "{pieces}");
+            assert_eq!(
+                clock.reads().len(),
+                usize::try_from(pieces).unwrap_or(0) + 1
+            );
         }
-        // The loop shipped is cut in the pieces of the build: at most that many, as many as
-        // pieces of the size it rounds up take to cover the run.
-        let clock = CountingClock(core::cell::Cell::new(0));
+        // The loop shipped is cut in the pieces of the build, judged on what it read: at most
+        // that many pieces, read once more at its start; every piece of one size but the
+        // last, no longer; the last read at the end of the run; and the size rounded up, the
+        // least that covers the run in that many pieces.
+        let clock = KeepingClock::default();
         let _ = run_probe_loop(iterations, &clock, None);
-        let piece = u64::from(iterations).div_ceil(u64::from(PROBE_PIECES));
-        let pieces = u64::from(iterations).div_ceil(piece);
-        assert!(pieces <= u64::from(PROBE_PIECES));
-        assert_eq!(clock.0.get(), pieces + 1);
+        let reads = clock.reads();
+        let pieces = u64::from(PROBE_PIECES);
+        let total = u64::from(iterations);
+        assert!(
+            u64::try_from(reads.len()).unwrap_or(u64::MAX) <= pieces + 1,
+            "{reads:?}"
+        );
+        assert_eq!(reads.first(), Some(&0));
+        assert_eq!(reads.last(), Some(&total), "{reads:?}");
+        let steps: Vec<u64> = reads
+            .windows(2)
+            .map(|two| match two {
+                [before, after] => after.saturating_sub(*before),
+                _ => 0,
+            })
+            .collect();
+        let Some((&last, rest)) = steps.split_last() else {
+            panic!("no piece read: {reads:?}");
+        };
+        let step = rest.first().copied().unwrap_or(last);
+        assert!(rest.iter().all(|&each| each == step), "{steps:?}");
+        assert!(last > 0 && last <= step, "{steps:?}");
+        assert!(
+            step * pieces >= total && total > step.saturating_sub(1) * pieces,
+            "{step} by {pieces}"
+        );
     }
 
     /// Cut in the pieces of the default, whatever the build gives the loop shipped, a run
@@ -430,16 +465,18 @@ mod tests {
         let piece = u64::from(iterations).div_ceil(u64::from(pieces));
         // The clock reads one nanosecond an iteration: the cut lies halfway through the run.
         let cut = NanoDuration(u64::from(iterations) / 2);
-        let clock = CountingClock(core::cell::Cell::new(0));
+        let clock = KeepingClock::default();
         let run = run_in_pieces(iterations, pieces, &clock, Some(cut));
         let first_past = (cut.0 / piece + 1) * piece;
         assert!(first_past < u64::from(iterations));
         assert!(!run.is_whole());
         assert_eq!(u64::from(run.iterations_done), first_past);
         assert_eq!(run.duration, NanoDuration(first_past));
-        assert!(run.duration > cut && run.duration.0 <= cut.0 + piece);
         // Read at its start and after each piece done, none after the stop.
-        assert_eq!(clock.0.get(), first_past / piece + 1);
+        assert_eq!(
+            clock.reads().len(),
+            usize::try_from(first_past / piece + 1).unwrap_or(0)
+        );
     }
 
     #[test]
