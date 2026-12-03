@@ -598,6 +598,90 @@ mod tests {
         assert_eq!(inputs.documents.recent()[..2], [1, 0]);
     }
 
+    /// The card of a recent document shows only while the recent documents are in front: chosen
+    /// with none picked, they say to pick one, no template shown as chosen among them; one picked,
+    /// then a kind chosen, the templates of that kind show without the card of the document.
+    #[test]
+    fn the_card_of_a_recent_document_shows_only_while_the_recent_documents_are_in_front() {
+        let (mut inputs, mut ui, text) = welcome();
+        let place = LibraryPlace::Start;
+        let canvas = painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
+            panic!("the welcome shows the library");
+        };
+        let column = column.control();
+        // Opened on the scenes, their first template chosen: its card and its button that creates.
+        let Some(create) = ui.first_inert() else {
+            panic!("the card of the template chosen and its button");
+        };
+        let Some(tiles) = ui.rect_of(Hit::LibraryTiles(place)) else {
+            panic!("the tiles of the scenes");
+        };
+        // The column of what is chosen, past the tiles: a card writes its title in the ink of the
+        // text; an empty state says what to do in the muted ink only.
+        let inset = theme::px(theme::INSET, 2.0);
+        let preview = widgets::Rect::new(tiles.x + tiles.width + inset, column.y, 2_000, column.h);
+        let inks = |canvas: &Canvas| {
+            let seen = band(canvas, preview, (preview.x, preview.right()));
+            (seen.contains(&look.text), seen.contains(&look.muted))
+        };
+        assert_eq!(inks(&canvas), (true, true), "a template chosen: its card");
+        let lines = NEW_KINDS.len() + 1;
+        let line = |inputs: &crate::ui::Inputs, rank| {
+            inputs
+                .documents
+                .start
+                .kinds
+                .line_rect(&look, column, (lines, rank))
+        };
+        let chosen = |inputs: &mut crate::ui::Inputs, rank| {
+            for event in click_at(line(inputs, rank)) {
+                crate::panels::library_column_event(
+                    inputs,
+                    (place, column),
+                    event,
+                    Language::French,
+                );
+            }
+        };
+        chosen(&mut inputs, 0);
+        let canvas = painted(&mut inputs, &mut ui, &text);
+        assert!(inputs.documents.start.recent && inputs.documents.start.picked.is_none());
+        assert!(
+            !matches!(ui.at(create.middle()), Some(Hit::Inert(_))),
+            "no template card among the recent documents"
+        );
+        assert_eq!(ui.rect_of(Hit::RecentOpen), None);
+        assert_eq!(
+            inks(&canvas),
+            (false, true),
+            "no card: they say to pick one"
+        );
+        // One picked: its card.
+        let Some(tiles) = ui.rect_of(Hit::LibraryTiles(place)) else {
+            panic!("their tiles");
+        };
+        let side = crate::theme::px(crate::theme::LIBRARY_TILE, 2.0);
+        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let tiles_at = (place, (tiles.control(), side));
+        let found = ("", Language::French);
+        let press = click_at(stone)[0];
+        crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
+        painted(&mut inputs, &mut ui, &text);
+        assert!(ui.rect_of(Hit::RecentOpen).is_some(), "its card");
+        // The scenes chosen: their templates, none chosen, and no card of the document picked.
+        chosen(&mut inputs, 1);
+        painted(&mut inputs, &mut ui, &text);
+        assert!(!inputs.documents.start.recent);
+        assert_eq!(
+            ui.rect_of(Hit::RecentOpen),
+            None,
+            "the document's card gone"
+        );
+        assert!(ui.rect_of(Hit::LibraryTiles(place)).is_some());
+    }
+
     /// The bubble of a recent document under the pointer says its kind in its folder.
     #[test]
     fn the_bubble_of_a_recent_document_says_its_kind_in_its_folder() {

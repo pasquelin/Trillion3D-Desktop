@@ -2278,7 +2278,8 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
 /// first), the templates of the kind chosen as tiles, and the template chosen (its picture, its
 /// name, its kind, the button that creates it, inert while the engine creates no document) or
 /// what to do to see one. The recent documents in front, their tiles under their head, which
-/// folds them; the one picked shows its card, whose button opens it again. The templates are
+/// folds them; the one picked shows its card, whose button opens it again, and with none picked
+/// the column of what is chosen says to pick one, never showing a template. The templates are
 /// those of a new document, of example.
 pub(crate) fn library_browser(
     paint: &mut Paint<'_>,
@@ -2389,21 +2390,23 @@ pub(crate) fn library_browser(
         return;
     }
     let inner = preview.inset(inset);
-    if let Some(document) = paint.inputs.library_at(place).picked {
-        recent_card(paint, inner, document);
+    // The recent documents in front: the card of the one picked among them, never a template's.
+    if on_recent {
+        let picked = paint
+            .inputs
+            .library_at(place)
+            .picked
+            .filter(|document| recent[..recent_count].contains(document));
+        match picked {
+            Some(document) => recent_card(paint, inner, document),
+            None => nothing_chosen(paint, inner, (Icon::History, Label::RecentPick)),
+        }
         return;
     }
     let chosen = library_tile(paint.inputs.library_at(place), searched, language)
         .and_then(|index| specs[..count].get(index));
     let Some(chosen) = chosen else {
-        let words = paint.word(Label::LibraryPick);
-        crate::widgets::EmptyState::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            inner.control(),
-            (Icon::Library, words, None),
-        );
+        nothing_chosen(paint, inner, (Icon::Library, Label::LibraryPick));
         return;
     };
     // Its card: its picture, its name, its kind; the button that creates it, greyed.
@@ -2419,6 +2422,20 @@ pub(crate) fn library_browser(
     if let Some(button) = button {
         paint.note_inert(Rect::new(button.x, button.y, button.w, button.h));
     }
+}
+
+/// Paints in `rect`, the column of what is chosen in the library, the empty state of `icon` and
+/// `words` that says what to choose to see it there.
+fn nothing_chosen(paint: &mut Paint<'_>, rect: Rect, (icon, words): (Icon, Label)) {
+    let look = paint.inputs.look;
+    let words = paint.word(words);
+    crate::widgets::EmptyState::draw(
+        paint.canvas,
+        paint.text,
+        &look,
+        rect.control(),
+        (icon, words, None),
+    );
 }
 
 /// Paints in `rect` the card of the recent document of place `document` in
