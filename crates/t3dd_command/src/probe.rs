@@ -17,10 +17,14 @@ pub(crate) enum Probe {
     DatedVisit,
     /// A key of the order of a game action computed by node 1.
     OrderKey,
+    /// A lookup of the table of reads of the world by node 1.
+    ReadsLookup,
+    /// A write of the revision of the players a track publishes.
+    RevisionWrite,
 }
 
 /// The number of probes.
-const PROBES: usize = 5;
+const PROBES: usize = 7;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

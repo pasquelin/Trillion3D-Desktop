@@ -207,6 +207,64 @@ fn the_key_of_each_action_due_is_computed_once() -> Outcome {
 }
 
 #[test]
+fn an_idle_boundary_looks_up_no_reads_and_writes_no_revision() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // The first boundary looks at the table of reads once, and publishes the players once.
+    track.step(&registry);
+    let idle = |track: &mut Track| {
+        let looked = counted_during(Probe::ReadsLookup, || {
+            let written = counted_during(Probe::RevisionWrite, || {
+                for _ in 0..IDLE_STEPS {
+                    track.step(&registry);
+                }
+            });
+            assert_eq!(written, 0, "the revision of the players written unchanged");
+        });
+        assert_eq!(looked, 0, "the table of reads looked up with none ranged");
+    };
+    idle(&mut track);
+    // A read ranged and left with node 2: the next boundary finds it there, the one after
+    // finds the table empty, then no boundary looks.
+    let mut source = interface();
+    let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}"));
+    assert_eq!(track.step_leaving_reads(&registry).reads, 1);
+    let looked = counted_during(Probe::ReadsLookup, || {
+        track.step(&registry);
+        track.step(&registry);
+    });
+    assert_eq!(looked, 2);
+    assert_eq!(
+        drain(&registry)
+            .iter()
+            .filter(|envelope| envelope.status == Status::Done)
+            .count(),
+        1,
+        "the read left with node 2 played"
+    );
+    idle(&mut track);
+    // A player added: one write, and the bindings know it at once.
+    let _ = registry.call(
+        &mut source,
+        CallRequest::json("play.player.add", "{\"player\":0}"),
+    );
+    let written = counted_during(Probe::RevisionWrite, || {
+        track.step(&registry);
+    });
+    assert_eq!(written, 1);
+    let bound = registry
+        .call(
+            &mut source,
+            CallRequest::json("play.binding.set", "{\"player\":1}"),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(bound.status, Status::Done, "{bound:?}");
+    idle(&mut track);
+    Ok(())
+}
+
+#[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;

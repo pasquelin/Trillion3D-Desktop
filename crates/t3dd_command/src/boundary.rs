@@ -307,6 +307,11 @@ pub struct TrackCommands {
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
+    /// Whether reads may be with node 2, ranged by this boundary since it last found the
+    /// table of reads empty (or not looked at yet): only this boundary ranges them, and node
+    /// 2 only moves them on, so that a boundary that ranged none since looks no resource up
+    /// for them.
+    reads_out: bool,
 }
 
 impl TrackCommands {
@@ -598,6 +603,9 @@ impl Registry {
             rank: 0,
             ranked_step: None,
             published_retry: None,
+            // The first boundary looks once: a world kept from a track opened before may
+            // still hold its reads.
+            reads_out: true,
         })
     }
 
@@ -726,20 +734,28 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // 1. The envelopes left waiting, then the reads finished by node 2.
     report.passed_on = flush_waiting(registry, &mut commands.waiting);
     woke |= report.passed_on > 0;
-    // The reads still with node 2 hold their places: admission counts them.
-    let in_flight = crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
-        // A look before each pop: a pop that finds the queue empty passes a full barrier.
-        while !reads.finished.is_empty() {
-            #[cfg(test)]
-            crate::probe::count(crate::probe::Probe::FinishedPop);
-            let Some(envelope) = reads.finished.pop() else {
-                break;
-            };
-            put_out(registry, &mut commands.waiting, envelope, &mut woke);
-        }
-        reads.pending.len() + reads.finished.len()
-    })
-    .unwrap_or(0);
+    // The reads still with node 2 hold their places: admission counts them. None ranged
+    // since the table was last seen empty: none there, nothing looked up.
+    let in_flight = if commands.reads_out {
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::ReadsLookup);
+        crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
+            // A look before each pop: a pop that finds the queue empty passes a full barrier.
+            while !reads.finished.is_empty() {
+                #[cfg(test)]
+                crate::probe::count(crate::probe::Probe::FinishedPop);
+                let Some(envelope) = reads.finished.pop() else {
+                    break;
+                };
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            }
+            reads.pending.len() + reads.finished.len()
+        })
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    commands.reads_out = in_flight > 0;
     // Reads still with node 2 take the deadline of this boundary.
     if in_flight > 0 && budget_ns.is_some() {
         began(registry, &mut start);
@@ -892,7 +908,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             })
             .ok();
             match slot {
-                None => report.reads += 1,
+                None => {
+                    report.reads += 1;
+                    commands.reads_out = true;
+                }
                 Some(mut back) => {
                     back.fail(Registry::busy_at(budget));
                     put_out(registry, &mut commands.waiting, back, &mut woke);

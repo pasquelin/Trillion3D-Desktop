@@ -806,10 +806,15 @@ impl PublishedPlayers {
     /// Publishes a table, at node 1.
     pub(crate) fn publish(&self, table: &PlayerTable) {
         use core::sync::atomic::Ordering;
-        // Nothing changed since the last publication: nothing written.
-        if self.revision.swap(table.revision(), Ordering::Relaxed) == table.revision() {
+        // Nothing changed since the last publication: nothing written, its line of cache
+        // left clean. Node 1 alone publishes, so a read then a write lose nothing.
+        let revision = table.revision();
+        if self.revision.load(Ordering::Relaxed) == revision {
             return;
         }
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::RevisionWrite);
+        self.revision.store(revision, Ordering::Relaxed);
         self.issued
             .store(table.next_id().to_raw(), Ordering::Release);
         for row in table.rows() {
