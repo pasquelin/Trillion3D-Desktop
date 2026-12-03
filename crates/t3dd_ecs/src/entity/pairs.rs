@@ -79,8 +79,6 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     fn has_targets(&self, source: EntityHandle) -> bool;
     /// Whether `target` is the target of a pair: the head of its ring, one read.
     fn has_sources(&self, target: EntityHandle) -> bool;
-    /// Unlinks the pair of `source` to `target` and keeps it, its target dangling.
-    fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool;
     /// The count of pairs.
     fn len(&self) -> usize;
     /// Gives back the empty index pages and the spare room; returns the bytes given back.
@@ -454,17 +452,6 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
     fn has_sources(&self, target: EntityHandle) -> bool {
         self.head(Ring::Target, target).is_some()
-    }
-
-    fn dangle(&mut self, source: EntityHandle, target: EntityHandle) -> bool {
-        let Some(rank) = self.find(source, target) else {
-            return false;
-        };
-        self.remove_from(Ring::Target, target, rank);
-        if let Some(pair) = self.pairs.get_mut(rank) {
-            pair.target = EntityHandle::DANGLING;
-        }
-        true
     }
 
     fn len(&self) -> usize {

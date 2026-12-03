@@ -125,6 +125,32 @@ fn relation_cascade_destroys_once() -> Outcome {
 
 #[test]
 fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
+    many_targets_destroyed(&mut |world, writer, doomed| {
+        deferred(world, writer, &mut |deferred| {
+            for &entity in doomed {
+                deferred.destroy(entity);
+            }
+        })
+        .map(drop)
+    })
+}
+
+#[test]
+fn a_source_of_many_targets_loses_each_target_destroyed_at_once() -> Outcome {
+    many_targets_destroyed(&mut |world, _, doomed| {
+        doomed
+            .iter()
+            .try_for_each(|&entity| world.destroy_now(entity))
+    })
+}
+
+/// What destroys a list of entities of a world, with its writer.
+type Destroyer<'a> = dyn FnMut(&mut World, WriterId, &[EntityHandle]) -> Result<(), EcsError> + 'a;
+
+/// A source holds and remembers five targets, another holds the middle one; `destroy`
+/// destroys the middle one, then the four others: only their pairs go, in the order of their
+/// sources, those held removed, those remembered left dangling.
+fn many_targets_destroyed(destroy: &mut Destroyer<'_>) -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let journal = Journal::default();
     world.add_structure_observer(Box::new(journal.clone()));
@@ -142,9 +168,7 @@ fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
     // The middle one destroyed: only its pairs go, the others keep their order; `remove` takes
     // its pairs in the order of its sources, then `keep_dangling` leaves its own.
     let middle = targets[2];
-    deferred(&mut world, writers[0], &mut |deferred| {
-        deferred.destroy(middle)
-    })?;
+    destroy(&mut world, writers[0], &[middle])?;
     let mut expected = vec![(StructureKind::Destroy, middle)];
     expected.extend(unlinked(holder, middle));
     expected.extend(unlinked(other, middle));
@@ -159,11 +183,7 @@ fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
         [targets[0], targets[1], dangling, targets[3], targets[4]]
     );
     // Every other target destroyed: no pair held is left, every pair remembered dangles.
-    deferred(&mut world, writers[0], &mut |deferred| {
-        for target in kept {
-            deferred.destroy(target);
-        }
-    })?;
+    destroy(&mut world, writers[0], &kept)?;
     assert!(targets_of::<Holds>(&world, holder)?.is_empty());
     assert_eq!(targets_of::<Remembers>(&world, holder)?, [dangling; 5]);
     assert_eq!(world.status()?.links, 5);
