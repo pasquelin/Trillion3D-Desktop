@@ -128,6 +128,8 @@ struct Round {
     ring: ReadbackRing,
     tapes: Option<ImageTapes>,
     region: u32,
+    /// The value the last image submitted on the main queue.
+    submitted: u64,
 }
 
 /// One image on `device`: its tapes recorded, the last reading a word back; encoded and
@@ -175,22 +177,33 @@ fn image(device: &GpuDevice, images: &mut Images, round: &mut Round) {
         .unwrap_or_else(|| panic!("the tapes given back"));
     tapes.drain().for_each(drop);
     round.tapes = Some(tapes);
-    // The value of the image waited for; the reference reached it at its submission.
+    // The value this image submitted on the main queue, waited for.
+    let submitted = device
+        .queue_report()
+        .iter()
+        .find(|entry| entry.role == QueueRole::Main)
+        .map_or(0, |entry| entry.submitted);
+    assert!(
+        submitted > round.submitted,
+        "each image submits a value of its own"
+    );
+    round.submitted = submitted;
     let point = TimelinePoint {
         role: QueueRole::Main,
-        value: 1,
+        value: submitted,
     };
     assert_eq!(device.wait_until(point, WAIT), Ok(()));
-    let mut read = 0;
+    // The word the last tape filled, read back as it was written.
+    let mut read = false;
     let ticket = ticket.unwrap_or_else(|| panic!("the ticket of the reading"));
     let outcome = round
         .ring
         .try_take(device, ticket, &mut |bytes| {
-            read = bytes.len();
+            read = bytes == TAPES.to_le_bytes();
         })
         .unwrap_or_else(|_| panic!("the case read"));
     assert!(matches!(outcome, ReadOutcome::Ready));
-    assert_eq!(u64::try_from(read), Ok(WORD_BYTES));
+    assert!(read, "the word read back is the one written");
 }
 
 #[test]
@@ -235,6 +248,7 @@ fn image_without_allocation() {
             .unwrap_or_else(|error| panic!("a ring: {error}")),
         tapes: Some(device.new_image_tapes()),
         region: 0,
+        submitted: 0,
     };
     let mut images = Images::new(&device);
     for _ in 0..cases.saturating_mul(WARM_ROUNDS_PER_CASE) {
