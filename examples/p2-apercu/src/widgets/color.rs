@@ -525,6 +525,8 @@ impl ColorField {
         (text, look): (&Text, &Look),
         picker: Picker,
     ) -> ColorIntent {
+        // Every field sees the event: the press that ends the typing of one is the press that
+        // starts another. The last change carries the color with every channel set.
         let mut typed = ColorIntent::None;
         for (index, field_rect) in picker.channels.iter().enumerate() {
             let spec = channel_spec(index);
@@ -532,7 +534,6 @@ impl ColorField {
                 self.channels[index].event(event, *field_rect, &spec, look, text)
             {
                 typed = self.channel(index, value);
-                break;
             }
         }
         // A press away from a field typed in ends its typing and still plays where it lands: a
@@ -951,6 +952,34 @@ mod tests {
         };
         assert_eq!(pressed, field.color());
         assert!(field.drag.is_some(), "the drag started");
+    }
+
+    #[test]
+    fn a_click_in_a_channel_while_another_is_typed_keeps_the_one_and_types_the_other() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let mut field = ColorField::new(rgb(10, 20, 30), None);
+        let (swatch, _, _) = field.parts(&look, rect);
+        for event in test_kit::click(test_kit::center(swatch)) {
+            field.event_field(event, rect, &look, &text);
+        }
+        let words = ("Valider", "Annuler");
+        let size = ColorField::window_size(&look);
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
+        let mut in_picker = |event| field.event_window(event, (&text, &look), (size, words));
+        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+            in_picker(event);
+        }
+        in_picker(Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        in_picker(Event::Text("7"));
+        // One click in green: red is kept and green is typed, no second click.
+        for event in test_kit::click(test_kit::center(picker.channels[1])) {
+            in_picker(event);
+        }
+        assert_eq!(field.color(), rgb(7, 20, 30));
+        assert!(!field.channels[0].is_editing(), "red validated");
+        assert!(field.channels[1].is_editing(), "green typed at once");
     }
 
     #[test]
