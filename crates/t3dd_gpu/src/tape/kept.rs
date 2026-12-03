@@ -315,13 +315,18 @@ impl KeptParts {
         part.holders.load(Ordering::Acquire) & HELD_BY_TAPE != 0 && self.ask(index)
     }
 
-    /// Asks the form of the part `index` when it is to ask: a compare-exchange to asked, the
-    /// mark of the request, its index pushed in the queue of the forms asked. `true` when a
-    /// request entered.
+    /// Asks the form of the part `index` when it is to ask and no request holds the part: a
+    /// compare-exchange to asked, the mark of the request, its index pushed in the queue of the
+    /// forms asked. `true` when a request entered. A request still held (a service point
+    /// between the form published and the end of its request) leaves the form never asked: the
+    /// next plan asks it.
     fn ask(&self, index: u32) -> bool {
         let Some(part) = self.part(index) else {
             return false;
         };
+        if part.holders.load(Ordering::Acquire) & HELD_BY_ASK != 0 {
+            return false;
+        }
         let word = part.state.load(Ordering::Acquire);
         let state = FormState::unpack(word);
         if !self.wants_asking(state) {
@@ -1119,6 +1124,45 @@ pub(crate) mod tests {
         let shape = shape.unwrap_or_else(|| panic!("a shape"));
         device.refuse_form(part, asked, error, shape);
         pool.let_go(index, HELD_BY_ASK);
+    }
+
+    #[test]
+    fn a_form_found_stale_before_its_request_ends_is_not_asked_twice() {
+        let device = device(&DeviceOptions::default());
+        let parts = device.free_kept_parts();
+        let chunks = device.tape_chunks().free;
+        let kept = kept_fills(&device, whole(buffer(&device, 16), 16), 2);
+        assert!(kept.ask_form(&device));
+        // The service point between its form published made and the end of its request.
+        let pool = &device.tapes.pool;
+        let index = pool.kept.asked.pop().unwrap_or_else(|| panic!("asked"));
+        let part = pool.kept.part(index).unwrap_or_else(|| panic!("a part"));
+        let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
+        let shape = shape.unwrap_or_else(|| panic!("a shape"));
+        let tape = CommandTape::unowned(Arc::clone(pool), shape);
+        let main = device.objects.queues.native(QueueRole::Main);
+        let batch = device
+            .backend_ref()
+            .encode_kept(&tape, &device.handles(), main)
+            .unwrap_or_else(|error| panic!("a form: {error}"));
+        drop(tape);
+        device.set_form(part, batch);
+        // A plan finds it stale meanwhile: in retreat, never asked under the request held.
+        assert!(
+            !pool.kept.retreat_stale(index),
+            "no second request while the first is held"
+        );
+        assert_eq!(state_of(&kept), FormState::Unasked);
+        assert!(pool.kept.asked.is_empty(), "its index pushed once");
+        pool.let_go(index, HELD_BY_ASK);
+        assert_eq!(part.holders.load(Ordering::Acquire), HELD_BY_TAPE);
+        // The next plan asks it again; dropped, everything comes back.
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        assert!(kept.form_guard().is_some(), "a new form made");
+        drop(kept);
+        assert_eq!(device.free_kept_parts(), parts, "the part is free");
+        assert_eq!(device.tape_chunks().free, chunks, "its chunks came back");
     }
 
     #[test]
