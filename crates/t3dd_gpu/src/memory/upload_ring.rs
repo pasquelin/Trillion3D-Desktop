@@ -280,10 +280,9 @@ impl UploadRing {
             let after = match held.state.load(Ordering::Acquire) {
                 IDLE => None,
                 SEALED => {
-                    // What its turn took, before the opening sets it back to zero.
-                    if let Ok(taken) = backend.upload_taken(region) {
-                        self.high.fetch_max(taken, Ordering::Relaxed);
-                    }
+                    // What its turn took, before the opening sets it back to zero; unread,
+                    // only the highest misses it.
+                    let _ = self.note_turn(backend, region);
                     Some(held.seal_wait(main))
                 }
                 _ => continue,
@@ -299,6 +298,15 @@ impl UploadRing {
         }
     }
 
+    /// What the sealed region `region` took in its turn, read before its opening sets it back
+    /// to zero, and kept for [`UploadRing::high_bytes`]: one indirect call.
+    fn note_turn(&self, backend: &dyn DeviceBackend, region: u32) -> Result<u64, GpuError> {
+        let taken = backend.upload_taken(region)?;
+        // Relaxed: a count read at the service point and by the commands.
+        self.high.fetch_max(taken, Ordering::Relaxed);
+        Ok(taken)
+    }
+
     /// The bytes of a region that would have held what each sealed region took and refused
     /// in its turn; 0 when none refused. `None` while an image region is open: the ring does
     /// not change under it. What each sealed region that refused took is read for
@@ -311,8 +319,7 @@ impl UploadRing {
                 OPEN => return None,
                 SEALED if held.refused_slices.load(Ordering::Relaxed) != 0 => {
                     let region = u32::try_from(index).ok()?;
-                    let taken = backend.upload_taken(region).ok()?;
-                    self.high.fetch_max(taken, Ordering::Relaxed);
+                    let taken = self.note_turn(backend, region).ok()?;
                     wanted = wanted.max(wanted_region_bytes(
                         taken,
                         held.refused_bytes.load(Ordering::Relaxed),
@@ -480,14 +487,9 @@ impl GpuDevice {
             // Open for this image already: its position and its slices stay.
             OPEN => return Ok(RegionOutcome::Opened),
             SEALED => {
-                // What the image of its turn took, before the opening sets it back to zero.
-                let taken = backend.upload_taken(region)?;
-                objects.upload.high.fetch_max(taken, Ordering::Relaxed);
-                Some(NativeWait {
-                    queue: objects.queues.native(QueueRole::Main),
-                    // Relaxed: read after the acquire load of the seal, written after it.
-                    value: held.after.load(Ordering::Relaxed),
-                })
+                objects.upload.note_turn(backend, region)?;
+                // An image region is sealed on the main queue only.
+                Some(held.seal_wait(objects.queues.native(QueueRole::Main)))
             }
             _ => None,
         };

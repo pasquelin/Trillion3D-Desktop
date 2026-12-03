@@ -38,6 +38,7 @@ use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
+use crate::conformance::cuts::AFTER_COPY;
 use crate::device::GpuDevice;
 use crate::memory::kinds::{
     BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc, TextureFormat, TextureUsage,
@@ -45,10 +46,10 @@ use crate::memory::kinds::{
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::{ReadOutcome, ReadTicket, ReadbackRing};
+use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceDevice};
 use crate::system::GpuSystem;
-use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, RenderPassDesc};
+use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, RenderPassDesc, TextureRegion};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRecorder, PassRegion};
 
 /// A case of the suite.
@@ -329,6 +330,23 @@ impl<'d> Stage<'d> {
         self.device.queues().native(role)
     }
 
+    /// The device of the reference backend under the stage; `None` on any other realization.
+    fn reference(&self) -> Option<&'d ReferenceDevice> {
+        self.device.realization().downcast_ref()
+    }
+
+    /// The alignment of the slices of the upload ring the profile asks, 1 at least.
+    fn upload_align(&self) -> u64 {
+        u64::from(
+            self.device
+                .capabilities()
+                .profile()
+                .limits
+                .upload_align_bytes,
+        )
+        .max(1)
+    }
+
     /// A buffer of `bytes` bytes of `usage`, destroyed when the case ends.
     fn buffer(&mut self, bytes: u64, usage: BufferUsage) -> Result<BufferId, CaseFailure> {
         let desc = BufferDesc {
@@ -418,6 +436,40 @@ impl<'d> Stage<'d> {
         recorder
             .finish()
             .map_err(|error| CaseFailure::refused("a pass ends", error))
+    }
+
+    /// The tape of a pass of copies on `role`, what `record` writes, then the reading of
+    /// `source` into a case of the ring of the stage: the tape and the ticket of the reading.
+    fn copies_read(
+        &self,
+        role: QueueRole,
+        source: ReadSource,
+        record: impl FnOnce(&mut PassRecorder<'_>) -> Result<(), CaseFailure>,
+    ) -> Result<(CommandTape, ReadTicket), CaseFailure> {
+        let mut ticket = None;
+        let tape = self.copies(role, |pass| {
+            record(pass)?;
+            ticket = Some(
+                pass.read_back(&self.ring, source)
+                    .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
+            );
+            Ok(())
+        })?;
+        let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
+        Ok((tape, ticket))
+    }
+
+    /// The bytes of `range`, read back on the main queue by a pass of its own, after a cut
+    /// behind the copies before it, once the card reached it.
+    fn read_buffer(&self, range: BufferRange) -> Result<Vec<u8>, CaseFailure> {
+        let source = ReadSource::Buffer(range);
+        let (tape, ticket) = self.copies_read(QueueRole::Main, source, |pass| {
+            pass.cuts(&[AFTER_COPY]);
+            Ok(())
+        })?;
+        let value = self.run(QueueRole::Main, &[&tape])?;
+        self.reach(QueueRole::Main, value)?;
+        self.read(ticket, range.bytes)
     }
 
     /// The tape of the render pass `pass` on the main queue, what `record` writes.
@@ -554,7 +606,7 @@ impl<'d> Stage<'d> {
     /// hold is let go, so that the window a card leaves between a submission and its end is
     /// there too. `None` on any other realization, whose card leaves it by itself.
     fn hold(&self, role: QueueRole) -> Option<HeldQueue<'d>> {
-        let reference: &ReferenceDevice = self.device.realization().downcast_ref()?;
+        let reference = self.reference()?;
         let queue = self.native(role);
         reference.hold_queue(queue, true);
         Some(HeldQueue { reference, queue })
@@ -616,6 +668,17 @@ const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
         buffer: BufferRef::Buffer(buffer),
         offset: 0,
         bytes,
+    }
+}
+
+/// The corner of the first level and layer of `texture`.
+const fn corner(texture: TextureId) -> TextureRegion {
+    TextureRegion {
+        texture,
+        mip: 0,
+        layer: 0,
+        x: 0,
+        y: 0,
     }
 }
 

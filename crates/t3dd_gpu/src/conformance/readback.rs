@@ -18,17 +18,12 @@ const WRITTEN: u32 = 0x7E57_0001;
 /// byte; once the queue reached it, the bytes are lent once, and the case is free after.
 pub(super) fn read_once_written(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let filled = stage.copy_buffer(BUFFER_BYTES)?;
-    let mut ticket = None;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
+    let (tape, mut ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.fill_buffer(whole(filled, BUFFER_BYTES), WRITTEN);
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
-    let mut ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let slot = ticket.slot();
     let held = stage.hold(QueueRole::Main);
     let batch = stage.encode_whole(QueueRole::Main, &[&tape])?;

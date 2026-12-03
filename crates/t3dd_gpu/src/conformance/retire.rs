@@ -12,7 +12,6 @@ use crate::model::handles::BufferId;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::readback::ReadSource;
-use crate::reference::ReferenceDevice;
 use crate::tape::cut::SyncCut;
 use crate::tape::format::{BufferCopy, BufferRef};
 use crate::tape::recorder::CommandTape;
@@ -144,8 +143,8 @@ pub(super) fn use_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
         .device
         .destroy(DeviceObject::Buffer(source))
         .map_err(|error| CaseFailure::refused("a buffer is destroyed", error))?;
-    let mut ticket = None;
-    let copy = stage.copies(QueueRole::Main, |pass| {
+    let read = ReadSource::Buffer(whole(target, BUFFER_BYTES));
+    let (copy, ticket) = stage.copies_read(QueueRole::Main, read, |pass| {
         pass.cuts(&[AFTER_COPY]);
         pass.copy_buffer(&BufferCopy {
             from: whole(source, BUFFER_BYTES),
@@ -153,10 +152,6 @@ pub(super) fn use_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
             to_offset: 0,
         });
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(target, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let (batch, report) = stage.encode(QueueRole::Main, &[&copy])?;
@@ -166,7 +161,6 @@ pub(super) fn use_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
         report.skipped[SkipReason::UseAfterDestroy as usize] == 1,
         "a command naming a buffer destroyed is skipped and counted",
     )?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;
     holds(
         every_word_is(&bytes, TARGET_WORD),
@@ -287,12 +281,7 @@ fn discard_then_run(
         .encode_kept(taking, &handles, queue)
         .map_err(|error| CaseFailure::refused("a kept form is made", error))?;
     live.push(kept.slot());
-    if stage
-        .device
-        .realization()
-        .downcast_ref::<ReferenceDevice>()
-        .is_some()
-    {
+    if stage.reference().is_some() {
         holds(
             kept.slot().rank() == first.slot().rank(),
             "the new form takes the case of the form given back",
@@ -310,19 +299,7 @@ fn discard_then_run(
         .submit(queue, &mut list, &[])
         .map_err(|error| CaseFailure::refused("a kept form is submitted", error))?;
     stage.reach(QueueRole::Main, value)?;
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Main, |pass| {
-        pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
-        Ok(())
-    })?;
-    let value = stage.run(QueueRole::Main, &[&read])?;
-    stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
-    let bytes = stage.read(ticket, BUFFER_BYTES)?;
+    let bytes = stage.read_buffer(whole(filled, BUFFER_BYTES))?;
     holds(
         every_word_is(&bytes, SOURCE_WORD),
         "the new form runs its tape",
@@ -349,19 +326,7 @@ fn run_then_refuse(
         .submit(queue, &mut list, &[])
         .map_err(|error| CaseFailure::refused("a kept form is submitted", error))?;
     stage.reach(QueueRole::Main, value)?;
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Main, |pass| {
-        pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
-        Ok(())
-    })?;
-    let value = stage.run(QueueRole::Main, &[&read])?;
-    stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
-    let bytes = stage.read(ticket, BUFFER_BYTES)?;
+    let bytes = stage.read_buffer(whole(filled, BUFFER_BYTES))?;
     holds(
         every_word_is(&bytes, SOURCE_WORD),
         "a kept form runs its tape",

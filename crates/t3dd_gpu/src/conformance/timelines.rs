@@ -33,14 +33,10 @@ pub(super) fn queue_values(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     let mut read = Vec::new();
     for (word, role) in (FIRST_QUEUE_WORD..).zip(QueueRole::ALL) {
         let filled = stage.copy_buffer(BUFFER_BYTES)?;
-        let mut ticket = None;
-        let tape = stage.copies(role, |pass| {
+        let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
+        let (tape, ticket) = stage.copies_read(role, source, |pass| {
             pass.fill_buffer(whole(filled, BUFFER_BYTES), word);
             pass.cuts(&[AFTER_COPY]);
-            ticket = Some(
-                pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
-                    .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-            );
             Ok(())
         })?;
         let before = stage.device.completed(role);
@@ -56,7 +52,6 @@ pub(super) fn queue_values(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
             stage.device.completed(role) >= after,
             "the value a queue reached never goes back",
         )?;
-        let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
         let bytes = stage.read(ticket, BUFFER_BYTES)?;
         holds(
             every_word_is(&bytes, word),
@@ -87,8 +82,8 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         pass.cuts(&[AFTER_COPY, handoff]);
         Ok(())
     })?;
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Copy, |pass| {
+    let source = ReadSource::Buffer(whole(copied, BUFFER_BYTES));
+    let (read, ticket) = stage.copies_read(QueueRole::Copy, source, |pass| {
         pass.cuts(&[handoff, AFTER_COPY]);
         pass.copy_buffer(&BufferCopy {
             from: whole(written, BUFFER_BYTES),
@@ -96,10 +91,6 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
             to_offset: 0,
         });
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(copied, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let held = stage.hold(QueueRole::Main);
@@ -112,7 +103,6 @@ pub(super) fn wait_across_queues(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
     let copied_at = stage.submit(QueueRole::Copy, batch, &[wait])?;
     drop(held);
     stage.reach(QueueRole::Copy, copied_at)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;
     holds(
         every_word_is(&bytes, FIRST_QUEUE_WORD),

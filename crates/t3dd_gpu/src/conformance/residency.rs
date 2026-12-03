@@ -3,10 +3,8 @@
 //! as not resident yet on those that commit it at the service point that follows.
 
 use crate::backend::submit::SkipReason;
-use crate::conformance::cuts::AFTER_COPY;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds};
 use crate::queue::QueueRole;
-use crate::readback::ReadSource;
 use crate::tape::format::{BufferRange, BufferRef};
 
 /// Fixed (format): the bytes of the buffer the case fills and reads, at its start.
@@ -43,19 +41,7 @@ pub(super) fn own_allocation(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
             skipped,
         ));
     }
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Main, |pass| {
-        pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(start))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
-        Ok(())
-    })?;
-    let value = stage.run(QueueRole::Main, &[&read])?;
-    stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
-    let read = stage.read(ticket, FILLED_BYTES)?;
+    let read = stage.read_buffer(start)?;
     holds(
         every_word_is(&read, WRITTEN),
         "a fill in the batch of its creation writes its words",

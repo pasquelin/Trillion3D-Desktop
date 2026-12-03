@@ -3,14 +3,16 @@
 
 use crate::backend::submit::SkipReason;
 use crate::conformance::cuts::AFTER_COPY;
-use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
+use crate::conformance::{
+    CaseFailure, CaseOutcome, Stage, corner, every_word_is, footprint, holds, whole,
+};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
 use crate::tape::format::{
-    ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+    ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction,
 };
 use crate::tape::recorder::CommandTape;
 
@@ -41,8 +43,7 @@ const BEFORE_INDIRECT: SyncCut = SyncCut::Stages {
 
 /// The draws the reference executed since its opening, on the reference backend only.
 fn draws_of(stage: &Stage<'_>) -> Option<u64> {
-    let reference: &ReferenceDevice = stage.device.realization().downcast_ref()?;
-    Some(reference.indirect_draws())
+    stage.reference().map(ReferenceDevice::indirect_draws)
 }
 
 /// The count written by a fill, then an indirect batch of at most `MOST` draws that reads it,
@@ -65,13 +66,7 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         TextureUsage::RENDER_TARGET,
     )?;
     let colors = [ColorAttachment {
-        target: TextureRegion {
-            texture: target,
-            mip: 0,
-            layer: 0,
-            x: 0,
-            y: 0,
-        },
+        target: corner(target),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::DontCare,
     }];
@@ -99,19 +94,14 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         Ok(())
     })?;
     let within = draws(stage, MOST)?;
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(count, COUNT_BYTES));
+    let (read, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(count, COUNT_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let before = draws_of(stage);
     let value = stage.run(QueueRole::Main, &[&written, &within, &read])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let bytes = stage.read(ticket, COUNT_BYTES)?;
     holds(
         every_word_is(&bytes, COUNT_WRITTEN),

@@ -60,8 +60,8 @@ pub(super) fn write_cut_read(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         pass.fill_buffer(whole(written, BUFFER_BYTES), WRITTEN);
         Ok(())
     })?;
-    let mut ticket = None;
-    let read = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(copied, BUFFER_BYTES));
+    let (read, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[AFTER_COPY]);
         pass.copy_buffer(&BufferCopy {
             from: whole(written, BUFFER_BYTES),
@@ -69,15 +69,10 @@ pub(super) fn write_cut_read(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
             to_offset: 0,
         });
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(copied, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&write, &read])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;
     holds(
         every_word_is(&bytes, WRITTEN),

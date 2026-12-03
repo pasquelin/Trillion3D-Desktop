@@ -1,15 +1,16 @@
 //! The cases of copies, fills, clears and uploads.
 
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
-use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
+use crate::conformance::{
+    CaseFailure, CaseOutcome, Stage, corner, every_word_is, footprint, holds, whole,
+};
 use crate::memory::kinds::{TextureFormat, TextureUsage};
-use crate::model::handles::TextureId;
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
-    StoreAction, TextureCopy, TextureRegion,
+    StoreAction, TextureCopy,
 };
 use crate::tape::recorder::PassRecorder;
 
@@ -56,15 +57,12 @@ fn upload(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<BufferRange, Case
     .map_err(|error| CaseFailure::refused("an upload is taken", error))
 }
 
-/// The corner of the first level and layer of `texture`.
-const fn corner(texture: TextureId) -> TextureRegion {
-    TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    }
+/// `read` cut at `MIDDLE`: the bytes before the range, the range, the bytes after it.
+fn around_middle(read: &[u8]) -> (&[u8], &[u8], &[u8]) {
+    let (at, bytes) = MIDDLE;
+    let (head, rest) = read.split_at(usize::try_from(at).unwrap_or(0).min(read.len()));
+    let (middle, tail) = rest.split_at(usize::try_from(bytes).unwrap_or(0).min(rest.len()));
+    (head, middle, tail)
 }
 
 /// Bytes uploaded, copied into a buffer filled before, then from it into another.
@@ -76,8 +74,8 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     );
     let (at, bytes) = MIDDLE;
     let sent = pattern(bytes);
-    let mut ticket = None;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(second, BUFFER_BYTES));
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.fill_buffer(whole(first, BUFFER_BYTES), FIRST_WORD);
         pass.cuts(&[AFTER_COPY]);
         let from = upload(pass, &sent)?;
@@ -93,18 +91,12 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
             to_offset: 0,
         });
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(second, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let read = stage.read(ticket, BUFFER_BYTES)?;
-    let (head, rest) = read.split_at(usize::try_from(at).unwrap_or(0).min(read.len()));
-    let (middle, tail) = rest.split_at(usize::try_from(bytes).unwrap_or(0).min(rest.len()));
+    let (head, middle, tail) = around_middle(&read);
     holds(
         every_word_is(head, FIRST_WORD),
         "the fill stays before the copy",
@@ -134,16 +126,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // The rows uploaded, each on the alignment of the slices the profile asks.
-    let align = u64::from(
-        stage
-            .device
-            .capabilities()
-            .profile()
-            .limits
-            .upload_align_bytes,
-    )
-    .max(1);
-    let pitch = row.next_multiple_of(align);
+    let pitch = row.next_multiple_of(stage.upload_align());
     let texels = pattern(row * u64::from(height));
     let mut sent = vec![0; usize::try_from(pitch * u64::from(height)).unwrap_or(0)];
     for (place, each) in sent
@@ -152,8 +135,12 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     {
         place[..each.len()].copy_from_slice(each);
     }
-    let mut ticket = None;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Texture {
+        from: corner(to),
+        extent: TEXTURE_EXTENT,
+        format,
+    };
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[
             layout(from, Layout::Undefined, Layout::CopyDestination),
             layout(to, Layout::Undefined, Layout::CopyDestination),
@@ -180,22 +167,10 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
             AFTER_COPY,
             layout(to, Layout::CopyDestination, Layout::CopySource),
         ]);
-        ticket = Some(
-            pass.read_back(
-                &stage.ring,
-                ReadSource::Texture {
-                    from: corner(to),
-                    extent: TEXTURE_EXTENT,
-                    format,
-                },
-            )
-            .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let read = stage.read(ticket, row)?;
     holds(read == texels, "the texels arrive row by row")?;
     Ok(CaseOutcome::Played {
@@ -207,8 +182,8 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
 pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let filled = stage.copy_buffer(BUFFER_BYTES)?;
     let (at, bytes) = MIDDLE;
-    let mut ticket = None;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(filled, BUFFER_BYTES));
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.fill_buffer(whole(filled, BUFFER_BYTES), FIRST_WORD);
         pass.cuts(&[AFTER_COPY]);
         pass.fill_buffer(
@@ -220,18 +195,12 @@ pub(super) fn buffer_fill(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
             SECOND_WORD,
         );
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(filled, BUFFER_BYTES)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let read = stage.read(ticket, BUFFER_BYTES)?;
-    let (head, rest) = read.split_at(usize::try_from(at).unwrap_or(0).min(read.len()));
-    let (middle, tail) = rest.split_at(usize::try_from(bytes).unwrap_or(0).min(rest.len()));
+    let (head, middle, tail) = around_middle(&read);
     holds(
         every_word_is(head, FIRST_WORD),
         "the first fill stays before the range",
@@ -269,28 +238,20 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
         suspends: false,
     };
     let clear = stage.render(&pass, |_| {})?;
-    let mut ticket = None;
-    let read_tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Texture {
+        from: corner(target),
+        extent: CLEARED_EXTENT,
+        format,
+    };
+    let (read_tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[
             AFTER_COLOUR,
             layout(target, Layout::ColorTarget, Layout::CopySource),
         ]);
-        ticket = Some(
-            pass.read_back(
-                &stage.ring,
-                ReadSource::Texture {
-                    from: corner(target),
-                    extent: CLEARED_EXTENT,
-                    format,
-                },
-            )
-            .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&clear, &read_tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let row = u64::from(CLEARED_EXTENT[0]) * format.texel_bytes();
     let read = stage.read(ticket, row)?;
     holds(
@@ -307,20 +268,12 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
 /// another before the copies ran.
 pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let align = u64::from(
-        stage
-            .device
-            .capabilities()
-            .profile()
-            .limits
-            .upload_align_bytes,
-    )
-    .max(1);
+    let align = stage.upload_align();
     let sizes = SLICE_STEPS.map(|steps| steps * align);
     let total = sizes.iter().sum();
     let target = stage.copy_buffer(total)?;
-    let mut ticket = None;
-    let tape = stage.copies(QueueRole::Main, |pass| {
+    let source = ReadSource::Buffer(whole(target, total));
+    let (tape, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         // Every slice is taken and written before any copy runs.
         let mut ranges = Vec::with_capacity(sizes.len());
         for (mark, bytes) in (1..).zip(sizes) {
@@ -337,15 +290,10 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
             at += from.bytes;
         }
         pass.cuts(&[AFTER_COPY]);
-        ticket = Some(
-            pass.read_back(&stage.ring, ReadSource::Buffer(whole(target, total)))
-                .map_err(|error| CaseFailure::refused("a reading is recorded", error))?,
-        );
         Ok(())
     })?;
     let value = stage.run(QueueRole::Main, &[&tape])?;
     stage.reach(QueueRole::Main, value)?;
-    let ticket = ticket.ok_or(CaseFailure::because("a reading is recorded"))?;
     let read = stage.read(ticket, total)?;
     let mut rest = read.as_slice();
     // What the case saw, the same whatever the alignment: each mark and its steps.
