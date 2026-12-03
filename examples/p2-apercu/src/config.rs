@@ -381,6 +381,9 @@ pub(crate) struct Config {
     /// How many times the values of the session were written when it last read them
     /// ([`Config::follow`]).
     synced: (u64, u64),
+    /// The line whose field was edited when the values of the session were last read, which
+    /// kept what it showed: read once its edit ends with nothing waiting.
+    skipped: Option<usize>,
 }
 
 /// The identity of the tooltip of a choice of where the values are written; of a line, from it;
@@ -553,6 +556,7 @@ impl Config {
             colour_before: None,
             typing: None,
             synced: (0, 0),
+            skipped: None,
         };
         config.add_samples(&session.samples);
         config.add_specials();
@@ -896,32 +900,39 @@ impl Config {
     }
 
     /// Reads the value of every line from `session`, but those changed and waiting, and the one
-    /// being edited.
+    /// being edited, which is read once its edit ends ([`Config::read_skipped`]).
     pub(crate) fn sync(&mut self, session: &Session) {
         self.synced = Self::versions(session);
+        self.skipped = None;
         let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
         if let Some(Value::Choice(scope)) = scope {
             self.scope = usize::from(*scope);
         }
         for (index, row) in self.rows.iter_mut().enumerate() {
-            if row.staged.is_some() || self.focus == Some(Focus::Row(index)) {
+            if self.focus == Some(Focus::Row(index)) {
+                self.skipped = Some(index);
                 continue;
             }
-            match row.source {
-                Source::Sample(rank) => {
-                    row.differs = session.samples.changed(rank);
-                    if let Some(value) = session.samples.value(rank) {
-                        show_value(&mut row.control, value);
-                    }
-                }
-                Source::Engine(key) => {
-                    row.differs = session.settings.changed(key);
-                    if let Some(value) = session.settings.value(key) {
-                        show_engine(&mut row.control, value);
-                    }
-                }
-                Source::Shown => {}
+            if row.staged.is_none() {
+                read_row(row, session);
             }
+        }
+    }
+
+    /// The line a reading of `session` skipped while it was edited shows its value there, once
+    /// its edit ended with nothing waiting (given up, or left as it was).
+    fn read_skipped(&mut self, session: &Session) {
+        let Some(index) = self.skipped else {
+            return;
+        };
+        if self.focus == Some(Focus::Row(index)) {
+            return;
+        }
+        self.skipped = None;
+        if let Some(row) = self.rows.get_mut(index)
+            && row.staged.is_none()
+        {
+            read_row(row, session);
         }
     }
 
@@ -1648,8 +1659,21 @@ impl Config {
 
     /// Takes `event` of its window; what the editor is to do. An open list is in a surface of its
     /// own: this window gives it its keys, and a press here closes it. The picker of a colour is a
-    /// window of its own, which stays open while this one is used.
+    /// window of its own, which stays open while this one is used. A line whose edit it ended
+    /// shows what the session wrote meanwhile.
     pub(crate) fn event(
+        &mut self,
+        event: Event<'_>,
+        setup: (&Text, &Look),
+        session: &Session,
+    ) -> ConfigIntent {
+        let intent = self.take_event(event, setup, session);
+        self.read_skipped(session);
+        intent
+    }
+
+    /// Takes `event` of its window ([`Config::event`]).
+    fn take_event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
@@ -1860,6 +1884,8 @@ impl Config {
             self.cancel(session);
             ConfigIntent::Close
         } else {
+            // The edit that closing ended may have left its line with nothing waiting.
+            self.read_skipped(session);
             ConfigIntent::None
         }
     }
@@ -2749,6 +2775,25 @@ fn disable(control: &mut Control) {
         Control::Number(field, _) => field.disabled = true,
         Control::Text(field) => field.disabled = true,
         _ => {}
+    }
+}
+
+/// Shows in `row` its value in `session`, and whether that value is not its default.
+fn read_row(row: &mut Row, session: &Session) {
+    match row.source {
+        Source::Sample(rank) => {
+            row.differs = session.samples.changed(rank);
+            if let Some(value) = session.samples.value(rank) {
+                show_value(&mut row.control, value);
+            }
+        }
+        Source::Engine(key) => {
+            row.differs = session.settings.changed(key);
+            if let Some(value) = session.settings.value(key) {
+                show_engine(&mut row.control, value);
+            }
+        }
+        Source::Shown => {}
     }
 }
 
@@ -3993,6 +4038,57 @@ mod tests {
         assert!(answer.is_none());
         let _ = host.boundary(&mut session);
         assert!(config.follow(&session), "a write refused");
+    }
+
+    #[test]
+    fn a_value_written_while_its_line_is_edited_shows_once_the_edit_ends_with_nothing_waiting() {
+        let (mut host, mut session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        // A number clicked in, written by the terminal meanwhile, then left as it was.
+        let mut config = window(&session, setup, PageId::General);
+        let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
+        let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
+        let Control::Number(number, spec) = &config.rows[index].control else {
+            panic!("a number");
+        };
+        let before = number.value();
+        let mut wanted = spec.constrain(before + 1.0);
+        if wanted == before {
+            wanted = spec.constrain(before - 1.0);
+        }
+        let words = value_words(&Value::Number(wanted), config.rows[index].whole);
+        let name = config.rows[index].name.to_string();
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        play(&mut host, &mut session, vec![(name, words)]);
+        assert!(config.follow(&session));
+        let away = Rect::middle(config.layout.title);
+        let _ = click(&mut config, away, setup, &session);
+        assert_eq!(config.rows[index].staged, None);
+        let Control::Number(number, _) = &config.rows[index].control else {
+            panic!("a number");
+        };
+        assert_eq!(number.value(), wanted, "the number written shows");
+        // A text typed, written by the terminal meanwhile, then given up by Escape.
+        let mut config = window(&session, setup, PageId::Project);
+        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let name = config.rows[index].name.to_string();
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
+        let _ = config.event(Event::Text("abc"), setup, &session);
+        play(
+            &mut host,
+            &mut session,
+            vec![(name, Some("written".to_owned()))],
+        );
+        assert!(config.follow(&session));
+        let _ = config.event(Event::Key(Key::Escape, Mods::NONE), setup, &session);
+        assert_eq!(config.rows[index].staged, None);
+        let Control::Text(typed) = &config.rows[index].control else {
+            panic!("a text");
+        };
+        assert_eq!(typed.text(), "written", "the text written shows");
     }
 
     #[test]
