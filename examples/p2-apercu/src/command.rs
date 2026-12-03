@@ -1148,7 +1148,8 @@ pub mod preview {
     fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
-        let moved = (-args.lines * session.settings.preview().wheel_rows).round() as i64;
+        let moved =
+            super::wheel_rows(args.lines, session.settings.preview().wheel_rows).round() as i64;
         let first = i64::try_from(session.editor.tree_first)
             .unwrap_or(0)
             .saturating_add(moved);
@@ -1495,7 +1496,7 @@ pub mod preview {
             super::Held::Given(None)
         } else {
             // Keys no press makes would leave the place unplayable.
-            let combination = super::read_combination(keys).filter(|read| super::pressable(*read));
+            let combination = super::read_combination(keys);
             super::Held::Given(Some(combination.ok_or_else(|| {
                 refuse(
                     &codes::BAD_KEYS,
@@ -2119,6 +2120,26 @@ pub(crate) fn held_combinations(
     })
 }
 
+/// Empties each place of `places`, those at their default reading `defaults`, that holds
+/// `combination`, but the place `keep`: the combination taken from the places that held it, as
+/// the page replaces it. Whether a place was emptied.
+pub(crate) fn drop_combination(
+    places: &mut [Held; SLOTS],
+    defaults: [Option<Combination>; SLOTS],
+    combination: Combination,
+    keep: Option<usize>,
+) -> bool {
+    let shown = held_combinations(*places, defaults);
+    let mut dropped = false;
+    for (slot, (place, now)) in places.iter_mut().zip(shown).enumerate() {
+        if Some(slot) != keep && now == Some(combination) {
+            *place = Held::Given(None);
+            dropped = true;
+        }
+    }
+    dropped
+}
+
 /// What a place of the shortcut of an action holds: its keys by default, or a combination given
 /// (none: the place is empty). A combination given is never taken for the default, even when it
 /// writes the same: the keys by default are read at their places on the keyboard, a combination
@@ -2150,8 +2171,13 @@ pub(crate) struct Shortcuts {
 impl Shortcuts {
     /// Every action with its keys by default.
     pub(crate) fn new() -> Self {
+        Self::holding([[Held::Default; SLOTS]; BOUND_COUNT])
+    }
+
+    /// Every action holding what `held` says, by its place among [`BOUND`], its words written.
+    fn holding(held: [[Held; SLOTS]; BOUND_COUNT]) -> Self {
         let mut shortcuts = Self {
-            held: [[Held::Default; SLOTS]; BOUND_COUNT],
+            held,
             words: [crate::widgets::Small::new(); BOUND_COUNT],
             version: 0,
         };
@@ -2192,20 +2218,12 @@ impl Shortcuts {
         *place = held;
         if let Held::Given(Some(combination)) = held {
             let context = action.context();
-            for other in 0..BOUND_COUNT {
-                let holder = BOUND[other];
+            for (other, holder) in BOUND.into_iter().enumerate() {
                 if !holder.context().meets(context) {
                     continue;
                 }
-                let shown = self.combinations(holder);
-                let mut taken = false;
-                for (place, now) in shown.iter().enumerate() {
-                    if (other, place) != (rank, slot) && *now == Some(combination) {
-                        self.held[other][place] = Held::Given(None);
-                        taken = true;
-                    }
-                }
-                if taken {
+                let keep = (other == rank).then_some(slot);
+                if drop_combination(&mut self.held[other], defaults(holder), combination, keep) {
                     self.write_words(other);
                     changed = true;
                 }
@@ -2245,7 +2263,7 @@ impl Shortcuts {
         if lines.next() != Some(SHORTCUTS_HEAD) {
             return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
         }
-        let mut shortcuts = Self::new();
+        let mut held = [[Held::Default; SLOTS]; BOUND_COUNT];
         for line in lines {
             let mut words = line.split_whitespace();
             if words.next() != Some("place") {
@@ -2263,16 +2281,12 @@ impl Shortcuts {
                 None => None,
                 Some(keys) => Some(
                     read_combination(keys)
-                        .filter(|read| pressable(*read))
                         .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
                 ),
             };
-            shortcuts.held[rank][slot] = Held::Given(combination);
+            held[rank][slot] = Held::Given(combination);
         }
-        for rank in 0..BOUND_COUNT {
-            shortcuts.write_words(rank);
-        }
-        Ok(shortcuts)
+        Ok(Self::holding(held))
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -2424,7 +2438,7 @@ pub(crate) fn control_key(
 
 /// The combination the words `words` write, as the page of the shortcuts writes one: the signs
 /// of the keys held, then the key, its name or its letter ([`KEY_WORDS`]); none for words that
-/// write none.
+/// write none, or keys no press makes ([`pressable`]), which a shortcut given them never plays.
 fn read_combination(words: &str) -> Option<Combination> {
     let [shift, command, option] = KEY_WORDS.mods;
     let mut mods = crate::widgets::Mods::NONE;
@@ -2443,16 +2457,18 @@ fn read_combination(words: &str) -> Option<Combination> {
             break;
         }
     }
-    if let Some((key, _)) = KEY_WORDS.keys.iter().find(|(_, name)| *name == rest) {
-        return Some((*key, mods));
-    }
-    let mut letters = rest.chars();
-    let letter = letters.next()?;
-    if letters.next().is_some() {
-        return None;
-    }
-    let letter = crate::widgets::small_letter(letter);
-    Some((crate::widgets::Key::Letter(letter), mods))
+    let key = match KEY_WORDS.keys.iter().find(|(_, name)| *name == rest) {
+        Some((key, _)) => *key,
+        None => {
+            let mut letters = rest.chars();
+            let letter = letters.next()?;
+            if letters.next().is_some() {
+                return None;
+            }
+            crate::widgets::Key::Letter(crate::widgets::small_letter(letter))
+        }
+    };
+    pressable((key, mods)).then_some((key, mods))
 }
 
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
@@ -2544,7 +2560,7 @@ impl KeyContext {
 
     /// Whether a key of this context and one of `other` may both be active: the same context, or
     /// one lies in the other.
-    pub(crate) fn meets(self, other: Self) -> bool {
+    fn meets(self, other: Self) -> bool {
         self == other || self.lies_in(other) || other.lies_in(self)
     }
 
@@ -2779,6 +2795,16 @@ impl Log {
         }
     }
 
+    /// An empty log that keeps the lines `preview` says.
+    pub(crate) fn of(preview: &crate::engine_settings::PreviewSettings) -> Self {
+        Self::new(Self::lines_of(preview))
+    }
+
+    /// The lines `preview` says a log keeps (`preview.log_lines`).
+    fn lines_of(preview: &crate::engine_settings::PreviewSettings) -> usize {
+        usize::try_from(preview.log_lines).unwrap_or(LOG_ROOM)
+    }
+
     /// How many lines it keeps.
     fn room(&self) -> usize {
         self.lines.len()
@@ -2787,7 +2813,7 @@ impl Log {
     /// Keeps from now the lines `preview` says ([`Self::resize`]): read after each command, at
     /// no cost while the setting stands.
     pub(crate) fn follow(&mut self, preview: &crate::engine_settings::PreviewSettings) {
-        self.resize(usize::try_from(preview.log_lines).unwrap_or(LOG_ROOM));
+        self.resize(Self::lines_of(preview));
     }
 
     /// Keeps the last `lines` lines from now (`preview.log_lines`), one at least and

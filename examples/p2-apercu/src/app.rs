@@ -1571,12 +1571,11 @@ impl Running {
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
-        // A shortcut changed: the rows of the bar hold its keys, the system playing them first.
-        if !self.system_menu.holds_shortcuts(&self.session.shortcuts) {
-            self.install_menu();
-        }
-        self.system_menu
-            .follow(&self.session.editor, self.inputs.documents.recent());
+        self.system_menu.follow(
+            &self.session.editor,
+            &self.session.shortcuts,
+            self.inputs.documents.recent(),
+        );
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
@@ -1768,8 +1767,12 @@ impl Running {
             return Some((Owner::Tabs, surface, false));
         }
         for place in [crate::ui::STATUS_JOBS, crate::ui::STATUS_ACTIVITY] {
-            let (_, count) = self.status_lines(place);
             let flyout = self.inputs.status.get(usize::from(place))?;
+            // Closed, its lines are not counted: the log is read only for a flyout open.
+            if !flyout.is_open() {
+                continue;
+            }
+            let (_, count) = self.status_lines(place);
             if let Some(surface) = flyout.surface(&self.inputs.look, count) {
                 return Some((Owner::Status(place), surface, false));
             }
@@ -1876,14 +1879,18 @@ impl Running {
     fn give_status(&mut self, place: u8, event: widgets::Event<'_>, rect: widgets::Rect) {
         let look = self.inputs.look;
         let size = self.surface.size();
-        let (_, count) = self.status_lines(place);
+        // The pointer plays on its face alone: the lines are counted only for the keys.
+        let keys = (!event.is_pointer()).then(|| self.status_lines(place).1);
         let Some(flyout) = self.inputs.status.get_mut(usize::from(place)) else {
             return;
         };
-        if event.is_pointer() {
-            flyout.event_face(event, rect);
-        } else {
-            flyout.event_surface(event, &look, count, size);
+        match keys {
+            None => {
+                flyout.event_face(event, rect);
+            }
+            Some(count) => {
+                flyout.event_surface(event, &look, count, size);
+            }
         }
         if matches!(event, widgets::Event::Up(..)) && !flyout.is_open() {
             self.focus = None;
@@ -5559,8 +5566,7 @@ impl App {
             self.options.history,
         )?;
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
-        let lines = session.settings.preview().log_lines;
-        let mut log = Log::new(usize::try_from(lines).unwrap_or(command::LOG_ROOM));
+        let mut log = Log::of(session.settings.preview());
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
@@ -9509,16 +9515,13 @@ fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut Event
     }
 }
 
-/// How a file a preference is kept in is read: the reading of its words, its name in the events
-/// log, the words of the log when it cannot be read.
-type KeptReading<T> = (fn(&str) -> Result<T, String>, &'static str, Label);
-
 /// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No
 /// file: none, said nowhere. A file that cannot be read, of another version or wrong: none too,
 /// and the log says it in the words of `unread` (the events log says why).
 fn read_kept<T>(
     path: &std::path::Path,
-    (read, what, unread): KeptReading<T>,
+    read: impl FnOnce(&str) -> Result<T, String>,
+    (what, unread): (&str, Label),
     (log, language): (&mut Log, Language),
     events: &mut EventsLog,
 ) -> Option<T> {
@@ -9552,12 +9555,9 @@ fn restore_layout(
     log: (&mut Log, Language),
     events: &mut EventsLog,
 ) {
-    let read = (
-        crate::layout::read as fn(&str) -> _,
-        "the layout",
-        Label::LayoutUnread,
-    );
-    if let Some((layout, open, readout)) = read_kept(path, read, log, events) {
+    let named = ("the layout", Label::LayoutUnread);
+    if let Some((layout, open, readout)) = read_kept(path, crate::layout::read, named, log, events)
+    {
         editor.layout = layout;
         editor.panels = open;
         editor.readout = readout;
@@ -9572,12 +9572,8 @@ fn restore_shortcuts(
     log: (&mut Log, Language),
     events: &mut EventsLog,
 ) {
-    let read = (
-        command::Shortcuts::read as fn(&str) -> _,
-        "the shortcuts",
-        Label::ShortcutsUnread,
-    );
-    if let Some(kept) = read_kept(path, read, log, events) {
+    let named = ("the shortcuts", Label::ShortcutsUnread);
+    if let Some(kept) = read_kept(path, command::Shortcuts::read, named, log, events) {
         *shortcuts = kept;
     }
 }

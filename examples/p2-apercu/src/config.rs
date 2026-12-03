@@ -1488,12 +1488,12 @@ impl Config {
             .get_mut(conflict.holder)
             .map(|row| &mut row.control)
         {
-            let shown = holder.shown();
-            for (slot, combination) in holder.slots.iter_mut().zip(shown) {
-                if combination == Some(conflict.combination) {
-                    *slot = Held::Given(None);
-                }
-            }
+            command::drop_combination(
+                &mut holder.slots,
+                holder.defaults,
+                conflict.combination,
+                None,
+            );
         }
         if let Some(Control::Capture(shortcut)) =
             self.rows.get_mut(conflict.row).map(|row| &mut row.control)
@@ -1573,8 +1573,8 @@ impl Config {
             // A combination its other place holds already: the capture ends, nothing changes. Its
             // own place showing it by default takes it given: the key that types it.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
-                && !(0..SLOTS)
-                    .any(|other| other != slot && shortcut.shown()[other] == Some((key, mods)))
+                && !(shortcut.shown().iter().enumerate())
+                    .any(|(other, shown)| other != slot && *shown == Some((key, mods)))
                 && let Some(place) = shortcut.slots.get_mut(slot)
             {
                 *place = Held::Given(Some((key, mods)));

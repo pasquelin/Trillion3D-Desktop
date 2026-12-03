@@ -33,6 +33,26 @@ const FIELD_KEYS: [&str; 4] = ["Meta+KeyX", "Meta+KeyC", "Meta+KeyV", "Meta+KeyA
 /// A row of the bar that ticks: the row of the table it is, its item, and what it shows.
 type Tick = (&'static Line, CheckMenuItem, Shown);
 
+/// A row of the bar whose action the shortcuts of the session play: the row of the table it is,
+/// its item, and the shortcut it holds ([`held_accelerator`]), written again only when it changes.
+type Played = (&'static Line, PlayedItem, Option<KeyAccelerator>);
+
+/// The item of a row whose action the shortcuts of the session play: a row that ticks or not.
+enum PlayedItem {
+    Plain(MenuItem),
+    Check(CheckMenuItem),
+}
+
+impl PlayedItem {
+    /// Gives it the shortcut `keys` (none: no shortcut).
+    fn hold(&self, keys: Option<KeyAccelerator>) -> Result<(), muda::Error> {
+        match self {
+            Self::Plain(item) => item.set_key_accelerator(keys),
+            Self::Check(check) => check.set_key_accelerator(keys),
+        }
+    }
+}
+
 /// What a row that ticks shows: its tick as last written (none when not known: the system ticks
 /// a row by itself when it is clicked), and whether its words say its panel is in a window of its
 /// own. The item is written only when the editor stands otherwise: never asked, never written
@@ -61,8 +81,10 @@ pub(crate) struct SystemMenu {
     language: Language,
     /// The rows that tick.
     ticks: Vec<Tick>,
-    /// The version of the shortcuts of the session its rows hold: the bar is put again once
-    /// they change ([`Self::holds_shortcuts`]).
+    /// The rows whose action the shortcuts of the session play.
+    played: Vec<Played>,
+    /// The version of the shortcuts of the session its rows hold: those of [`Self::played`] are
+    /// read again once they change ([`Self::follow`]).
     shortcuts: u64,
     /// The pixels of a point of the screen: the pictures of its rows are drawn at it.
     scale: f64,
@@ -246,13 +268,22 @@ pub(crate) struct MenuState<'a> {
     pub(crate) scale: f64,
 }
 
+/// What [`SystemMenu::install`] keeps of the items it builds: the rows that tick, those whose
+/// action the shortcuts of the session play, File › Recent documents.
+type Kept<'k> = (
+    &'k mut Vec<Tick>,
+    &'k mut Vec<Played>,
+    &'k mut Option<RecentMenu>,
+);
+
 /// The item of the bar for `line`, at `place`, as `state` stands; the rows that tick are kept in
-/// `ticks`, File › Recent documents in `recent`.
+/// `ticks`, those the shortcuts of the session play in `played`, File › Recent documents in
+/// `recent`.
 fn item_of(
     line: &'static Line,
     (menu, row, within): (usize, usize, Option<usize>),
     state: MenuState<'_>,
-    (ticks, recent): (&mut Vec<Tick>, &mut Option<RecentMenu>),
+    (ticks, played, recent): Kept<'_>,
 ) -> Result<Box<dyn IsMenuItem>, muda::Error> {
     let (language, editor) = (state.language, state.editor);
     let words = line.text_now(language, editor);
@@ -274,7 +305,8 @@ fn item_of(
         Row::Sub(lines) => {
             let hung = Submenu::new(words, true);
             for (place, one) in lines.iter().enumerate() {
-                let item = item_of(one, (menu, row, Some(place)), state, (ticks, recent))?;
+                let kept = (&mut *ticks, &mut *played, &mut *recent);
+                let item = item_of(one, (menu, row, Some(place)), state, kept)?;
                 hung.append(item.as_ref())?;
             }
             Box::new(hung)
@@ -292,28 +324,27 @@ fn item_of(
             Box::new(hung)
         }
         _ => {
-            let held = held_accelerator(line, state.shortcuts);
-            match line.row.ticked(editor) {
+            let (item, kept): (Box<dyn IsMenuItem>, PlayedItem) = match line.row.ticked(editor) {
                 Some(on) => {
                     let check = CheckMenuItem::with_id(id, words, true, on, accelerator(line));
-                    if held.is_some() {
-                        check.set_key_accelerator(held)?;
-                    }
                     let shown = Shown {
                         tick: Some(on),
                         apart: apart(line, editor),
                     };
                     ticks.push((line, check.clone(), shown));
-                    Box::new(check)
+                    (Box::new(check.clone()), PlayedItem::Check(check))
                 }
                 None => {
-                    let item = MenuItem::with_id(id, words, true, accelerator(line));
-                    if held.is_some() {
-                        item.set_key_accelerator(held)?;
-                    }
-                    Box::new(item)
+                    let plain = MenuItem::with_id(id, words, true, accelerator(line));
+                    (Box::new(plain.clone()), PlayedItem::Plain(plain))
                 }
+            };
+            if matches!(line.row, Row::Act(action) if command::plays(action)) {
+                let keys = held_accelerator(line, state.shortcuts);
+                kept.hold(keys.clone())?;
+                played.push((line, kept, keys));
             }
+            item
         }
     })
 }
@@ -324,12 +355,13 @@ impl SystemMenu {
         let failed = |error: muda::Error| format!("the bar of menus of the system: {error}");
         let bar = Menu::new();
         let mut ticks = Vec::new();
+        let mut played = Vec::new();
         let mut recent = None;
         for (menu, (title, lines)) in MENUS.iter().enumerate() {
             let submenu = Submenu::new(title.text(state.language), true);
             for (row, line) in lines.iter().enumerate() {
-                let item = item_of(line, (menu, row, None), state, (&mut ticks, &mut recent))
-                    .map_err(failed)?;
+                let kept = (&mut ticks, &mut played, &mut recent);
+                let item = item_of(line, (menu, row, None), state, kept).map_err(failed)?;
                 submenu.append(item.as_ref()).map_err(failed)?;
             }
             bar.append(&submenu).map_err(failed)?;
@@ -339,22 +371,30 @@ impl SystemMenu {
             _bar: bar,
             language: state.language,
             ticks,
+            played,
             shortcuts: state.shortcuts.version(),
             scale: state.scale,
             recent,
         })
     }
 
-    /// Whether its rows hold the shortcuts of the session as `shortcuts` stand: else it is put
-    /// again, as for another language.
-    pub(crate) fn holds_shortcuts(&self, shortcuts: &Shortcuts) -> bool {
-        self.shortcuts == shortcuts.version()
-    }
-
     /// Ticks the rows as `editor` stands, words anew the row of a panel that went into a window
-    /// of its own or came back, and lists again in File › Recent documents the documents `recent`
-    /// once they changed: only the rows that show otherwise are written, none asked to the system.
-    pub(crate) fn follow(&mut self, editor: &Editor, recent: &[usize]) {
+    /// of its own or came back, gives the rows the session plays the keys of `shortcuts` once
+    /// they changed, and lists again in File › Recent documents the documents `recent` once they
+    /// changed: only the rows that show otherwise are written, none asked to the system.
+    pub(crate) fn follow(&mut self, editor: &Editor, shortcuts: &Shortcuts, recent: &[usize]) {
+        if self.shortcuts != shortcuts.version() {
+            self.shortcuts = shortcuts.version();
+            for (line, item, holds) in &mut self.played {
+                let keys = held_accelerator(line, shortcuts);
+                if *holds != keys {
+                    if let Err(error) = item.hold(keys.clone()) {
+                        eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
+                    }
+                    *holds = keys;
+                }
+            }
+        }
         let now = held(recent);
         if let Some(menu) = self.recent.as_mut()
             && menu.shown != now
