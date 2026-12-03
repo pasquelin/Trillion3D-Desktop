@@ -2502,10 +2502,10 @@ impl SettingsRegistry {
     /// refused.
     fn arriving_list_cap(&mut self, snapshot: &mut SourceSnapshot) -> u32 {
         let key = self.key_of(RegistrySettings::MAX_LIST_ITEMS);
-        let entry = key.and_then(|key| snapshot.values.iter_mut().find(|(held, _)| *held == key));
+        let entry = key.and_then(|key| Some((key, snapshot.get_mut(key)?)));
         let admitted = match entry {
             Some((key, entry)) => self
-                .check_entry(*key, Source::Project, &mut entry.value)
+                .check_entry(key, Source::Project, &mut entry.value)
                 .is_none()
                 .then_some(&entry.value),
             None => None,

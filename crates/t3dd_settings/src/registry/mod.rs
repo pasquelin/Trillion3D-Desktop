@@ -1012,11 +1012,14 @@ fn visit_entry(
     }
 }
 
+/// The rank of the entry of `key` in a table sorted by key: a search by halves.
+pub(crate) fn sorted_at<T>(table: &[(SettingKey, T)], key: SettingKey) -> Option<usize> {
+    table.binary_search_by_key(&key, |(held, _)| *held).ok()
+}
+
 /// The entry of `key` in a table sorted by key.
 pub(crate) fn sorted_get<T>(table: &[(SettingKey, T)], key: SettingKey) -> Option<&T> {
-    table
-        .binary_search_by_key(&key, |(held, _)| *held)
-        .ok()
+    sorted_at(table, key)
         .and_then(|at| table.get(at))
         .map(|(_, value)| value)
 }

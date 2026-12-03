@@ -307,6 +307,13 @@ impl SourceSnapshot {
         crate::registry::sorted_get(&self.values, key)
     }
 
+    /// The entry of `key`, to change: the same search as `get`.
+    pub(crate) fn get_mut(&mut self, key: SettingKey) -> Option<&mut SourceEntry> {
+        crate::registry::sorted_at(&self.values, key)
+            .and_then(|at| self.values.get_mut(at))
+            .map(|(_, entry)| entry)
+    }
+
     /// Whether the profiles, conditions, limits or order differ, their places in the file
     /// aside: what the registry rebuilds when it changes.
     fn shape_differs(&self, other: &Self) -> bool {
