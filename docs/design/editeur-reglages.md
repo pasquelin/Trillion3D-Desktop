@@ -4,13 +4,13 @@
 |---|---|
 | **Chantier** | P3b (la partie « réglages du moteur » de l'éditeur ; ses lots partent après l'entrée de l'éditeur dans `develop`, `editeur.md` §14.1, lot E2) |
 | **Statut** | BROUILLON — **à valider par le mainteneur** |
-| **Date** | 2026-12-03 |
+| **Date** | 2026-12-03 ; accordé le même jour avec `editeur.md` après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-reglages-conformite-2026-12-03.md` : 8 majeurs, 6 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/editeur.md` (§14 : EX-5, EX-6, EX-24, EX-25, Q-12 ; §16 ; §17.2 ; §17.11 ; §18.1) ; `docs/specs/pilotage-et-automatisation.md` (EX-7, EX-21, EX-23, EX-24, INV-11, CL-28, CL-33, AUT-F19, AUT-F28, par `reglages.md` §2) ; `docs/regles/09-tout-pilotable.md` ; `docs/regles/10-tout-reglable.md` (REG-4, REG-7, REG-9, REG-14) |
 | **Études et références** | `docs/references/trillion3d-interface.md` (§4.12, §7.6, §7.6bis) ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git) |
 | **Décisions qui l'encadrent** | DEC-063, DEC-072, DEC-080, DEC-101, DEC-131, DEC-145, DEC-236, DEC-264, DEC-265, DEC-266, DEC-275, DEC-277, DEC-285 ; la demande du mainteneur du 2026-12-03 (ci-dessous) |
 | **Crates concernées** | `t3dd_editor` (la fenêtre Réglages, son lien à l'hôte du moteur) ; aucune crate neuve ; rien de neuf dans `t3dd_settings` sans les deux demandes d'amendement du §13.5 |
 | **Designs dont celui-ci dépend** | validés : `reglages.md` (amendements jusqu'au 25), `commandes.md`, `core.md`, `scene.md` ; en brouillon : `editeur.md` (l'éditeur tel qu'il est, ses pas du §14.2), `mires.md` amendement 1 (le calibreur, A1.2 E et F) |
-| **Code d'où il part** | `examples/p2-apercu/src/engine_settings.rs`, `config.rs`, `sample_data.rs`, `command.rs`, `session.rs`, branche `apercu/relecture`, tête `1647d5c8` (lus le 2026-12-03) ; `crates/t3dd_settings`, `crates/t3dd_engine` sur `develop` (`2e51dc7b`) |
+| **Code d'où il part** | `examples/p2-apercu/src/engine_settings.rs`, `config.rs`, `sample_data.rs`, `command.rs`, `session.rs`, branche `apercu/relecture`, tête `e018a112` (lus le 2026-12-03) ; `crates/t3dd_settings`, `crates/t3dd_engine` sur `develop` (`2e51dc7b`) |
 
 **La demande du mainteneur** (2026-12-03, ses mots) : « faire la partie reglage du moteur dans leditor, pour
 ne pas a avoir a tout faire d'un coup, il doit y en avoir enormement deja, il faut une partie dédier, je veux
@@ -30,7 +30,9 @@ global** », un projet pouvant en changer une pour lui. D'où, dans ce design :
 
 - **la hiérarchie** : **Défaut** (le code) < **Global** (pour tous ses projets, sur ce poste) < **Projet**
   (`settings/project.toml`) ; le plus précis l'emporte ; **Essai** reste la séance, perdue à la fermeture
-  (§3.4, §3.5) ; Global demande une source neuve au registre (demande A, §13.5) ;
+  (§3.4, §3.5) ; Global demande une source neuve au registre (demande A, §13.5), affichée « Global » et
+  nommée `all_projects` dans le code et les commandes, parce que « global » nomme déjà une portée du
+  registre (§3.4bis) ;
 - **l'affichage** : chaque réglage lisible, son nom court traduit et une phrase de description, par les
   composants de formulaires existants (DEC-265), une marque qui dit d'où vient la valeur, un retour en un
   clic au niveau du dessus, une fenêtre à pages comme le web (§3.5, §3.6) ;
@@ -87,13 +89,15 @@ effet**, et rien n'est enregistré. Le choix « Projet / Cette scène » de l'en
    la scène) **ne sont pas des réglages du moteur** : ce sont des propriétés de l'objet, réglées dans le
    panneau Détails, annulables, enregistrées avec la scène ou l'asset.
 
-**Les pas** (§14) : dix petits lots, le premier branche la fenêtre sur le vrai moteur, le deuxième fait
-la hiérarchie Défaut < Global < Projet et l'enregistrement, le troisième rend chaque ligne lisible et dit d'où vient sa valeur ; puis les pages
-des modules, la recherche, les versions d'avant, la scène, les plateformes et niveaux, les demandes des
-agents.
+**Les pas** (§14) : douze petits lots, rangés dans la file unique de l'éditeur (`editeur.md` §14.2) : le
+premier branche la fenêtre sur le vrai moteur, le deuxième fait la hiérarchie Défaut < Global < Projet et
+l'enregistrement, puis les pièces de formulaire qui manquent, puis chaque ligne lisible qui dit d'où vient
+sa valeur, puis les titres lisibles écrits dans chaque partie du moteur ; ensuite les pages des modules, la
+recherche, les versions d'avant, la scène, les plateformes et niveaux, les demandes des agents, le banc.
 
-**Ce qui vous revient** : la validation de ce design. Vos quatre questions sont tranchées (§13.4) ; Global
-demande une retouche de `reglages.md` (demande A), à valider avec lui.
+**Ce qui vous revient** : la validation de ce design, et celle de la demande A (la source « Global » dans
+`reglages.md`, une septième source, qui change une promesse d'un design validé). Vos quatre questions sont
+tranchées (§13.4).
 
 ## 1. Objectifs et non-objectifs
 
@@ -121,9 +125,9 @@ demande une retouche de `reglages.md` (demande A), à valider avec lui.
 | Ce que ce design ne fait pas | Où |
 |------------------------------|-----|
 | Le registre, ses sources, ses fichiers, ses commandes | `reglages.md` (validé) : ce design n'en est qu'un client ; deux demandes d'amendement au §13.5 |
-| Les réglages propres à l'éditeur (`editor.*`, `controls.look.*`) : leur liste et leurs défauts | `editeur.md` §9 et pas 5 (`editeur-reglages`) ; ils apparaissent ici d'eux-mêmes par §3.6 |
+| Les réglages propres à l'éditeur (`editor.*`, `controls.look.*`) : leur liste et leurs défauts | `editeur.md` §9, déclarés aux lots E1 et E2 (DEC-236), la disposition au pas 5 (`editeur-disposition`) ; ils apparaissent ici d'eux-mêmes par §3.6 |
 | Appliquer chaque valeur aussitôt, Annuler et OK au pied de la fenêtre | `mires.md` amendement 1, A1.2 F, lot `calibreur` temps 0 (`editeur.md` §14.2, pas 7) : ce design le reprend sans le refaire |
-| Envoyer les valeurs aux mires qui tournent dans leur propre programme | `mires.md` A1.2 E (2) et (3) ; ce design ne change que E (1), par demande (§13.5) |
+| Envoyer les valeurs aux mires qui tournent dans leur propre programme | `mires.md` A1.2 E (2) et (3) ; ce design ne change que E (1), A1.4 et la part « fichiers » du temps 1 du calibreur, par demande (§13.5, demande D) |
 | Les niveaux de rendu eux-mêmes (leurs noms, leurs groupes, leurs valeurs) | `niveaux-de-rendu.md` (P3) ; la page « Niveaux » du lot L8 les montre par les commandes de profils |
 | L'inspecteur des objets (panneau Détails) | `editeur.md` pas 11 (P3b) et T-EDI-5 ; ce design n'en fixe que la frontière (§3.7) |
 | La surveillance des fichiers sur le disque | P4 (`io-et-streaming.md`), comme le dit `reglages.md` §1 ; ici, un contrôle quand la fenêtre reprend la main (§3.8) |
@@ -132,7 +136,7 @@ demande une retouche de `reglages.md` (demande A), à valider avec lui.
 
 | Ce que la fenêtre fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
-| **Chaque ligne dit son niveau** (défaut, global, projet ; et plateforme, scène, joueur, essai, niveau choisi quand ils la donnent), ce qui la masque et ce qui reviendrait ; une valeur écrite sous une source plus forte le dit **avant** d'être écrite | AUT-F19, AUT-F28 (priorités à trous, provenance illisible) ; CL-28 (le refus par priorité ne va qu'au journal) | essais `a_global_value_under_a_project_value_says_so_before`, `each_line_names_the_source_that_gives_its_value` (L2, L3) |
+| **Chaque ligne dit son niveau** (Défaut, Global, Projet ; et plateforme, scène, joueur, essai, niveau choisi quand ils la donnent), ce qui la masque et ce qui reviendrait ; une valeur écrite sous une source plus forte le dit **avant** d'être écrite | AUT-F19, AUT-F28 (priorités à trous, provenance illisible) ; CL-28 (le refus par priorité ne va qu'au journal) | essais `an_all_projects_value_under_a_project_value_says_so_before`, `each_line_names_the_source_that_gives_its_value` (L2, L3) |
 | **Une valeur qui attend un rechargement montre les deux valeurs** (celle qui tourne, celle qui attend) et la cible ; l'éditeur étudié signale seulement « redémarrage nécessaire » (§17.11) et le perd au redémarrage | CL-33 ; `docs/specs/editeur.md` §17.11 | essai `a_value_waiting_for_a_reload_shows_both_values_and_its_target` (L3) |
 | **Un geste écrit le fichier une fois**, hors des images, sa version d'avant gardée ; l'effet se voit pendant le geste | §17.11 (écrit à chaque changement) | essai `a_drag_writes_the_project_file_once_with_one_previous_version` ; banc `bench/editeur-reglages`, scénario « glisser » (§12) |
 | **Toute action de la fenêtre est une commande `setting.*`**, la même au terminal, par MCP, par UTCP ; aucune n'existe que par la fenêtre | EDT-F12 ; §16 de la spec (« pas de commande à chaud » pour la taille de l'historique) | parité des surfaces (C-8, T-PIL-3) ; garde `the_settings_window_calls_only_setting_commands` (L1) |
@@ -141,7 +145,7 @@ demande une retouche de `reglages.md` (demande A), à valider avec lui.
 **C-10 et C-11.** La fenêtre ne dessine pas l'image du monde. Sa part de C-10 : **ne rien coûter aux
 images**, fenêtre fermée ou ouverte au repos (aucune image demandée, aucun appel), et pendant un geste au
 plus une écriture de séance par lot de service de l'hôte, jamais une écriture de fichier ; la mire
-`editor-cadence` (`mires.md` §3.5) jouée fenêtre ouverte, curseur tiré, ne doit montrer aucun écart d'image
+`editor-cadence` (`mires.md` §3.5, jouée dans l'éditeur au seul pas 3b d'`editeur.md`) jouée fenêtre ouverte, curseur tiré, ne doit montrer aucun écart d'image
 au-delà de 1,5 période. Sa part de C-11 : laisser régler **toute** valeur qui touche l'image, en direct, à
 côté de son effet (le calibreur, `mires.md` amendement 1) ; elle n'abaisse aucune valeur d'elle-même.
 
@@ -152,8 +156,8 @@ côté de son effet (le calibreur, `mires.md` amendement 1) ; elle n'abaisse auc
 | EX-5 toute action est une commande | `editeur.md` (spec) §14 | §9 : la fenêtre n'appelle que `setting.*`, `scene.setting.*`, `backup.*`, `module.*`, `confirmation.*` ; les deux commandes `editor.setting.*` d'aujourd'hui disparaissent (L1) |
 | EX-6 l'état se lit par commande (« réglages ») | spec §14 | §9 : `setting.list`, `setting.get`, `setting.source.list`, `setting.pending.list` ; la cible choisie de la fenêtre est le réglage `editor.settings.save_target`, lu par `setting.get` |
 | EX-24 rien en dur | spec §17.9 | §9 « Réglages » : un réglage neuf, le reste repris de `reglages.md` ; aucune liste de domaines écrite dans l'éditeur (§3.6) |
-| EX-25 ouvrir un réglage par commande | spec §17.9 | `editor.settings.open {name?}` ouvre la fenêtre sur la ligne nommée (L5) |
-| Q-12 persistance des réglages d'éditeur | spec §14 | en **Global** (choix du mainteneur) : le fichier global, hors de tout projet (demande A, §13.5) ; changée pour un projet seul : le fichier du joueur de ce projet, hors du projet, jamais le projet versionné (T-EDI-6, §3.4bis) |
+| EX-25 ouvrir un réglage par commande | spec §17.9 | `editor.settings.open {name?}` ouvre la fenêtre sur la ligne nommée ; la commande reçoit tous ses arguments (`page?`, `search?`, `name?`) au pas 2 d'`editeur.md`, une seule extension (§9) |
+| Q-12 persistance des réglages d'éditeur | spec §14 | en **Global** (choix du mainteneur) : le fichier Global, hors de tout projet (source `all_projects`, demande A, §13.5) ; changée pour un projet seul : le fichier du joueur de ce projet, hors du projet, jamais le projet versionné (T-EDI-6, §3.4bis) |
 | §17.11 pas d'Appliquer ; « redémarrage nécessaire » signalé | spec §17.11 | §3.4 (écrit aussitôt, `mires.md` A1.2 F) ; §3.5 (mieux : les deux valeurs et la cible) |
 | EX-7 sources hiérarchisées, tracées, retirables | `pilotage-et-automatisation.md` | §3.5 : la source de chaque ligne, retirer une source par ligne |
 | EX-21 provenance, valeur qui reviendrait, refus expliqué | idem | §3.5 : `setting.source.list` en bulle et en volet |
@@ -170,16 +174,16 @@ pas la fenêtre Réglages ; `editeur.md` (le design) y répond.
 
 ## 3. Architecture
 
-### 3.1 Ce qui existe, vérifié dans le code (tête `1647d5c8` de `apercu/relecture`)
+### 3.1 Ce qui existe, vérifié dans le code (tête `e018a112` de `apercu/relecture`)
 
 | Point | Ce que fait le code aujourd'hui | Où |
 |-------|----------------------------------|----|
-| **Le registre** | une **copie privée** : `EngineSettings::open` construit son propre `SettingsRegistry` à l'ouverture de l'éditeur (`SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development)`), y inscrit à la main une liste d'ensembles, puis le gèle | `engine_settings.rs` l. 45 à 103 |
-| **Les ensembles montrés** | ceux de `t3dd_settings` (`setting.*`, `setting.user.*`), de l'ordonnanceur (`task.*`), de la façade (`memory.*`, la fondation : `engine.*`, `id.*`, `journal.*`, `module.*`, `name.*` ; la compilation : `math.*`, `profiling.*`, `reflect.*` ; les commandes : `command.*`, `confirmation.*`, `event.*`, `gesture.*`, `history.*`, `job.*`, `persist.*`, `script.*`, `session.*`), du monde (`ecs.*`), du conducteur (`frame.*`, ses seuls ensembles de conduite), du projet (`project.*`) et de la scène (`scene.*`) : plus de 300 réglages (l'essai le vérifie) | `engine_settings.rs` l. 48 à 88, essai l. 263 |
-| **Ce qui manque**, faute d'inscription | `gpu.*`, `input.*`, `link.*`, `mcp.*`, `keeper.*`, les autres ensembles de `frame` (cadence, familles, repos, interpolation, publication, rechargement, service), et tout module à venir ; les réglages de l'éditeur (`editor.*`) ne sont pas encore déclarés (`editeur.md` pas 5) | comparaison avec les domaines déclarés dans `crates/` |
-| **Les fichiers** | **aucun n'est lu** : ni `settings/project.toml`, ni les plateformes, ni les profils, ni le fichier personnel, ni la ligne de commande ; aucun fait de la machine n'est donné au registre (pas d'`add_facts`) : un défaut qui suit la machine y est calculé sans elle | `engine_settings.rs` l. 47, 89 |
+| **Le registre** | une **copie privée** : `EngineSettings::open` construit son propre `SettingsRegistry` à l'ouverture de l'éditeur (`SettingsBuilder::new(&[], HostKind::Editor, HostProfile::Development)`), y inscrit à la main une liste d'ensembles, puis le gèle | `engine_settings.rs` l. 45 à 106 |
+| **Les ensembles montrés** | ceux de `t3dd_settings` (`setting.*`, `setting.user.*`), de l'ordonnanceur (`task.*`), de la façade (`memory.*`, la fondation : `engine.*`, `id.*`, `journal.*`, `module.*`, `name.*` ; la compilation : `math.*`, `profiling.*`, `reflect.*` ; les commandes : `command.*`, `confirmation.*`, `event.*`, `gesture.*`, `history.*`, `job.*`, `persist.*`, `script.*`, `session.*`), du monde (`ecs.*`), du conducteur (`frame.*`, tous ses ensembles, `t3dd_frame::SETTING_SETS` et `FAMILY_KEYS`, depuis `f427d54b`), du projet (`project.*`) et de la scène (`scene.*`) : plus de 300 réglages (l'essai le vérifie) | `engine_settings.rs` l. 48 à 91, essai l. 266 |
+| **Ce qui manque**, faute d'inscription | `gpu.*`, `input.*`, `link.*`, `mcp.*`, `keeper.*`, et tout module à venir ; les réglages de l'éditeur (`editor.*`, `controls.look.*`) ne sont pas encore déclarés (ils le sont aux lots E1 et E2 d'`editeur.md`) | comparaison avec les domaines déclarés dans `crates/` |
+| **Les fichiers** | **aucun n'est lu** : ni `settings/project.toml`, ni les plateformes, ni les profils, ni le fichier personnel, ni la ligne de commande ; aucun fait de la machine n'est donné au registre (pas d'`add_facts`) : un défaut qui suit la machine y est calculé sans elle | `engine_settings.rs` l. 47, 93 |
 | **L'effet d'une valeur** | **aucun** : rien dans l'éditeur ne lit ces valeurs (seules la fenêtre et ses deux commandes les touchent) ; le moteur ne tourne pas dans l'éditeur | recherche de `settings.` hors de `config.rs` et `engine_settings.rs` |
-| **Où elle écrit** | dans la **séance** de la copie privée, sinon dans sa source « utilisateur » si la séance est refusée (essai à blanc à l'ouverture, `writable`) ; **rien n'est enregistré** : tout est perdu à la fermeture | `engine_settings.rs` l. 206 à 256 |
+| **Où elle écrit** | dans la **séance** de la copie privée, sinon dans sa source « utilisateur » si la séance est refusée (essai à blanc à l'ouverture, `writable`) ; **rien n'est enregistré** : tout est perdu à la fermeture | `engine_settings.rs` l. 208 à 259 |
 | **Ce qu'elle ne peut pas changer** | un réglage qui n'admet ni la séance ni l'utilisateur (projet seul, ou compilation) est grisé, avec la bulle « Seuls les fichiers du projet fixent ce réglage » — **fausse pour un réglage de compilation**, qu'aucun fichier ne fixe | `config.rs` l. 851 à 855, l. 552 ; `labels.rs` l. 2139 |
 | **Les commandes** | `preview.setting.set {name, value}` (la valeur en mots, un choix par son rang) et `preview.setting.clear {name}` ; `preview.settings.open`, `.close` ; aucune commande `setting.*` du moteur n'est dans le registre de l'éditeur | `command.rs` l. 1245 à 1380 |
 | **Appliquer** | la fenêtre attend **Appliquer** ou **OK** (Annuler oublie) : `mires.md` A1.2 F le change en « aussitôt » au lot `calibreur` temps 0 | `config.rs` l. 1 à 6, l. 1539 à 1560 |
@@ -189,7 +193,7 @@ pas la fenêtre Réglages ; `editeur.md` (le design) y répond.
 | **Le titre d'une ligne** | le **nom technique** (`history.max_steps`) ; l'aide est la phrase anglaise de la déclaration | `config.rs` l. 857 à 863 |
 | **Les contrôles** | interrupteur (booléen), liste (choix), champ de nombre (entier, décimal, bornes du schéma), champ de texte ; une liste, un vecteur ou une valeur facultative se lisent sans se changer | `config.rs` l. 810 à 850 |
 | **La recherche** | une sous-chaîne du nom, en minuscules ; ni l'aide, ni l'unité, ni un filtre | `config.rs` l. 919 à 927 |
-| **La provenance** | seulement « modifié » (une source autre que le défaut gagne) ; ni la source, ni ce qui masque, ni l'attente d'un rechargement, ni une limite | `engine_settings.rs` l. 145 à 151 |
+| **La provenance** | seulement « modifié » (une source autre que le défaut gagne) ; ni la source, ni ce qui masque, ni l'attente d'un rechargement, ni une limite | `engine_settings.rs` l. 148 à 154 |
 | **Plateformes, niveaux, scène, versions d'avant, export** | rien | — |
 | **Les lignes d'exemple** | 59 lignes de `sample_data.rs` (langue, thème, audio, compilateur…), plus les groupes du rendu, en mémoire, écrites par les mêmes commandes : elles restent jusqu'à ce que leur réglage existe (DEC-266) | `sample_data.rs` |
 | **Ce qui est bien et se garde** | la fenêtre est une fenêtre du système (DEC-275) ; tout y est composant (DEC-265) ; elle n'alloue qu'à l'ouverture, au changement de recherche et de page, jamais pour dessiner | `config.rs` l. 14 à 16 |
@@ -219,11 +223,23 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
 - **Un seul registre, celui de l'hôte.** L'éditeur démarre l'hôte du moteur par la façade
   (`t3dd_engine::start`, `HostLaunch { kind: editor, profile: development, arguments: --project <dossier
   ouvert>, sets: les ensembles de l'éditeur }`) : faits de la machine lus une fois, fichiers du projet, des
-  plateformes, des profils, fichier global (demande A) et fichier du joueur de ce projet lus, ligne de commande, gel, service. La boucle de service
+  plateformes, des profils, fichier Global (source `all_projects`, demande A) et fichier du joueur de ce
+  projet lus, ligne de commande, gel, service. La boucle de service
   tourne sur un fil à elle, nommé, l'interface restant sur le fil principal (macOS l'exige) ; le serveur
   qu'attend `serve_without_track` est le pont de l'éditeur, qui rend à la fenêtre le registre de commandes
   et rend la main à l'arrêt de l'éditeur, ce qui arrête l'hôte dans son ordre (fichiers personnels en
   attente écrits dans `engine.stop.user_files_budget_ms`). `EngineSettings` (la copie privée) disparaît.
+  **Ce fil est créé par l'éditeur**, avant que l'ordonnanceur de l'hôte n'existe (`serve_without_track`
+  fait tourner la boucle de service sur le fil qui l'appelle, `host/serve.rs` l. 53 à 101) : c'est un fil
+  dédié **listé** ici, le seul que ce design ajoute (règle 07, « Concurrence ») ; `editeur.md` le liste à
+  son §5 et l'excepte du critère de son pas 8 (demande accordée, §13.5) ; **demande H à `core.md`** : une
+  forme de la façade qui ouvre la boucle de service sur un fil dédié de son propre ordonnanceur et rend la
+  main à l'appelant ; elle tenue, l'éditeur ne crée plus ce fil.
+- **Les ensembles que l'hôte porte** : tout ensemble que déclare une crate ou un module que l'éditeur lie,
+  inscrit comme le moteur l'inscrit à son démarrage, jamais une liste choisie crate par crate (la règle de
+  `mires.md` A1.4, qui passe à ce lot par la demande D) : `gpu.*`, `input.*`, `link.*`, `mcp.*`,
+  `keeper.*` y entrent avec leurs crates ; essai `the_settings_window_shows_every_set_its_modules_declare`
+  (L1).
 - **La fenêtre n'emploie que des commandes.** Elle appelle `Registry::call` avec une source d'appels à
   elle (origine `Local`, auteur `Person` : la personne devant l'éditeur, qui écrit sans confirmation même
   un réglage marqué `admin`, comme le dit `docs/manual/settings.md`) ; la réponse revient par la file de
@@ -232,15 +248,18 @@ l'export et la comparaison ; la version d'avant de chaque fichier écrit (`backu
   qu'un agent, un terminal ou une relecture de fichier change pendant qu'elle est ouverte.
 - **Elle ne lit pas la mémoire du registre.** Pas de référence partagée, donc pas de verrou : ce qu'un
   agent voit par MCP est exactement ce que voit la fenêtre (même commande, même réponse).
-- **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés au
-  pas 5 d'`editeur.md`) par `HostLaunch::sets`, qui existe pour cela (« les ensembles des crates que la
+- **Ce que l'éditeur passe à l'hôte** : ses propres ensembles (`editor.*`, `controls.look.*`, déclarés aux
+  lots E1 et E2 d'`editeur.md`) par `HostLaunch::sets`, qui existe pour cela (« les ensembles des crates que la
   façade ne lie pas »). Les modules arrivent par l'hôte des modules (`t3dd_module`,
   `ModuleDeclarations::settings`) quand l'hôte de l'éditeur les porte (§3.6).
 - **Un seul hôte par processus** (la façade le garde) : l'éditeur en porte un ; chaque mire du calibreur
   tourne dans son propre programme, avec son propre hôte (`mires.md` A1.2 D).
-- **La parité.** Les commandes `setting.*` de cet hôte atteignent le terminal, MCP et UTCP quand le lien
-  de l'éditeur s'ouvre (`editeur.md` pas 3) ; qu'à terme les commandes `editor.*` vivent dans **le même**
-  registre est une demande à `editeur.md` et à `core.md` (§13.5, demande C).
+- **Un seul registre de commandes, celui de l'hôte** (demande C, accordée par `editeur.md` et portée à
+  `core.md`). Les commandes `editor.*` y entrent au pas 3 d'`editeur.md` (`editeur-lien`), qui ouvre le
+  lien de l'hôte : `editor.*` et `setting.*` sont atteints par **le même** lien, au terminal, par MCP et
+  par UTCP (parité, C-8, T-PIL-3). Entre L1 et le pas 3, l'éditeur garde son registre pour `editor.*` et
+  la fenêtre appelle celui de l'hôte pour `setting.*` : deux registres dans le processus, aucun ouvert au
+  dehors, écart déclaré (§13.1) qui se ferme au pas 3.
 
 ### 3.3 La valeur changée : aussitôt, puis gardée une fois
 
@@ -251,7 +270,7 @@ comment une valeur va de la ligne au fichier sans rien coûter aux images :
 | Moment | Ce que la fenêtre envoie | Ce que fait l'hôte |
 |--------|--------------------------|--------------------|
 | la personne touche la valeur (curseur tiré, flèche, molette, case) | `setting.set {name, value}` : la **séance**, l'effet tout de suite ; **une seule valeur en vol par ligne** : tant que la réponse n'est pas revenue, la fenêtre ne garde que la dernière valeur et l'envoie à la réponse (les valeurs intermédiaires sont remplacées, jamais empilées) | tâche de réglages, au lot de service qui suit ; `unchanged` pour une valeur identique : personne n'est prévenu |
-| le geste finit (curseur relâché, saisie validée par Entrée ou en quittant le champ, case cochée, choix fait ; flèches et molette : quand la valeur n'a pas bougé pendant `setting.user_save_delay_ms`) | selon la cible (§3.4) : `setting.save {names: [name], to: global \| project \| user, keep_in_session: false}` (`to: global` par la demande A ; `to: user` pour une préférence d'éditeur changée pour ce projet seul) ; « Essai » : rien | le fichier est écrit **une fois**, en tâche de fond, par `persist` : fichier temporaire puis renommage, synchronisé (`persist.sync`), sa version d'avant gardée (`backup.list`) ; la valeur quitte la séance sans changer la valeur effective (`unchanged`) |
+| le geste finit (curseur relâché, saisie validée par Entrée ou en quittant le champ, case cochée, choix fait ; flèches et molette : quand la valeur n'a pas bougé pendant `setting.user_save_delay_ms`) | selon la cible (§3.4) : `setting.save {names: [name], to: all_projects \| project \| user, keep_in_session: false}` (`to: all_projects`, la cible « Global », par la demande A ; `to: user` pour une préférence d'éditeur changée pour ce projet seul) ; « Essai » : rien | le fichier est écrit **une fois**, en tâche de fond, par `persist` : fichier temporaire puis renommage, synchronisé (`persist.sync`), sa version d'avant gardée (`backup.list`) ; la valeur quitte la séance sans changer la valeur effective (`unchanged`) |
 | un réglage `reload(…)` | comme ci-dessus ; **aucun rechargement pendant le geste** | la ligne montre la valeur qui tourne et celle qui attend (§3.5) |
 | la valeur est refusée (bornes, combinaison, compilation) | — | la réponse `failed` et son code ; la ligne revient à la valeur effective et dit pourquoi, dans sa bulle et au journal |
 
@@ -283,7 +302,7 @@ visible, avec sa bulle :
 
 | Choix affiché | Source | Fichier | Ce que dit la bulle |
 |---------------|--------|---------|---------------------|
-| **Global** | global (demande A) | le fichier global de la personne, hors de tout projet, sur ce poste (`setting.global_file`) | « Pour vous, dans tous vos projets, sur ce poste ; jamais dans un projet ni dans un jeu livré. » |
+| **Global** | `all_projects` (demande A) | le fichier Global de la personne, hors de tout projet, sur ce poste (`setting.all_projects_file`) | « Pour vous, dans tous vos projets, sur ce poste ; jamais dans un projet ni dans un jeu livré. » |
 | **Ce projet** | projet, pour un réglage du moteur ou d'un module | `settings/project.toml` du projet (fait s'il manque) | « Pour toute l'équipe : écrit dans le projet, versionné avec lui. » |
 | **Ce projet** | joueur, pour une préférence de l'éditeur (`editor.*`, `controls.look.*`) | le fichier du joueur de ce projet, hors du projet (`setting.dev_user_dir`, un par projet) | « Pour ce projet, chez vous seulement : une préférence d'éditeur n'entre jamais dans le projet versionné. » |
 | **Essai** | séance | aucun | « Pour essayer : perdu à la fermeture de l'éditeur. » |
@@ -292,7 +311,8 @@ visible, avec sa bulle :
 - **La cible par défaut** (réglage `editor.settings.save_target`, `auto`) suit les choix du mainteneur
   (questionnaire du 2026-12-03) : un réglage du moteur ou d'un module va « **Dans ce projet** » ; une
   préférence de l'éditeur (thème, langue, disposition, raccourcis) va « **En global** ». La personne peut
-  changer de cible ; le choix tient pour toute la fenêtre jusqu'à sa fermeture.
+  changer de cible ; le choix est écrit en séance (`setting.set editor.settings.save_target`) et la fenêtre
+  le retire à sa fermeture (`setting.clear`) : rouverte, elle repart de `auto`.
 - **Une préférence d'éditeur changée pour un projet** (« un projet peut en changer une pour lui ») va dans
   le fichier du joueur de ce projet, hors du projet : elle bat Global pour ce projet seul et ne part jamais
   dans git, comme le veulent T-EDI-6 (« la disposition, les raccourcis et les échelles par écran sont des
@@ -312,33 +332,44 @@ visible, avec sa bulle :
   geste, la valeur gardée reste masquée, comme annoncé.
 - **Revenir en un clic au niveau du dessus** (le bouton de fin de ligne, `ResetButton`, absent quand la
   valeur est le défaut) : il retire la valeur **du niveau qui la donne** (`setting.clear` pour l'essai,
-  `setting.project.clear`, `setting.global.clear`, `setting.user.clear`), et la valeur du niveau plus
+  `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear`), et la valeur du niveau plus
   général reparaît ; sa bulle dit laquelle avant le clic (« Revenir au global : 12 », « Revenir au défaut :
   4 », lu dans `would_return` de la provenance). Une valeur de plateforme, de scène ou de niveau de qualité
   se retire par le menu de la ligne (« Retirer de… »), qui nomme le fichier touché.
 - **Monter d'un niveau** : le menu de la ligne offre « Mettre dans le projet » pour une valeur globale ou
   d'essai, et « Mettre en global » pour une valeur d'essai : la valeur passe au niveau choisi et quitte
-  l'autre (`setting.save`, puis le retrait de l'ancien niveau), une écriture.
+  l'autre (une valeur d'essai : `setting.save` vers le niveau choisi, une écriture ; une valeur globale vers
+  le projet : `setting.project.set` puis `setting.all_projects.clear`, deux fichiers écrits, chacun sa
+  version d'avant).
 - **Un réglage marqué `admin`** (il décide de ce qu'un agent peut faire, ou d'où viennent les fichiers) :
   un cadenas et sa bulle ; la personne l'écrit sans confirmation, comme le prévoit le moteur.
 
 ### 3.4bis Global et la couche du joueur : deux choses différentes
 
 Le registre a déjà une source « utilisateur » (`reglages.md` §3.4, rang 5) : **la couche du joueur**. Global
-n'est pas elle, et ne peut pas l'être :
+n'est pas elle, et ne peut pas l'être.
 
-| | Global (neuf, demande A) | La couche du joueur (existe) |
+**Son nom.** « Global » est le mot affiché, celui du mainteneur. Dans le code, les commandes, les fichiers
+et les essais, la source s'appelle **`all_projects`** (`Source::AllProjects`, `setting.all_projects.set`,
+`setting.save {to: all_projects}`, `@source:all_projects`, le réglage `setting.all_projects_file`, le
+fichier `<dossier de configuration>/t3dd/all-projects.toml`) : `global` nomme déjà une **portée** du même
+registre (`scope = global`, `x-t3dd-scope`, « un réglage global ne peut pas venir d'une scène »,
+`reglages.md` §3.4), et un schéma qui porterait `"x-t3dd-scope": "global"` et `"x-t3dd-sources":
+["global", …]` dirait deux choses sous un mot. Dans ce design, « Global » (majuscule) nomme la source ;
+« portée globale » nomme la portée.
+
+| | Global (`all_projects`, neuf, demande A) | La couche du joueur (existe) |
 |---|---------------------------|------------------------------|
 | **qui la remplit** | l'auteur, dans l'éditeur ou l'outil | le joueur, dans le menu du jeu ; dans l'éditeur, ce qu'un joueur aurait choisi, et les préférences d'éditeur changées pour un projet |
 | **sa place** | **sous** le projet : le projet l'emporte (le choix du mainteneur) | **au-dessus** du projet, de la plateforme et de la scène : le choix du joueur bat celui de l'auteur, pour ce que l'auteur lui laisse (`writer = player`, DEC-108) |
-| **où elle vit** | un fichier global, hors de tout projet, sur le poste : `<dossier de configuration>/t3dd/global.toml` (TOML de l'auteur, commentaires gardés, une clé par ligne) | dans un jeu livré : `<studio>/<jeu>/settings.json` ; dans l'éditeur : `<dossier de configuration>/t3dd/projects/<projet>/settings.json` (JSON, `reglages.md` §3.11) |
+| **où elle vit** | un fichier Global, hors de tout projet, sur le poste : `<dossier de configuration>/t3dd/all-projects.toml` (TOML de l'auteur, commentaires gardés, une clé par ligne) | dans un jeu livré : `<studio>/<jeu>/settings.json` ; dans l'éditeur : `<dossier de configuration>/t3dd/projects/<projet>/settings.json` (JSON, `reglages.md` §3.11) |
 | **dans un jeu livré** | **n'existe pas** : jamais lu, jamais cuit dans la table du jeu (lecture derrière `setting.author_files`, comme les fichiers de l'auteur) | la seule source qu'un jeu livré lit et écrit comme texte |
 | **ce qu'elle admet** | un réglage qui admet le projet, et les préférences de l'éditeur ; **jamais** un réglage `simulation` (deux auteurs d'une même partie en réseau verraient deux mondes différents) | les réglages `writer = player`, et `editor.*` dans un hôte de développement |
 | **pourquoi pas l'autre** | mettre Global dans la couche du joueur le placerait au-dessus du projet, contre la hiérarchie choisie ; et les choix d'un auteur pour tous ses projets se mêleraient à ceux d'un joueur d'un seul jeu | — |
 
 **Ce que Global ne doit jamais faire** : changer en silence ce que fait le projet. Une valeur globale d'un
 réglage du moteur vaut sur ce poste seulement : un coéquipier qui ouvre le projet ne l'a pas, et le jeu
-livré non plus. D'où : la marque « Global » sur la ligne (§3.5) ; le filtre `@source:global` (L5) ;
+livré non plus. D'où : la marque « Global » sur la ligne (§3.5) ; le filtre `@source:all_projects` (L5) ;
 « Mettre dans le projet » d'un clic ; et une demande à `application-native.md` (P7, demande F, §13.5) : la
 préparation d'un jeu livré liste les réglages dont la valeur, dans l'éditeur de cette personne, vient de
 Global, puisque le jeu ne les aura pas. Pour les préférences de l'éditeur, Global est exactement ce qu'on
@@ -358,9 +389,15 @@ contrôle, bouton de fin de ligne, phrase qui explique sous le nom, sur toute la
 | le **contrôle** | un composant de formulaire existant, choisi par le type et l'indice d'affichage : interrupteur (booléen), curseur (`display = slider`, ou un décimal borné), liste (choix), champ de nombre (entier, décimal) **avec son unité**, champ de texte, couleur, vecteur ; jamais un champ dessiné par la fenêtre (DEC-265, garde des composants) | le schéma |
 | le **retour d'un niveau** | le bouton de fin de ligne (§3.4) : « Revenir au global : 12 » | `would_return` de la provenance |
 
-L'unité derrière un nombre ou un curseur n'existe pas encore dans les composants (lu : `widgets/number.rs`,
-`widgets/slider.rs` n'en ont pas) : elle se **demande à l'agent des composants**, comme une option du champ
-de nombre et du curseur, jamais dessinée par la fenêtre (DEC-265, écart voulu 6 au web).
+**Ce qui manque aux composants** (lu : `widgets/number.rs`, `widgets/slider.rs`, `widgets/setting.rs`,
+`widgets/chip.rs` ; `SettingLine` n'a de place que pour le nom, une ligne d'aide, le contrôle et le bouton
+du défaut ; `Chip` est un bouton de filtre, qui se joue) : **l'unité** derrière un nombre et un curseur
+(une option de `NumberSpec` et du curseur) ; **dans `SettingLine`**, la place d'une marque de niveau après
+le nom, d'une seconde ligne en petit pour le nom technique, et d'un glyphe (le cadenas `admin`) ; **une
+étiquette** qui ne se joue pas, pour la marque de niveau (une marque de plus dans `widgets/marks.rs`, à côté
+de `Words`, `Glyph` et `Tagged`). Ils se **demandent à l'agent des composants**
+(lot L2b, §14), jamais dessinés par la fenêtre (DEC-265, écart voulu 6 au web, essai
+`no_file_outside_the_components_draws_anything_itself`).
 
 | Ce que montre la ligne | Ce qu'elle lit | Quand elle le lit |
 |------------------------|----------------|-------------------|
@@ -381,13 +418,17 @@ fichier (T-PIL-5), et la fenêtre les montre comme du texte, jamais comme une co
 **La règle.** La fenêtre ne contient **aucune liste de domaines, de modules ou de réglages**. Elle construit
 ses pages à l'ouverture depuis deux lectures : le schéma (`setting.get_schema {format: index}`, gardé avec
 son empreinte tant qu'elle ne change pas) et la page des valeurs (`setting.list`, autant de pages que
-`setting.list_page_size` en demande). La table `PAGES` d'aujourd'hui, avec ses premiers mots écrits à la
-main et sa page de repli, disparaît (L4).
+`setting.list_page_size` en demande). Le champ `engine` de la table `PAGES` (les premiers mots écrits à la
+main) et la page de repli disparaissent (L4). Les pages de la famille « Préférences » restent celles du
+web (Apparence, Navigation, Raccourcis, Compte, MCP), et leurs lignes d'exemple y restent jusqu'à ce que
+leur réglage existe (DEC-266) ; un réglage `editor.*` ou `controls.look.*` y va par sa catégorie
+(`editor(category = "appearance")`…), lue dans le schéma, jamais par une liste de l'éditeur. Les familles
+« Moteur » et « Modules » ont une page par module, comme dit ci-dessous.
 
 | Niveau de la liste | D'où il vient |
 |--------------------|---------------|
 | **la famille** : « Préférences » (ce qui est à la personne : `editor.*`, `controls.look.*`, et tout réglage `writer = player` de portée `user`), « Moteur » (le socle : ce que la façade inscrit), puis « Modules » | la portée, le `writer` et le module de chaque réglage (`x-t3dd-scope`, `x-t3dd-writer`, `x-t3dd-module`) |
-| **la page** : une par module que le projet prend, dans l'ordre du projet, sous le nom et la phrase du module ; pour le socle, une par crate qui déclare | `x-t3dd-module` ; `module.list`, `module.describe` |
+| **la page** : une par module que le projet prend, dans l'ordre du projet, sous le nom et la phrase du module ; pour le socle, une par crate qui déclare ; pour la famille Préférences, la page du web que nomme la catégorie | `x-t3dd-module` ; `module.list`, `module.describe` ; la catégorie (demande B) |
 | **la section** : le titre de l'ensemble de réglages (le type), sinon son domaine | demande B (§13.5) : le titre et la catégorie de la réflexion dans le schéma |
 | **la ligne** : le titre court du réglage, son nom technique en petit dessous (copiable, pour le terminal), son unité, son contrôle | demande B ; `x-t3dd-unit` ; le type et les bornes du schéma |
 | **le contrôle** | le type du schéma et l'indice d'affichage de la réflexion (`display` : curseur, couleur, angle, longueur, caché) ; un seul composant par sorte de champ, le même que le panneau Détails (DEC-265) |
@@ -417,7 +458,12 @@ la demande B :
 | son groupe de niveau de rendu, ce qu'un changement refait | `group`, `rebuilds` | « Niveau » dans la provenance ; « refait : l'atlas des ombres » dans la bulle |
 
 Un module qui oublie un titre a sa ligne sous son nom technique (comme aujourd'hui) et le contrôle de
-couverture (`setting.coverage.check`, C-9) le signale ; il ne manque jamais une ligne.
+couverture (`setting.coverage.check`) le compte et le publie, en avertissement, jamais en échec (C-9, que le
+mainteneur a fixé — défaut, bornes, description —, ne change pas) ; il ne manque jamais une ligne.
+**Aujourd'hui, aucun réglage du dépôt ne déclare de titre ni de catégorie** (recherche de `editor(title`
+et `category` dans `crates/`, essais exclus : zéro) : la réflexion en a la place (`FieldTexts::title`,
+`category`, `order`, `display`), personne ne l'a remplie. Le lot L4b les écrit dans chaque crate qui
+déclare des réglages ; les crates de l'éditeur les écrivent à leur entrée (E1, E2).
 
 **Exemples de ce qui viendra** (noms à fixer par le design de chaque module, jamais ici) : le module des
 niveaux de détail (distance de bascule globale, biais, nombre de niveaux gardés en mémoire), celui des
@@ -432,7 +478,7 @@ cartes, budget de mémoire). Chacun aura sa page sans une ligne de code dans `t3
 | **La question qui tranche** | une seule valeur vaut-elle pour tout le programme, un monde, un écran ou une personne ? | deux objets d'une même scène peuvent-ils vouloir deux valeurs ? |
 | **Exemples** | la distance de bascule des niveaux de détail pour tout le projet ; le nombre de sondes mises à jour par image ; la résolution des cartes de reflets | les distances de niveaux de détail **d'un maillage** ; **une sonde posée** dans la scène, sa place, son rayon, son influence |
 | **Déclaré par** | `#[derive(Settings)]`, un ensemble du module | un composant ou un asset, `#[derive(Reflect)]`, avec les mêmes indices d'affichage (`editor(title, unit, range, display…)`) |
-| **Gardé dans** | le registre ; défaut, projet, plateforme, scène, personne, séance | le document de la scène, ou celui de l'asset |
+| **Gardé dans** | le registre ; défaut, Global, projet, plateforme, scène, joueur, séance | le document de la scène, ou celui de l'asset |
 | **Réglé dans** | la fenêtre Réglages | le **panneau Détails**, tiré de la réflexion (`editeur.md` pas 11, T-EDI-5) |
 | **Écrit par** | `setting.*` (et `scene.setting.*` pour la table d'une scène) | `scene.component.set` (classe `edit`, `scene.md` §9) ; les commandes de l'asset (P4) |
 | **Annuler** | Annuler de la fenêtre ; la version d'avant du fichier (L6) ; la table d'une scène, elle, s'annule (`scene.setting.set` est un pas) | toujours : un pas par geste, gestes fusionnés (T-EDI-4) |
@@ -480,7 +526,7 @@ la fenêtre montre ses pages au fur et à mesure. Sur une très grosse, rien ne 
 
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
 |-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
-| le fichier global et le fichier du joueur, hors du projet | le dossier connu des données de l'application (`%APPDATA%`) | `$XDG_CONFIG_HOME` (Linux) ; sans objet sur Android (pas d'éditeur) | Application Support (macOS) ; sans objet sur iOS et iPadOS | sans objet (pas d'éditeur) | — | pas de dossier de configuration : rien de personnel n'est écrit et la fenêtre le dit (`setting.user_file` vide) | conçu sans être mesuré, sauf macOS (lu par `reglages.md` §3.11) |
+| le fichier Global et le fichier du joueur, hors du projet | le dossier connu des données de l'application (`%APPDATA%`) | `$XDG_CONFIG_HOME` (Linux) ; sans objet sur Android (pas d'éditeur) | Application Support (macOS) ; sans objet sur iOS et iPadOS | sans objet (pas d'éditeur) | — | pas de dossier de configuration : rien de personnel n'est écrit et la fenêtre le dit (`setting.user_file` vide) | conçu sans être mesuré, sauf macOS (lu par `reglages.md` §3.11) |
 | écrire un fichier sans le perdre | `persist` du moteur (renommage par-dessus, version d'avant gardée) | idem | idem | — | — | — (écrit par `commandes.md`) | mesuré ici (macOS), conçu sans être mesuré ailleurs |
 | boîtes du système pour exporter et importer | `rfd` | `rfd` (portail) | `rfd` | — | — | le chemin tapé dans la commande | macOS ici ; l'éditeur ne tourne que sous macOS (`editeur.md` §3.16) |
 
@@ -500,7 +546,7 @@ impl EngineHostLink {
 }
 
 // crates/t3dd_editor/src/settings_target.rs (L2)
-pub(crate) enum SaveTarget { Project, Personal, Trial, Scene }
+pub(crate) enum SaveTarget { AllProjects, Project, Trial, Scene }   // AllProjects is shown "Global"
 pub(crate) struct LineGesture { /* one value in flight, the last value waiting, the target */ }
 ```
 
@@ -508,7 +554,7 @@ pub(crate) struct LineGesture { /* one value in flight, the last value waiting, 
 
 | Travail | Fil | Quand |
 |---------|-----|-------|
-| boucle de service de l'hôte (tâche de réglages S1, commandes, modules S3) | le fil de l'hôte, nommé, ouvert au démarrage de l'éditeur | à chaque appel, réponse de travail ou échéance ; il dort au repos (`docs/manual/settings-host.md`, « What it costs ») |
+| boucle de service de l'hôte (tâche de réglages S1, commandes, modules S3) | le fil de l'hôte, nommé, créé par l'éditeur à son démarrage (L1) avant que l'ordonnanceur de l'hôte n'existe : un fil dédié listé (§3.2), le seul que ce design ajoute, retiré quand la demande H à `core.md` est tenue | à chaque appel, réponse de travail ou échéance ; il dort au repos (`docs/manual/settings-host.md`, « What it costs ») |
 | écriture des fichiers | tâches de fond de l'ordonnanceur de l'hôte (`persist`) | après la pose dans la source |
 | la fenêtre : lignes, contrôles, dessin | le fil principal de l'éditeur | à un événement ; le dessin, seulement quand une ligne change |
 | la boucle de l'éditeur, réveillée par une réponse | le fil principal | quand la file de sortie de la source de la fenêtre reçoit une réponse ou un sujet |
@@ -528,6 +574,16 @@ son monde (`reglages.md` §3.9), jamais dans la fenêtre.
 - La provenance d'une ligne est lue au survol et gardée jusqu'à la fermeture ou au prochain
   `setting.changed` qui la touche.
 - La file des réponses est vidée dans un tableau gardé (`take_answers`), jamais refait.
+- **Un envoi pendant un geste n'alloue rien** : les arguments s'écrivent dans un tampon gardé par la ligne,
+  et l'enveloppe est réemployée par le registre (`editeur.md` pas 1b, et l'amendement de `commandes.md`
+  qu'il attend : l'enveloppe, la boîte des arguments et celle de la réponse rendues à la source et
+  réemployées ; la copie JSON des arguments écrite dans la réserve du journal de la séance). **D'ici le pas
+  1b**, chaque envoi alloue (`Registry::call` fait un `Box<Envelope>`, `gate.rs` l. 660 ; la copie JSON
+  des arguments, l. 883 à 899 ; la boîte de la réponse, l. 902), au plus une fois par réponse revenue
+  (une seule valeur en vol par ligne) : écart déclaré (§13.1), comme celui de la caméra d'`editeur.md`.
+  L1 ne l'attend pas : sinon toute la suite des réglages, et le pas 3 derrière elle, attendraient un
+  amendement d'un design validé. L'essai `a_settings_drag_allocates_nothing_per_value` entre avec celui
+  des deux lots, L1 ou le pas 1b, qui est fusionné le second.
 - Quand rien ne change : aucun appel, aucune réponse, aucune image.
 
 ## 7. Défauts évités
@@ -537,7 +593,7 @@ son monde (`reglages.md` §3.9), jamais dans la fenêtre.
 | D1 | non | sans objet : la fenêtre ne tient aucune donnée de jeu ; ses lignes sont des valeurs simples, sans `Rc` ni `Arc` | revue |
 | D2 | oui | la fenêtre ne fait pas attendre le fil principal : chaque appel rend aussitôt, la réponse revient plus tard ; l'hôte sert sur son propre fil | essai `the_window_never_waits_for_an_answer` (L1) : un hôte qui répond en 200 ms n'allonge aucune image de l'éditeur |
 | D3 | non | sans objet : aucune simulation ni rendu ici | — |
-| D4 | oui | aucune allocation par image ; une réponse scalaire n'alloue rien (§6) | `a_value_answered_updates_its_line_without_allocating` (L1) |
+| D4 | oui | aucune allocation par image ; une réponse scalaire n'alloue rien ; un envoi pendant un geste n'alloue rien dès le pas 1b d'`editeur.md` (d'ici là, au plus une allocation par réponse revenue, écart déclaré, §6) | `a_value_answered_updates_its_line_without_allocating` (L1) ; `a_settings_drag_allocates_nothing_per_value` (L1 ou pas 1b, le second fusionné) |
 | D5 | oui | les formulaires viennent du schéma construit une fois au gel ; les textes de la réflexion seulement là où l'éditeur les lit (option `descriptions`) | essai du module d'essai (L4) |
 | D6 | non | sans objet | — |
 | D7 | non | sans objet | — |
@@ -556,7 +612,7 @@ Défauts locaux relevés par les specs :
 | Défaut de spec | Réponse du design | Vérification |
 |----------------|-------------------|--------------|
 | AUT-F19, AUT-F28 (provenance illisible, priorités à trous) | la marque de niveau et la provenance de chaque ligne (§3.5) | `each_line_names_the_source_that_gives_its_value` (L3) |
-| CL-28 (refus par priorité au journal seulement) | l'essai à blanc nomme la source qui masquerait, avant l'écriture (§3.4) | `a_global_value_under_a_project_value_says_so_before` (L2) |
+| CL-28 (refus par priorité au journal seulement) | l'essai à blanc nomme la source qui masquerait, avant l'écriture (§3.4) | `an_all_projects_value_under_a_project_value_says_so_before` (L2) |
 | CL-33 (redémarrage attendu illisible) | les deux valeurs et la cible (§3.5) | essai de L3 |
 | EDT-F12 (commandes d'interface sans nom) | la fenêtre n'appelle que des commandes nommées | garde de L1 |
 | EDT-F28 (valeurs figées) | aucune liste de domaines ni de pages en dur ; un seul réglage neuf | garde `no_source_of_the_settings_window_names_a_domain` (L4) |
@@ -567,7 +623,7 @@ Défauts locaux relevés par les specs :
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-REG-1` registre unique, lu sans coût | MUST | oui | la copie privée disparaît ; la fenêtre est un client du registre de l'hôte | mesuré ici après L1 |
 | `T-REG-2` niveaux de rendu | MUST | plus tard (L8, après `niveaux-de-rendu.md`) | la page « Niveaux » par `setting.selector.list`, `setting.profile.*` | conçu sans être mesuré |
-| `T-REG-3` couverture des réglages en CI | MUST | oui | un réglage sans titre est signalé par `setting.coverage.check` (demande B) | mesuré ici |
+| `T-REG-3` couverture des réglages en CI | MUST | oui | C-9 inchangé (défaut, bornes, description) ; un réglage sans titre est compté et publié par `setting.coverage.check` (avertissement, jamais un échec ; demande B), visé à zéro après L4b | mesuré ici |
 | `T-REG-4` schéma écrit dans le projet | SHOULD | oui (inchangé) | la fenêtre écrit par les commandes qui gardent la ligne `#:schema` | mesuré ici |
 | `T-REG-5` lecture d'un réglage sans coût | MUST | sans objet ici | la fenêtre ne lit pas dans un système chaud | — |
 | `T-PIL-1` registre de commandes unique | MUST | oui | la fenêtre n'emploie que des commandes `setting.*` | mesuré ici |
@@ -576,7 +632,7 @@ Défauts locaux relevés par les specs :
 | `T-PIL-5` texte non fiable marqué | MUST | oui | les valeurs venues d'un fichier sont montrées comme du texte, jamais jouées | mesuré ici |
 | `T-EDI-3` toute action est une commande, l'auteur inscrit | MUST | oui | source d'appels de la fenêtre : auteur `Person`, origine `Local` | mesuré ici |
 | `T-EDI-5` inspecteur par réflexion | MUST | frontière seulement (§3.7) | l'inspecteur est au pas 11 d'`editeur.md` | conçu sans être mesuré |
-| `T-EDI-6` disposition, raccourcis, échelles : réglages de la personne ou du poste, jamais du projet | MUST | oui | les préférences de l'éditeur vont « En global » par défaut (choix du mainteneur), une exception par projet dans le fichier du joueur de ce projet, hors du projet ; jamais `settings/project.toml` (§3.4) ; demande A | conçu sans être mesuré |
+| `T-EDI-6` disposition, raccourcis, échelles : réglages de la personne ou du poste, jamais du projet | MUST | oui | les préférences de l'éditeur vont « En global » par défaut (choix du mainteneur ; source `all_projects`), une exception par projet dans le fichier du joueur de ce projet, hors du projet ; jamais `settings/project.toml` (§3.4) ; demande A | conçu sans être mesuré |
 | `T-EDI-8` recherche par la même surface que `command.search` | SHOULD | en partie (L5) | la recherche de la fenêtre filtre ses lignes sur place ; `setting.search` reste la recherche des agents ; leurs résultats sont comparés par un essai | conçu sans être mesuré |
 
 ### État de l'art
@@ -605,34 +661,38 @@ Recherche faite le 2026-12-03.
 |---------------------|:---:|----------------------|
 | la fenêtre Réglages de l'éditeur | perdue | elle n'entre dans aucun jeu (T-EDI-2) |
 | les fichiers qu'elle écrit (projet, plateformes) | gardés | leur conversion est à `export-web.md` (P8b), comme pour tout fichier de réglages |
-| le fichier global et le fichier du joueur de l'éditeur | perdus | ils ne quittent pas le poste ; Global n'entre jamais dans un jeu (§3.4bis) |
+| le fichier Global et le fichier du joueur de l'éditeur | perdus | ils ne quittent pas le poste ; Global n'entre jamais dans un jeu (§3.4bis) |
 
 ## 9. Surface de commande
 
 La fenêtre n'a **aucune commande à elle pour écrire un réglage** : les deux commandes d'aujourd'hui
 (`preview.setting.set`, `preview.setting.clear`, nommées `editor.setting.*` au pas 2 d'`editeur.md`)
-disparaissent au lot L1. Ce qu'elle appelle :
+disparaissent au lot L1, qui fait appeler à la fenêtre les seules `setting.*` dans la cible choisie (demande
+E, versée dans `editeur.md` §9). Ce qu'elle appelle :
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `editor.settings.open` (existe, élargie en L5) | `name?` (ouvrir sur cette ligne), `page?` | — | ouvre la fenêtre ou la ramène devant | non | — |
+| `editor.settings.open` (existe ; tous ses arguments au pas 2 d'`editeur.md`, une seule extension) | `page?`, `search?`, `name?` (ouvrir sur cette ligne) | — | ouvre la fenêtre ou la ramène devant ; dès L4, `page` nomme une page tirée du schéma | non | — |
 | `editor.settings.close` (existe) | — | — | ferme (comme OK, `mires.md` A1.2 F) | non | — |
 | `setting.get_schema` | `format: index` | schéma et empreinte | les pages, les lignes, les contrôles | non | — |
 | `setting.list` | `cursor?`, `limit?` | valeurs, source gagnante, unité, état du module | les valeurs à l'ouverture | non | — |
 | `setting.get`, `setting.source.list`, `setting.pending.list` | `names` ; `name` | état, provenance, attentes | marque, bulle, attente | non | — |
-| `setting.set`, `setting.clear` | `name`, `value`, `dry_run?` | état relu | la valeur pendant le geste (séance) ; la cible « Essai » | non | `setting.changed` |
-| `setting.save` | `names`, `to: global \| project \| user`, `keep_in_session: false` | fichiers écrits | la fin d'un geste vers « Global » ou « Ce projet » ; « Mettre dans le projet », « Mettre en global » | non (version d'avant gardée) | `setting.file.changed` |
-| `setting.project.set`, `setting.global.set`, `setting.user.set` | `name`, `value`, `dry_run: true` | verdict, `setting.masked` | l'essai à blanc du début de geste | non | — |
-| `setting.project.clear`, `setting.global.clear`, `setting.user.clear` | `names` | ce qui reparaît | « Revenir au niveau du dessus », « Retirer de… » | non (version d'avant gardée) | `setting.changed`, `setting.file.changed` |
-| `scene.setting.set`, `scene.setting.clear` (L7) | `name`, `value` / `name` | valeur et source | la cible « Cette scène » ; un pas d'annulation | non | `scene.changed`, `setting.changed` |
-| `setting.platform.list`, `.set`, `.clear`, `.create` (L8) | `platform`, … | | « Pour une plateforme… » | non | idem |
-| `setting.selector.list`, `setting.profile.list`, `.describe`, `.diff`, `.set` (L8) | | | la page « Niveaux » | non | idem |
+| `setting.set`, `setting.clear` | `name`, `value`, `dry_run?` ; `names` pour `setting.clear` | état relu | la valeur pendant le geste (séance) ; la cible « Essai » | oui, retour par le résultat | `setting.changed` |
+| `setting.save` | `names`, `to: all_projects \| project \| user`, `keep_in_session: false` | fichiers écrits | la fin d'un geste vers « Global » ou « Ce projet » ; « Mettre dans le projet » et « Mettre en global » d'une valeur d'essai | oui, retour par le résultat (`backup.restore`, puis `setting.import` des valeurs rendues) | `setting.file.changed` |
+| `setting.project.set`, `setting.all_projects.set`, `setting.user.set` | `name`, `value`, `dry_run` | verdict, `setting.masked` | l'essai à blanc du début de geste (`dry_run: true`, rien d'écrit) ; « Mettre dans le projet » d'une valeur Global (`setting.project.set`) | oui, retour `backup.restore` (copie gardée) | `setting.changed`, `setting.file.changed` (hors essai à blanc) |
+| `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear` | `names` | ce qui reparaît | « Revenir au niveau du dessus », « Retirer de… » | oui, retour `backup.restore` (copie gardée) | `setting.changed`, `setting.file.changed` |
+| `scene.setting.set`, `scene.setting.clear` (L7) | `name`, `value` / `name` | valeur et source | la cible « Cette scène » ; un pas d'annulation | oui : un pas (`history.undo`), `scene.md` | `scene.changed`, `setting.changed` |
+| `setting.platform.list`, `.set`, `.clear`, `.create` (L8) | `platform`, … | | « Pour une plateforme… » | `.list` : non ; les autres : oui, retour `backup.restore` (copie gardée) | idem |
+| `setting.selector.list`, `setting.profile.list`, `.describe`, `.diff`, `.set` (L8) | | | la page « Niveaux » | `.set` : oui, retour `backup.restore` (copie gardée) ; les lectures : non | idem |
 | `setting.machine.check` (L8) | `machines?`, `prefix?` | valeurs par machine synthétique | « Voir sur d'autres machines » | non | — |
-| `setting.file.list`, `setting.file.reload`, `setting.file.check` (L6) | `path?` | fichiers, lignes gardées, changés sur le disque | le volet des fichiers, « Relire » | non | `setting.file.changed` |
-| `backup.list`, `backup.restore` (L6) | `path` ; la version choisie | versions d'avant ; fichier remis | « Versions précédentes… », suivi de `setting.file.reload {path}` | non (la version remplacée est gardée à son tour) | `setting.file.changed`, `setting.changed` |
-| `setting.export`, `setting.import`, `setting.diff` (L6) | `path` (boîte du système) | fichier écrit ; valeurs posées dans la séance ; différences | le menu de la fenêtre | non | `setting.changed` |
-| `module.enable`, `module.disable` (L3) | `module` | | « Allumer », « Recharger le module » | non | `module.*` |
-| `confirmation.list`, `confirmation.approve`, `confirmation.reject` (L9) | `token` | | les demandes d'un agent sur un réglage `admin` | non | — |
+| `setting.file.list`, `setting.file.reload`, `setting.file.check` (L6) | `path?` | fichiers, lignes gardées, changés sur le disque | le volet des fichiers, « Relire » | `.reload` : oui, retour par le résultat (`backup.restore` de la copie gardée quand le fichier avait changé) ; les lectures : non | `setting.file.changed` |
+| `backup.list`, `backup.restore` (L6) | `path` ; la version choisie | versions d'avant ; fichier remis | « Versions précédentes… », suivi de `setting.file.reload {path}` | `.list` : non ; `.restore` : oui, les versions remplacées gardées à leur tour, `backup.restore {group}` de nouveau (`commandes.md`) | `setting.file.changed`, `setting.changed` |
+| `setting.export`, `setting.import`, `setting.diff` (L6) | `path` (boîte du système) | fichier écrit ; valeurs posées dans la séance ; différences | le menu de la fenêtre | `export` sans `path` et `diff` : non ; `export {path}` sur un fichier qui existe : oui, retour `backup.restore` ; `import` : oui, retour par le résultat | `setting.changed` |
+| `module.enable`, `module.disable` (L3) | `module` | | « Allumer », « Recharger le module » | `enable` : non ; `disable` : oui, retour `module.enable` (`core.md`) | `module.*` |
+| `confirmation.list`, `confirmation.approve`, `confirmation.reject` (L9) | `token` | | les demandes d'un agent sur un réglage `admin` | `list` : non ; `approve` : selon la commande confirmée ; `reject` : oui, retour par le résultat (`commandes.md`) | `confirmation.resolved` |
+
+La colonne reprend `reglages.md` amendement 23, `commandes.md`, `scene.md` et `core.md` ; la personne
+devant l'éditeur n'a pas d'accord à donner pour une commande dont le retour est gardé.
 
 **États lisibles sans la fenêtre** : la cible choisie (`setting.get {names: ["editor.settings.save_target"]}`),
 les valeurs et leur provenance (les commandes ci-dessus) ; l'état de la fenêtre elle-même (ouverte, page,
@@ -643,12 +703,13 @@ la garde de L1 le tient.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
-| `editor.settings.save_target` | choix : `auto`, `global`, `project`, `trial` | `auto` ; le choix du mainteneur (questionnaire du 2026-12-03) : un réglage du moteur ou d'un module « Dans ce projet », une préférence de l'éditeur « En global » | — | — | utilisateur ; sources global, utilisateur, séance | immédiat | — |
+| `editor.settings.save_target` | choix : `auto`, `all_projects` (affiché « Global »), `project`, `trial` | `auto` ; le choix du mainteneur (questionnaire du 2026-12-03) : un réglage du moteur ou d'un module « Dans ce projet », une préférence de l'éditeur « En global » | — | — | utilisateur ; sources Global (`all_projects`, dès la demande A), joueur, séance ; un choix fait dans la fenêtre vit en séance et part à sa fermeture (§3.4) | immédiat | — |
 
 Repris tels quels, sans nouveau nom : `setting.user_save_delay_ms` (la fin d'un geste au clavier ou à la
 molette), `setting.list_page_size` (la taille des pages lues à l'ouverture), `persist.backups_kept` (le
 nombre de versions d'avant), `engine.stop.user_files_budget_ms` (l'attente des fichiers personnels à la
-fermeture). Les tailles de la fenêtre et de ses champs sont celles d'`editeur.md` (pas 5).
+fermeture). Les tailles de la fenêtre et de ses champs sont des réglages `editor.*` et `controls.look.*`
+d'`editeur.md`, déclarés aux lots E1 et E2.
 
 Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
@@ -663,17 +724,22 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 |--------------------------|-------|----------------------|------------------|--------------------|
 | la fenêtre Réglages branchée sur le moteur | fenêtre du système | `t3dd_editor` | L1 | `setting.get_schema`, `setting.list`, `setting.set`, `setting.clear` |
 | la hiérarchie et la cible « Global · Ce projet · Essai », l'écriture une fois par geste, le retour d'un niveau | en-tête de la fenêtre | `t3dd_editor` | L2 | `setting.save`, `setting.*.set` à blanc, `setting.*.clear` |
+| l'unité, la place de la marque, du nom technique et du cadenas dans la ligne, l'étiquette | composants | `t3dd_controls` | L2b | — |
 | la ligne lisible (nom traduit, description, contrôle de formulaire, unité), la marque de niveau, la provenance, l'attente, le module éteint | lignes, bulles, bandeau | `t3dd_editor` | L3 | `setting.source.list`, `setting.pending.list`, `module.*` |
+| les titres courts et les catégories de chaque réglage | déclarations des crates | les crates qui déclarent | L4b | — |
 | les pages des modules | liste de pages | `t3dd_editor` | L4 | `setting.get_schema`, `module.list`, `module.describe` |
-| la recherche et ses filtres | champ de recherche | `t3dd_editor` | L5 | — (sur les lignes) ; `editor.settings.open` |
+| la recherche et ses filtres | champ de recherche | `t3dd_editor` | L5 | — (sur les lignes) |
 | versions d'avant, fichiers, export | menu de la fenêtre, volet, alerte du système | `t3dd_editor` | L6 | `backup.*`, `setting.file.*`, `setting.export`, `.import`, `.diff` |
 | « Cette scène » | cible | `t3dd_editor` | L7 | `scene.setting.*` |
 | plateformes, niveaux, autres machines | pages et menu de ligne | `t3dd_editor` | L8 | `setting.platform.*`, `setting.profile.*`, `setting.machine.check` |
 | demandes des agents | ligne et notification du système | `t3dd_editor` | L9 | `confirmation.*` |
 
-Composants : aucun composant neuf n'est prévu, sauf l'unité derrière un nombre et un curseur, à demander (§3.5) ; la ligne est un `SettingLine`, la marque un `Chip`, la cible un choix existant, la
-provenance une bulle et un volet faits des composants de la liste (`editeur.md` §3.5). Si une forme manque,
-elle se demande à l'agent des composants, jamais dessinée sur place (DEC-265, garde des composants).
+Composants : la ligne est un `SettingLine`, la cible un choix existant, la provenance une bulle et un volet
+faits des composants de la liste (`editeur.md` §3.5). Se demandent à l'agent des composants, jamais dessinés
+sur place (DEC-265) : **l'unité** derrière un nombre et un curseur (`NumberSpec`, curseur) ; **dans
+`SettingLine`**, la place d'une marque de niveau après le nom, d'une seconde ligne en petit pour le nom
+technique, et d'un glyphe (le cadenas) ; **une étiquette** qui ne se joue pas (le `Chip` est un bouton de
+filtre). Ils sont le lot L2b (§14).
 
 ## 10. Stack et dépendances
 
@@ -705,6 +771,8 @@ Aucune. La fenêtre est du Rust sûr ; ce qui touche au système passe par `rfd`
 | La source la plus forte admise par défaut (`mires.md` A1.2 E (1) : séance d'abord) | tout réglage se change, sans question de cible | presque tout irait en séance et serait perdu à la fermeture : la question du mainteneur (« comment on le save ») resterait sans réponse ; remplacée par la cible (demande D, §13.5) |
 | Global dans la couche du joueur (un second fichier du joueur, commun à tous les projets) | la source existe ; aucune constante du registre ne bouge | elle est au-dessus du projet : une valeur globale battrait le projet, contre la hiérarchie choisie (« Default > global > projet ») ; et un jeu livré lit cette couche |
 | Global comme la part la plus basse de la couche du projet | aucune source neuve | la couche du projet refuse `editor.*` (T-EDI-6), or les préférences de l'éditeur sont le premier usage de Global ; et ce qui est rangé « projet » se cuit dans le jeu livré, alors que Global ne doit jamais y entrer |
+| Nommer la source `global` dans le code et les commandes, comme le mot affiché | le mot du mainteneur, partout le même | `global` nomme déjà une portée du même registre (`scope = global`, `x-t3dd-scope`) : un schéma dirait deux choses sous un mot ; le mot affiché reste « Global », le code dit `all_projects` (§3.4bis) |
+| Faire attendre L1 au pas 1b (aucune allocation par envoi dès le premier jour) | aucun écart d'allocation, même déclaré | le pas 1b attend un amendement de `commandes.md`, design validé : toute la suite des réglages et le pas 3 derrière elle attendraient ; l'écart est borné (au plus une allocation par réponse revenue, hors des images), déclaré et fermé au pas 1b, comme celui de la caméra (§6) |
 | Global comme une part du défaut (des « défauts du poste ») | aucune source neuve | « la valeur déclarée est celle qui tourne » (CL-31) ne serait plus vraie ; la provenance ne distinguerait plus le code d'un fichier de la personne |
 | Deux fenêtres, « Réglages du projet » et « Préférences », comme l'éditeur étudié | sa logique sépare les deux | l'apparence est celle du web, une fenêtre à pages (DEC-081) ; la séparation se garde par les deux familles de pages et la cible visible ; tranché par le mainteneur (une fenêtre à pages comme le web, §13.4) |
 | Une interface de réglages écrite par chaque module | chaque module saurait au mieux se montrer | des centaines de panneaux à écrire et à tenir ; contraire à REG-9 et à DEC-265 ; la demande du mainteneur |
@@ -720,13 +788,13 @@ Aucune. La fenêtre est du Rust sûr ; ce qui touche au système passe par `rfd`
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | C-5, la fenêtre au repos | fenêtre ouverte 60 s sans entrée : images demandées, appels envoyés, réveils | `the_open_settings_window_at_rest_asks_no_image_and_no_call` (L1) | 0 image, 0 appel |
-| C-2, zéro allocation | dessiner la fenêtre déjà vue ; une réponse scalaire appliquée à sa ligne | essais d'allocation existants ; `a_value_answered_updates_its_line_without_allocating` (L1) | 0 |
+| C-2, zéro allocation | dessiner la fenêtre déjà vue ; une réponse scalaire appliquée à sa ligne ; une valeur envoyée pendant un geste | essais d'allocation existants ; `a_value_answered_updates_its_line_without_allocating` (L1) ; `a_settings_drag_allocates_nothing_per_value` (L1 ou pas 1b d'`editeur.md`, le second fusionné) | 0 |
 | C-10, aucune image perdue | la mire `editor-cadence` en plein écran, fenêtre Réglages ouverte, un curseur tiré 10 s | `bench/editeur-reglages`, scénario « glisser sous la mire » | aucun écart entre deux images au-delà de 1,5 période |
 | délai d'effet | entre la valeur affichée par le curseur et la valeur prise par l'hôte (`setting.changed`) | `bench/editeur-reglages`, scénario « glisser » | p50 et p99 publiés ; p99 sous une période de l'écran proposé, à confirmer par la mesure |
 | une écriture par geste | glisser 2 s, puis relâcher : écritures du fichier et versions d'avant | `a_drag_writes_the_project_file_once_with_one_previous_version` (L2) | 1 écriture, 1 version d'avant |
 | ouverture | temps de la première page affichée et de toutes les pages, pour 1 000 et 10 000 réglages (un module d'essai qui en déclare autant) | `bench/editeur-reglages`, scénario « ouverture » | publié ; aucune image de l'éditeur allongée pendant l'ouverture |
 | C-8, couverture de commande | chaque geste de la fenêtre est un appel nommé ; aucune commande propre à la fenêtre pour un réglage | garde `the_settings_window_calls_only_setting_commands` (L1) ; parité du pas 3 | 100 % |
-| C-9, couverture des réglages | chaque réglage a son titre et sa phrase | `setting.coverage.check` avec la demande B | 100 % |
+| C-9, couverture des réglages | chaque réglage a un défaut, des bornes et une description (C-9 inchangé) ; un réglage sans titre est compté et publié par `setting.coverage.check` (avertissement, jamais un échec) | `setting.coverage.check` | 100 % pour C-9 ; le nombre sans titre publié, visé à zéro après L4b |
 | module au choix (DEC-101) | module d'essai absent, éteint, allumé | `a_module_declares_its_settings_and_the_window_shows_them_without_editor_code` (L4) | absent : aucune ligne ; éteint : page et bandeau, écriture faite avec `setting.module_off` ; allumé : page |
 
 Toute mesure de cadence se fait en plein écran, à la définition de l'écran, machine au calme, sa charge
@@ -743,8 +811,11 @@ L2 ; sa fiche dit la machine, la commande et le commit.
 | le choix « Projet / Cette scène » ne change pas où l'on écrit, et sa bulle le promet | REG-14 | L2 (et L7 pour la scène) |
 | la bulle d'une ligne de compilation dit « fixé par les fichiers du projet » | REG-7 | L3 |
 | les pages rangent les domaines par une liste écrite à la main | EX-24, REG-9 | L4 |
-| les titres sont les noms techniques, en anglais | REG-9 | L4, avec les demandes B et G (§13.4, question 3 tranchée) |
+| les titres sont les noms techniques, en anglais ; aucun réglage du dépôt ne déclare de titre | REG-9 | L3 (la ligne les montre), L4b (les titres écrits), avec les demandes B et G (§13.4, question 3 tranchée) |
 | les commandes `setting.*` de l'éditeur n'atteignent pas encore le terminal ni MCP | règle 09 | pas 3 d'`editeur.md` |
+| entre L1 et le pas 3, deux registres de commandes dans le processus (celui de l'éditeur pour `editor.*`, celui de l'hôte pour `setting.*`), aucun ouvert au dehors | T-PIL-1, DEC-072 | pas 3 d'`editeur.md` (demande C tenue) |
+| un envoi pendant un geste alloue (l'enveloppe, la copie JSON, la réponse), au plus une fois par réponse revenue | D4, C-2 | pas 1b d'`editeur.md` (§6) |
+| le fil de l'hôte est créé par l'éditeur, hors de l'ordonnanceur (listé, §3.2) | règle 07, « Concurrence » | demande H à `core.md` tenue |
 
 ### 13.2 Ce qui n'est pas mesuré
 
@@ -756,7 +827,9 @@ Windows ni Linux (l'éditeur ne tourne que sous macOS).
 | Risque | Ce qui le lève |
 |--------|----------------|
 | l'hôte du moteur dans l'éditeur se dispute la fenêtre ou le fil principal (macOS veut l'interface sur le fil principal) | la boucle de service sur un fil à elle, le serveur de l'hôte étant le pont de l'éditeur ; essai `a_host_that_cannot_start_leaves_the_window_saying_why` et l'auto-essai en fenêtre |
-| deux registres de commandes dans un processus (celui de l'éditeur, celui de l'hôte) brouillent la parité | demande C (§13.5) ; d'ici là, les commandes de réglages ne vivent que dans celui de l'hôte, et le lien du pas 3 s'ouvre sur lui |
+| deux registres de commandes dans un processus (celui de l'éditeur, celui de l'hôte) brouillent la parité | demande C (§13.5), accordée par `editeur.md` : le pas 3 ne part qu'elle tenue, y fait entrer `editor.*` dans le registre de l'hôte et ouvre le lien de l'hôte, son critère étant « `editor.*` et `setting.*` atteints par le même lien » ; d'ici là, aucun des deux n'est ouvert au dehors |
+| le registre de l'hôte n'accepte pas une piste servie par un autre fil que sa boucle de service (la session de l'éditeur, sur le fil de la fenêtre) | `[à vérifier au départ du lot de la demande C]` ; la demande C le nomme ; à défaut, l'éditeur passe ses commandes par la file de son pont et les applique à sa frontière, sans second registre |
+| le pas 1b tarde (il attend un amendement de `commandes.md`) | L1 ne l'attend pas ; l'allocation par envoi est bornée et déclarée (§6, §13.1) |
 | la réponse d'un appel arrive tard sur un hôte chargé (une page de 10 000 lignes) | les pages s'affichent au fil des réponses ; banc « ouverture » ; un seul appel en vol par ligne |
 | un fichier du projet tenu en lecture seule par un outil de versions | `persist` refuse, la ligne le dit, la valeur reste en séance (rien n'est perdu) |
 | le mainteneur veut une autre cible par défaut | un seul réglage (`editor.settings.save_target`) |
@@ -780,51 +853,64 @@ changement de T-EDI-6, à décider par lui.
 
 ### 13.5 Ce que ce design demande aux autres designs
 
-Écrit comme demandes ; aucun de ces designs n'est modifié ici.
+Écrit comme demandes ; aucun design validé n'est modifié ici. `editeur.md`, brouillon comme celui-ci, a été
+accordé le même jour : sa part des demandes C, E et H y est versée (son §5, son §9, son §13.5, son §14.2).
 
 | Design | Demande |
 |--------|---------|
-| `reglages.md` (**demande A**, rendue nécessaire par le choix du mainteneur « Default > global > projet ») | **une source neuve, « global »**, au rang 2, entre le défaut déclaré et le projet : la hiérarchie devient défaut < global < projet < plateforme < scène < utilisateur (le joueur) < séance. (1) **Ce qu'elle est** : les choix d'un auteur pour tous ses projets, sur son poste ; un fichier TOML de l'auteur, `<dossier de configuration de l'utilisateur>/t3dd/global.toml` (racine logique `user:`), lu et édité comme les fichiers de l'auteur (`toml_edit`, commentaires et ordre gardés, une clé par ligne, version d'avant gardée) ; son chemin est le réglage `setting.global_file` (dérivé de `os.user_config_dir`, vide = pas de global, marqué `admin` comme `setting.user_file`, puisqu'il décide d'où viennent des valeurs). (2) **Où elle existe** : dans un hôte de développement seulement (éditeur, outil, jeu lancé par l'outil, programmes des mires) ; derrière `setting.author_files` ; **jamais lue par un jeu livré, jamais cuite dans sa table** (`reglages.md` §3.11). (3) **Ce qu'elle admet** : la déclaration ajoute `global` à ses sources ; règle par défaut de la macro : un réglage qui admet `project`, et la famille `editor.*` et `controls.look.*` (qui n'admettent pas `project`), l'admettent ; **un réglage `simulation` ne l'admet jamais** (deux auteurs d'une même partie verraient deux mondes ; `setting.source_not_allowed`), ni un réglage de compilation. (4) **Commandes** : `setting.global.set`, `setting.global.clear` (classe `persist`, essai à blanc, comme `setting.project.*`) ; `setting.save {to: global}` ; `setting.source.list` et `position` nomment `global` avec son fichier et sa ligne ; `setting.export` le montre. (5) **Pourquoi ni dans la couche du joueur ni dans celle du projet** : la couche du joueur est au-dessus du projet, contre la hiérarchie choisie, et un jeu livré la lit ; la couche du projet est partagée et versionnée, et refuse `editor.*` (§3.4bis). (6) **Ce que touche cette constante** : le nombre et l'ordre des sources (`reglages.md` §9, « Constantes gardées en dur ») ; l'insertion sous le projet ne change le sens d'aucun fichier existant, puisque l'ordre relatif des six sources reste le même ; les douze positions de §3.4 en deviennent quatorze (global : directes, puis profils choisis). (7) **Essais demandés** : `global_is_under_project_and_over_default`, `global_never_read_by_a_shipped_game`, `simulation_setting_refuses_global`, `global_file_keeps_comments`. |
-| `reglages.md` (**demande B**) | §3.14 : le schéma porte, pour chaque réglage, son **titre**, sa **catégorie**, son **ordre** et son **indice d'affichage** (les textes de la réflexion, `editor(title, category, order, display)`), et pour chaque ensemble son titre, dans la forme `index` ; `setting.coverage.check` signale un réglage sans titre ni phrase. Aucune donnée neuve : la réflexion les tient déjà (`t3dd_reflect`, `FieldTexts`) |
-| `editeur.md` et `core.md` (**demande C**) | un seul registre de commandes par processus : la façade prend les ensembles de commandes du programme (un champ de `HostLaunch`, comme `sets` pour les réglages), et les commandes `editor.*` s'y inscrivent ; jusque-là, l'éditeur garde son registre pour `editor.*` et la fenêtre appelle celui de l'hôte pour `setting.*` |
-| `mires.md` amendement 1 (**demande D**) | A1.2 E (1) : la fenêtre écrit dans la **cible choisie** (§3.4 de ce design), pendant le geste par la séance, à la fin par `setting.save` ; E (2) et E (3) inchangés, l'éditeur envoyant aux enfants `setting.file.reload {path}` puis `setting.clear {names}` quand une valeur passe de la séance au fichier ; écrire un fichier demande l'hôte du moteur dans l'éditeur : le temps 0 du calibreur n'écrit que la séance tant que le lot L1 n'est pas fusionné, et le dit |
-| `editeur.md` (**demande E**) | §9 : retirer `editor.setting.set` et `editor.setting.clear` de la table (L1 les retire) ; §14.2 : les lots de ce design prennent place après le pas 7 temps 0 pour `config.rs` et `engine_settings.rs`, que ce pas possède |
-| `application-native.md`, P7 (**demande F**) | la préparation d'un jeu livré liste les réglages dont la valeur effective, dans l'hôte de développement de la personne qui prépare, vient de la source global : le jeu livré ne les aura pas ; elle propose de les mettre dans le projet (`setting.project.set`) ou de partir sans eux |
+| `reglages.md` (**demande A**, rendue nécessaire par le choix du mainteneur « Default > global > projet » ; **à valider par le mainteneur** : elle change une promesse d'un design validé, « six sources ») | **une source neuve, affichée « Global », nommée `all_projects` dans le code et les commandes** (`global` nomme déjà une portée, §3.4bis), au rang 2, entre le défaut déclaré et le projet : la hiérarchie devient défaut < Global (`all_projects`) < projet < plateforme < scène < utilisateur (le joueur) < séance. (1) **Ce qu'elle est** : les choix d'un auteur pour tous ses projets, sur son poste ; un fichier TOML de l'auteur, `<dossier de configuration de l'utilisateur>/t3dd/all-projects.toml` (racine logique `user:`), lu et édité comme les fichiers de l'auteur (`toml_edit`, commentaires et ordre gardés, une clé par ligne, version d'avant gardée) ; son chemin est le réglage `setting.all_projects_file` (dérivé de `os.user_config_dir`, vide = pas de source Global, marqué `admin` comme `setting.user_file`, puisqu'il décide d'où viennent des valeurs) ; dans le code, `Source::AllProjects`. (2) **Où elle existe** : dans un hôte de développement seulement (éditeur, outil, jeu lancé par l'outil, programmes des mires) ; derrière `setting.author_files` ; **jamais lue par un jeu livré, jamais cuite dans sa table** (`reglages.md` §3.11). (3) **Ce qu'elle admet** : la déclaration ajoute `all_projects` à ses sources ; règle par défaut de la macro : un réglage qui admet `project`, et la famille `editor.*` et `controls.look.*` (qui n'admettent pas `project`), l'admettent ; **un réglage `simulation` ne l'admet jamais** (deux auteurs d'une même partie verraient deux mondes ; `setting.source_not_allowed`), ni un réglage de compilation. (4) **Commandes** : `setting.all_projects.set`, `setting.all_projects.clear` (classe `persist`, essai à blanc, retour `backup.restore`, comme `setting.project.*`) ; `setting.save {to: all_projects}` ; `setting.source.list` et `position` nomment `all_projects` avec son fichier et sa ligne ; `setting.export` le montre ; le filtre `@source:all_projects`. (5) **Pourquoi ni dans la couche du joueur ni dans celle du projet** : la couche du joueur est au-dessus du projet, contre la hiérarchie choisie, et un jeu livré la lit ; la couche du projet est partagée et versionnée, et refuse `editor.*` (§3.4bis). (6) **Ce que touche cette constante** : le nombre et l'ordre des sources (`reglages.md` §9, « Constantes gardées en dur ») ; l'insertion sous le projet ne change le sens d'aucun fichier existant, puisque l'ordre relatif des six sources reste le même ; les douze positions de §3.4 en deviennent quatorze (`all_projects` : directes, puis profils choisis). (7) **Essais demandés** : `all_projects_is_under_project_and_over_default`, `all_projects_never_read_by_a_shipped_game`, `simulation_setting_refuses_all_projects`, `all_projects_file_keeps_comments`, `a_project_value_beats_the_all_projects_one`. |
+| `reglages.md` (**demande B**) | §3.14 : le schéma porte, pour chaque réglage, son **titre**, sa **catégorie**, son **ordre** et son **indice d'affichage** (les textes de la réflexion, `editor(title, category, order, display)`), et pour chaque ensemble son titre, dans la forme `index` ; `setting.coverage.check` compte et publie un réglage sans titre (avertissement, jamais un échec : C-9 ne change pas). La réflexion a la place de ces textes (`FieldTexts::title`, `category`, `order`, `display`) ; aucun réglage n'en déclare aujourd'hui : chaque crate qui déclare des réglages ajoute leurs titres et catégories, par une demande à son design (lots listés au §14, ligne L4b) |
+| `core.md` (**demande C**, accordée par `editeur.md`, qui la porte aussi à son §13.5) | un seul registre de commandes par processus, celui de la façade : (1) `HostLaunch` prend les ensembles de commandes du programme (un champ, comme `sets` pour les réglages), et les commandes `editor.*` s'y inscrivent ; (2) le programme y a sa piste, dont il appelle lui-même la frontière sur son fil (l'éditeur : la session, sur le fil de sa fenêtre), la boucle de service de l'hôte servant le reste ; (3) le lien de l'hôte sert l'une et l'autre : un appel du terminal, de MCP ou d'UTCP atteint `editor.*` et `setting.*` par le même lien. `[à vérifier au départ de son lot : que le registre accepte une piste servie par un autre fil que la boucle de service]`. Jusque-là, l'éditeur garde son registre pour `editor.*`, la fenêtre appelle celui de l'hôte pour `setting.*`, et aucun des deux n'est ouvert au dehors ; le pas 3 d'`editeur.md` part la demande tenue |
+| `mires.md` amendement 1 (**demande D**) | A1.2 E (1) : la fenêtre écrit dans la **cible choisie** (§3.4 de ce design), pendant le geste par la séance, à la fin par `setting.save` ; E (2) et E (3) inchangés, l'éditeur envoyant aux enfants `setting.file.reload {path}` puis `setting.clear {names}` quand une valeur passe de la séance au fichier. **A1.4 et la part « écriture des fichiers » du temps 1 passent à L1 et L2 de ce design** : le temps 1 ne garde que l'enfant `p2-image-d-essai`, sa relance et son image ; ses essais `the_settings_window_shows_every_set_its_modules_declare` et `every_setting_but_a_build_one_is_written_by_the_window` deviennent ceux de L1 et L2. A1.2 I et la table des commandes : `preview.setting.clear` devient `setting.clear` et la commande de la cible (L1 retire les deux commandes de l'éditeur). Le temps 0 n'écrit aucun fichier (la séance de la copie privée, comme aujourd'hui) ; le temps 1 part après L1 (`editeur.md` §14.2) |
+| `editeur.md` (**demande E**, versée le 2026-12-03) | §9 : `editor.setting.set` et `editor.setting.clear` retirées au lot L1, la fenêtre n'appelant plus que `setting.*` dans la cible choisie ; §14.2 : les lots de ce design ont leur place dans la file unique de l'éditeur, calibreur compris |
+| `application-native.md`, à écrire en P7 (**demande F**) | la préparation d'un jeu livré liste les réglages dont la valeur effective, dans l'hôte de développement de la personne qui prépare, vient de la source Global (`all_projects`) : le jeu livré ne les aura pas ; elle propose de les mettre dans le projet (`setting.project.set`) ou de partir sans eux |
 | `interface-de-jeu.md` (**demande G**) | le titre court et la phrase d'un réglage ont des clés de message tirées de son nom (par exemple `setting.<nom>.title`, `setting.<nom>.help`), le texte anglais de la déclaration servant de source ; un module livre leurs traductions dans ses fichiers de messages (§3.8 de ce design-là) ; l'éditeur les lit par `t3dd_ui_text`, sans table de mots par module dans `t3dd_editor` ; d'ici là, le titre anglais du code |
+| `core.md` et `editeur.md` (**demande H**) | `editeur.md` (versée) : son §5 liste le fil de l'hôte, et le critère de son pas 8 se lit « hors du journal et du fil de l'hôte du moteur (`editeur-reglages.md` §3.2) ». `core.md` : une forme de la façade qui ouvre la boucle de service sur un fil dédié de son propre ordonnanceur et rend la main à l'appelant ; elle tenue, l'éditeur ne crée plus ce fil |
 
 ## 14. Découpage en lots
 
-Tous les lots vivent dans `crates/t3dd_editor/src/` (sauf le banc), partent **après l'entrée de l'éditeur
-dans `develop`** (`editeur.md` §14.1, E2) et après **le temps 0 du lot `calibreur`** (qui possède
-`config.rs` et `engine_settings.rs` et y met « aussitôt », Annuler et OK). Ils se suivent, un pas à la fois
-(DEC-266) : chacun touche `config.rs` pour s'y brancher, donc le suivant part quand le précédent est
-fusionné. Chaque essai est nommé avec **la faute qu'il attrape**.
+Les lots vivent dans `crates/t3dd_editor/src/`, sauf L2b (dans `t3dd_controls`), L4b (dans les crates qui
+déclarent des réglages) et L10 (le banc). Ils partent **après l'entrée de l'éditeur dans `develop`**
+(`editeur.md` §14.1, E2). Chaque essai est nommé avec **la faute qu'il attrape**.
+
+**Place dans l'ordre de départ d'`editeur.md` §14.2** (la file unique de l'éditeur, qui fait foi ; un lot à
+la fois, DEC-266) : L1 part après le pas 2 et le temps 0 du calibreur, **avant son temps 1** ; puis viennent
+le pas 3 (le lien, qui fait entrer `editor.*` dans le registre de l'hôte) et le pas 3b ; puis L2, L2b, L3 et
+L4b ; puis les pas 4, 5 et 6 ; puis L4 à L9 ; L10 dès L2 et le pas 3b. Un temps du calibreur qui touche
+`config.rs`, `engine_settings.rs` ou `command.rs` attend la fusion du lot de ce design en cours. L2, L2b, L3
+et L4b passent devant les pas 4 à 6 parce que le mainteneur a demandé des réglages lisibles, rangés Défaut <
+Global < Projet et enregistrés (ses choix du 2026-12-03), et parce que le pas 5 écrit la disposition par la
+cible que L2 pose.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| **L1 `reglages-hote`** | l'éditeur ouvre l'hôte du moteur sur le projet ouvert (§3.2) et l'arrête à sa fermeture ; `engine_settings.rs` devient le client des commandes (`setting.get_schema`, `setting.list`, `setting.set`, `setting.clear`) ; abonnement aux sujets ; `editor.setting.set` et `.clear` retirés | `engine_host.rs` (neuf), `engine_settings.rs`, le branchement dans `config.rs`, `session.rs` (le champ), les deux commandes dans `command.rs`, le démarrage dans `main.rs` | E2 ; `calibreur` temps 0 ; pas 2 d'`editeur.md` (les noms) | essais verts ; contrôle complet ; relecture complète ; conformité |
-| | **Essais et leur faute** : `the_window_reads_the_value_of_the_project_file` (la copie privée qui ignore les fichiers) ; `a_value_set_in_the_window_is_the_value_the_host_runs` (deux registres) ; `an_agent_write_shows_in_the_open_window` (une fenêtre qui ne suit pas les autres écrivains) ; `the_open_settings_window_at_rest_asks_no_image_and_no_call` (un travail par image) ; `a_value_answered_updates_its_line_without_allocating` (une allocation par réponse) ; `the_window_never_waits_for_an_answer` (un appel bloquant sur le fil principal) ; `a_host_that_cannot_start_leaves_the_window_saying_why` (un éditeur qui tombe avec l'hôte) ; `the_editor_close_writes_the_waiting_player_file` (une valeur perdue à la fermeture) ; garde `the_settings_window_calls_only_setting_commands` (une écriture hors commande) | | | |
-| **L2 `reglages-cible`** | la hiérarchie Défaut < Global < Projet et la cible « Global · Ce projet · Essai » (§3.4), le réglage `editor.settings.save_target`, la séance pendant le geste et `setting.save` à la fin (§3.3), l'essai à blanc et l'avertissement de masque, le retour en un clic au niveau du dessus, « Mettre dans le projet », « Mettre en global », « Retirer de… » ; la cible « Global » n'apparaît qu'avec la demande A codée dans `t3dd_settings` (d'ici là, les préférences de l'éditeur vont au fichier du joueur de ce projet, et la ligne le dit) | `settings_target.rs` (neuf), le branchement dans `config.rs`, la déclaration du réglage avec ceux de l'éditeur | L1 ; pour « Global » : la demande A validée et son lot de `reglages.md` fusionné | idem ; un geste écrit une fois |
-| | **Essais et leur faute** : `a_drag_writes_the_project_file_once_with_one_previous_version` (une écriture par valeur) ; `a_project_value_beats_the_global_one` (une hiérarchie à l'envers) ; `a_global_value_under_a_project_value_says_so_before` (un réglage sans effet en silence) ; `an_editor_preference_goes_global_and_follows_every_project` (une préférence à refaire dans chaque projet) ; `an_editor_preference_for_one_project_never_enters_the_versioned_project` (T-EDI-6 rompue) ; `an_engine_setting_goes_to_this_project_without_choosing` (un défaut de cible autre que celui du mainteneur) ; `trial_values_are_gone_after_a_restart` (un essai qui fuit dans un fichier) ; `one_click_goes_back_to_the_level_below_and_says_which` (un retour qui saute un niveau ou ne dit pas lequel) ; `a_value_changed_in_the_window_is_a_one_line_diff` (un fichier réécrit en entier ou réordonné) ; `a_project_file_changed_on_disk_is_never_overwritten` (le travail d'un coéquipier écrasé) ; `a_project_file_that_cannot_be_written_says_so_on_the_line` (un échec muet) ; `a_session_of_settings_replays_the_same_files` (un geste qui ne se rejoue pas) | | | |
-| **L3 `reglages-provenance`** | la ligne lisible (nom traduit, phrase de description, nom technique en petit, contrôle de formulaire choisi par le type et l'indice d'affichage, unité demandée aux composants), la marque de niveau, la provenance au survol, l'attente d'un rechargement et son bouton, la limite, le module éteint et « Allumer », la ligne de compilation et sa vraie raison, le cadenas `admin` (§3.5) | `settings_origin.rs` (neuf), le branchement dans `config.rs`, les mots dans `labels.rs` | L2 | idem |
+| **L1 `reglages-hote`** | l'éditeur ouvre l'hôte du moteur sur le projet ouvert (§3.2), sur le fil de l'hôte qu'il crée (listé), et l'arrête à sa fermeture ; l'hôte porte les ensembles de chaque crate et module que l'éditeur lie (la règle de `mires.md` A1.4, par la demande D) ; `engine_settings.rs` devient le client des commandes (`setting.get_schema`, `setting.list`, `setting.set`, `setting.clear`) ; abonnement aux sujets ; `editor.setting.set` et `.clear` retirés | `engine_host.rs` (neuf), `engine_settings.rs`, le branchement dans `config.rs`, `session.rs` (le champ), les deux commandes dans `command.rs`, le démarrage dans `main.rs` | E2 ; le pas 2 d'`editeur.md` (les noms) ; le temps 0 du `calibreur` | essais verts ; contrôle complet ; relecture complète ; conformité |
+| | **Essais et leur faute** : `the_window_reads_the_value_of_the_project_file` (la copie privée qui ignore les fichiers) ; `a_value_set_in_the_window_is_the_value_the_host_runs` (deux registres de réglages) ; `the_settings_window_shows_every_set_its_modules_declare` (un ensemble de `gpu`, d'`input` ou de `link` oublié ; repris du temps 1 du calibreur) ; `an_agent_write_shows_in_the_open_window` (une fenêtre qui ne suit pas les autres écrivains) ; `the_open_settings_window_at_rest_asks_no_image_and_no_call` (un travail par image) ; `a_value_answered_updates_its_line_without_allocating` (une allocation par réponse) ; `a_settings_drag_allocates_nothing_per_value` (une allocation par valeur envoyée ; ici si le pas 1b est déjà fusionné, sinon au pas 1b) ; `the_window_never_waits_for_an_answer` (un appel bloquant sur le fil principal) ; `a_host_that_cannot_start_leaves_the_window_saying_why` (un éditeur qui tombe avec l'hôte) ; `the_editor_close_writes_the_waiting_player_file` (une valeur perdue à la fermeture) ; garde `the_settings_window_calls_only_setting_commands` (une écriture hors commande) | | | |
+| **L2 `reglages-cible`** | la hiérarchie Défaut < Global < Projet et la cible « Global · Ce projet · Essai » (§3.4), le réglage `editor.settings.save_target`, la séance pendant le geste et `setting.save` à la fin (§3.3), l'essai à blanc et l'avertissement de masque, le retour en un clic au niveau du dessus, « Mettre dans le projet », « Mettre en global », « Retirer de… » ; l'écriture de chaque réglage dans un fichier (la part « fichiers » du temps 1 du calibreur, par la demande D) ; la cible « Global » n'apparaît qu'avec la demande A codée dans `t3dd_settings` (d'ici là, les préférences de l'éditeur vont au fichier du joueur de ce projet, et la ligne le dit) | `settings_target.rs` (neuf), le branchement dans `config.rs`, la déclaration du réglage avec ceux de l'éditeur | L1 ; pour « Global » : la demande A validée et son lot de `reglages.md` fusionné | idem ; un geste écrit une fois |
+| | **Essais et leur faute** : `a_drag_writes_the_project_file_once_with_one_previous_version` (une écriture par valeur) ; `every_setting_but_a_build_one_is_written_by_the_window` (un réglage qui n'admet ni la séance ni l'utilisateur, laissé sans écriture ; repris du temps 1 du calibreur) ; `a_project_value_beats_the_all_projects_one` (une hiérarchie à l'envers) ; `an_all_projects_value_under_a_project_value_says_so_before` (un réglage sans effet en silence) ; `an_editor_preference_goes_to_all_projects_and_follows_every_project` (une préférence à refaire dans chaque projet) ; `an_editor_preference_for_one_project_never_enters_the_versioned_project` (T-EDI-6 rompue) ; `an_engine_setting_goes_to_this_project_without_choosing` (un défaut de cible autre que celui du mainteneur) ; `the_chosen_target_is_gone_when_the_window_closes` (un choix de cible qui survit à la fenêtre) ; `trial_values_are_gone_after_a_restart` (un essai qui fuit dans un fichier) ; `one_click_goes_back_to_the_level_below_and_says_which` (un retour qui saute un niveau ou ne dit pas lequel) ; `moving_an_all_projects_value_to_the_project_writes_two_files_each_with_its_previous_version` (une valeur globale qui reste aussi en Global, ou une version d'avant perdue) ; `a_value_changed_in_the_window_is_a_one_line_diff` (un fichier réécrit en entier ou réordonné) ; `a_project_file_changed_on_disk_is_never_overwritten` (le travail d'un coéquipier écrasé) ; `a_project_file_that_cannot_be_written_says_so_on_the_line` (un échec muet) ; `a_session_of_settings_replays_the_same_files` (un geste qui ne se rejoue pas) | | | |
+| **L2b `composants-reglages`** (l'agent des composants) | les pièces de formulaire qui manquent (§3.5) : l'unité derrière un nombre et un curseur (`NumberSpec`, curseur) ; dans `SettingLine`, la place d'une marque de niveau après le nom, d'une seconde ligne en petit pour le nom technique et d'un glyphe (le cadenas) ; une étiquette qui ne se joue pas (dans `widgets/marks.rs`) ; dans la table des composants de `widgets.rs` | `crates/t3dd_controls/src/widgets/{number.rs, slider.rs, setting.rs, marks.rs}`, la ligne de `widgets.rs` et leurs essais | E2 ; la place dans la file (`editeur.md` §14.2) | idem ; la garde des composants verte |
+| | **Essais et leur faute** : `a_number_and_a_slider_show_their_unit_and_draw_again_without_allocating` (une unité dessinée par la fenêtre, ou une allocation par image) ; `a_setting_line_places_its_level_mark_its_technical_name_and_its_glyph` (une ligne mise en page à la main) ; `a_tag_takes_no_event` (une étiquette qui se joue comme un filtre) | | | |
+| **L3 `reglages-provenance`** | la ligne lisible (nom traduit, phrase de description, nom technique en petit, contrôle de formulaire choisi par le type et l'indice d'affichage, unité), la marque de niveau, la provenance au survol, l'attente d'un rechargement et son bouton, la limite, le module éteint et « Allumer », la ligne de compilation et sa vraie raison, le cadenas `admin` (§3.5) | `settings_origin.rs` (neuf), le branchement dans `config.rs`, les mots dans `labels.rs` | L2 ; L2b | idem |
 | | **Essais et leur faute** : `each_line_names_the_source_that_gives_its_value` (une source invisible) ; `each_line_shows_its_description_under_its_name` (une aide cachée dans une bulle) ; `each_control_is_a_form_component_of_its_kind` (un champ dessiné à la main, un mauvais contrôle pour le type) ; `the_origin_lists_every_source_and_what_would_come_back` (une provenance partielle) ; `a_value_waiting_for_a_reload_shows_both_values_and_its_target` (un rechargement oublié) ; `a_build_setting_says_how_it_changes` (la bulle fausse d'aujourd'hui) ; `a_clamped_value_names_its_limit` (une valeur changée par la machine sans le dire) ; `an_admin_setting_is_marked` (un réglage de droits pris pour un autre) | | | |
-| **L4 `reglages-pages-des-modules`** | les pages tirées du schéma et des modules (§3.6) ; `PAGES.engine` et la page de repli retirés ; les trois états d'un module ; le module d'essai | `settings_pages.rs` (neuf), `config.rs` (la table retirée), un module d'essai dans les essais de `t3dd_editor` | L3 ; la demande B validée et codée dans `t3dd_settings` (lot de `reglages.md`) ; l'hôte des modules dans l'hôte de l'éditeur pour l'essai des trois états | idem ; aucune liste de domaines dans l'éditeur |
-| | **Essais et leur faute** : `a_module_declares_its_settings_and_the_window_shows_them_without_editor_code` (un module qui devrait écrire son interface) ; `an_absent_module_has_no_page_and_no_line` (un module non choisi qui pèse) ; `an_off_module_is_shown_and_its_settings_written` (un module éteint caché ou figé) ; `a_line_of_an_absent_module_stays_in_the_project_file` (une ligne perdue) ; `a_setting_without_a_title_shows_its_name_and_is_reported` (une ligne qui manque) ; garde `no_source_of_the_settings_window_names_a_domain` (une liste écrite à la main qui revient) | | | |
-| **L5 `reglages-recherche`** | la recherche sur le nom, le titre, la phrase et l'unité ; les filtres `@modifié`, `@masqué`, `@attente`, `@source:…`, `@module:…` ; `editor.settings.open {name}` | `settings_search.rs` (neuf), le branchement dans `config.rs`, la commande dans `command.rs` | L4 | idem |
-| | **Essais et leur faute** : `search_finds_a_setting_by_a_word_of_its_help` (une recherche par nom seul) ; `the_modified_filter_lists_what_a_source_sets` (un filtre faux) ; `open_by_name_scrolls_to_the_line_and_focuses_it` (une commande qui ouvre sans montrer) ; `searching_allocates_only_when_the_words_change` (une allocation par image pendant la recherche) | | | |
-| **L6 `reglages-fichiers`** | le volet des fichiers (lignes gardées, conflits de fusion, changé sur le disque, « Relire ») ; les versions d'avant du fichier du projet, du fichier global et du fichier du joueur (alerte du système, puis relecture) ; exporter, importer, comparer | `settings_files.rs` (neuf), le branchement dans `config.rs` | L5 | idem |
+| **L4b `reglages-titres`** | un titre court et une catégorie pour chaque réglage déclaré dans `develop` (`setting`, `task`, `memory`, la fondation, la compilation, les commandes, `ecs`, `frame`, `project`, `scene`, `gpu`, `input`, `link`, `mcp`, `keeper`), dans les fichiers de déclaration de chaque crate, par une demande à son design (une ligne chacun) ; les crates `t3dd_controls` et `t3dd_editor` écrivent les leurs à leur entrée (E1, E2) | les fichiers de déclaration de chaque crate, par exception de fichiers accordée par l'agent qui conduit (aucun tenu par un lot ouvert) | la demande B validée et codée dans `t3dd_settings` (lot de `reglages.md`) ; L3 | idem ; le nombre de réglages sans titre publié par `setting.coverage.check` est zéro |
+| | **Essais et leur faute** : `every_declared_setting_has_a_title` (un réglage montré sous son nom technique) | | | |
+| **L4 `reglages-pages-des-modules`** | les pages tirées du schéma et des modules (§3.6) ; le champ `engine` de `PAGES` et la page de repli retirés, les pages « Préférences » du web gardées ; les trois états d'un module ; le module d'essai | `settings_pages.rs` (neuf), `config.rs` (le champ retiré), un module d'essai dans les essais de `t3dd_editor` | L3 et L4b (dans la file) ; la demande B validée et codée dans `t3dd_settings` (lot de `reglages.md`) ; l'hôte des modules dans l'hôte de l'éditeur pour l'essai des trois états | idem ; aucune liste de domaines dans l'éditeur |
+| | **Essais et leur faute** : `a_module_declares_its_settings_and_the_window_shows_them_without_editor_code` (un module qui devrait écrire son interface) ; `an_absent_module_has_no_page_and_no_line` (un module non choisi qui pèse) ; `an_off_module_is_shown_and_its_settings_written` (un module éteint caché ou figé) ; `a_line_of_an_absent_module_stays_in_the_project_file` (une ligne perdue) ; `a_setting_without_a_title_shows_its_name_and_is_reported` (une ligne qui manque) ; `an_editor_preference_goes_to_the_web_page_its_category_names` (une préférence rangée par une liste de l'éditeur) ; garde `no_source_of_the_settings_window_names_a_domain` (une liste écrite à la main qui revient) | | | |
+| **L5 `reglages-recherche`** | la recherche sur le nom, le titre, la phrase et l'unité ; les filtres `@modifié`, `@masqué`, `@attente`, `@source:…` (`@source:all_projects` pour Global), `@module:…` ; `editor.settings.open {search}` (pas 2 d'`editeur.md`) l'emploie | `settings_search.rs` (neuf), le branchement dans `config.rs` | L4 | idem |
+| | **Essais et leur faute** : `search_finds_a_setting_by_a_word_of_its_help` (une recherche par nom seul) ; `the_modified_filter_lists_what_a_source_sets` (un filtre faux) ; `searching_allocates_only_when_the_words_change` (une allocation par image pendant la recherche) ; l'essai `open_by_name_scrolls_to_the_line_and_focuses_it` est au pas 2 d'`editeur.md`, qui donne à la commande tous ses arguments | | | |
+| **L6 `reglages-fichiers`** | le volet des fichiers (lignes gardées, conflits de fusion, changé sur le disque, « Relire ») ; les versions d'avant du fichier du projet, du fichier Global et du fichier du joueur (alerte du système, puis relecture) ; exporter, importer, comparer | `settings_files.rs` (neuf), le branchement dans `config.rs` | L5 | idem |
 | | **Essais et leur faute** : `a_file_changed_by_hand_is_offered_again_when_the_window_comes_back` (un fichier relu en plein geste, ou jamais) ; `restoring_a_previous_version_reloads_the_values` (une version remise sans effet) ; `the_restored_version_is_kept_too` (une remise qui perd la version remplacée) ; `export_then_import_gives_the_same_values` (un export incomplet) | | | |
 | **L7 `reglages-scene`** | la cible « Cette scène » pour les réglages d'un monde, par `scene.setting.*`, annulable, enregistrée avec la scène | `settings_scene.rs` (neuf), le branchement dans `config.rs` | L6 ; le document de scène dans l'éditeur (pas 11 d'`editeur.md`) | idem |
-| | **Essais et leur faute** : `a_scene_value_is_one_undo_step` (une valeur de scène sans annulation) ; `a_global_setting_offers_no_scene_target` (un réglage global écrit dans une scène) ; `a_scene_value_is_saved_with_the_scene` (une valeur perdue à l'enregistrement) | | | |
+| | **Essais et leur faute** : `a_scene_value_is_one_undo_step` (une valeur de scène sans annulation) ; `a_host_wide_setting_offers_no_scene_target` (un réglage de portée globale écrit dans une scène) ; `a_scene_value_is_saved_with_the_scene` (une valeur perdue à l'enregistrement) | | | |
 | **L8 `reglages-plateformes-et-niveaux`** | « Pour une plateforme… » sur chaque ligne ; la page « Plateformes » (fichiers, conditions, ordre, ce qui s'applique ici) ; la page « Niveaux » (sélecteurs, profils, différences) ; « Voir sur d'autres machines » | `settings_platforms.rs`, `settings_levels.rs` (neufs), le branchement dans `config.rs` | L7 (pour l'ordre des fichiers ; peut partir après L6 si L7 attend le pas 11) ; `niveaux-de-rendu.md` pour la page « Niveaux » | idem |
 | | **Essais et leur faute** : `a_platform_value_applies_only_where_its_conditions_hold` (une valeur de plateforme qui fuit) ; `a_level_value_is_shown_as_coming_from_its_level` (un niveau invisible) ; `the_machine_check_shows_a_small_and_a_big_machine` (une règle de machine jamais vue) | | | |
 | **L9 `reglages-demandes-des-agents`** | une demande d'agent d'écrire un réglage `admin` (un jeton en attente) montrée sur sa ligne et en notification du système, « Accepter » ou « Refuser » | `settings_requests.rs` (neuf), le branchement dans `config.rs` | L8 ; le lien de l'éditeur ouvert (pas 3) | idem |
 | | **Essais et leur faute** : `an_agent_admin_write_waits_for_the_person` (un agent qui accorde ses propres droits) ; `refusing_leaves_the_value_unchanged` (un refus qui écrit quand même) | | | |
-| **L10 `reglages-banc`** | `bench/editeur-reglages` : ouverture, glisser, glisser sous la mire `editor-cadence` | `bench/editeur-reglages/` | L2 ; la mire `editor-cadence` (pas 1 d'`editeur.md`) | chiffres publiés, fiche du banc ; un agent de mesures l'écrit |
+| **L10 `reglages-banc`** | `bench/editeur-reglages` : ouverture, glisser, glisser sous la mire `editor-cadence` | `bench/editeur-reglages/` (le pas 1 d'`editeur.md` possède `bench/editeur-au-repos/` et `bench/editeur-interface-locale/`, nommés) | L2 ; le pas 3b d'`editeur.md` et `mires-L6` fusionnés | chiffres publiés, fiche du banc ; un agent de mesures l'écrit |
 
-Deux lots ne possèdent jamais le même fichier **en même temps** : `config.rs` et `command.rs` passent d'un
-lot au suivant, dans l'ordre du tableau. Chaque lot vit dans son arbre de travail, sur sa branche
-(DEC-062).
+Aucun lot de ce design ni du calibreur ne possède le même fichier en même temps : ils passent dans la file
+unique de l'éditeur (`editeur.md` §14.2), un à la fois ; `config.rs` et `command.rs` passent d'un lot au
+suivant dans l'ordre de cette file. Chaque lot vit dans son arbre de travail, sur sa branche (DEC-062).
 
 ## 15. Amendements
 
@@ -832,6 +918,17 @@ Aucun : ce design est un brouillon. Les choix du mainteneur du 2026-12-03 (la hi
 Projet, « Dans ce projet » et « En global », des lignes lisibles avec leur description par les composants
 de formulaires) sont versés au corps le même jour, après le commit `f8c107d9` : en tête, §3.4, §3.4bis,
 §3.5, §9, §11, §13.4, §13.5 (demandes A réécrite, F et G neuves), §14 (L2, L3).
+
+Le même jour, après `13886f7c`, sa conformité (8 majeurs, 6 mineurs) est versée au corps et le design est
+accordé avec `editeur.md` (une seule vérité entre les deux) : les titres lisibles, qu'aucun réglage ne
+déclare encore, ont leur lot (L4b) et C-9 reste tel que le mainteneur l'a fixé (M1) ; les lots ont leur
+place dans la file unique d'`editeur.md` §14.2, calibreur compris (M2, demande D réécrite) ; l'envoi
+pendant un geste n'alloue plus rien dès le pas 1b (M3, §6) ; la colonne « Destructrice ? » suit
+`reglages.md` amendement 23 (M4) ; les pièces de formulaire manquantes sont le lot L2b (M5) ; la table
+`PAGES` garde les pages « Préférences » du web (M6) ; le fil de l'hôte est listé et demandé à `core.md`
+(M7, demande H) ; la source Global s'appelle `all_projects` dans le code (M8) ; les mineurs m1 à m6 ; le
+registre de commandes unique (demande C, accordée) ; `editor.settings.open` reçoit tous ses arguments au
+pas 2 d'`editeur.md`. Aucune promesse n'est retirée (DEC-264) ; le bloc « Validation » reste vide.
 
 ## 16. Validation
 

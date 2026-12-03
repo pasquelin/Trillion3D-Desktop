@@ -4,12 +4,12 @@
 |---|---|
 | **Chantier** | P3b (l'éditeur entre dans `develop` dès sa validation, avant la porte de P2, par la décision du 2026-12-03 ; ce qui grandit ensuite suit P3b) |
 | **Statut** | BROUILLON — **à valider par le mainteneur** |
-| **Date** | 2026-12-03 ; repris le même jour après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2026-12-03.md` : 2 bloquants, 20 majeurs, 10 mineurs, tous versés) |
+| **Date** | 2026-12-03 ; repris le même jour après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2026-12-03.md` : 2 bloquants, 20 majeurs, 10 mineurs, tous versés) ; accordé le même jour avec `editeur-reglages.md` après sa seconde conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-design-conformite-2-2026-12-03.md` : 4 majeurs, 3 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/editeur.md` (toute, §1 à §18) ; `docs/specs/interface-en-jeu.md` (ce que l'éditeur en emploie) ; à connaître : `docs/specs/pilotage-et-automatisation.md` |
 | **Études et références** | `docs/references/trillion3d-interface.md` (la charte : ses valeurs sont des défauts) ; `docs/references/etude-editeur.md` (verrouillée, DEC-150) ; `docs/references/etude-interface-jeu.md` ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git, **font foi**) ; les défauts vus par le mainteneur (`.claude/worktrees/comptes-rendus/relecture-editeur/defauts-vus-par-le-mainteneur.md`) |
 | **Décisions qui l'encadrent** | la décision du 2026-12-03 (ci-dessous) ; DEC-040, DEC-063, DEC-081, DEC-101, DEC-236, DEC-258, DEC-260, DEC-264, DEC-265, DEC-266, DEC-272, DEC-275, DEC-276, DEC-277, DEC-279 à DEC-285 |
 | **Crates concernées** | `t3dd_controls` (neuve, couche 4 : les composants), `t3dd_editor` (couche 5 : l'éditeur, bibliothèque et programme `t3dd-editor`) |
-| **Designs dont celui-ci dépend** | validés : `core.md`, `ecs.md`, `commandes.md`, `reglages.md`, `scene.md`, `frame.md`, `gpu.md`, `presentation.md` ; en brouillon : `interface-de-jeu.md` (`t3dd_ui`), `mires.md` (amendement 1, le calibreur) ; en cours d'écriture : `editeur-reglages.md` (la fenêtre Réglages du moteur dans l'éditeur, §3.7) |
+| **Designs dont celui-ci dépend** | validés : `core.md`, `ecs.md`, `commandes.md`, `reglages.md`, `scene.md`, `frame.md`, `gpu.md`, `presentation.md` ; en brouillon : `interface-de-jeu.md` (`t3dd_ui`), `mires.md` (amendement 1, le calibreur), `editeur-reglages.md` (la fenêtre Réglages du moteur dans l'éditeur, §3.7 ; ses lots dans la file du §14.2) |
 | **Code d'où il part** | `examples/p2-apercu`, branche `apercu/relecture`, tête `41b918d7` (2026-12-03) : 106 fichiers, 92 196 lignes, 627 essais (`#[test]`) ; la branche avance (la partie 3 de la relecture, la reprise du plein écran) : les chiffres sont ceux de cette tête |
 
 **La décision du mainteneur** (questionnaire du 2026-12-03, ses mots) : « on le jete pas on a travailler
@@ -41,13 +41,15 @@ dessiné au repos. Sa vue 3D est dessinée par le processeur en attendant que le
    mise en page automatique et le dessin par la carte graphique, **composant par composant, en place** :
    jamais une seconde écriture à côté (DEC-265), rien de jeté (DEC-276).
 3. **L'entrée dans `develop`, dans l'ordre de la relecture.** La relecture complète est en sept parties ;
-   les composants entrent dès que leurs parties sont relues, l'éditeur entier dès que toutes le sont.
+   les composants entrent dès que leurs parties sont relues, la partie 3 et la reprise de `develop` faites
+   (lot E0), l'éditeur entier dès que toutes le sont.
 4. **Ensuite, un pas à la fois, dans votre ordre** : la vitesse en plein écran d'abord (votre « règle en
    or ») ; puis la base du moteur branchée pas à pas (le terminal et l'IA, les réglages, l'annulation du
    moteur) ; les mires dans l'éditeur (le calibreur) **au plus vite**, chaque étape dès que la partie du
    moteur qu'elle emploie est là ; la fenêtre, les menus, les alertes, les bulles et l'affichage du
    moteur quand leurs lots du moteur sont fusionnés ; puis les modules un par un ; la vue 3D passe au
-   rendu du moteur quand il existe (§14.2, « L'ordre de départ »).
+   rendu du moteur quand il existe. Les lots de la fenêtre Réglages (`editeur-reglages.md`) et ceux du
+   calibreur sont dans **la même file**, une seule, un lot à la fois (§14.2, « La file unique »).
 5. **Toute action passe par une commande.** Aujourd'hui, quelques gestes de la fenêtre changent
    l'éditeur sans commande (ouvrir, choisir ou fermer un document, tirer une poignée entre deux zones,
    et d'autres listés au §9) : ils reçoivent leur commande au pas 2, avant que le terminal et l'IA ne
@@ -56,14 +58,15 @@ dessiné au repos. Sa vue 3D est dessinée par le processeur en attendant que le
 **Ce que vous verrez change le moins possible** : le même éditeur, sous le nom « Trillion3D Editor », lancé
 par `cargo run -p t3dd_editor`. Les commandes perdent le mot `preview` (elles deviennent `editor.*`).
 
-**Ce qui vous revient** : la validation de ce design, rien d'autre. Les trois questions de la première
-version sont tranchées par les règles et par vos décisions (§13.4) : les bulles d'aide suivent votre
-choix du 2026-11-30 (celles du système sur Mac et sous Windows, dès que le moteur sait les ouvrir ; d'ici
-là, l'éditeur garde les siennes, que vous faites déjà corriger ; la bulle à courbes du compteur reste la
-nôtre) ; l'éditeur entre dans `develop` en deux fois, chaque fois
-après sa relecture complète ; le paquet des composants s'appelle `t3dd_controls`. Le §13.4 vous signale
-aussi des mots affichés qui viennent de l'éditeur étudié (« Acteur », « Journal de sortie »…) : ils
-restent ceux de l'éditeur web tant que vous ne les renommez pas.
+**Ce qui vous revient** : la validation, et une question (les bulles sous Mac d'ici que le système les
+ouvre, §13.4). Les bulles d'aide suivent votre choix du 2026-11-30 : celles du système sur Mac et sous
+Windows, dès que le moteur sait les ouvrir ; d'ici là, comme vous l'avez écrit, l'éditeur n'en montre
+aucune sur Mac à partir de son entrée (lot E2), sauf la bulle à courbes du compteur ; la question est de
+savoir si vous préférez garder les nôtres d'ici là. Le reste est tranché par les règles et par vos
+décisions (§13.4) : l'éditeur entre dans `develop` en deux fois, chaque fois après sa relecture complète ;
+le paquet des composants s'appelle `t3dd_controls`. Le §13.4 vous signale aussi des mots affichés qui
+viennent de l'éditeur étudié (« Acteur », « Journal de sortie »…) : ils restent ceux de l'éditeur web tant
+que vous ne les renommez pas.
 
 ## 1. Objectifs et non-objectifs
 
@@ -155,8 +158,10 @@ jamais de document, et ne s'annulent pas (elles passent pourtant par des command
 panneau change, la vue à part (§3.9) ; au pas 1, par panneau ; avec `t3dd_ui`, par élément (§3.11). Q-8 :
 §3.10. Q-9 : sur le processeur aujourd'hui ; par la carte, lu sans attente, en P3b (T-EDI-7). Q-11 : une
 seule table (`shell::MENUS`) nourrit les menus du système, les raccourcis et la bulle ; elle devient une
-donnée de commandes au pas 2. Q-12 : la disposition dans un fichier de l'utilisateur aujourd'hui ;
-réglages de portée `user` au pas 5 (T-EDI-6). Q-14, Q-15 : P4, P8. Q-16, Q-17 : `presentation.md` 15 et
+donnée de commandes au pas 2. Q-12 : la disposition dans un fichier de l'utilisateur aujourd'hui ; au
+pas 5, des réglages de l'éditeur écrits **en Global** par défaut (choix du mainteneur du 2026-12-03,
+`editeur-reglages.md` §3.4 ; la source `all_projects`), un projet pouvant en changer un pour lui dans le
+fichier du joueur de ce projet (T-EDI-6). Q-14, Q-15 : P4, P8. Q-16, Q-17 : `presentation.md` 15 et
 16 (le pont place les boutons ; les menus du système partout). Q-18 : une fenêtre par sorte de surface,
 faite une fois et gardée (§3.3). Q-19 : sans objet dans l'éditeur (pas de plein écran exclusif) ; à
 `interface-de-jeu.md` pour un jeu. Q-20 : §3.3. Q-21, Q-22, Q-25 : pas 5 et 8 (place des fenêtres par
@@ -285,7 +290,7 @@ composants. La validation du design arrête le nom.
 | Un panneau détaché | « Détacher dans une fenêtre » : le panneau part dans une fenêtre du système, « Rattacher » le ramène | §17.2 |
 | Menus du clic droit | aujourd'hui les nôtres (`panel_menu.rs`, `scene_menu.rs`), dans une fenêtre du système sans cadre ; **écart à DEC-275 (1)** (« menu contexte system ») : le menu du clic droit du système, servi par `system_ui` (lot `fenetre-menu-natif` de `presentation.md`, `ContextMenuRequest`), au pas 8b, d'une seule table de lignes que l'éditeur donne ; sous Linux, où le système n'en sert pas, la nôtre dans une fenêtre de la réserve (`presentation.md`, demande 26 (c)). `muda` en offre un, mais par un appel `unsafe` (§10) : l'éditeur, sans `unsafe`, attend le service | EX-18, DEC-275 |
 | Listes, sous-menus d'un contrôle, propositions | une fenêtre du système sans cadre, à fond transparent (couche non opaque, DEC-280), coins arrondis et ombre de la charte ; une par sorte, faite une fois et gardée, déplacée et redimensionnée à chaque ouverture (contre EDT-F21) ; placée dans l'écran de l'ancre, bascule de côté (DEC-275 (2) : le système n'en a pas à notre style) | EX-19, Q-18 |
-| Bulles d'aide | aujourd'hui les nôtres, dans une fenêtre du système que le pointeur traverse, après un repos de 0,5 s ; **décidé (DEC-276 (2))** : celles du système sous macOS et Windows, par le lot `fenetre-bulles-systeme` de `presentation.md`, au pas 8b ; les nôtres sous Linux, qui n'en a pas ; **la bulle à courbes du compteur reste la nôtre** (écart voulu 9 (b), plus récent, qui fait foi ; le système ne dessine pas de courbes : DEC-275 (2), une fenêtre du système avec notre contenu). D'ici le pas 8b, l'éditeur garde ses bulles sous macOS : le mainteneur les lit et les fait corriger depuis le 2026-12-01 (défauts vus du 2026-12-02), et les retirer ôterait ce qu'il emploie ; c'est un écart à la conséquence écrite de DEC-276 (« aucune bulle sur Mac tant que la pièce du moteur n'existe pas »), déclaré au §13.1 et signalé à la porte (§13.4) | DEC-276, DEC-275 |
+| Bulles d'aide | aujourd'hui les nôtres, dans une fenêtre du système que le pointeur traverse, après un repos de 0,5 s ; **décidé (DEC-276 (2))** : celles du système sous macOS et Windows, par le lot `fenetre-bulles-systeme` de `presentation.md`, au pas 8b ; les nôtres sous Linux, qui n'en a pas ; **la bulle à courbes du compteur reste la nôtre** (écart voulu 9 (b), plus récent, qui fait foi ; le système ne dessine pas de courbes : DEC-275 (2), une fenêtre du système avec notre contenu). **D'ici le pas 8b, la règle écrite** (DEC-276 : « aucune bulle sur Mac tant que la pièce du moteur n'existe pas ») : au lot E2, les bulles de l'éditeur s'éteignent sous macOS et Windows (réglage `editor.tooltip.host`, défaut `system`, §9 ; la capacité « bulle du système » bloquée et dite, DEC-142), **sauf la bulle à courbes du compteur** ; la raison d'un contrôle grisé, que la bulle porte d'habitude, se lit par la commande d'état (`editor.unbuilt.list` aujourd'hui, `editor.state.get` au pas 3 ; `ui.status` et `ui.element.get` au passage à `t3dd_ui`, comme le dit `interface-de-jeu.md`), et la barre de menus du système garde ses lignes grisées. Le mainteneur les lit et les fait corriger depuis le 2026-12-01 : les garder d'ici le pas 8b est **la question** du §13.4 ; sa réponse ne change que le défaut de ce réglage | DEC-276, DEC-275 |
 | Alertes, ouvrir un dossier | l'alerte du système, en feuille attachée à la fenêtre ; la boîte du système (`rfd`, écrites par l'éditeur) ; aucune n'attend : la boucle lit la réponse à son tour suivant ; Entrée n'approuve jamais ce qui perd du travail ; au pas 8b, servies par `system_ui` (`fenetre-alertes-notifications`, `fenetre-boites-fichiers`), l'écriture de l'éditeur retirée | EX-20, EX-21, EX-38 |
 | Notifications | aucune aujourd'hui | au pas 8b, celles du système par `system_ui` (`fenetre-alertes-notifications`) ; jamais dessinées (DEC-275 (1)) |
 
@@ -330,16 +335,22 @@ Ils se fondent dans les composants au pas 5 (§14.2), sans changer ce qui se voi
 
 ### 3.6 Les commandes et la session (`command.rs`, `session.rs`, `history.rs`)
 
-Presque chaque action de la fenêtre est une commande déclarée une fois dans le registre du moteur
-(`t3dd_command`), module `preview` (quarante-sept commandes, la liste au §9). Une touche, un bouton, une
+Presque chaque action de la fenêtre est une commande déclarée une fois dans un registre du moteur
+(`t3dd_command`, le registre propre à l'éditeur aujourd'hui), module `preview` (quarante-sept commandes, la
+liste au §9). **Un seul registre par processus** (demande C d'`editeur-reglages.md`, accordée) : dès L1
+d'`editeur-reglages.md`, l'éditeur porte l'hôte du moteur, dont le registre sert `setting.*` ; au pas 3,
+les commandes `editor.*` entrent dans ce registre, la session de l'éditeur étant la piste dont il appelle
+la frontière sur le fil de sa fenêtre, et le lien de l'hôte les ouvre toutes ; le registre propre à
+l'éditeur part dans le même lot (demande C à `core.md`, §13.5). Une touche, un bouton, une
 ligne de menu ou un geste l'appelle par son nom (`Host::call`) ; elle s'applique à la frontière de l'image
 suivante sur la session (`Host::boundary`), que le registre lit comme le monde de sa piste ; sa réponse
 va au journal de l'éditeur. Un geste continu (tirer un axe, une couleur, la caméra) envoie ses états puis
 un pas. **Pas encore** : quelques gestes changent l'éditeur sans commande (ouvrir, choisir, fermer un
 document ; tirer une poignée entre deux zones ; l'inventaire complet du §9, « Les gestes encore sans
-commande ») ; ils reçoivent la leur au pas 2. Et chaque appel alloue (la boîte de ses arguments,
-l'enveloppe du registre), une fois par mouvement pendant un geste continu : au pas 1, un seul appel par
-image ; au pas 1b, aucune allocation (§6).
+commande ») ; ils reçoivent la leur au pas 2. Et chaque appel alloue (la boîte de ses arguments ;
+l'enveloppe du registre ; la copie JSON de ses arguments pour le journal de la séance ; la boîte de sa
+réponse), à chaque mouvement pendant un geste continu : au pas 1, un seul appel par image ; au pas 1b,
+aucune allocation (§6).
 **L'historique** est encore celui de l'éditeur : une pile de 64 pas qui garde les valeurs de chaque
 édition et que les commandes `edit.undo` et `edit.redo` rejouent ; il passera aux transactions de
 `commandes.md` §3.8 (pas 6). **Ce qui n'est pas encore ouvert** : le terminal, MCP et UTCP (pas 3).
@@ -347,18 +358,19 @@ image ; au pas 1b, aucune allocation (§6).
 ### 3.7 Les réglages (`config.rs`, `engine_settings.rs`, `sample_data.rs`)
 
 **La fenêtre Réglages du moteur dans l'éditeur a son propre design, `docs/design/editeur-reglages.md`**
-(en cours d'écriture par un autre architecte) : ce qu'elle montre, comment elle écrit, ses lots. Ce
+(brouillon, accordé avec celui-ci le 2026-12-03) : ce qu'elle montre, comment elle écrit, ses lots. Ce
 paragraphe ne dit que l'état d'aujourd'hui et la place de ses fichiers ; ce que ce design-là décide fait
 foi pour la fenêtre, et ce design-ci n'en reprend rien. Les fichiers `config.rs`, `engine_settings.rs`,
 `sample_data.rs` entrent par E2 comme le reste ; leurs lots suivants sont ceux d'`editeur-reglages.md`
-(et du calibreur pour « appliquer aussitôt », `mires.md` A1.2 F), qui s'accordent avec la table du §14.2
-sur la possession des fichiers.
+(et du calibreur pour « appliquer aussitôt », `mires.md` A1.2 F), rangés dans la file unique du §14.2.
 
 La fenêtre Réglages lit **le vrai registre** `t3dd_settings`, avec les ensembles que déclarent les crates
 du moteur, inscrits comme le moteur les inscrit à son départ (registre, ordonnanceur, moteur, monde,
 conducteur, projet, scène ; l'ensemble du projet sans lier l'outil `t3dd_project` dès E2, §3.14). Pages à gauche (recherche et liste à deux niveaux), page à droite (titre, à
 quoi elle sert, lignes tirées du schéma), bouton de fin de ligne qui rend le défaut. Elle écrit par
-`preview.setting.set` et `preview.setting.clear`, dans la source de la séance, en un lot du registre. Les
+`preview.setting.set` et `preview.setting.clear`, dans la source de la séance, en un lot du registre ; ces
+deux commandes (nommées `editor.setting.*` au pas 2) sont retirées au lot L1 d'`editeur-reglages.md`, la
+fenêtre n'appelant plus que `setting.*` dans la cible choisie. Les
 lignes dont le moteur ne déclare pas encore le réglage (langue, apparence, qualité, son…) lisent les
 données d'exemple de `sample_data.rs`, en un seul endroit (DEC-266). **Aujourd'hui elle attend Appliquer ou
 OK** ; `mires.md` A1.2 F la fait appliquer chaque valeur aussitôt, comme l'éditeur étudié (lot du
@@ -488,8 +500,12 @@ mires suivent en direct. Ce design **ne le réécrit pas** : il en reprend la pa
 A1.12 lui donne, portés sous `crates/t3dd_editor/src/` : `calibrator.rs`, `child.rs` (neufs),
 `config.rs`, `engine_settings.rs`, `documents.rs`, `panels.rs`, `sample_data.rs`, `labels.rs`,
 `sysmenu.rs`, `command.rs`, la ligne du menu de `shell.rs`, et le `Cargo.toml` de la crate au temps 1 ;
-ses commandes sous le préfixe `editor.calibrator.*` (il part après le pas 2, §14.2). Ses trois composants
-demandés (volets, image reçue, courbe d'un compte) vont dans `t3dd_controls`. Le temps 5 (mires d'image
+ses commandes sous le préfixe `editor.calibrator.*` (il part après le pas 2, §14.2). Par la demande D
+d'`editeur-reglages.md` à `mires.md`, l'inscription des ensembles qui manquent (A1.4) et l'écriture des
+fichiers passent aux lots L1 et L2 de la fenêtre Réglages : le temps 1 ne garde que l'enfant
+`p2-image-d-essai`, sa relance et son image, et part après L1. Ses trois composants
+demandés (volets, image reçue, courbe d'un compte) vont dans `t3dd_controls`, au lot `composants-calibreur`
+(l'agent des composants, avant le temps 0, §14.2). Le temps 5 (mires d'image
 dans des volets) attend la surface partagée de T-EDI-1 et la vue sur le rendu (P3b) : il est écrit par
 amendement de ce design avec le pas 11 (fichiers, commandes, essais), comme `mires.md` §13.5 le demande.
 
@@ -559,7 +575,7 @@ dépendances du texte tirées sous macOS seul (E1).
 | N'envoyer que ce qui a changé | `Present1` et ses rectangles sales ; copie des seuls rectangles vers l'image gardée | `VK_KHR_incremental_present` ; même copie | copie des seuls rectangles dans l'image de sortie gardée (Metal n'a pas de présentation partielle) | — | — | image entière | conçu ; mesuré ici au pas 1 |
 | Menus du système | barre native de la fenêtre (`muda`, puis `system_ui` au pas 8b) | menu du bureau (`muda` sous GTK ; `presentation.md` question 13 ; `system_ui` au pas 8b) | barre de menus du système (`muda`, puis `system_ui`) | — | — | menus dessinés dans une fenêtre sans cadre | macOS mesuré ici |
 | Menu du clic droit | menu du système par `system_ui` (`fenetre-menu-natif`, pas 8b) | aucun du système : le nôtre dans une fenêtre de la réserve (`presentation.md`, demande 26 (c)) | menu du système par `system_ui` (pas 8b) | — | — | le nôtre dans une fenêtre sans cadre (aujourd'hui partout) | aujourd'hui le nôtre ; conçu, pas mesuré |
-| Bulles d'aide | bulle du système (FW12, `fenetre-bulles-systeme`, pas 8b) | la nôtre (pas de bulle du système) | bulle du système (FA9, pas 8b) | — | — | la nôtre dans une fenêtre que le pointeur traverse ; la bulle à courbes du compteur, la nôtre partout | aujourd'hui la nôtre ; conçu, pas mesuré |
+| Bulles d'aide | bulle du système (FW12, `fenetre-bulles-systeme`, pas 8b) | la nôtre (pas de bulle du système) | bulle du système (FA9, pas 8b) | — | — | la nôtre dans une fenêtre que le pointeur traverse ; la bulle à courbes du compteur, la nôtre partout | aujourd'hui la nôtre ; dès E2, aucune sous macOS et Windows d'ici le pas 8b (la capacité bloquée et dite, `editor.tooltip.host = system`), sauf celle du compteur et sauf réponse contraire du mainteneur (§13.4) ; conçu, pas mesuré |
 | Notifications | notification du système (`system_ui`, pas 8b) | idem (portail) | idem | — | — | aucune dessinée : le refus est dit au journal | conçu, pas mesuré |
 | Alertes et boîtes de fichiers | `rfd` (boîtes communes), puis `system_ui` au pas 8b | portail du bureau (`rfd`, puis `ashpd` par `system_ui`) | feuilles et panneaux du système (`rfd`, puis `system_ui`) | — | — | boîte à nous dans une fenêtre du système | macOS mesuré ici |
 | Texte et polices | Fontique (DirectWrite), compilé et essayé en CI dès E1 | Fontique (Fontconfig), idem | Fontique (Core Text) | — | — | la police à points (`font.rs`) quand aucune police ne se lit | macOS mesuré ici ; Linux et Windows essayés en CI (E1), pas mesurés |
@@ -614,10 +630,16 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   `READER_THREAD`) lit le disque hors de la boucle, un seul à la fois.
 - **Un fil lâche l'ancien monde** de la nuée (`world-ender`, `app.rs`) hors des images, pour que sa
   libération ne tombe jamais dans une image.
+- **Le fil de l'hôte du moteur** (dès L1 d'`editeur-reglages.md`, §3.2 de ce design-là) : l'éditeur
+  porte l'hôte du moteur, dont la boucle de service tourne sur le fil qui l'appelle
+  (`serve_without_track`) ; l'éditeur crée donc ce fil, nommé, avant que l'ordonnanceur de l'hôte
+  n'existe. Il part quand la façade sait ouvrir sa boucle de service sur un fil dédié de son propre
+  ordonnanceur et rendre la main (demande H d'`editeur-reglages.md` à `core.md`, §13.5).
 - **Ces fils sont des fils dédiés, listés ici** (règle 07, « Concurrence ») : celui qui fait un monde,
   celui qui lâche l'ancien, ceux des lectures de dossier et les fils des bandes passent aux tâches de
   l'ordonnanceur au pas 8 ; les deux fils de la nuée partent avec elle au pas 10 ; le fil du journal
-  reste un fil dédié (une écriture sur le disque qui peut attendre, jamais une tâche de l'ordonnanceur).
+  reste un fil dédié (une écriture sur le disque qui peut attendre, jamais une tâche de l'ordonnanceur) ;
+  le fil de l'hôte reste jusqu'à la demande H tenue.
 - **Ce qui ne tourne pas encore sur le moteur** : le conducteur d'images (`frame.md`), les tâches de
   l'ordonnanceur (`t3dd_tasks`) pour les bandes, la fenêtre et la présentation du moteur
   (`presentation.md`). Les bandes passent sur l'ordonnanceur au pas 8 ; la boucle, au conducteur et au fil
@@ -632,14 +654,19 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 - **Aucune allocation par image** dans le chemin d'une image déjà vue : texte, icônes, composants, vue,
   compteur, bandes ; prouvé par vingt-cinq essais (liste au §12). **Pas encore** : un geste continu
   (caméra, axe, couleur) appelle une commande par mouvement, et chaque appel alloue (la boîte de ses
-  arguments, `Box<dyn Reflect>`, `command.rs` ; l'enveloppe du registre, `t3dd_command`) ; quand le
-  journal des événements est ouvert, chaque appel y écrit aussi une ligne allouée. **Au pas 1**, un geste
-  continu n'envoie plus qu'un appel par image (les mouvements d'une même image fondus en un état, le
-  dernier) et le journal écrit dans un anneau réservé à son ouverture : de « une allocation par
-  mouvement » à « une par image ». **Au pas 1b**, aucune : les arguments d'un geste continu sont posés
-  dans une boîte gardée d'un appel à l'autre, et l'enveloppe est réemployée, par une demande à
-  `commandes.md` (§13.5) ; l'essai `a_camera_drag_allocates_nothing_per_image` le prouve (dix secondes de
-  caméra tirée, zéro allocation après la première image du geste).
+  arguments, `Box<dyn Reflect>`, `command.rs` ; l'enveloppe du registre, `t3dd_command`, `gate.rs`
+  l. 660 ; la copie JSON de ses arguments pour le journal de la séance, `serde_json::to_vec` pour toute
+  commande qui n'est pas une action de jeu, `gate.rs` l. 883 à 899 ; la boîte de sa réponse,
+  `default_value()`, l. 902) ; quand le journal des événements est ouvert, chaque appel y écrit aussi une
+  ligne allouée. **Au pas 1**, un geste continu n'envoie plus qu'un appel par image (les mouvements d'une
+  même image fondus en un état, le dernier) et le journal écrit dans un anneau réservé à son ouverture :
+  de plusieurs allocations par mouvement à quelques-unes par image. **Au pas 1b**, aucune : les arguments
+  d'un geste continu sont posés dans une boîte gardée d'un appel à l'autre, l'enveloppe et la boîte de la
+  réponse sont réemployées, et la copie JSON des arguments est écrite dans la réserve du journal de la
+  séance, par une demande à `commandes.md` (§13.5) ; l'essai `a_camera_drag_allocates_nothing_per_image`
+  le prouve (dix secondes de caméra tirée, zéro allocation après la première image du geste), et
+  `a_settings_drag_allocates_nothing_per_value` (`editeur-reglages.md` §6) de même pour un curseur de la
+  fenêtre Réglages, quand L1 y est fusionné.
 - **Mémoire réservée une fois** : la couche et l'image composée (4 octets par pixel, retaillées au
   changement de taille), l'anneau d'envoi (quatre régions d'image), les tampons de chaque bande, les caches
   de texte (deux générations bornées), la mémoire de chaque champ.
@@ -710,7 +737,7 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 | T-EDI-3 | MUST | oui (le contexte d'auteur au pas 3) | §3.6 | mesuré ici |
 | T-EDI-4 | MUST | plus tard (pas 6) | §3.6 | conçu |
 | T-EDI-5 | MUST | plus tard (P3b, pas 11) | inspecteur par réflexion | conçu |
-| T-EDI-6 | MUST | en partie | fenêtres natives détachables, redessin à la demande, rien au repos ; disposition en réglages au pas 5 | mesuré ici |
+| T-EDI-6 | MUST | en partie | fenêtres natives détachables, redessin à la demande, rien au repos ; disposition en réglages de l'éditeur au pas 5, écrits en Global par défaut (sur ce poste, pour tous les projets ; jamais dans le projet versionné) | mesuré ici |
 | T-EDI-7 | MUST | plus tard (P3b, pas 11) | manipulateurs, sélection par la carte | conçu |
 | T-EDI-1, T-EDI-11 | MUST | plus tard (P3b, P8) | surface partagée, shaders en fond | conçu |
 | T-UI-1, T-UI-2, T-UI-5, T-UI-7, T-UI-9 | MUST | plus tard (passage à `t3dd_ui`, pas 12) | §3.11 | conçu |
@@ -769,7 +796,7 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | `editor.window.set`, `editor.settings.open`, `.close`, `editor.view_maximized.set`, `editor.fullscreen.set` | fenêtre, ouverte | — | ouvre, ferme une fenêtre de l'éditeur ; agrandit la vue ; plein écran du système | non | — |
 | `editor.scroll.move`, `editor.folder.set`, `editor.folder_branch.set`, `editor.sort.set`, `editor.filter.set`, `editor.scene_root.set`, `editor.scene_part.set` | panneau, valeur | — | ce que montrent les panneaux | non | — |
 | `editor.log.clear`, `editor.log_filter.set`, `editor.readout.set` | — ; filtre ; façon de compter | — | le journal, le compteur | `log.clear` : non (le journal n'est pas un document) | — |
-| `editor.setting.set`, `.clear` | nom, valeur, cadre | — | écrit un réglage du moteur (séance aujourd'hui ; la source la plus forte qu'il admet au lot `calibreur`, `mires.md` A1.2 E) | non | `setting.changed` (du registre) |
+| `editor.setting.set`, `.clear` | nom, valeur, cadre | — | écrit un réglage du moteur (aujourd'hui la séance) ; **retirées au lot L1 d'`editeur-reglages.md`**, la fenêtre n'appelant plus que `setting.*` dans la cible choisie (demande E) | non | `setting.changed` (du registre) |
 | `editor.module.set` | module, allumé | — | la fenêtre Modules | non | `module.*` (du moteur, quand branché) |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | — | — | la nuée de la vue provisoire ; retirées au pas 10 avec elle | non | — |
 | `editor.unbuilt.list` | — | les lignes grisées et ce qu'elles attendent | lecture | non | — |
@@ -783,7 +810,7 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | `editor.field.choose` (pas 2) | champ, valeur | — | la valeur d'un champ d'asset ou d'une liste d'un formulaire qui ne porte pas de réglage du moteur (données d'exemple aujourd'hui) | non | — |
 | `editor.project.open` (pas 2) | dossier | — | ouvre un dossier de projet (la boîte du système, ou un récent) et l'inscrit parmi les récents | non | (pas 3) `editor.project.changed` |
 | `editor.scroll.move` étendu (pas 2) | panneau, lignes | — | le défilement de **tout** panneau, plus seulement de l'arbre de la scène | non | — |
-| `editor.settings.open` étendu (pas 2) | page, recherche | — | ouvre la fenêtre Réglages sur une page, avec une recherche (ce qui revient à `editeur-reglages.md` y est décidé) | non | — |
+| `editor.settings.open` étendu (pas 2 ; une seule extension, `editeur-reglages.md` §9 la reprend sans la changer) | `page?`, `search?`, `name?` | — | ouvre la fenêtre Réglages sur une page, avec une recherche, ou sur la ligne d'un réglage nommé (sa page, défilée jusqu'à elle, le focus dessus ; EX-25) ; dès L4 d'`editeur-reglages.md`, `page` nomme une page tirée du schéma | non | — |
 
 **Les gestes encore sans commande** (B2 de la conformité ; lus dans le code à la tête `41b918d7`). Chacun
 change ce que l'éditeur garde sans passer par le registre, et reçoit sa commande au pas 2 :
@@ -800,7 +827,7 @@ change ce que l'éditeur garde sans passer par le registre, et reçoit sa comman
 | choisir un asset dans un champ d'asset ; une liste d'un formulaire sans réglage du moteur | `app.rs` `take_asset`, `choose_in_list` | `editor.field.choose` |
 | ouvrir un dossier de projet ; les projets récents | `app.rs` `take_files` (`recent_projects`), `take_project` (`FileAsk::Project`) | `editor.project.open` |
 | faire défiler un panneau autre que l'arbre de la scène | les listes et tables de chaque panneau | `editor.scroll.move` (le panneau en argument) |
-| la page et la recherche de la fenêtre Réglages | `config.rs` | `editor.settings.open` (page, recherche), selon `editeur-reglages.md` |
+| la page et la recherche de la fenêtre Réglages | `config.rs` | `editor.settings.open` (`page`, `search` ; et `name`, EX-25), accordé avec `editeur-reglages.md` |
 
 **Ce qui n'est pas une action** (et ne reçoit pas de commande) : l'état d'un geste en cours — le survol,
 le focus, une liste ouverte, les touches tapées dans un champ avant validation, la poignée tenue. Le
@@ -814,7 +841,7 @@ gestionnaires de commandes ont l'accès en écriture) ; (2) l'essai
 rougit si une donnée gardée change sans qu'un appel figure au journal des appels ; (3) la parité du pas 3.
 
 **Ce que le pas 3 ajoute** (EX-6, EX-25, règle 09), lectures sans effet : `editor.state.get` (sélection,
-outil, document, mode du compteur), `editor.window.list` (fenêtres, place, taille, écran, état),
+outil, document, mode du compteur, la fenêtre Réglages ouverte, sa page et sa ligne), `editor.window.list` (fenêtres, place, taille, écran, état),
 `editor.layout.get` et `editor.layout.apply`, `editor.history.list` (titres, taille, ce qui n'est pas
 annulable et pourquoi), `editor.capture` (l'image d'une fenêtre ou de la vue, sans fenêtre comprise) et
 `editor.session.export` (la session en script de commandes rejouable, PIL-8). Les commandes du calibreur
@@ -836,9 +863,20 @@ constante, `Setting default (<clé>):` pour une valeur de comportement), les ré
 défaut est la charte) ; **au lot E2**, de même pour l'éditeur et ses réglages `editor.*` (la ligne de
 commande devient une source de ces réglages, plus une liste de valeurs à elle), l'éditeur lit les
 valeurs du registre et refait son `Look` quand un réglage `controls.look.*` change ; **au pas 5**, il ne
-reste que la disposition et la place des fenêtres en réglages `user`, et ce que E1 et E2 n'auraient pas
-pu déclarer, chacun nommé au lot. Chaque défaut est gardé tel quel (il vient de la charte du web ou d'un
-choix du mainteneur) ; la table donne les principaux, les autres suivent la même forme par famille.
+reste que la disposition et la place des fenêtres, en réglages de l'éditeur écrits en Global, et ce que
+E1 et E2 n'auraient pas pu déclarer, chacun nommé au lot. Chaque réglage déclaré à E1 et E2 porte aussi
+son titre court et sa catégorie (`editor(title = …, category = …)`), la catégorie nommant la page
+« Préférences » du web où la fenêtre Réglages le range (`editeur-reglages.md` §3.6). Chaque défaut est
+gardé tel quel (il vient de la charte du web ou d'un choix du mainteneur) ; la table donne les principaux,
+les autres suivent la même forme par famille.
+
+**Leurs sources** (le choix du mainteneur du 2026-12-03 : les préférences de l'éditeur « En global »,
+`editeur-reglages.md` §3.4) : la colonne « Portée » dit **utilisateur** (les préférences de la personne)
+ou **poste** (ce qui dépend de la machine) ; leurs sources sont, pour toutes, **Global** (`all_projects`,
+dès la demande A d'`editeur-reglages.md` codée : la règle par défaut de la macro la donne à `editor.*` et
+`controls.look.*`), **joueur** (le fichier du joueur de ce projet, hors du projet : un projet qui en
+change un pour lui) et **séance** ; jamais le projet versionné (T-EDI-6). D'ici la demande A, joueur et
+séance seulement.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
@@ -846,6 +884,7 @@ choix du mainteneur) ; la table donne les principaux, les autres suivent la mêm
 | `editor.readout.period_ms` | décimal | 200 (mainteneur, écart voulu 9) | 50 à 2 000 | ms | utilisateur | immédiat | — |
 | `editor.readout.per_image` | booléen | vrai (mainteneur, écart voulu 9) | — | — | utilisateur | immédiat | — |
 | `editor.tooltip.delay_ms` | entier | 500 (relevé par l'éditeur sur l'éditeur web, `theme.rs` ; la charte §4.14 écrit 1 000 : à mesurer de nouveau sur l'éditeur web au lot E2) ; devient `ui.tooltip.delay_ms` au passage à `t3dd_ui` (un nom, jamais deux) ; sans effet avec la bulle du système (REG-14), sauf pour la bulle à courbes du compteur | 0 à 5 000 | ms | utilisateur | immédiat | — |
+| `editor.tooltip.host` | choix : `system`, `own` | `system` sous macOS et Windows, `own` sous Linux (DEC-276 (2) ; lu du système au démarrage) ; avec `system`, d'ici le pas 8b, aucune bulle n'est montrée (la capacité bloquée et dite, la conséquence écrite de DEC-276), sauf la bulle à courbes du compteur, toujours la nôtre ; au pas 8b, `system` ouvre la bulle du système ; la réponse du mainteneur à la question du §13.4 ne change que ce défaut ; devient `ui.tooltip.host` au passage à `t3dd_ui` (un nom, jamais deux) | — | — | utilisateur | immédiat | — |
 | `editor.click.slop_px` | décimal | 4 | 0 à 32 | pixel | utilisateur | immédiat | — |
 | `editor.wheel.points_per_step` | décimal | 40 | 1 à 400 | point | utilisateur | immédiat | — |
 | `editor.window.default_size_pt` | couple | 1440 × 900 (ouverture non agrandie) | 640 à 16 384 | point | utilisateur | rechargement | — |
@@ -879,7 +918,7 @@ ci-dessus.
 |--------------------------|-------|----------------------|------------------|--------------------|
 | palette, arbre de la scène, propriétés, fichiers, journal, historique | panneaux | `t3dd_editor` | entrée (E2) | `editor.selection.*`, `editor.entity.*`, `editor.panel.*`… |
 | la vue 3D, ses barres, ses poignées | vue de la scène, outils de la vue | `t3dd_editor` | entrée (E2) ; rendu du moteur au pas 10 | `editor.camera.*`, `editor.tool.set`, `editor.position.set` |
-| la fenêtre Réglages | fenêtre du système ; son design : `editeur-reglages.md` (§3.7) | `t3dd_editor` | entrée (E2) ; ensuite les lots d'`editeur-reglages.md` ; appliquer aussitôt au lot `calibreur`, temps 0 | `editor.setting.*`, `editor.settings.*` |
+| la fenêtre Réglages | fenêtre du système ; son design : `editeur-reglages.md` (§3.7) | `t3dd_editor` | entrée (E2) ; appliquer aussitôt au lot `calibreur`, temps 0 ; ensuite les lots d'`editeur-reglages.md`, dans la file du §14.2 | `setting.*` (dès L1 d'`editeur-reglages.md` ; d'ici là `editor.setting.*`), `editor.settings.*` |
 | le calibreur de mires | onglet de document, volets, sous-menu `Outils › Débogage` | `t3dd_editor` | lot `calibreur` (temps 0 à 4) | `editor.calibrator.*`, `test_scenes.*`, `setting.*` |
 | le panneau de chaque système à venir | panneau, lignes d'inspecteur, outil de la vue | `t3dd_editor` (ou la crate du système, par un point d'accroche) | le lot de ce système ; le point d'accroche au pas 11 | celles du système |
 
@@ -940,6 +979,7 @@ essayés à grande échelle).
 | Garder l'éditeur sur son interface pour toujours, `t3dd_ui` pour les jeux seulement | aucun passage à faire | DEC-040 (l'éditeur sur notre système d'interface) ; deux systèmes d'interface à tenir ; l'éditeur resterait dessiné par le processeur |
 | Faire entrer E1 par `git mv` sur la branche de l'éditeur, puis fusionner cette branche | l'historique des composants garde ses commits | la branche porte tout `examples/p2-apercu`, parties 3, 6 et 7 non relues comprises : la fusionner pour E1 ferait entrer du code non relu (DEC-078) ; E1 entre par un commit qui ajoute la crate, son message cite le commit d'origine, et l'historique entre avec E2 (§14.1) |
 | Garder nos menus du clic droit et nos bulles pour toujours | même allure que le web, rien à attendre | DEC-275 (1) et DEC-276 (2) choisissent ceux du système ; seuls la bulle à courbes du compteur (que le système ne dessine pas) et Linux (qui n'en a pas) gardent les nôtres |
+| Garder nos bulles sous macOS d'ici le pas 8b, par défaut et sans demander | le mainteneur les lit et les fait corriger depuis le 2026-12-01 ; l'attente du pas 8b est longue (après le premier chantier, DEC-276 (6)) | DEC-276 (2) est une règle écrite par le mainteneur, et sa conséquence écrite dit « aucune bulle sur Mac tant que la pièce du moteur n'existe pas » : seul lui la lève (DEC-277) ; le défaut suit la règle et la question lui est posée (§13.4) |
 | Ouvrir le menu du clic droit du système dès maintenant par `muda` | `muda` est déjà une dépendance | l'appel est `unsafe` (pointeur brut vers la vue) : interdit hors d'une crate-frontière (DEC-083) ; le service `system_ui` a sa frontière et son dossier |
 | Repousser les valeurs en dur au pas 5 | l'entrée ne serait qu'un déplacement | sous `crates/`, `hardcoded` et `settings-coverage` refusent le lot d'entrée, et DEC-236 exclut toute liste de refus ou tout avertissement provisoire |
 | Laisser l'éditeur dans `examples/` | aucun déplacement | un exemple n'a pas de design ni de porte ; l'éditeur est une application de la couche 5 ; il ne serait pas employé par le reste du moteur |
@@ -966,6 +1006,7 @@ essayés à grande échelle).
 | ce que pèsent les crates (DEC-101) | taille du code compilé de `t3dd_controls` et de `t3dd_editor`, en version de sortie | `bench/temps-de-build` (lots E1, E2) | publié |
 | composants sur toutes les plateformes (DEC-142) | `cargo test -p t3dd_controls` | CI sur macOS, Linux et Windows (lot E1) | vert sur les trois ; les seuls essais liés à macOS listés avec leur raison |
 | aucun générique public | la surface publique de `t3dd_controls` | relecture du lot E1, ou `cargo public-api` s'il est dans le cache | aucun paramètre générique ni `impl Trait` dans une signature publique |
+| bulles sous macOS d'ici le pas 8b (DEC-276) | survol de chaque contrôle qui porte une bulle, sous macOS, avec le défaut ; puis la bulle à courbes du compteur | essai neuf `no_own_tooltip_under_macos_by_default_but_the_readout_curves` (lot E2) | aucune de nos bulles ouverte, sauf celle du compteur ; la capacité dite bloquée |
 | alerte sans arrêt | images présentées pendant qu'une alerte est ouverte | essai neuf `images_go_on_while_an_alert_is_open` (lot d'entrée E2) | au moins une image par période demandée |
 | module au choix (DEC-101) | `t3dd_controls` pris, aucun composant affiché | essai neuf `controls_taken_and_unused_cost_nothing` (lot E1) | aucun fil, aucune allocation |
 | services du système (pas 8a, 8b) | les boutons, menus, menu du clic droit, alertes, boîtes, bulles et notifications par `system_ui` | l'essai en fenêtre de `presentation.md` 15.9 (boutons), les essais de 14.4 à 14.7 ; l'essai neuf `no_second_writing_of_a_service_of_the_system` (aucun appel de `muda`, `rfd`, ni d'adaptateur des boutons dans l'éditeur après le temps qui le remplace) | verts ; une passe à la main ne remplace aucun essai |
@@ -989,20 +1030,21 @@ règle c'est de mesurer en full screen »).
 | des génériques et des `impl Trait` dans l'API publique des composants | règle 07, D14 | lot E1 |
 | chemins de polices de macOS ; texte et composants sous macOS seul | DEC-148, DEC-142 | lot E1 (composants) ; E2 (`args.rs`, essais de l'éditeur) |
 | l'éditeur lie l'outil `t3dd_project` | `core.md` §3.2 (validé) | lot E2 (les lignes du projet attendent la demande à `core.md`, §13.5) |
-| un geste continu alloue à chaque appel (arguments, enveloppe, ligne du journal) | D4, C-2 | pas 1 (un appel par image, le journal en anneau) ; pas 1b (zéro, après la demande à `commandes.md`) |
+| un geste continu alloue à chaque appel (la boîte des arguments, l'enveloppe, la copie JSON des arguments pour le journal de la séance, la boîte de la réponse, la ligne du journal des événements) | D4, C-2 | pas 1 (un appel par image, le journal en anneau) ; pas 1b (zéro, après la demande à `commandes.md`) |
+| entre L1 d'`editeur-reglages.md` et le pas 3, deux registres de commandes dans le processus (celui de l'éditeur pour `editor.*`, celui de l'hôte pour `setting.*`), aucun ouvert au dehors | T-PIL-1, DEC-072 | pas 3 (demande C tenue : `editor.*` dans le registre de l'hôte) |
 | aucune zone de profilage (couche, vue, bandes, copie, présentation) | règle 07, « Instrumentation » | pas 1 |
 | quatre images en vol | T-LAT-2 | pas 1 si sa mesure le permet, au plus tard pas 9 (§8) |
 | le chemin Metal 3 forcé | T-GPU-2 | pas 9 (§8) |
 | les commandes ne s'ouvrent pas encore au terminal, à MCP, à UTCP | règle 09, T-PIL-3 | pas 3 |
 | pas de mode sans fenêtre | EX-7, T-PIL-2 | pas 4 |
 | l'historique est celui de l'éditeur, sans budget en octets ni historique par document | EX-4, EX-8, EX-10, T-EDI-4 | pas 6 |
-| la disposition dans un fichier propre, pas en réglages ; la place des fenêtres non retenue | T-EDI-6, EX-22 | pas 5 |
-| les bulles sont les nôtres alors que DEC-276 (2) choisit celles du système sous macOS et Windows ; et l'éditeur en garde sous macOS d'ici là, contre la conséquence écrite de DEC-276 | DEC-276 (2) | pas 8b, temps des bulles (lot `fenetre-bulles-systeme` fusionné) ; la bulle à courbes du compteur reste la nôtre (écart voulu 9 (b)) |
+| la disposition dans un fichier propre, pas en réglages ; la place des fenêtres non retenue | T-EDI-6, EX-22 | pas 5 (en Global) |
+| les bulles sont les nôtres alors que DEC-276 (2) choisit celles du système sous macOS et Windows | DEC-276 (2) | lot E2 : éteintes sous macOS et Windows (sauf la bulle à courbes du compteur, écart voulu 9 (b)), conformément à la conséquence écrite de DEC-276 ; pas 8b, temps des bulles (lot `fenetre-bulles-systeme` fusionné) : celles du système. Si le mainteneur choisit de garder les nôtres d'ici là (question du §13.4), cette ligne le dit avec la date de sa réponse et l'écart reste ouvert jusqu'au pas 8b |
 | les menus du clic droit sont dessinés par l'éditeur | DEC-275 (1) | pas 8b, temps du menu (lot `fenetre-menu-natif` fusionné) ; sous Linux, le nôtre reste (le système n'en sert pas) |
 | aucune notification ; les menus, alertes, boîtes de fichiers et surfaces sont écrits par l'éditeur (`muda`, `rfd`, `surfaces.rs`, `panes.rs`), pas servis par `system_ui` | DEC-275, DEC-072, `presentation.md` 14.12 | pas 8b, un temps par service |
 | la boucle, la fenêtre et la présentation sont celles de l'éditeur, pas celles de `presentation.md` ; l'image est prise sur le fil de la fenêtre | `presentation.md` §3.13 (écart suivi du 2026-12-01, 9 h 30) | pas 8 et 9 |
 | les boutons du système passent par l'adaptateur de l'éditeur, pas par le service `system_ui` | `presentation.md` 16.16 (c), accord du 2026-12-03 | pas 8a, lot `editeur-boutons-systeme`, dès la fusion de `fenetre-en-tete` |
-| des fils dédiés hors de l'ordonnanceur (bandes, monde, lectures de dossier) | règle 07, « Concurrence » | listés au §5 ; aux tâches de l'ordonnanceur au pas 8 |
+| des fils dédiés hors de l'ordonnanceur (bandes, monde, le fil qui lâche l'ancien monde `world-ender`, lectures de dossier ; dès L1 d'`editeur-reglages.md`, le fil de l'hôte du moteur) | règle 07, « Concurrence » | listés au §5 ; aux tâches de l'ordonnanceur au pas 8 ; le fil de l'hôte à la demande H à `core.md` tenue |
 | la couche de l'interface sur un seul fil | D2, brief de P3b | pas 12 |
 | macOS seul | DEC-148, DEC-142 | pas 8 et 9 (bloqué visible d'ici là : un lancement sous Windows ou Linux dit qu'il n'a pas encore d'affichage, dès E2, et propose le mode sans fenêtre, dès le pas 4) |
 | deux doublons (`ui.rs`, le second `Rect`) | DEC-265 | pas 5 |
@@ -1020,7 +1062,9 @@ l'éditeur. Le nombre d'allocations par geste continu aujourd'hui (lu dans le co
 
 | Risque | Ce qui le lève |
 |--------|----------------|
-| la relecture des parties 4 à 7 trouve des défauts qui retardent l'entrée | les composants entrent seuls dès les parties 4 et 5 (lot E1) ; l'entrée de l'éditeur n'attend que ses propres parties |
+| la relecture des parties 4 à 7 trouve des défauts qui retardent l'entrée | les composants entrent seuls dès que leurs parties sont relues, la partie 3 et la reprise de `develop` faites (lot E0) ; l'entrée de l'éditeur n'attend que ses propres parties |
+| le pas 1b tarde (il attend un amendement de `commandes.md`, design validé) | rien ne l'attend dans la file sauf son essai : L1 d'`editeur-reglages.md` et le pas 3 partent sans lui, l'allocation par appel bornée et déclarée (§13.1) |
+| le registre de l'hôte n'accepte pas une piste servie par le fil de la fenêtre (demande C) | `[à vérifier au départ du lot de la demande C]` ; à défaut, l'éditeur passe ses commandes par la file de son pont et les applique à sa frontière, toujours sans second registre |
 | `t3dd_ui` change son contrat de composant et le passage cesse d'être mécanique | la demande à `interface-de-jeu.md` (§13.5) fixe le passage en place avant sa validation ; l'enveloppe de l'ancien contrat sert de filet |
 | la branche de l'éditeur est loin de `develop` (la reprise butait sur le pont) | lot E0, après la fusion du plein écran (`metal-pont-plein-ecran`) |
 | un composant de 37 000 lignes ralentit la compilation (D14) | C-1 mesuré au lot E1 ; si la mesure le montre, une découpe de `t3dd_controls` (texte à part) par amendement |
@@ -1030,19 +1074,41 @@ l'éditeur. Le nombre d'allocations par geste continu aujourd'hui (lu dans le co
 
 ### 13.4 Ce qui revient au mainteneur
 
-**Seule la validation de ce design.** Aucune question ne reste : les trois de la première version sont
-tranchées par les règles et par vos décisions (DEC-277 : ne se pose que ce qui est à vous) :
+**La validation de ce design, et une question : les bulles d'ici le pas 8b.** Le reste est tranché par
+les règles et par vos décisions (DEC-277 : ne se pose que ce qui est à vous) :
 
-- **Les bulles d'aide : tranché par DEC-276 (2).** Celles du système sous macOS et Windows, servies par
-  le lot `fenetre-bulles-systeme` de `presentation.md`, dans un temps du pas 8b ; les nôtres sous Linux,
-  qui n'en a pas ; la bulle à courbes du compteur reste la nôtre, parce que vous l'avez demandée depuis
-  (écart voulu 9 (b), qui fait foi) et que le système ne dessine pas de courbes (DEC-275 (2) : une
-  fenêtre du système avec notre contenu dedans).
+- **Les bulles d'aide : tranché par DEC-276 (2)**, sauf la question ci-dessous. Celles du système sous
+  macOS et Windows, servies par le lot `fenetre-bulles-systeme` de `presentation.md`, dans un temps du pas
+  8b ; les nôtres sous Linux, qui n'en a pas ; la bulle à courbes du compteur reste la nôtre, parce que
+  vous l'avez demandée depuis (écart voulu 9 (b), qui fait foi) et que le système ne dessine pas de
+  courbes (DEC-275 (2) : une fenêtre du système avec notre contenu dedans). **D'ici le pas 8b**, la
+  conséquence écrite de DEC-276 (« aucune bulle sur Mac tant que la pièce du moteur n'existe pas ») est le
+  défaut : au lot E2, `editor.tooltip.host = system`, aucune de nos bulles sous macOS, sauf celle du
+  compteur (§3.3, §9).
 - **L'entrée dans `develop` : tranché par DEC-078 et DEC-079.** Rien n'entre sans sa relecture complète ;
   chaque lot entre dès qu'il a passé sa relecture complète, sa conformité et ses contrôles. D'où les deux
-  fois du §14.1 : les composants dès que leurs parties sont relues, l'éditeur entier quand toutes le sont.
+  fois du §14.1 : les composants dès que leurs parties sont relues (la partie 3 et la reprise de
+  `develop` faites, lot E0), l'éditeur entier quand toutes le sont.
 - **Le nom du paquet des composants : tranché par ce design** (`interface-de-jeu.md` §3.16 le lui
   laisse) : `t3dd_controls` (§3.2, la raison).
+
+**La question, à poser par questionnaire (DEC-088), en mots simples, recommandation d'abord.**
+
+> **Les bulles d'aide sur Mac, en attendant celles du Mac lui-même.** Le 30 novembre, vous avez choisi les
+> bulles du Mac (le petit texte qui apparaît quand la souris reste sur un bouton). Le moteur ne saura les
+> ouvrir qu'après le premier chantier. Comme vous l'aviez écrit, l'éditeur n'en montre alors aucune sur
+> Mac, sauf la bulle à courbes du compteur. Mais vous lisez nos bulles aujourd'hui et vous les faites
+> corriger. Que voulez-vous d'ici là ?
+>
+> 1. **(recommandé) Garder nos bulles d'ici là.** Les boutons qui n'ont qu'une icône gardent leur nom au
+>    survol ; elles laissent la place à celles du Mac dès que le moteur sait les ouvrir. C'est aussi ce que
+>    fait l'éditeur étudié : chaque bouton dit ce qu'il fait au survol.
+> 2. **Les éteindre d'ici là**, comme écrit : aucune bulle sur Mac, sauf celle du compteur ; le nom d'un
+>    bouton à icône ne se lit plus qu'au menu ou par la commande d'état.
+
+Sa réponse ne change que le défaut d'`editor.tooltip.host` sous macOS d'ici le pas 8b (option 1 : `own` ;
+option 2 : `system`, ce qui est écrit), la ligne du §13.1, et, pour l'option 1, la demande à
+`interface-de-jeu.md` du §13.5.
 
 **Signalé à la porte (DEC-081)**, pour que vous le sachiez en validant, sans rien à répondre :
 
@@ -1050,25 +1116,22 @@ tranchées par les règles et par vos décisions (DEC-277 : ne se pose que ce qu
    contenu », « Acteur », et les noms de panneaux « Détails », « Outliner » s'ils s'affichent, viennent de
    l'éditeur étudié par l'éditeur web (`trillion3d-interface.md` §9.3) ; l'éditeur garde les libellés du web
    tant que vous ne les renommez pas. Les noms dans le code, eux, sont déjà les nôtres (lot E0, §3.2).
-2. D'ici le pas 8b, l'éditeur garde ses propres bulles d'aide sous macOS, alors que la conséquence écrite
-   de DEC-276 voulait « aucune bulle sur Mac tant que la pièce du moteur n'existe pas » : vous les lisez et
-   les faites corriger depuis le 2026-12-01 (défauts vus du 2026-12-02), et la bulle à courbes du compteur
-   en est une. Si vous préférez aucune bulle d'ici là, il suffit de le dire à la validation : elles
-   s'éteignent au lot E2 (sauf celle du compteur).
-3. D'ici le pas 8b aussi, les menus du clic droit restent les nôtres (DEC-275 (1) veut ceux du système) :
+2. D'ici le pas 8b aussi, les menus du clic droit restent les nôtres (DEC-275 (1) veut ceux du système) :
    le système ne s'ouvre que par un appel `unsafe`, que l'éditeur n'a pas le droit d'écrire ; ils passent
    au menu du système dès que le moteur le sert.
+3. La fenêtre Réglages a son design, `editeur-reglages.md`, accordé avec celui-ci : sa validation et celle
+   de sa demande A (la source « Global » dans `reglages.md`, une septième source) vous reviennent avec lui.
 
 ### 13.5 Ce que ce design demande aux autres designs
 
 | Design | Demande |
 |--------|---------|
-| `interface-de-jeu.md` | §3.16 : la crate des composants est `t3dd_controls` ; ses composants passent au contrat de §3.5 **en place**, famille par famille (§3.11 de ce design) ; `t3dd_ui_text` est faite en déplaçant `text/` de `t3dd_controls` ; `paint` est déplacé dans `t3dd_ui::paint::reference` ; l'enveloppe de l'ancien contrat vit dans `t3dd_controls`, `t3dd_ui` ne connaît pas l'ancien contrat (`t3dd_controls` dépend de `t3dd_ui`, jamais l'inverse) ; les jetons `ui.theme.*`, `ui.metric.*` prennent les défauts des réglages `controls.look.*`, qui partent dans le même lot ; `ui.tooltip.delay_ms` remplace `editor.tooltip.delay_ms` au passage (un nom, jamais deux) |
-| `mires.md` | amendement 1 : le lot `calibreur-apercu` s'appelle `calibreur` ; ses fichiers sont ceux de A1.12 portés sous `crates/t3dd_editor/src/` (§3.12) ; ses commandes `editor.calibrator.*` ; il part après le pas 2 (§14.2) ; le temps 5 s'écrit par amendement de ce design avec le pas 11 ; le lot de `editor-cadence` côté éditeur est `editeur-cadence` (pas 3b), après `mires-L6` et l'ouverture du lien de l'éditeur (pas 3), sur la vue provisoire, jugé par la règle de C-6 |
+| `interface-de-jeu.md` | §3.16 : la crate des composants est `t3dd_controls` ; ses composants passent au contrat de §3.5 **en place**, famille par famille (§3.11 de ce design) ; `t3dd_ui_text` est faite en déplaçant `text/` de `t3dd_controls` ; `paint` est déplacé dans `t3dd_ui::paint::reference` ; l'enveloppe de l'ancien contrat vit dans `t3dd_controls`, `t3dd_ui` ne connaît pas l'ancien contrat (`t3dd_controls` dépend de `t3dd_ui`, jamais l'inverse) ; les jetons `ui.theme.*`, `ui.metric.*` prennent les défauts des réglages `controls.look.*`, qui partent dans le même lot ; `ui.tooltip.delay_ms` remplace `editor.tooltip.delay_ms`, et `ui.tooltip.host` remplace `editor.tooltip.host`, au passage (un nom, jamais deux). **Selon la réponse du mainteneur à la question des bulles (§13.4)** : s'il choisit de garder nos bulles d'ici `fenetre-bulles-systeme`, l. 2475 à 2478 se lit « d'ici `fenetre-bulles-systeme`, l'éditeur garde ses bulles sous macOS (réponse du mainteneur du …) » ; s'il choisit de les éteindre, rien à changer |
+| `mires.md` | amendement 1 : le lot `calibreur-apercu` s'appelle `calibreur` ; ses fichiers sont ceux de A1.12 portés sous `crates/t3dd_editor/src/` (§3.12) ; ses commandes `editor.calibrator.*` ; il part après le pas 2 (§14.2) ; le temps 5 s'écrit par amendement de ce design avec le pas 11 ; le lot de `editor-cadence` côté éditeur est `editeur-cadence` (pas 3b, le seul pas qui la livre), après `mires-L6` et l'ouverture du lien de l'éditeur (pas 3), sur la vue provisoire, jugé par la règle de C-6 ; et la **demande D** d'`editeur-reglages.md` (§13.5 de ce design-là) : A1.2 E (1) écrit dans la cible choisie ; A1.4 et la part « écriture des fichiers » du temps 1 passent à L1 et L2 de la fenêtre Réglages, le temps 1 partant après L1 |
 | `presentation.md` | 16.16 (c) : le lot nommé est `editeur-boutons-systeme` (pas 8a), qui part dès la fusion de `fenetre-en-tete` et retire l'adaptateur et `system_buttons.rs` de l'éditeur ; 14.12 : l'éditeur passe à chaque service de `system_ui` dans un temps du pas 8b (`editeur-services-systeme`), dès la fusion de son lot (`fenetre-menu-natif`, `fenetre-alertes-notifications`, `fenetre-boites-fichiers`, `fenetre-surfaces`, `fenetre-bulles-systeme`), et retire son écriture dans le même temps |
-| `commandes.md` | **une demande neuve** (pas 1b) : un appel de la piste locale sans allocation en régime établi pour un geste continu — l'enveloppe et la boîte des arguments rendues à la source qui les a données et réemployées au prochain appel (une réserve bornée par source, réglable), sans rien changer pour un appel du terminal, de MCP ou d'UTCP ; avec l'essai d'allocation du registre ; sinon l'éditeur n'a aucun moyen sûr de tenir C-2 pendant un geste. Pour le reste, l'éditeur emploie le lien (`t3dd_link`) et les transactions (§3.8) tels qu'ils sont |
-| `core.md` | l'ensemble de réglages `project.*` déclaré hors de `t3dd_project` (un outil, qu'aucun hôte ne lie), dans une crate qu'un hôte peut lier, pour que l'éditeur le lise sans lier l'outil ; d'ici là, les lignes du projet de la fenêtre Réglages attendent (§3.14) |
-| `editeur-reglages.md` (en cours d'écriture) | la fenêtre Réglages est à lui (§3.7) ; ses lots s'accordent avec la table du §14.2 sur les fichiers (`config.rs`, `engine_settings.rs`, `sample_data.rs`, partagés avec le calibreur et le pas 5) ; la page et la recherche de la fenêtre passent par `editor.settings.open` (pas 2), qu'il précise |
+| `commandes.md` | **une demande neuve** (pas 1b) : un appel de la piste locale sans allocation en régime établi pour un geste continu — l'enveloppe, la boîte des arguments **et celle de la réponse** rendues à la source et réemployées (une réserve bornée par source, réglable) ; la copie JSON des arguments écrite directement dans la réserve du journal de la séance, sans tampon neuf (PIL-8 garde son rejeu) ; sans rien changer pour un appel du terminal, de MCP ou d'UTCP ; avec l'essai d'allocation du registre ; sinon l'éditeur n'a aucun moyen sûr de tenir C-2 pendant un geste. Pour le reste, l'éditeur emploie le lien (`t3dd_link`) et les transactions (§3.8) tels qu'ils sont |
+| `core.md` | (1) l'ensemble de réglages `project.*` déclaré hors de `t3dd_project` (un outil, qu'aucun hôte ne lie), dans une crate qu'un hôte peut lier, pour que l'éditeur le lise sans lier l'outil ; d'ici là, les lignes du projet de la fenêtre Réglages attendent (§3.14). (2) **La demande C** d'`editeur-reglages.md`, accordée par ce design : un seul registre de commandes par processus, celui de la façade ; `HostLaunch` prend les ensembles de commandes du programme (un champ, comme `sets`), le programme y a sa piste dont il appelle lui-même la frontière sur son fil (la session de l'éditeur, sur le fil de sa fenêtre), et le lien de l'hôte sert l'une et l'autre ; le pas 3 part elle tenue. (3) **La demande H** d'`editeur-reglages.md` : une forme de la façade qui ouvre la boucle de service sur un fil dédié de son propre ordonnanceur et rend la main à l'appelant ; elle tenue, l'éditeur ne crée plus le fil de l'hôte (§5) |
+| `editeur-reglages.md` (brouillon, accordé le 2026-12-03) | la fenêtre Réglages est à lui (§3.7). Accordé : ses demandes C, E et H sont versées ici (§3.6, §5, §9, pas 3, pas 8) ; ses renvois pour `editor.*` et `controls.look.*` vont aux lots E1 et E2 (§9, DEC-236), le pas 5 s'appelle `editeur-disposition` ; `editor-cadence` est au seul pas 3b ; `editor.settings.open` reçoit tous ses arguments (`page?`, `search?`, `name?`) au pas 2, une seule extension ; ses lots ont leur place dans la file unique du §14.2 |
 | `docs/architecture/crates.md` (`tools/crates.tsv`) | ajouter `t3dd_controls` (P3b, couche 4, `docs/design/editeur.md`) ; la ligne de `t3dd_editor` dit « First editor: panels, windows, settings window, commands; built on t3dd_controls » ; écrit par l'agent qui conduit au lot E1, après la validation |
 
 ## 14. Découpage en lots
@@ -1109,30 +1172,31 @@ entre alors, `examples/p2-apercu` déplacé par `git mv` sous `crates/t3dd_edito
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | E0 `editeur-reprise` | la branche de l'éditeur reprend `develop` (le pont du plein écran fusionné) ; **les noms du code du §3.2 renommés** (identifiants, noms de panneaux de la ligne de commande et des commandes, essais, commentaires), avant tout déplacement ; essais et contrôles verts | la branche `apercu/relecture` entière | la fusion de `metal-pont-plein-ecran` ; la partie 3 relue | 627 essais verts sur `develop` repris ; aucun des noms du §3.2 ni de la recherche qui le suit dans le code ; le renommage relu (relecture complète du commit de renommage) ; rien de changé à l'écran |
-| E1 `editeur-composants` | `crates/t3dd_controls`, ajoutée par un commit qui cite le commit d'origine : `widgets/`, `paint`, `canvas`, `snapshot`, `text/`, `font`, `icons`, la part de `theme` que lisent les composants ; **retouches** : les sept familles de génériques et les `impl Trait` publics passés en `&dyn`, tranches et types concrets (§3.2) ; chaque constante et chaque nombre avec sa phrase (`Fixed (<sorte>):` et sa raison, ou `Setting default (<clé>):`), les réglages `controls.look.*` et `controls.text.*` déclarés, `Look::chart` qui lit `LookValues` ; aucune condition de plateforme, aucun chemin de police écrit (Fontique), le texte tiré sur toutes les cibles ; les essais qui lisaient `labels` et `sample_data` prennent leurs mots d'essai ; les métadonnées de module (`controls`, hôtes « jeu » et « éditeur », éteint par défaut) ; l'essai `controls_taken_and_unused_cost_nothing` ; `[workspace.dependencies]` ; la ligne de `tools/crates.tsv` (écrite par l'agent qui conduit) | `crates/t3dd_controls/**`, ces lignes de `Cargo.toml` et `Cargo.lock` | E0 ; **la validation de ce design** ; les parties 4 et 5 relues (et 1, 2 pour `canvas` et `text/`) | `t3dd_controls` compile seul, ses essais verts sur macOS, Linux et Windows (les seuls liés à macOS listés avec leur raison) ; `hardcoded`, `settings-coverage`, `crate-graph`, `deny` verts ; aucun générique ni `impl Trait` dans sa surface publique ; C-1 et le poids de la crate publiés ; relecture complète (le déplacement, puis chaque famille de retouche), conformité, contrôle complet ; fusionné |
+| E1 `editeur-composants` | `crates/t3dd_controls`, ajoutée par un commit qui cite le commit d'origine : `widgets/`, `paint`, `canvas`, `snapshot`, `text/`, `font`, `icons`, la part de `theme` que lisent les composants ; **retouches** : les sept familles de génériques et les `impl Trait` publics passés en `&dyn`, tranches et types concrets (§3.2) ; chaque constante et chaque nombre avec sa phrase (`Fixed (<sorte>):` et sa raison, ou `Setting default (<clé>):`), les réglages `controls.look.*` et `controls.text.*` déclarés, chacun avec son titre court et sa catégorie (`editor(title, category)`, la page « Préférences » du web où la fenêtre Réglages le range), `Look::chart` qui lit `LookValues` ; aucune condition de plateforme, aucun chemin de police écrit (Fontique), le texte tiré sur toutes les cibles ; les essais qui lisaient `labels` et `sample_data` prennent leurs mots d'essai ; les métadonnées de module (`controls`, hôtes « jeu » et « éditeur », éteint par défaut) ; l'essai `controls_taken_and_unused_cost_nothing` ; `[workspace.dependencies]` ; la ligne de `tools/crates.tsv` (écrite par l'agent qui conduit) | `crates/t3dd_controls/**`, ces lignes de `Cargo.toml` et `Cargo.lock` | E0 ; **la validation de ce design** ; les parties 4 et 5 relues (et 1, 2 pour `canvas` et `text/`) | `t3dd_controls` compile seul, ses essais verts sur macOS, Linux et Windows (les seuls liés à macOS listés avec leur raison) ; `hardcoded`, `settings-coverage`, `crate-graph`, `deny` verts ; aucun générique ni `impl Trait` dans sa surface publique ; C-1 et le poids de la crate publiés ; relecture complète (le déplacement, puis chaque famille de retouche), conformité, contrôle complet ; fusionné |
 | E1b `editeur-composants-branche` | la branche de l'éditeur reprend `develop` après E1, retire ses copies des composants et emploie `t3dd_controls` (ses lignes `use`, les arguments `&dyn`, les `LookValues` par défaut) | sur la branche : les fichiers des composants retirés, les lignes qui les nomment | E1 fusionné | l'éditeur compile contre `t3dd_controls`, ses essais verts ; relecture de la reprise |
-| E2 `editeur-entree` | la branche fusionnée, `examples/p2-apercu` déplacé par `git mv` sous `crates/t3dd_editor` : tout le reste, `guard` (qui lit les sources de `t3dd_editor`), `src/main.rs` (programme `t3dd-editor`), `sample-project/` ; la crate change de description et de métadonnées (`design = "docs/design/editeur.md"`, module `editor`, hôte « éditeur » seul) ; **retouches** : chaque constante et chaque nombre avec sa phrase, les réglages `editor.*` déclarés (la ligne de commande devient une de leurs sources), l'éditeur lit le registre et refait son `Look` quand un réglage `controls.look.*` change ; `t3dd_project` retiré des dépendances (les lignes du projet attendent, §3.14) ; aucun chemin de police écrit (`args.rs`, essais de `config.rs` et `editor_windows.rs`) ; hors macOS, le programme dit qu'il n'a pas encore d'affichage et s'arrête ; le délai des bulles mesuré de nouveau sur l'éditeur web (§9) ; son `README` devient `docs/manual/editor.md` (en anglais) ; l'essai `images_go_on_while_an_alert_is_open` | `crates/t3dd_editor/**`, `docs/manual/editor.md`, les lignes de l'espace de travail | E1b ; les parties 3, 6 et 7 relues | même programme, mêmes images (l'auto-essai et les images du mainteneur comparées avant et après) ; `hardcoded`, `settings-coverage`, `crate-graph` verts ; le poids de la crate publié ; relecture complète (le déplacement, puis chaque famille de retouche), conformité, contrôle complet ; fusionné |
+| E2 `editeur-entree` | la branche fusionnée, `examples/p2-apercu` déplacé par `git mv` sous `crates/t3dd_editor` : tout le reste, `guard` (qui lit les sources de `t3dd_editor`), `src/main.rs` (programme `t3dd-editor`), `sample-project/` ; la crate change de description et de métadonnées (`design = "docs/design/editeur.md"`, module `editor`, hôte « éditeur » seul) ; **retouches** : chaque constante et chaque nombre avec sa phrase, les réglages `editor.*` déclarés, chacun avec son titre court et sa catégorie (la ligne de commande devient une de leurs sources), l'éditeur lit le registre et refait son `Look` quand un réglage `controls.look.*` change ; **les bulles de l'éditeur éteintes sous macOS et Windows** par le réglage `editor.tooltip.host` (défaut `system`, DEC-276 ; la capacité bloquée et dite ; la raison d'un contrôle grisé par `editor.unbuilt.list`), sauf la bulle à courbes du compteur, et l'essai `no_own_tooltip_under_macos_by_default_but_the_readout_curves` (le défaut suit la réponse du mainteneur à la question du §13.4) ; `t3dd_project` retiré des dépendances (les lignes du projet attendent, §3.14) ; aucun chemin de police écrit (`args.rs`, essais de `config.rs` et `editor_windows.rs`) ; hors macOS, le programme dit qu'il n'a pas encore d'affichage et s'arrête ; le délai des bulles mesuré de nouveau sur l'éditeur web (§9) ; son `README` devient `docs/manual/editor.md` (en anglais) ; l'essai `images_go_on_while_an_alert_is_open` | `crates/t3dd_editor/**`, `docs/manual/editor.md`, les lignes de l'espace de travail | E1b ; les parties 3, 6 et 7 relues | même programme, mêmes images (l'auto-essai et les images du mainteneur comparées avant et après) ; `hardcoded`, `settings-coverage`, `crate-graph` verts ; le poids de la crate publié ; relecture complète (le déplacement, puis chaque famille de retouche), conformité, contrôle complet ; fusionné |
 
 ### 14.2 Ensuite, un pas à la fois
 
 **Un seul lot de l'éditeur à la fois** (DEC-266 : rien de neuf ne part tant que ce qui est commencé n'est
 pas fini), parce que presque tous touchent `app.rs`, `command.rs` ou `session.rs` ; les lots
-d'`editeur-reglages.md` entrent dans la même file, à la place que ce design-là leur donne. Les numéros
-nomment les pas ; **l'ordre de départ** est celui de la règle qui suit la table.
+d'`editeur-reglages.md`, ceux du calibreur et ceux des composants qu'ils demandent entrent dans **la même
+file**, la seule, écrite après la table (« La file unique »). Les numéros nomment les pas ; **l'ordre de
+départ** est celui de cette file.
 
 | Pas | Lot | Contenu | Fichiers possédés (sous `crates/t3dd_editor/src/` sauf dit) | Dépend de | Critère de fin |
 |:---:|-----|---------|-------------------------------------------------------------|-----------|----------------|
-| 1 | `editeur-vitesse` | n'envoyer à la carte que les rectangles changés (l'image de sortie gardée, les rectangles copiés dans l'anneau) ; la couche repeinte par panneau, plus jamais entière pour un seul ; un geste continu n'envoie qu'un appel par image (§6) ; le journal des événements écrit dans un anneau réservé à son ouverture ; les zones de `t3dd_profiling` (§5) ; quatre images en vol ramenées à deux si la mesure le permet (T-LAT-2) ; la mesure en plein écran par `--spin` et le journal des images ; `bench/editeur-au-repos`, `bench/editeur-interface-locale` ; vérifier que l'écran tient sa cadence entre deux images demandées (§8, Zed) | `app.rs`, `presenter.rs`, `events_log.rs`, le `Cargo.toml` de la crate (`t3dd_profiling`), `canvas` (dans `t3dd_controls`, ses seules fonctions de copie), `bench/editeur-*` | E2 | les seuils du §12 (C-5, C-6, le coût d'un changement local) mesurés par `--spin` en plein écran, machine au calme, sa charge écrite, chiffres publiés ; les zones de profilage présentes |
-| 1b | `editeur-geste-sans-allocation` | aucune allocation pendant un geste continu : les arguments posés dans une boîte gardée d'un appel à l'autre, l'enveloppe réemployée par le registre (§6) | `command.rs`, `app.rs` (le chemin d'un appel) | pas 1 ; l'amendement de `commandes.md` demandé au §13.5 validé et son lot fusionné | l'essai `a_camera_drag_allocates_nothing_per_image` vert ; D4 et la ligne C-2 du §12 tenus |
-| 2 | `editeur-commandes` | `preview.*` → `editor.*` (module, commandes, erreurs, essais, journal) ; la table des menus et des raccourcis en données de commandes ; **l'inventaire complet des gestes sans commande, écrit d'abord dans le tableau du §9 par amendement**, puis une commande pour chacun (`editor.document.*`, `editor.layout.size.set`, `editor.fold.set`, `editor.view_tool.set`, `editor.files_view.set`, `editor.collection.create`, `editor.field.choose`, `editor.project.open`, `editor.scroll.move` et `editor.settings.open` étendus) ; les données gardées ne s'écrivent plus que dans l'application d'une commande ; l'essai `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` | `command.rs`, `session.rs`, `shell.rs`, `app.rs`, `documents.rs`, `view_tools.rs`, `panels.rs`, `layout.rs`, `editor_windows.rs`, `selftest.rs`, les lignes de `config.rs` qui ouvrent une page (accordées avec `editeur-reglages.md`), les essais qui nomment des commandes | pas 1 | aucun nom `preview` dans le code ; aucun geste de l'inventaire sans commande ; l'essai vert ; parité interne verte |
-| 3 | `editeur-lien` | **ses commandes s'ouvrent au terminal, à MCP et à UTCP** : l'éditeur prend le module `link` du moteur (`t3dd_link`) ; les lectures du §9 ; les événements ; l'auteur de chaque appel inscrit ; la parité (T-PIL-3, C-8) | `session.rs`, `command.rs`, `link.rs` (neuf) | pas 2 ; le second temps de `commandes-L3` fusionné | `t3dd editor.state.get` répond depuis un terminal ; parité verte |
+| 1 | `editeur-vitesse` | n'envoyer à la carte que les rectangles changés (l'image de sortie gardée, les rectangles copiés dans l'anneau) ; la couche repeinte par panneau, plus jamais entière pour un seul ; un geste continu n'envoie qu'un appel par image (§6) ; le journal des événements écrit dans un anneau réservé à son ouverture ; les zones de `t3dd_profiling` (§5) ; quatre images en vol ramenées à deux si la mesure le permet (T-LAT-2) ; la mesure en plein écran par `--spin` et le journal des images ; `bench/editeur-au-repos`, `bench/editeur-interface-locale` ; vérifier que l'écran tient sa cadence entre deux images demandées (§8, Zed) | `app.rs`, `presenter.rs`, `events_log.rs`, le `Cargo.toml` de la crate (`t3dd_profiling`), `canvas` (dans `t3dd_controls`, ses seules fonctions de copie), `bench/editeur-au-repos/`, `bench/editeur-interface-locale/` (nommés : `bench/editeur-reglages/` est au lot L10 d'`editeur-reglages.md`) | E2 | les seuils du §12 (C-5, C-6, le coût d'un changement local) mesurés par `--spin` en plein écran, machine au calme, sa charge écrite, chiffres publiés ; les zones de profilage présentes |
+| 1b | `editeur-geste-sans-allocation` | aucune allocation pendant un geste continu : les arguments posés dans une boîte gardée d'un appel à l'autre, l'enveloppe réemployée par le registre (§6) | `command.rs`, `app.rs` (le chemin d'un appel) ; si L1 d'`editeur-reglages.md` est déjà fusionné, la ligne d'envoi de la fenêtre Réglages (`engine_host.rs`) | pas 1 ; l'amendement de `commandes.md` demandé au §13.5 validé et son lot fusionné | l'essai `a_camera_drag_allocates_nothing_per_image` vert, et `a_settings_drag_allocates_nothing_per_value` si L1 est déjà fusionné ; D4 et la ligne C-2 du §12 tenus |
+| 2 | `editeur-commandes` | `preview.*` → `editor.*` (module, commandes, erreurs, essais, journal) ; la table des menus et des raccourcis en données de commandes ; **l'inventaire complet des gestes sans commande, écrit d'abord dans le tableau du §9 par amendement**, puis une commande pour chacun (`editor.document.*`, `editor.layout.size.set`, `editor.fold.set`, `editor.view_tool.set`, `editor.files_view.set`, `editor.collection.create`, `editor.field.choose`, `editor.project.open`, `editor.scroll.move` étendu, et `editor.settings.open` avec tous ses arguments, `page?`, `search?`, `name?`, une seule extension) ; les données gardées ne s'écrivent plus que dans l'application d'une commande ; les essais `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` et `open_by_name_scrolls_to_the_line_and_focuses_it` (une commande qui ouvre sans montrer) | `command.rs`, `session.rs`, `shell.rs`, `app.rs`, `documents.rs`, `view_tools.rs`, `panels.rs`, `layout.rs`, `editor_windows.rs`, `selftest.rs`, les lignes de `config.rs` qui ouvrent une page, cherchent ou vont à une ligne (accordées avec `editeur-reglages.md`), les essais qui nomment des commandes | pas 1 | aucun nom `preview` dans le code ; aucun geste de l'inventaire sans commande ; l'essai vert ; parité interne verte |
+| 3 | `editeur-lien` | **ses commandes s'ouvrent au terminal, à MCP et à UTCP, par un seul registre** : les commandes `editor.*` entrent dans le registre de l'hôte du moteur que porte l'éditeur depuis L1 d'`editeur-reglages.md` (demande C à `core.md` : `HostLaunch` prend les ensembles de commandes, la session est la piste dont l'éditeur appelle la frontière sur le fil de sa fenêtre), le registre propre à l'éditeur retiré ; l'hôte ouvre le module `link` du moteur (`t3dd_link`) ; les lectures du §9 ; les événements ; l'auteur de chaque appel inscrit ; la parité (T-PIL-3, C-8) | `session.rs`, `command.rs`, `engine_host.rs` (le champ des commandes de `HostLaunch`), `link.rs` (neuf) | pas 2 ; L1 d'`editeur-reglages.md` ; la demande C validée dans `core.md` et son lot fusionné ; le second temps de `commandes-L3` fusionné | `t3dd editor.state.get` répond depuis un terminal ; `editor.*` et `setting.*` atteints par le même lien ; un seul registre de commandes dans le processus ; parité verte |
 | 3b | `editeur-cadence` | la mire `editor-cadence` jouée dans l'éditeur par le lien (§3.12), sur la vue provisoire, en plein écran, sous sa charge | les seuls fichiers de l'éditeur que `mires.md` nomme pour elle (la mire elle-même est écrite au lot que `mires.md` donne) | `mires.md` validé ; `mires-L6` fusionné ; pas 3 | la mire verte en plein écran (la règle de C-6), machine au calme |
 | 4 | `editeur-sans-fenetre` | `run_headless` : registre, session, lien, sans fenêtre (EX-7, T-PIL-2) ; l'auto-essai par `ui.input.simulate` et `editor.capture` ; sous Windows et Linux, le lancement dit l'affichage absent et propose ce mode | `main.rs`, `app.rs`, `headless.rs` (neuf), `selftest.rs` | pas 3 | une session jouée par script sans fenêtre, ses captures égales à celles de la fenêtre |
-| 5 | `editeur-disposition` | la disposition et la place des fenêtres en réglages `user`, par identité d'écran ; la région de l'éditeur ; ce que E1 et E2 n'auraient pas pu déclarer, nommé à leur lot ; les deux doublons fondus ; la racine tapée | `layout.rs`, `ui.rs`, `densities.rs`, les composants touchés (`widgets/number.rs`, dans `t3dd_controls`) | pas 4 | C-9 à 100 % ; les écarts voulus inchangés à l'œil |
+| 5 | `editeur-disposition` | la disposition et la place des fenêtres en réglages de l'éditeur, écrits en Global (sur ce poste, pour tous les projets), par identité d'écran ; un projet qui en change un pour lui l'écrit dans le fichier du joueur de ce projet, hors du projet (T-EDI-6) ; la région de l'éditeur ; ce que E1 et E2 n'auraient pas pu déclarer, nommé à leur lot ; les deux doublons fondus ; la racine tapée | `layout.rs`, `ui.rs`, `densities.rs`, les composants touchés (`widgets/number.rs`, dans `t3dd_controls`) | pas 4 ; L1 et L2 d'`editeur-reglages.md` (l'hôte qui écrit les fichiers, la cible) ; la demande A d'`editeur-reglages.md` à `reglages.md` validée et son lot fusionné (d'ici là, le fichier du joueur de ce projet, et la ligne le dit, comme L2) | C-9 à 100 % ; les écarts voulus inchangés à l'œil |
 | 6 | `editeur-transactions` | l'historique de l'éditeur remplacé par les transactions de `commandes.md` §3.8 : par document, budget en octets, gestes fusionnés, lots ; `history.rs` retiré | `history.rs` (retiré), `session.rs`, `command.rs` | pas 5 | les essais d'annulation existants verts sur le moteur ; `editor.history.list` |
-| 7 | `calibreur` (temps 0 à 4) | **la part éditeur du calibreur**, `mires.md` amendement 1, A1.12, reprise sous ce nom et ces fichiers (§3.12) ; chaque temps part dès que ses propres dépendances sont fusionnées (A1.3) | ceux de `mires.md` A1.12 sous `crates/t3dd_editor/src/` : `calibrator.rs`, `child.rs` (neufs), `config.rs`, `engine_settings.rs`, `documents.rs`, `panels.rs`, `sample_data.rs`, `labels.rs`, `sysmenu.rs`, `command.rs`, la ligne du menu de `shell.rs`, le `Cargo.toml` de la crate (temps 1) ; les trois composants dans `t3dd_controls` | temps 0 : le pas 2 fusionné (l'onglet du calibreur est un document, ouvert par `editor.document.open`, et ses commandes naissent sous `editor.calibrator.*`), l'accord du mainteneur sur l'amendement 1, les trois composants ; temps 1 : `gpu-L3` ; temps 2 : `metal-L1` ; temps 3 : `mires-L3`, le second temps de `commandes-L3` ; temps 4 : `mires-L5` à `mires-L7` | les critères de fin d'A1.12 |
+| 7 | `calibreur` (temps 0 à 4) | **la part éditeur du calibreur**, `mires.md` amendement 1, A1.12, reprise sous ce nom et ces fichiers (§3.12) ; chaque temps part dès que ses propres dépendances sont fusionnées (A1.3) | ceux de `mires.md` A1.12 sous `crates/t3dd_editor/src/` : `calibrator.rs`, `child.rs` (neufs), `config.rs`, `engine_settings.rs`, `documents.rs`, `panels.rs`, `sample_data.rs`, `labels.rs`, `sysmenu.rs`, `command.rs`, la ligne du menu de `shell.rs`, le `Cargo.toml` de la crate (temps 1) ; les trois composants sont au lot `composants-calibreur` (§14.2), avant le temps 0 | temps 0 : le pas 2 fusionné (l'onglet du calibreur est un document, ouvert par `editor.document.open`, et ses commandes naissent sous `editor.calibrator.*`), l'accord du mainteneur sur l'amendement 1, les trois composants (lot `composants-calibreur`, §14.2) ; temps 1 : `gpu-L3` et L1 d'`editeur-reglages.md` (demande D : le temps 1 ne garde que l'enfant `p2-image-d-essai`, l'inscription des ensembles et l'écriture des fichiers passant à L1 et L2) ; temps 2 : `metal-L1` ; temps 3 : `mires-L3`, le second temps de `commandes-L3` ; temps 4 : `mires-L5` à `mires-L7` | les critères de fin d'A1.12 |
 | 8a | `editeur-boutons-systeme` | l'éditeur passe au service `system_ui` des boutons de fenêtre (`presentation.md` 16.16 (c)) et retire son adaptateur et `system_buttons.rs` : aucune copie ne reste (DEC-072) | `system_buttons.rs` (retiré), les lignes de `app.rs` et `shell.rs` qui l'appellent, le `Cargo.toml` de la crate | E2 ; **part dès que `fenetre-en-tete` est fusionné, quel que soit l'état des autres pas** (sa place dans la file : la règle de départ ci-dessous) | aucune copie de l'adaptateur des boutons ; l'essai en fenêtre de `presentation.md` 15.9 vert (une passe à la main ne le remplace pas) ; `no_second_writing_of_a_service_of_the_system` vert pour les boutons |
-| 8 | `editeur-fenetre` | la boucle, les fenêtres et les entrées par `t3dd_platform` (module `window`) et `t3dd_input` ; les bandes et les fils dédiés du §5 sur l'ordonnanceur | `app.rs`, `input.rs`, `densities.rs`, `bands.rs`, `editor_windows.rs` (le fil de lecture) | `fenetre-L1`, `frame-accroche-entrees` fusionnés ; pas 8a | aucun appel direct à `winit` hors de `t3dd_platform` ; plus aucun fil créé par l'éditeur hors du journal (§5) ; l'essai de 15.9 vert |
+| 8 | `editeur-fenetre` | la boucle, les fenêtres et les entrées par `t3dd_platform` (module `window`) et `t3dd_input` ; les bandes et les fils dédiés du §5 sur l'ordonnanceur | `app.rs`, `input.rs`, `densities.rs`, `bands.rs`, `editor_windows.rs` (le fil de lecture) | `fenetre-L1`, `frame-accroche-entrees` fusionnés ; pas 8a | aucun appel direct à `winit` hors de `t3dd_platform` ; plus aucun fil créé par l'éditeur hors du journal et du fil de l'hôte du moteur (`editeur-reglages.md` §3.2, jusqu'à la demande H à `core.md` tenue ; §5) ; l'essai de 15.9 vert |
 | 8b | `editeur-services-systeme`, **un temps par service** | chaque service de `system_ui` remplace l'écriture de l'éditeur, dans le même temps : **menus** (la barre et le menu du clic droit du système, d'une seule table ; `sysmenu.rs` réduit à l'appel, `muda` retiré ; sous Linux le nôtre pour le clic droit) ; **alertes et notifications** (`asks.rs` pour les alertes ; les notifications du système, jamais dessinées) ; **boîtes de fichiers** (`asks.rs` pour les boîtes, `rfd` retiré) ; **surfaces** (les listes, le sélecteur de couleur et les bulles dans des fenêtres de la réserve unique : `surfaces.rs` et la part surfaces de `panes.rs` réduits à l'appel) ; **bulles** (celles du système sous macOS et Windows, les nôtres sous Linux, la bulle à courbes du compteur gardée) | par temps : `sysmenu.rs`, `panel_menu.rs`, `scene_menu.rs` (menus) ; `asks.rs` (alertes, notifications, boîtes) ; `surfaces.rs`, `panes.rs` (surfaces) ; `widgets/tooltip.rs` (dans `t3dd_controls`) et les lignes des bulles d'`app.rs` (bulles) ; le `Cargo.toml` de la crate | chaque temps : E2 et son lot fusionné (`fenetre-menu-natif` ; `fenetre-alertes-notifications` ; `fenetre-boites-fichiers` ; `fenetre-surfaces` ; `fenetre-bulles-systeme`) | aucune seconde écriture d'un service du système (`no_second_writing_of_a_service_of_the_system`) ; les essais du lot du service verts dans l'éditeur |
 | 9 | `editeur-affichage` | la présentation par `t3dd_present` et `t3dd_gpu` (Metal, Vulkan, D3D12) : plus d'appel direct au pont ; au plus deux images en vol (T-LAT-2), le chemin Metal de `gpu.md` (T-GPU-2) ; les rectangles changés par `Present1` et `VK_KHR_incremental_present` là où ils existent ; Windows et Linux ouverts | `presenter.rs` (retiré), `panes.rs`, `app.rs` | `metal-L1`, `exemple-L1`, `presentation-L3` fusionnés ; pas 8 | `editor-cadence` tenue sur le nouveau chemin |
 | 10 | `editeur-vue-rendu` | la vue 3D sur le rendu du moteur, composée sur la carte sans copie (§3.10) ; la vue provisoire, la nuée et leurs commandes retirées ; `bench/editeur-vue-3d` ; captures côte à côte avec l'éditeur étudié (C-11) | `space.rs`, `swarm.rs`, `bands.rs` (retirés), `view.rs` (neuf) | `renderer.md` (P3) et ses lots | DEC-039 tenu ; `editor-cadence` tenue |
@@ -1140,34 +1204,80 @@ nomment les pas ; **l'ordre de départ** est celui de la règle qui suit la tabl
 | 12 | passage à `t3dd_ui`, famille par famille | §3.11 ; la mise en page et la préparation du dessin de l'interface sur les workers (D2) | `t3dd_controls` | `interface-de-jeu.md` validé et ses lots | plus aucun dessin par pixels dans les composants, hors du dessinateur de référence |
 | ensuite | les modules, un par un | chaque système arrive avec son panneau (DEC-063) | celles du système | son chantier | son design |
 
-**L'ordre de départ** (la décision du 2026-12-03 : la base du moteur, puis les mires au plus vite, puis
-les modules ; la vitesse, « règle en or », avant tout). Le lot qui part est le premier prêt dans cette
-liste ; un lot en cours n'est jamais interrompu (DEC-266) :
+**La file unique** (la décision du 2026-12-03 : la base du moteur, puis les mires au plus vite, puis les
+modules ; la vitesse, « règle en or », avant tout ; et les réglages lisibles, rangés Défaut < Global <
+Projet et enregistrés, demandés par le mainteneur le même jour). **Tous les lots qui touchent l'éditeur ou
+ses composants y passent, un à la fois** : les pas de ce design, les lots d'`editeur-reglages.md`, les
+temps du calibreur et les lots de composants qu'ils demandent. Elle fait foi pour l'ordre ; chaque lot
+garde ses fichiers, son contenu et ses essais dans la table de son design. **Le lot qui part est le
+premier prêt dans l'ordre des rangs** (prêt : ses dépendances fusionnées) ; un lot en cours n'est jamais
+interrompu (DEC-266) :
 
 1. **l'entrée** : E0, E1, E1b, E2 ;
 2. **la vitesse** : pas 1, puis 1b dès que sa dépendance de `commandes.md` est fusionnée ;
 3. **un temps du calibreur** (les mires au plus vite), chacun dès que la partie du moteur qu'il emploie
-   est là ; le temps 0 attend le pas 2, qui passe donc avant lui ;
+   est là : `composants-calibreur`, puis le temps 0 (qui attend le pas 2) ; le temps 1 (qui attend L1
+   d'`editeur-reglages.md` et `gpu-L3`) ; les temps 2, 3, 4 ;
 4. **un service du système qui retire une seconde écriture** : le pas 8a, un temps du pas 8b (DEC-072 :
    aucune copie ne reste après le lot du moteur) ;
-5. **la base du moteur dans l'éditeur, dans cet ordre** : pas 2, 3, 3b, 4, 5, 6 ;
+5. **la base du moteur dans l'éditeur, dans cet ordre** : pas 2 ; L1 `reglages-hote` ; pas 3 ; pas 3b ;
+   L2 `reglages-cible` ; L2b `composants-reglages` ; L3 `reglages-provenance` ; L4b `reglages-titres` ;
+   pas 4 ; pas 5 ; pas 6 ; puis L4 à L9 d'`editeur-reglages.md` (L7 quand le pas 11 a fait le document
+   de scène ; L8 peut passer avant lui) ; L10 `reglages-banc` dès L2 et le pas 3b ;
 6. **la fenêtre et l'affichage du moteur** : pas 8, 9, dès que leurs lots du moteur sont fusionnés ; la
    vue sur le rendu (pas 10) quand il existe ;
 7. pas 11, 12, puis les modules, un par un.
 
-Ainsi, tant qu'aucun lot du moteur n'est prêt, les pas 1, 2, 3… s'enchaînent ; dès qu'un temps du
-calibreur ou un service du système devient possible, il passe devant le pas suivant de la base, sans
-couper celui qui tourne.
+Ainsi, tant qu'aucun lot du moteur n'est prêt, les lots du rang 5 s'enchaînent ; dès qu'un temps du
+calibreur ou un service du système devient possible, il passe devant le suivant de la base, sans couper
+celui qui tourne. Un lot dont une dépendance du moteur n'est pas fusionnée (le pas 3 attend la demande C à
+`core.md` ; « Global » attend la demande A à `reglages.md`) laisse passer le suivant prêt du même rang.
+L2, L2b, L3 et L4b passent devant les pas 4 à 6 : ce sont les réglages lisibles et enregistrés que le
+mainteneur a demandés, et le pas 5 écrit la disposition par la cible que L2 pose.
 
-**Les fichiers.** Comme un seul lot de l'éditeur tourne à la fois, deux lots ne tiennent jamais le même
-fichier en même temps. Le lot `calibreur` partage `command.rs`, `shell.rs`, `labels.rs`, `sample_data.rs`,
-`panels.rs`, `documents.rs` et `config.rs` avec les pas 2, 3, 5 et 6 et avec les lots
-d'`editeur-reglages.md` : un temps du calibreur prêt pendant que l'un d'eux tourne attend sa fusion, puis
-reprend `develop` avant de partir.
+| Rang | Lot | Design | Ce qu'il tient (le détail : la table de son design) | Part quand |
+|:---:|-----|--------|------------------------------------------------------|------------|
+| 1 | E0, E1, E1b, E2 | ce design, §14.1 | la branche, puis `crates/t3dd_controls/**`, puis `crates/t3dd_editor/**` | §14.1 |
+| 2 | pas 1 `editeur-vitesse` | ce design | `app.rs`, `presenter.rs`, `events_log.rs`, `canvas`, `bench/editeur-au-repos/`, `bench/editeur-interface-locale/` | E2 |
+| 2 | pas 1b `editeur-geste-sans-allocation` | ce design | `command.rs`, `app.rs` (le chemin d'un appel) ; la ligne d'envoi de la fenêtre Réglages si L1 est fusionné | pas 1 ; l'amendement de `commandes.md` |
+| 3 | `composants-calibreur` (l'agent des composants) | `mires.md` A1.12, ce design §3.12 | trois fichiers neufs sous `crates/t3dd_controls/src/widgets/` (les volets d'un onglet, le volet d'une image reçue, la courbe d'un compte), nommés au lot, et leurs lignes de `widgets.rs` | E2 ; l'accord du mainteneur sur `mires.md` amendement 1 |
+| 3 | `calibreur`, temps 0 à 4 | `mires.md` A1.12, ce design pas 7 | ceux du pas 7 | temps 0 : pas 2, `composants-calibreur` ; temps 1 : L1, `gpu-L3` ; temps 2 à 4 : pas 7 |
+| 4 | pas 8a, pas 8b (un temps par service) | ce design | ceux des pas 8a et 8b | leur lot de `presentation.md` fusionné |
+| 5 | pas 2 `editeur-commandes` | ce design | ceux du pas 2 | pas 1 |
+| 5 | L1 `reglages-hote` | `editeur-reglages.md` | `engine_host.rs` (neuf), `engine_settings.rs`, `config.rs`, `session.rs`, `command.rs`, `main.rs` | pas 2 ; le temps 0 du calibreur |
+| 5 | pas 3 `editeur-lien` | ce design | `session.rs`, `command.rs`, `engine_host.rs`, `link.rs` (neuf) | L1 ; la demande C de `core.md` ; le second temps de `commandes-L3` |
+| 5 | pas 3b `editeur-cadence` | ce design | ceux du pas 3b | pas 3 ; `mires.md` validé ; `mires-L6` |
+| 5 | L2 `reglages-cible` | `editeur-reglages.md` | `settings_target.rs` (neuf), `config.rs` | L1 (« Global » : la demande A codée) |
+| 5 | L2b `composants-reglages` (l'agent des composants) | `editeur-reglages.md` | `crates/t3dd_controls/src/widgets/{number.rs, slider.rs, setting.rs, marks.rs}`, leur ligne de `widgets.rs` | E2 |
+| 5 | L3 `reglages-provenance` | `editeur-reglages.md` | `settings_origin.rs` (neuf), `config.rs`, `labels.rs` | L2 ; L2b |
+| 5 | L4b `reglages-titres` | `editeur-reglages.md` | les fichiers de déclaration des crates qui déclarent des réglages, par exception accordée | L3 ; la demande B codée |
+| 5 | pas 4, pas 5, pas 6 | ce design | les leurs (le pas 5 reprend `widgets/number.rs` après L2b) | §14.2 |
+| 5 | L4 à L9 | `editeur-reglages.md` | `settings_*.rs` (neufs), `config.rs` ; L5 à L9 l'un après l'autre | leur table |
+| 5 | L10 `reglages-banc` (un agent de mesures) | `editeur-reglages.md` | `bench/editeur-reglages/` | L2 ; pas 3b ; `mires-L6` |
+| 6 | pas 8, 9, 10 | ce design | les leurs | leurs lots du moteur |
+| 7 | pas 11, 12, puis les modules | ce design, puis le design de chaque module | les leurs | leur chantier |
+
+**Les fichiers.** Comme un seul lot de cette file tourne à la fois, deux lots ne tiennent jamais le même
+fichier en même temps : `config.rs`, `command.rs`, `session.rs`, `engine_settings.rs`, `shell.rs`,
+`labels.rs`, `sample_data.rs`, `panels.rs`, `documents.rs` et `widgets/number.rs` passent d'un lot au suivant
+dans l'ordre de la file ; un lot prêt pendant qu'un autre tourne attend sa fusion, puis reprend `develop`
+avant de partir. Les bancs sont nommés un par un (`bench/editeur-au-repos/`, `bench/editeur-interface-locale/`
+au pas 1 ; `bench/editeur-vue-3d/` au pas 10 ; `bench/editeur-reglages/` à L10) : aucun n'est tenu par deux
+lots. L4b ne tient aucun fichier de l'éditeur ; ses fichiers de déclaration ne sont tenus par aucun lot
+ouvert quand il part (l'agent qui conduit l'accorde).
 
 ## 15. Amendements
 
-Aucun : ce design est un brouillon.
+Aucun : ce design est un brouillon. Le 2026-12-03, après `d174565a`, sa seconde conformité (4 majeurs, 3
+mineurs) est versée au corps et le design est accordé avec `editeur-reglages.md` (une seule vérité entre
+les deux) : les bulles sous macOS éteintes par défaut au lot E2, sauf la bulle à courbes du compteur, et
+une question au mainteneur (M1, §3.3, §9, §13.1, §13.4, §13.5) ; les six contradictions avec
+`editeur-reglages.md` levées (M2 : `editor.setting.*` retirées au lot L1 au profit de `setting.*` dans la
+cible choisie ; les réglages de l'éditeur aux lots E1 et E2 ; `editor-cadence` au seul pas 3b ; un seul
+registre de commandes, ouvert au pas 3 ; `editor.settings.open` étendu une fois, au pas 2 ; le fil de
+l'hôte au §5 et au critère du pas 8) ; les préférences de l'éditeur en Global (M3) ; les quatre allocations
+d'un appel nommées à `commandes.md` (M4) ; m1 à m3 ; la file unique du §14.2, calibreur et composants
+compris. Aucune promesse n'est retirée (DEC-264) ; le bloc « Validation » reste vide.
 
 ## 16. Validation
 
