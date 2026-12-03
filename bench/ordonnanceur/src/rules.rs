@@ -335,7 +335,8 @@ fn day_of(date: &str) -> Option<&str> {
 }
 
 /// Why the result `envelope` of a control does not serve the measure, empty when it does: it is
-/// not a result of this bench; it does not say « control passed », or its run was not at rest;
+/// not a result of this bench; the machine side set its run aside (`integrity_problems`); it
+/// does not say « control passed », or its run was not at rest;
 /// its reference is not its head; one of its settings differs from the measure's, but those of
 /// [`NOT_COMPARED`] (its head among them: another head); the settings of its machine side differ;
 /// it is not of the measure's day; it ran at another commit of the bench.
@@ -360,6 +361,15 @@ fn control_refusals(envelope: &Value, measure: &Measure) -> Vec<String> {
         why.push(format!(
             "it does not say « control passed »: {}",
             decision["words"]
+        ));
+    }
+    if envelope["integrity_problems"]
+        .as_array()
+        .is_none_or(|problems| !problems.is_empty())
+    {
+        why.push(format!(
+            "the machine side set its run aside: {}",
+            envelope["integrity_problems"]
         ));
     }
     if envelope["machine_at_rest"] != json!(true) {
@@ -750,6 +760,7 @@ mod tests {
         json!({
             "bench": "ordonnanceur",
             "commit": BENCH_COMMIT,
+            "integrity_problems": [],
             "machine_at_rest": true,
             "date_utc": date,
             "settings": { "noise_iqr_permille": 2000 },
@@ -793,6 +804,20 @@ mod tests {
         let mut other = control_file("h", true, "2026-12-03T08:00:00Z");
         other["commit"] = json!("a");
         let control = judged(&other);
+        assert_eq!(
+            decision(&loss(), &control)["issue"],
+            json!(UNDECIDED),
+            "{control:?}"
+        );
+    }
+
+    /// A control the machine side set aside (`failed.json`: the commit or the tree changed
+    /// during its run) decides nothing, even passed and at rest: issue 3.
+    #[test]
+    fn a_control_set_aside_by_the_machine_side_does_not_serve() {
+        let mut set_aside = control_file("h", true, "2026-12-03T08:00:00Z");
+        set_aside["integrity_problems"] = json!(["the working tree changed during the run"]);
+        let control = judged(&set_aside);
         assert_eq!(
             decision(&loss(), &control)["issue"],
             json!(UNDECIDED),

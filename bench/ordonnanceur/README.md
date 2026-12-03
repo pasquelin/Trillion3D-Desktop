@@ -193,8 +193,9 @@ résultat du contrôle de la séance (relatif au dossier courant, comme `--outpu
 départ d'une mesure dont les deux bâtis ont des crates différentes ; la mesure s'écrit issue 3,
 et le banc le dit dès le départ, quand ce fichier manque ou ne se lit pas ; n'est pas un
 résultat de ce banc ; a tourné à un autre commit du banc que la mesure (son `commit`) : la
-règle qu'il a contrôlée ne serait pas celle qui tranche ; ne dit pas « contrôle passé », ou son
-lancement n'était pas au repos ;
+règle qu'il a contrôlée ne serait pas celle qui tranche ; a été rangé en échec par
+`bench/shared` (`integrity_problems` non vide : le commit ou l'arbre a changé pendant son
+lancement) ; ne dit pas « contrôle passé », ou son lancement n'était pas au repos ;
 n'a pas sa référence égale à sa tête ; porte une autre tête ou d'autres réglages que la mesure
 (tous ceux du banc, écrits par variable dans `bench_settings.settings_by_variable`, sauf
 `T3DD_ORDONNANCEUR_REFERENCE`, qui y vaut la tête, et `T3DD_ORDONNANCEUR_CONTROL` lui-même ;
