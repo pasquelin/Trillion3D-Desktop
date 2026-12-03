@@ -177,6 +177,12 @@ pub(crate) struct ApplyState {
     /// The entities of a cascade of another machine, left as they are in `remote`.
     spared: Vec<EntityHandle>,
     doomed: BitSet,
+    /// The types of links that hold a pair, in the order of their stable names, with the rule
+    /// of each: found once for a cascade or an operation in bulk, so that a destruction walks
+    /// no type nothing links (docs/design/ecs.md §3.18).
+    live_links: Vec<(ComponentKey, OnTargetDestroyed)>,
+    /// The keyed types that hold a value, found with them.
+    live_keyed: Vec<ComponentKey>,
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
@@ -272,6 +278,8 @@ impl ApplyState {
             bytes(&self.spans),
             bytes(&self.cascade),
             bytes(&self.spared),
+            bytes(&self.live_links),
+            bytes(&self.live_keyed),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
             bytes(&self.asking),
@@ -304,6 +312,8 @@ impl ApplyState {
         self.spans = Vec::new();
         self.cascade = Vec::new();
         self.spared = Vec::new();
+        self.live_links = Vec::new();
+        self.live_keyed = Vec::new();
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
@@ -2174,12 +2184,62 @@ impl Planner<'_> {
 
     /// Destroys `entity` and the cascade it causes: first the cascade found (the sources of
     /// the links that destroy their source, each entity once), then each destroyed in that
-    /// order.
+    /// order; the stores of links and of keyed values it can change found once, before.
     fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
-        // Gone already (an earlier cascade, a bulk list taken before): nothing to find.
+        // Gone already (an earlier cascade): nothing to find.
         if self.live(entity).is_none() {
             return Ok(());
         }
+        self.find_live_stores()?;
+        self.destroy_found(cx, entity)
+    }
+
+    /// Finds the stores a destruction can change: the types of links that hold a pair, in the
+    /// order of their stable names, with their rule, and the keyed types that hold a value.
+    /// Every store of links and of keyed values is taken once, in exclusive mode, before
+    /// anything changes: one borrowed elsewhere refuses the destruction before it begins; the
+    /// plan, exclusive, holds no other borrow of them while the cascade runs, so none refuses
+    /// it half-way (docs/design/ecs.md §3.18). A store empty now stays so while the
+    /// destructions that follow run: they only take pairs and values away.
+    fn find_live_stores(&mut self) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let ApplyState {
+            live_links,
+            live_keyed,
+            ..
+        } = &mut *self.st;
+        live_links.clear();
+        live_keyed.clear();
+        for &relation in cells.relations_by_name.iter() {
+            let pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if pairs.len() != 0 {
+                let rule = cells
+                    .types
+                    .decl(relation)?
+                    .relation
+                    .map_or(OnTargetDestroyed::Remove, |relation| {
+                        relation.on_target_destroyed
+                    });
+                live_links.push((relation, rule));
+            }
+        }
+        for &key in cells.keyed_keys.iter() {
+            let values = cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if values.len() != 0 {
+                live_keyed.push(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// `destroy` of the live `entity`, the stores it can change found.
+    fn destroy_found(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
         let end = usize::try_from(self.entities.end()).unwrap_or(usize::MAX);
         if self.st.doomed.capacity() < end {
             self.st.doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -2223,16 +2283,16 @@ impl Planner<'_> {
                 }
                 continue;
             }
-            for &relation in cells.relations_by_name.iter() {
-                let rule = cells.types.decl(relation)?.relation;
-                if rule.map(|rule| rule.on_target_destroyed)
-                    != Some(OnTargetDestroyed::DestroySource)
-                {
+            let ApplyState {
+                cascade,
+                doomed,
+                live_links,
+                ..
+            } = &mut *self.st;
+            for &(relation, rule) in live_links.iter() {
+                if rule != OnTargetDestroyed::DestroySource {
                     continue;
                 }
-                let ApplyState {
-                    cascade, doomed, ..
-                } = &mut *self.st;
                 cells
                     .pairs(relation)?
                     .try_borrow()
@@ -2256,53 +2316,40 @@ impl Planner<'_> {
             return Ok(());
         };
         self.record(entity, None, StructureKind::Destroy);
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_targets(entity)
-            {
+        let node = self.node;
+        // Only the stores that hold a pair or a value, found when the cascade began.
+        let ApplyState {
+            records,
+            live_links,
+            live_keyed,
+            ..
+        } = &mut *self.st;
+        // First every pair the entity is the source of, type by type in the order of the names.
+        for &(relation, _) in live_links.iter() {
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_targets(entity) {
                 continue;
             }
-            let ApplyState { records, .. } = &mut *self.st;
-            let node = self.node;
-            cell.try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .unlink_source(entity, &mut |target| {
-                    records.extend(
-                        link_records(entity, target, relation, StructureKind::Unrelate)
-                            .map(|record| record.at_node(node)),
-                    );
-                });
+            pairs.unlink_source(entity, &mut |target| {
+                push_unlinked(records, node, entity, target, relation);
+            });
             self.change.touch(&[relation]);
         }
-        for &relation in cells.relations_by_name.iter() {
-            let cell = cells.pairs(relation)?;
-            if !cell
-                .try_borrow()
-                .map_err(|_| EcsError::Busy)?
-                .has_sources(entity)
-            {
+        // Then, type by type in the same order, the pairs that target it, each taken at the
+        // head of the ring of the target, in its order: the rule of the type applies (a source
+        // to destroy is in the cascade already).
+        for &(relation, rule) in live_links.iter() {
+            let mut pairs = cells
+                .pairs(relation)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?;
+            if !pairs.has_sources(entity) {
                 continue;
             }
-            let rule = cells
-                .types
-                .decl(relation)?
-                .relation
-                .map_or(OnTargetDestroyed::Remove, |relation| {
-                    relation.on_target_destroyed
-                });
-            let records = &mut self.st.records;
-            let node = self.node;
-            let mut pairs = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            // Each pair taken at the head of the ring of the target, in its order.
-            let unlinked = &mut |source| {
-                records.extend(
-                    link_records(source, entity, relation, StructureKind::Unrelate)
-                        .map(|record| record.at_node(node)),
-                );
-            };
+            let unlinked = &mut |source| push_unlinked(records, node, source, entity, relation);
             match rule {
                 OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
                     pairs.unlink_target(entity, unlinked);
@@ -2311,7 +2358,7 @@ impl Planner<'_> {
             }
             self.change.touch(&[relation]);
         }
-        for &key in cells.keyed_keys.iter() {
+        for &key in live_keyed.iter() {
             let removed = cells
                 .keyed(key)?
                 .try_borrow_mut()
@@ -2458,6 +2505,11 @@ impl Planner<'_> {
         self.matching(filter)?;
         let fast =
             !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
+        if self.st.list.is_empty() {
+            return Ok(());
+        }
+        // The stores of links and of keyed values found once for the whole list.
+        self.find_live_stores()?;
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2468,11 +2520,15 @@ impl Planner<'_> {
                 self.clearing = Some(archetype);
             }
             for &entity in list.get(start..end).unwrap_or(&[]) {
-                let step = self.foreign_entity(entity).and_then(|foreign| {
+                // Gone already (an earlier cascade), or of another machine in `remote`.
+                let Some(location) = self.live(entity) else {
+                    continue;
+                };
+                let step = self.foreign(location).and_then(|foreign| {
                     if foreign {
                         Ok(())
                     } else {
-                        self.destroy(cx, entity)
+                        self.destroy_found(cx, entity)
                     }
                 });
                 if let Err(error) = step {
@@ -2670,6 +2726,21 @@ impl Planner<'_> {
     }
 }
 
+/// Writes into `records` the two records of the pair of `source` to `target` of the link
+/// `relation` unlinked, at the node `node`.
+fn push_unlinked(
+    records: &mut Vec<StructureRecord>,
+    node: u32,
+    source: EntityHandle,
+    target: EntityHandle,
+    relation: ComponentKey,
+) {
+    records.extend(
+        link_records(source, target, relation, StructureKind::Unrelate)
+            .map(|record| record.at_node(node)),
+    );
+}
+
 /// Whether `entity` matches the parts of `filter` that are not of its archetype: keyed types,
 /// and links it is the source of.
 fn entity_matches(
@@ -2769,6 +2840,8 @@ mod tests {
         state.spans.reserve(N);
         state.cascade.reserve(N);
         state.spared.reserve(N);
+        state.live_links.reserve(N);
+        state.live_keyed.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
         state.asking.reserve(N);
@@ -2784,6 +2857,8 @@ mod tests {
                 + key
                 + size_of::<StructureRecord>()
                 + 2 * handle
+                + size_of::<(ComponentKey, OnTargetDestroyed)>()
+                + key
                 + size_of::<(ArchetypeId, usize, bool)>()
                 + 2 * handle
                 + 2 * key

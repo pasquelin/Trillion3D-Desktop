@@ -1,6 +1,7 @@
 //! The links applied by the node of plan (docs/design/ecs.md §3.18, §3.22.4): the cleanup of
-//! a target destroyed under its three rules, a cascade that destroys each entity once, and the
-//! siblings of an ordered link kept in the order of their key.
+//! a target destroyed under its three rules, in the order of the names of the types, a cascade
+//! that destroys each entity once, and the siblings of an ordered link kept in the order of
+//! their key.
 
 use std::sync::{Arc, RwLock};
 
@@ -10,7 +11,7 @@ use t3dd_ecs::{
 };
 
 use crate::apply::deferred_world;
-use crate::support::{Bundle, CHUNK_SIZES, ChildOf, Holds, Outcome, PartOf, Remembers, key};
+use crate::support::{Bundle, CHUNK_SIZES, ChildOf, Holds, Mood, Outcome, PartOf, Remembers, key};
 
 /// The records an observer saw, in their order: the kind and the entity of each.
 #[derive(Clone, Default)]
@@ -166,14 +167,20 @@ fn a_source_of_many_targets_loses_each_destroyed_target() -> Outcome {
 }
 
 #[test]
-fn a_destruction_cleans_its_links_in_the_order_of_their_names() -> Outcome {
+fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_values() -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let journal = Journal::default();
     world.add_structure_observer(Box::new(journal.clone()));
-    let made = entities(&mut world, 6)?;
-    let (doomed, held, remembered, holder, rememberer, child) =
-        (made[0], made[1], made[2], made[3], made[4], made[5]);
-    // Linked in the order of the keys of the types, never of their names.
+    let moody = |world: &mut World| {
+        world.create_now(&mut Bundle {
+            mood: Some(Mood { level: 1.0 }),
+            ..Bundle::at(0.0)
+        })
+    };
+    let (doomed, held) = (moody(&mut world)?, moody(&mut world)?);
+    let made = entities(&mut world, 4)?;
+    let (remembered, holder, rememberer, child) = (made[0], made[1], made[2], made[3]);
+    // Linked out of the order of the names of their types.
     deferred(&mut world, writers[0], &mut |deferred| {
         deferred.relate(rememberer, doomed, Remembers);
         deferred.relate(holder, doomed, Holds);
@@ -196,6 +203,9 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names() -> Outcome {
     expected.push((StructureKind::Destroy, child));
     assert_eq!(journal.take(), expected);
     assert_eq!(world.status()?.links, 1);
+    // Its keyed value went with it; the other stays.
+    assert_eq!(world.status()?.keyed_values, 1);
+    assert!(world.has(held, key::<Mood>(&world)?)?);
     Ok(())
 }
 
