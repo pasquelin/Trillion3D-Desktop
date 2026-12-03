@@ -289,6 +289,11 @@ impl TrackBoundary {
             .is_some_and(|open| open.registry.calls_waiting(track))
     }
 
+    /// The table of the commands of the track, once opened.
+    pub fn commands(&self) -> Option<&TrackCommands> {
+        self.open.as_ref().map(|open| &open.commands)
+    }
+
     /// The budget of the boundary node 1 holds, once the table is opened.
     pub fn budget(&self) -> Option<BoundaryBudget> {
         self.open.as_ref().map(|open| open.budget)
