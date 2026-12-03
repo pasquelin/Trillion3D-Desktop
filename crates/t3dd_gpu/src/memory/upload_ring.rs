@@ -264,6 +264,9 @@ pub struct UploadRing {
 /// its rank takes the half above.
 const GENERATION_BITS: u32 = u32::BITS;
 
+/// Derived: the mask of the generation in the word of a buffer of the ring.
+const GENERATION_MASK: u64 = (1 << GENERATION_BITS) - 1;
+
 /// The word of `slot` in the ring: its rank and its generation.
 fn slot_word(slot: NativeSlot) -> u64 {
     (u64::from(slot.rank()) << GENERATION_BITS) | u64::from(slot.generation())
@@ -353,7 +356,7 @@ impl UploadRing {
     fn slot_of(&self, word: u64) -> NativeSlot {
         NativeSlot::new(
             u32::try_from(word >> GENERATION_BITS).unwrap_or(u32::MAX),
-            u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+            u32::try_from(word & GENERATION_MASK).unwrap_or(u32::MAX),
             self.device,
         )
     }
