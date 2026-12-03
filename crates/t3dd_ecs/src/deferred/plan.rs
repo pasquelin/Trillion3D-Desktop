@@ -180,8 +180,8 @@ pub(crate) struct ApplyState {
     spared: Vec<EntityHandle>,
     doomed: BitSet,
     /// The types of links that hold a pair, in the order of their stable names, with the rule
-    /// of each: found once for a cascade or an operation in bulk, so that a destruction walks
-    /// no type nothing links (docs/design/ecs.md §3.18).
+    /// of each: found once per application, so that a destruction walks no type nothing links
+    /// (docs/design/ecs.md §3.18).
     live_links: Vec<(ComponentKey, OnTargetDestroyed)>,
     /// The keyed types that hold a value, found with them.
     live_keyed: Vec<ComponentKey>,
@@ -502,6 +502,11 @@ struct Planner<'a> {
     first_not_reached: Option<SystemId>,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
+    /// Whether the stores of links and of keyed values that hold something are found for this
+    /// application (`find_live_stores`): false at its start, and again when the plan fills an
+    /// empty one. Never kept from one application to the next, which immediate changes, a
+    /// change of keys or a trim may come between.
+    live_found: bool,
 }
 
 impl World {
@@ -565,6 +570,7 @@ impl World {
             check,
             first_not_reached: None,
             clearing: None,
+            live_found: false,
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -1622,13 +1628,15 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let replaced = lane_slot(cx, key, index, copy, |slot| {
-            cells
+        let (replaced, values) = lane_slot(cx, key, index, copy, |slot| {
+            let mut store = cells
                 .keyed(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .insert(entity, BundleValue::Moved(slot))
+                .map_err(|_| EcsError::Busy)?;
+            Ok((store.insert(entity, BundleValue::Moved(slot))?, store.len()))
         })?;
+        // A store empty until now: the stores a destruction walks are found again.
+        self.live_found &= values != 1;
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -2120,19 +2128,22 @@ impl Planner<'_> {
             return Ok(());
         };
         let cells = self.cells;
-        let linked = lane_slot(cx, key, index, false, |slot| {
-            cells
+        let (linked, pairs) = lane_slot(cx, key, index, false, |slot| {
+            let mut store = cells
                 .pairs(key)?
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .link(
-                    source,
-                    target,
-                    BundleValue::Moved(slot),
-                    link.targets,
-                    decl.ops().order_of,
-                )
+                .map_err(|_| EcsError::Busy)?;
+            let linked = store.link(
+                source,
+                target,
+                BundleValue::Moved(slot),
+                link.targets,
+                decl.ops().order_of,
+            )?;
+            Ok((linked, store.len()))
         })?;
+        // A store empty until now: the stores a destruction walks are found again.
+        self.live_found &= pairs != 1;
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -2188,7 +2199,8 @@ impl Planner<'_> {
 
     /// Destroys `entity` and the cascade it causes: first the cascade found (the sources of
     /// the links that destroy their source, each entity once), then each destroyed in that
-    /// order; the stores of links and of keyed values it can change found once, before.
+    /// order; the stores of links and of keyed values it can change found before, once per
+    /// application.
     fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
         // Gone already (an earlier cascade): nothing to find.
         if self.live(entity).is_none() {
@@ -2198,14 +2210,19 @@ impl Planner<'_> {
         self.destroy_found(cx, entity)
     }
 
-    /// Finds the stores a destruction can change: the types of links that hold a pair, in the
-    /// order of their stable names, with their rule, and the keyed types that hold a value.
-    /// Every store of links and of keyed values is taken once, in exclusive mode, before
-    /// anything changes: one borrowed elsewhere refuses the destruction before it begins; the
-    /// plan, exclusive, holds no other borrow of them while the cascade runs, so none refuses
-    /// it half-way (docs/design/ecs.md §3.18). A store empty now stays so while the
-    /// destructions that follow run: they only take pairs and values away.
+    /// Finds the stores a destruction can change, once per application: the types of links
+    /// that hold a pair, in the order of their stable names, with their rule, and the keyed
+    /// types that hold a value. Every store of links and of keyed values is taken once, in
+    /// exclusive mode, before anything changes: one borrowed elsewhere refuses the first
+    /// destruction before it begins. The plan, exclusive for the whole application, holds no
+    /// other borrow of them, so none refuses a later destruction or a cascade half-way
+    /// (docs/design/ecs.md §3.18). Only the plan fills a store meanwhile, by `relate` and
+    /// `keyed_insert`, which call for the stores to be found again (all of them checked again)
+    /// when one was empty; a store emptied meanwhile stays in the lists, a walk for nothing.
     fn find_live_stores(&mut self) -> Result<(), EcsError> {
+        if self.live_found {
+            return Ok(());
+        }
         let cells = self.cells;
         let ApplyState {
             live_links,
@@ -2239,6 +2256,7 @@ impl Planner<'_> {
                 live_keyed.push(key);
             }
         }
+        self.live_found = true;
         Ok(())
     }
 
@@ -2520,7 +2538,7 @@ impl Planner<'_> {
         if self.st.list.is_empty() {
             return Ok(());
         }
-        // The stores of links and of keyed values found once for the whole list.
+        // The stores of links and of keyed values found, if not yet, for the whole list.
         self.find_live_stores()?;
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);

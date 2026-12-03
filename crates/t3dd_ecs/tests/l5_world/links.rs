@@ -6,11 +6,12 @@
 use std::sync::{Arc, RwLock};
 
 use t3dd_ecs::{
-    AppliedFrom, EcsError, EntityHandle, StructureKind, StructureObserver, StructureRecord, World,
-    WriterId,
+    AppliedFrom, EcsError, EntityHandle, QueryFilter, StructureKind, StructureObserver,
+    StructureRecord, World, WriterId,
 };
 
 use crate::apply::deferred_world;
+use crate::script::Census;
 use crate::support::{
     Bundle, CHUNK_SIZES, ChildOf, Holds, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS, key,
     steady_allocations,
@@ -209,6 +210,68 @@ fn a_destruction_cleans_its_links_in_the_order_of_their_names_and_its_keyed_valu
     // Its keyed value went with it; the other stays.
     assert_eq!(world.status()?.keyed_values, 1);
     assert!(world.has(held, key::<Mood>(&world)?)?);
+    Ok(())
+}
+
+/// With a mood.
+static MOODY: QueryFilter = QueryFilter::new(&[<Mood as t3dd_ecs::Component>::DECL], &[]);
+
+/// A world whose stores of links and of moods are empty, with three entities made at once, its
+/// census and its writer: a first destruction finds the stores so, before one is filled.
+fn three_plain() -> Result<(World, Census, WriterId, [EntityHandle; 3]), EcsError> {
+    let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    let made = entities(&mut world, 3)?;
+    Ok((world, census, writers[0], [made[0], made[1], made[2]]))
+}
+
+#[test]
+fn a_link_the_plan_makes_after_a_destruction_is_cleaned_by_the_next() -> Outcome {
+    let (mut world, census, writer, [first, target, part]) = three_plain()?;
+    deferred(&mut world, writer, &mut |deferred| {
+        deferred.destroy(first);
+        deferred.relate(part, target, PartOf);
+        deferred.destroy(target);
+    })?;
+    // The cascade reaches the source of the link made between the two.
+    assert!(census.live().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_keyed_value_the_plan_gives_after_a_destruction_goes_with_its_entity() -> Outcome {
+    let (mut world, _, writer, [first, target, _]) = three_plain()?;
+    deferred(&mut world, writer, &mut |deferred| {
+        deferred.destroy(first);
+        deferred.insert(target, Mood { level: 1.0 });
+        deferred.destroy(target);
+    })?;
+    assert_eq!(world.status()?.keyed_values, 0);
+    Ok(())
+}
+
+#[test]
+fn a_keyed_value_created_after_a_destruction_goes_with_its_entity() -> Outcome {
+    let (mut world, census, writer, [first, ..]) = three_plain()?;
+    deferred(&mut world, writer, &mut |deferred| {
+        deferred.destroy(first);
+        deferred.create(&mut Bundle {
+            mood: Some(Mood { level: 1.0 }),
+            ..Bundle::at(2.0)
+        });
+        deferred.destroy_matching(&MOODY);
+    })?;
+    assert_eq!(census.live().len(), 2);
+    assert_eq!(world.status()?.keyed_values, 0);
+    Ok(())
+}
+
+#[test]
+fn a_link_made_at_once_between_two_applications_is_cleaned_by_the_next() -> Outcome {
+    let (mut world, census, writer, [first, target, part]) = three_plain()?;
+    deferred(&mut world, writer, &mut |deferred| deferred.destroy(first))?;
+    world.relate_now(key::<PartOf>(&world)?, part, target, &PartOf)?;
+    deferred(&mut world, writer, &mut |deferred| deferred.destroy(target))?;
+    assert!(census.live().is_empty());
     Ok(())
 }
 
