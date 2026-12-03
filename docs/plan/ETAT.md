@@ -15,6 +15,10 @@
 
 ## Où on en est
 
+**Le 2026-12-03 : `tasks-fin-sans-blocage`, restructuration x86-64 (tête `7e9a085c`).** La boucle des tours ne joue plus nulle part plus que la base, sur x86-64, x86-64-v3 et aarch64 (le départ au haut d'un tour 36 → 19 ou 20). Trois écarts restent sur x86-64, que la forme du design impose : `run_pooled` +1 saut par tâche de charge fixe sans nœud (le même saut qu'accepté sur aarch64, point 34 (a)), `run_step` +2 au dépassement de budget (`saturating_add`, point 14 (o)) et +2 avant un pas de travail de commande (x86-64 de base seulement). **Réponse du mainteneur au questionnaire : « Accepter ces trois (Recommandé) »** : écrits au rapport de P1 comme conçus sans être mesurés (DEC-148). Compte rendu : `.claude/worktrees/comptes-rendus/tasks-fin-sans-blocage-restructuration-x86-2026-12-03.md`.
+
+**Le 2026-12-03 : un écart suivi (DEC-266), `presentation.md` 16.16.** La lecture des deux valeurs de la barre trouvée est écrite deux fois (côté AppKit et côté double) dans `metal-pont-plein-ecran` : le cinquième geste « lire » est en brouillon, à reprendre après sa conformité. **Ouvert.**
+
 **Le 2026-12-03 : `reflect-variantes-par-nom` fusionné dans `develop` (`d85906ac`, poussé).** Les listes de réglages, leurs variantes nommées, le plafond de toutes les listes et la table des fichiers des listes de la session. Suivant dans l'ordre : `commandes-L3-second-temps`, puis `reglages-source-global` (`reglages.md` amendement 26).
 
 **Le 2026-12-03 : deux écarts suivis de la conformité finale de `reflect-variantes-par-nom`** (`.claude/worktrees/comptes-rendus/conformite/reflect-variantes-par-nom-finale-2026-12-03.md`). (5) Tout refus d'une liste trop longue est gardé comme « refusé pour le plafond », même celui de la longueur propre du champ, et le message nomme `setting.max_list_items` quand la longueur du champ vaut le plafond : rien de faux ni de perdu. **Ouvert.** (6) `ValueEvent::opens`, `closes`, `begins_value` (`t3dd_reflect`) sont publics, employés par `t3dd_settings` (`file/meaning.rs`), sans que `ecs.md` amendement 33 point 6 l'écrive : à verser au design. **Ouvert.**
