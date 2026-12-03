@@ -428,7 +428,7 @@ mod tests {
         // admitted, a count no admitted number of pieces above one divides: a size rounded
         // down would leave a remainder, in every build.
         let longer = PROBE_PIECES_MOST + 1;
-        assert!((2..=PROBE_PIECES_MOST).all(|each| longer % each != 0));
+        assert!((2..=PROBE_PIECES_MOST).all(|each| !longer.is_multiple_of(each)));
         let iterations = u32::try_from(longer).unwrap_or(u32::MAX);
         let clock = KeepingClock::default();
         let _ = run_probe_loop(iterations, &clock, None);
