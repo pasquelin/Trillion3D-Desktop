@@ -615,6 +615,16 @@ impl NavList {
         }
     }
 
+    /// Where the page at `index` of the list at `rect` of `count` pages lies, scrolled as it is.
+    pub(crate) fn line_rect(
+        &self,
+        look: &Look,
+        rect: Rect,
+        (count, index): (usize, usize),
+    ) -> Rect {
+        Self::line(&self.rows(look, rect, count), look, index)
+    }
+
     /// What the pointer looks like over `point` of the list at `rect` of `count` pages: the hand
     /// over a page, the arrow elsewhere.
     pub(crate) fn cursor_at(

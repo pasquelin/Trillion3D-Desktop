@@ -1354,14 +1354,8 @@ impl EditorWindow {
                 }
                 found?
             }
-            (Part::Kind(index), Content::NewDocument { .. }) => {
-                let inset = look.nav.1;
-                Rect::new(
-                    layout.nav.x + inset,
-                    layout.nav.y + inset + look.control * i64::try_from(index).ok()?,
-                    layout.nav.w - 2 * inset,
-                    look.control,
-                )
+            (Part::Kind(index), Content::NewDocument { nav, .. }) => {
+                nav.line_rect(look, layout.nav, (NEW_KIND_COUNT, index))
             }
             (Part::Cancel, Content::NewDocument { .. }) => layout.buttons[CANCEL],
             (Part::Project, Content::NewDocument { .. }) => layout.project,

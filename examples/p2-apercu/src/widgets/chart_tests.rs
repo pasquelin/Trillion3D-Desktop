@@ -939,6 +939,31 @@ fn a_category_is_chosen_by_click_and_by_arrows() {
     );
 }
 
+/// The list says where each of its lines lies, scrolled as it is: a click at the middle of the
+/// place it gives chooses that line, the list scrolled or not.
+#[test]
+fn a_category_lies_where_the_list_says_scrolled_or_not() {
+    let look = Look::chart(1.0);
+    // Room for three lines of eight: the list scrolls.
+    let rect = Rect::new(0, 0, look.nav.0, 2 * look.nav.1 + 3 * look.control);
+    let items: [(Option<Icon>, &str); 8] = [(None, "Une"); 8];
+    let mut nav = NavList::default();
+    let middle = |line: Rect| ((line.x + line.w / 2) as f32, (line.y + line.h / 2) as f32);
+    let click = |nav: &mut NavList, at: (f32, f32), chosen: usize| {
+        nav.event(Event::Down(at, NONE), &look, rect, (&items, chosen));
+        nav.event(Event::Up(at, NONE), &look, rect, (&items, chosen))
+    };
+    let second = nav.line_rect(&look, rect, (8, 1));
+    assert_eq!(click(&mut nav, middle(second), 0), Intent::Chosen(1));
+    // The arrows walk down to the last, the list scrolling to show it.
+    for chosen in 1..7 {
+        let _ = nav.event(Event::Key(Key::Down, NONE), &look, rect, (&items, chosen));
+    }
+    let last = nav.line_rect(&look, rect, (8, 7));
+    assert!(last.bottom() <= rect.bottom(), "in view: {last:?}");
+    assert_eq!(click(&mut nav, middle(last), 0), Intent::Chosen(7));
+}
+
 #[test]
 fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
     let (look, text) = (Look::chart(1.0), text(1.0));
