@@ -167,7 +167,7 @@ pub(crate) struct ApplyCounters {
 /// The queues of companions the plan filled in the lane of a block, and the count of those it
 /// made there.
 #[derive(Default)]
-pub(crate) struct CompanionsFilled {
+struct CompanionsFilled {
     /// The types whose queue took its first value from the plan.
     keys: Vec<ComponentKey>,
     /// The queues the plan made in the lane.
@@ -3243,69 +3243,48 @@ mod tests {
         Ok(())
     }
 
-    /// Five types and two events of the module `early`, as many of the module `late`: queues
-    /// a rekey forgets, and queues made after it.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.ash")]
-    struct Ash(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.dust")]
-    struct Dust(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.soot")]
-    struct Soot(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.smoke")]
-    struct Smoke(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.glow")]
-    struct Glow(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.hue")]
-    struct Hue(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.tint")]
-    struct Tint(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.shade")]
-    struct Shade(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.ember")]
-    struct Ember(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.haze")]
-    struct Haze(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.puff")]
-    struct Puff(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "early.crack")]
-    struct Crack(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.chime")]
-    struct Chime(u32);
-    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "late.bell")]
-    struct Bell(u32);
+    /// A type of component of the tests, of the name `$name`, holding a number.
+    macro_rules! test_component {
+        ($ty:ident, $name:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $name)]
+            struct $ty(u32);
 
-    impl Component for Ember {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Ember>();
+            impl Component for $ty {
+                const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$ty>();
+            }
+        };
     }
-    impl Component for Haze {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Haze>();
+
+    /// A type of event of the tests, of the name `$name`, holding a number.
+    macro_rules! test_event {
+        ($ty:ident, $name:literal) => {
+            #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+            #[reflect(name = $name)]
+            struct $ty(u32);
+
+            impl crate::Event for $ty {
+                const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<$ty>();
+            }
+        };
     }
-    impl crate::Event for Puff {
-        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Puff>();
-    }
-    impl crate::Event for Crack {
-        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Crack>();
-    }
-    impl crate::Event for Chime {
-        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Chime>();
-    }
-    impl crate::Event for Bell {
-        const DECL: &'static crate::EventDecl = &crate::EventDecl::of::<Bell>();
-    }
+
+    // Five types and two events of the module `early`, as many of the module `late`: queues
+    // a rekey forgets, and queues made after it.
+    test_component!(Ash, "early.ash");
+    test_component!(Dust, "early.dust");
+    test_component!(Soot, "early.soot");
+    test_component!(Smoke, "early.smoke");
+    test_component!(Ember, "early.ember");
+    test_event!(Puff, "early.puff");
+    test_event!(Crack, "early.crack");
+    test_component!(Glow, "late.glow");
+    test_component!(Hue, "late.hue");
+    test_component!(Tint, "late.tint");
+    test_component!(Shade, "late.shade");
+    test_component!(Haze, "late.haze");
+    test_event!(Chime, "late.chime");
+    test_event!(Bell, "late.bell");
 
     static EARLY_EVENTS: crate::ResourceSet = crate::ResourceSet {
         module: "early",
@@ -3318,31 +3297,6 @@ mod tests {
         resources: &[],
         events: &[<Chime as crate::Event>::DECL, <Bell as crate::Event>::DECL],
     };
-
-    impl Component for Ash {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Ash>();
-    }
-    impl Component for Dust {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Dust>();
-    }
-    impl Component for Soot {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Soot>();
-    }
-    impl Component for Smoke {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Smoke>();
-    }
-    impl Component for Glow {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Glow>();
-    }
-    impl Component for Hue {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Hue>();
-    }
-    impl Component for Tint {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tint>();
-    }
-    impl Component for Shade {
-        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Shade>();
-    }
 
     static EARLY_TYPES: ComponentSet = ComponentSet {
         module: "early",
