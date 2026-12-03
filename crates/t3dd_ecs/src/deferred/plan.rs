@@ -683,9 +683,13 @@ impl World {
         }
         self.apply.applied.clear();
         self.apply.planned = false;
-        // The references the nodes of store left (a field the value had not): refused.
-        let skipped = self.cells.deferred.refs_skipped.swap(0, Ordering::AcqRel);
-        self.apply.count_refused(skipped);
+        // The references the nodes of store left (a field the value had not): refused. Read
+        // before it is exchanged: an application rarely leaves one.
+        let skipped = &self.cells.deferred.refs_skipped;
+        if skipped.load(Ordering::Acquire) > 0 {
+            let skipped = skipped.swap(0, Ordering::AcqRel);
+            self.apply.count_refused(skipped);
+        }
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
