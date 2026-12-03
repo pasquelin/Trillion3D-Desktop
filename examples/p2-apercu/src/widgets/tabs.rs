@@ -652,7 +652,6 @@ impl NavList {
     ) -> NavIntent {
         let count = pages.count();
         let content = self.rows(look, rect, count).content();
-        let keys = (Key::Down, Key::Up);
         if self
             .scroll
             .event(event, look, Self::view(look, rect), content)
@@ -660,9 +659,7 @@ impl NavList {
             // Scrolled under a pointer that stays: the page under it is another one.
             if let Event::Wheel(point, _) = event {
                 let rows = self.rows(look, rect, count);
-                let under = |point| Self::under(&rows, look, point);
-                let moved = Event::Move(point, super::Mods::NONE);
-                self.choice.event_under(moved, (count, under), chosen, keys);
+                self.choice.light(Self::under(&rows, look, point));
             }
             return NavIntent::None;
         }
@@ -699,13 +696,16 @@ impl NavList {
             self.choice.let_go();
             return NavIntent::None;
         }
-        match self.choice.event_under(event, (count, under), chosen, keys) {
+        match self
+            .choice
+            .event_under(event, (count, under), chosen, (Key::Down, Key::Up))
+        {
             Intent::Chosen(index) => {
                 if matches!(event, Event::Key(..)) {
                     let offset = rows.reveal(index);
                     if offset != rows.offset {
                         // Scrolled under a pointer the keys do not know: no page stays lit.
-                        self.choice.put_out();
+                        self.choice.light(None);
                     }
                     self.scroll.offset = offset;
                 }

@@ -1231,8 +1231,8 @@ fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its
     let last = 10 * look.control - 4 * look.control;
     let over_rows = (50.0, (2 * look.control) as f32);
     let mut table = Table::default();
-    let wheel = |table: &mut Table, down| {
-        let event = Event::Wheel(over_rows, down);
+    let wheel = |table: &mut Table, at, down| {
+        let event = Event::Wheel(at, down);
         assert_eq!(
             table.event(event, &look, rect, (&COLUMNS, &TenFiles)),
             TableIntent::None
@@ -1241,27 +1241,20 @@ fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its
     };
     // A slow touchpad: less than a pixel each time, kept to the fraction.
     for _ in 0..3 {
-        wheel(&mut table, 0.4);
+        wheel(&mut table, over_rows, 0.4);
     }
     assert_eq!(table.offset(), 1, "1.2 pixels scrolled");
-    assert_eq!(wheel(&mut table, 1_000_000.0), last);
-    assert_eq!(wheel(&mut table, 1.0), last);
-    assert_eq!(wheel(&mut table, -1_000_000.0), 0);
+    assert_eq!(wheel(&mut table, over_rows, 1_000_000.0), last);
+    assert_eq!(wheel(&mut table, over_rows, 1.0), last);
+    assert_eq!(wheel(&mut table, over_rows, -1_000_000.0), 0);
     // Over the head too, as a list with columns.
     let over_head = (50.0, (look.control / 2) as f32);
-    table.event(
-        Event::Wheel(over_head, 10.0),
-        &look,
-        rect,
-        (&COLUMNS, &TenFiles),
+    assert_eq!(
+        wheel(&mut table, over_head, 10.0),
+        10,
+        "the wheel over the head"
     );
-    assert_eq!(table.offset(), 10, "the wheel over the head");
-    table.event(
-        Event::Wheel(over_head, -10.0),
-        &look,
-        rect,
-        (&COLUMNS, &TenFiles),
-    );
+    wheel(&mut table, over_head, -10.0);
     // Fewer rows than the view holds: nothing to scroll.
     let mut short = Table::default();
     short.event(

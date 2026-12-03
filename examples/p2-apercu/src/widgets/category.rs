@@ -225,12 +225,6 @@ impl Shelves {
         }
     }
 
-    /// Its place and its bar: what time passing may change of what it shows (two equal draw the
-    /// same).
-    pub(crate) fn bar(&self) -> Scroller {
-        self.scroll
-    }
-
     /// The words searched: the tests read them.
     #[cfg(test)]
     pub(crate) fn query(&self) -> &str {

@@ -125,7 +125,7 @@ impl Grip {
     }
 
     /// The pointer moved over the window, or dragged out of it: its point is known again.
-    pub(crate) fn moved(&mut self) {
+    fn moved(&mut self) {
         self.left = false;
     }
 
@@ -252,6 +252,12 @@ impl Pane {
     /// go.
     pub(crate) fn close(self, gpu: &mut Gpu) -> Result<(), String> {
         self.presenter.close(gpu)
+    }
+
+    /// The pointer moved over it, or dragged out of it, to `at`: its point is known again.
+    pub(crate) fn pointer_moved(&mut self, at: (f64, f64)) {
+        self.cursor = Some(at);
+        self.grip.moved();
     }
 
     /// Its identity among the windows of the loop.

@@ -3536,10 +3536,11 @@ impl Running {
         };
         let look = &self.inputs.look;
         let asked = window.event(event, (&self.text, look), &self.session.editor.modules);
-        // Time passing that changed nothing it shows asks no image.
-        self.woken |= !matches!(event, widgets::Event::Tick(_)) || window.pane.stale;
+        // Time passing that changed nothing it shows asks no image, nor another pointer.
+        let changed = !matches!(event, widgets::Event::Tick(_)) || window.pane.stale;
+        self.woken |= changed;
         // The pointer as the control under it says, after what the event changed.
-        if let Some(at) = window.pane.cursor {
+        if changed && let Some(at) = window.pane.cursor {
             let shape = window.cursor_at((&self.text, look), (at.0 as f32, at.1 as f32));
             window.pane.follow_pointer(shape);
         }
@@ -3672,17 +3673,15 @@ impl Running {
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         // Time passing alone draws it again only when one of its bars shows or hides.
         let drawn = !matches!(event, widgets::Event::Tick(_)) || config.bars() != bars;
-        if let Some(pane) = self.settings_pane.as_mut().filter(|_| drawn) {
-            pane.stale = true;
-        }
-        // The pointer as the piece under it says, after what the event changed.
-        if let Some(pane) = self.settings_pane.as_mut()
-            && let Some(at) = pane.cursor
-        {
-            let point = (at.0 as f32, at.1 as f32);
-            pane.follow_pointer(config.cursor_at((&self.text, &self.inputs.look), point));
-        }
         if drawn {
+            if let Some(pane) = self.settings_pane.as_mut() {
+                pane.stale = true;
+                // The pointer as the piece under it says, after what the event changed.
+                if let Some(at) = pane.cursor {
+                    let point = (at.0 as f32, at.1 as f32);
+                    pane.follow_pointer(config.cursor_at((&self.text, &self.inputs.look), point));
+                }
+            }
             self.woken = true;
             self.surface.touch();
         }
@@ -4770,29 +4769,20 @@ impl Running {
     }
 
     /// When the bars shown by a scroll are due: the clock is given to every control whose bar
-    /// may show (the panel of things to place, the window of settings, the other windows), which
-    /// are drawn again.
+    /// may show (the panel of things to place, the tree, the folders, the list of files, the
+    /// window of settings, the other windows); each draws itself again only if its bar hides, so
+    /// no image comes when no bar was showing.
     fn hide_bars(&mut self, now: Instant) {
         if self.bars_due.is_none_or(|due| due > now) {
             return;
         }
         self.bars_due = None;
         let tick = self.tick();
-        // Each list draws itself again only if its bar hides (the tree, the folders, the list of
-        // files, the settings and the windows of the editor say so themselves): no image when
-        // no bar was showing.
-        let shelves = self.inputs.shelves.bar();
         self.give_shelves(tick);
-        if self.inputs.shelves.bar() != shelves {
-            self.layer_stale = true;
-            self.woken = true;
-        }
         self.give_tree(tick);
         self.give_folders(tick);
         self.give_file_list(tick);
-        if self.config.is_some() {
-            self.give_settings(tick);
-        }
+        self.give_settings(tick);
         for index in 0..self.windows.len() {
             self.give_window(index, tick);
         }
@@ -6624,8 +6614,7 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(pane) = running.settings_pane.as_mut() {
-                    pane.cursor = Some(point);
-                    pane.grip.moved();
+                    pane.pointer_moved(point);
                 }
                 running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
             }
@@ -6890,8 +6879,7 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(window) = running.windows.get_mut(index) {
-                    window.pane.cursor = Some(point);
-                    window.pane.grip.moved();
+                    window.pane.pointer_moved(point);
                 }
                 running.give_window(
                     index,

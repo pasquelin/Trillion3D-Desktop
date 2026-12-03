@@ -30,10 +30,11 @@ impl Choice {
         self.down = None;
     }
 
-    /// Puts out the answer under the pointer, the press kept: the answers moved under a pointer
-    /// whose place is not known (scrolled by the keys).
-    pub(crate) fn put_out(&mut self) {
-        self.hover = None;
+    /// Lights `hover` as the answer under the pointer, the press kept: the answers moved under a
+    /// pointer that stays (scrolled by the wheel), or under one whose place is not known (by the
+    /// keys: `None`).
+    pub(crate) fn light(&mut self, hover: Option<usize>) {
+        self.hover = hover;
     }
 
     /// The answer under the pointer.
