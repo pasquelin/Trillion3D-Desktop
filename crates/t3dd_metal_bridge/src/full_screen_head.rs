@@ -701,8 +701,9 @@ pub fn release_full_screen_head(
 /// screen, `toggleFullScreen` sent to it, and `true`; otherwise nothing, and `false` (sent out of
 /// the full screen, the message would enter it). An exit so asked is one of AppKit: winit says the
 /// window out of the full screen only at the end of its animation. A view without a window, and a
-/// view of UIKit, answer `false`, touching nothing. Three messages (the window of the view, its
-/// style, the message), no allocation.
+/// view of UIKit, answer `false`, touching nothing. Four messages in the full screen (the class of
+/// the view checked, its window, its style, the message), three out of it, two for a view without
+/// a window; no allocation.
 ///
 /// Refused, before any message: a handle of another kind than AppKit or UIKit, or a view of
 /// another class (`gpu.surface.window_kind_unsupported`).
