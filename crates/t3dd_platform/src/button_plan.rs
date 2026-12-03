@@ -1524,14 +1524,26 @@ mod tests {
         assert_eq!(write.origins_pt, [None; BUTTONS]);
         assert!(!write.hide_bar && !write.grey_minimise);
 
-        // No bar found: nothing written on a bar, nothing given back.
+        // No bar found: nothing written on a bar, nothing given back, whatever the head holds;
+        // with a bar held, the boundary reads it as sharing no part with the bar found (none).
+        let held_alone = HeldBarReading::Held {
+            same_window: false,
+            same_content: false,
+            kept: SHOWN,
+        };
         for bar in [DetachedBarReading::NotFound, DetachedBarReading::InWindow] {
-            let reading = HeadReading { bar, ..second };
-            assert_eq!(
-                HeadOnRow::new(ROW, TOLERANCE).first(&reading),
-                HeadDecision::Keep,
-                "{bar:?}"
-            );
+            for held_bar in [second.held_bar, held_alone, HeldBarReading::None] {
+                let reading = HeadReading {
+                    bar,
+                    held_bar,
+                    ..second
+                };
+                assert_eq!(
+                    HeadOnRow::new(ROW, TOLERANCE).first(&reading),
+                    HeadDecision::Keep,
+                    "{bar:?}, {held_bar:?}"
+                );
+            }
         }
     }
 
