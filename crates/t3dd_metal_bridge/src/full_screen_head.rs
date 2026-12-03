@@ -1274,15 +1274,25 @@ mod tests {
     }
 
     /// Our window in full screen: buttons that may refuse to move, a factory that may refuse, the
-    /// bar found (its window and content view) or the reason none is.
+    /// bar the window's own close is in (its window and content view) or the reason none is found.
+    ///
+    /// Its search by kind does what AppKit does (presentation.md 16.16 (a), the original buttons
+    /// kept by the head): the window's own button while it is in our window (case A); a button of
+    /// the head of that kind once it is in the content view and the window's own is out of our
+    /// window (case C); the window's own, out of our window, while no button of the head is there
+    /// (case B). A close of the head read for the window's own is in our window.
     struct Double {
         state: State,
         found: Option<(usize, usize)>,
         elsewhere: BarRead,
         factory_refuses: bool,
         buttons_stay: bool,
+        /// AppKit let the window's own buttons go: the references a head keeps give nothing.
+        originals_gone: bool,
         /// The window's own buttons, as the call read them.
         adopted: [usize; BUTTONS],
+        /// The searches by kind.
+        searches: core::cell::Cell<usize>,
         reads: core::cell::Cell<usize>,
         writes: usize,
     }
@@ -1304,10 +1314,23 @@ mod tests {
                 elsewhere: BarRead::NotFound,
                 factory_refuses: false,
                 buttons_stay: false,
+                originals_gone: false,
                 adopted: ORIGINALS,
+                searches: core::cell::Cell::new(0),
                 reads: core::cell::Cell::new(0),
                 writes: 0,
             }
+        }
+
+        /// A button made by the factory, not one of the window's own.
+        fn made(&self, button: usize) -> bool {
+            button < self.state.frames.len()
+        }
+
+        /// The bar the guard finds on the close the call read: none on a close of the head, which
+        /// is in our window.
+        fn found_bar(&self) -> Option<(usize, usize)> {
+            self.found.filter(|_| !self.made(self.adopted[CLOSE]))
         }
 
         fn read(&self) {
@@ -1339,11 +1362,23 @@ mod tests {
         type Side = Self;
 
         fn search(&self) -> Option<[usize; BUTTONS]> {
-            Some(ORIGINALS)
+            self.searches.set(self.searches.get() + 1);
+            if self.found.is_none() && self.elsewhere == BarRead::InWindow {
+                return Some(ORIGINALS);
+            }
+            Some(core::array::from_fn(|kind| {
+                let of_the_head = self
+                    .state
+                    .views
+                    .iter()
+                    .copied()
+                    .find(|view| self.made(*view) && *view % BUTTONS == kind);
+                of_the_head.unwrap_or(ORIGINALS[kind])
+            }))
         }
 
         fn load(&self, kept: &[usize; BUTTONS]) -> Option<[usize; BUTTONS]> {
-            Some(*kept)
+            (!self.originals_gone).then_some(*kept)
         }
 
         fn adopt(self, originals: [usize; BUTTONS]) -> Result<Self, HeadAnswer> {
@@ -1369,17 +1404,28 @@ mod tests {
 
         fn originals(&self) -> [RectPt; BUTTONS] {
             self.read();
-            SYSTEM
+            core::array::from_fn(|kind| {
+                let button = self.adopted[kind];
+                if self.made(button) {
+                    self.state.frames[button]
+                } else {
+                    SYSTEM[kind]
+                }
+            })
         }
 
         fn bar_found(&self) -> BarRead {
             self.read();
-            self.found.map_or(self.elsewhere, |(window, content)| {
-                BarRead::Guarded(BarValues {
-                    hidden: self.state.contents[content],
-                    ignores_mouse: self.state.windows[window],
+            if self.made(self.adopted[CLOSE]) {
+                return BarRead::InWindow;
+            }
+            self.found_bar()
+                .map_or(self.elsewhere, |(window, content)| {
+                    BarRead::Guarded(BarValues {
+                        hidden: self.state.contents[content],
+                        ignores_mouse: self.state.windows[window],
+                    })
                 })
-            })
         }
 
         fn bar_held(&self) -> HeldBarRead {
@@ -1388,8 +1434,8 @@ mod tests {
                 .held
                 .map_or(HeldBarRead::None, |(window, content, kept)| {
                     HeldBarRead::Held {
-                        same_window: self.found.is_some_and(|found| found.0 == window),
-                        same_content: self.found.is_some_and(|found| found.1 == content),
+                        same_window: self.found_bar().is_some_and(|found| found.0 == window),
+                        same_content: self.found_bar().is_some_and(|found| found.1 == content),
                         kept,
                     }
                 })
@@ -1476,7 +1522,7 @@ mod tests {
 
         fn set_bar(&mut self, values: BarValues) {
             self.writes += 1;
-            if let Some((window, content)) = self.found {
+            if let Some((window, content)) = self.found_bar() {
                 self.state.contents[content] = values.hidden;
                 self.state.windows[window] = values.ignores_mouse;
             }
@@ -1496,7 +1542,7 @@ mod tests {
         }
 
         fn keep_bar(&mut self, before: BarValues) {
-            if let Some((window, content)) = self.found {
+            if let Some((window, content)) = self.found_bar() {
                 self.state.held = Some((window, content, before));
             }
         }
@@ -1826,6 +1872,146 @@ mod tests {
             kept: SHOWN,
         };
         assert_eq!((read.made, read.held_bar), (false, same));
+    }
+
+    /// `originals_kept_from_the_call_that_made_the_buttons`: a first call looks for the window's
+    /// own buttons by their kind, makes the head's and holds, keeping the references to the
+    /// window's; a second call reads them through those references: its plan gets the frames of
+    /// the window's own, the bar found by the guard is the one held, the answer is `Held { bar:
+    /// Hidden, wrote: false }`, and nothing is looked for by its kind. Red if the window's buttons
+    /// are looked for by their kind at every call (the head's close found instead, in our window).
+    #[test]
+    fn originals_kept_from_the_call_that_made_the_buttons() {
+        let mut double = Double::new();
+        let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
+        assert!(
+            matches!(
+                answer,
+                Ok(HeadAnswer::Held {
+                    bar: BarState::Hidden,
+                    wrote: true,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(
+            double.searches.get(),
+            1,
+            "the first call looked for nothing"
+        );
+        let held = made.unwrap_or_else(|| panic!("no buttons held"));
+        assert_eq!(held.originals, ORIGINALS, "another button kept");
+
+        double.searches.set(0);
+        double.writes = 0;
+        let mut keep = TestPlan::answering(HeadStep::Keep);
+        let (answer, _) = call(&mut double, &mut keep, Some(&held));
+        let read = keep
+            .read
+            .unwrap_or_else(|| panic!("the plan was not asked"));
+        assert_eq!(
+            read.system_buttons_pt, SYSTEM,
+            "the plan got the frames of other buttons than the window's own"
+        );
+        assert_eq!(read.bar, BarRead::Guarded(HIDDEN));
+        let same = HeldBarRead::Held {
+            same_window: true,
+            same_content: true,
+            kept: SHOWN,
+        };
+        assert_eq!(read.held_bar, same);
+        let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
+        assert_eq!(
+            answer,
+            Ok(HeadAnswer::Held {
+                buttons_pt,
+                bar: BarState::Hidden,
+                wrote: false
+            })
+        );
+        assert_eq!(double.searches.get(), 0, "looked for by their kind");
+        assert_eq!(double.writes, 0);
+    }
+
+    /// `originals_gone_unheld_writes_nothing`: a reference the head keeps gives nothing:
+    /// `Unheld { SystemButtonsGone }`, nothing looked for by its kind, nothing else read, the plan
+    /// not asked, nothing written. Red if the call falls back on the search by kind (it finds the
+    /// head's buttons and holds, `InWindow`), or answers `NoButtons`.
+    #[test]
+    fn originals_gone_unheld_writes_nothing() {
+        let mut double = Double::new();
+        let (_, made) = call(&mut double, &mut TestPlan::writing(), None);
+        let held = made.unwrap_or_else(|| panic!("no buttons held"));
+        double.originals_gone = true;
+        double.searches.set(0);
+        double.reads.set(0);
+        double.writes = 0;
+        let before = double.state.clone();
+        let mut plan = TestPlan::writing();
+        let (answer, again) = call(&mut double, &mut plan, Some(&held));
+        let why = UnheldWhy::SystemButtonsGone;
+        assert_eq!(answer, Ok(HeadAnswer::Unheld { why }));
+        assert!(again.is_none(), "buttons given out");
+        assert!(plan.read.is_none(), "the plan was asked");
+        assert_eq!(double.searches.get(), 0, "looked for by their kind");
+        assert_eq!(double.reads.get(), 0, "read after a reference gave nothing");
+        assert_eq!((double.writes, &double.state), (0, &before));
+    }
+
+    /// `originals_kept_through_the_animated_entry`: a first call while the window's own close is
+    /// still in our window (the animation of the entry) holds, `InWindow`, and keeps the references
+    /// all the same; AppKit then puts the window's buttons in a detached bar; the second call finds
+    /// the bar through them and hides it: `Held { bar: Hidden, wrote: true }`, the plan getting the
+    /// frames of the window's own. It proves the logic of the bridge, not what AppKit does. Red if
+    /// the references are kept only when the bar is found, as those of the bar are.
+    #[test]
+    fn originals_kept_through_the_animated_entry() {
+        let mut double = Double::new();
+        double.found = None;
+        double.elsewhere = BarRead::InWindow;
+        let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
+        assert!(
+            matches!(
+                answer,
+                Ok(HeadAnswer::Held {
+                    bar: BarState::InWindow,
+                    wrote: true,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+        let held = made.unwrap_or_else(|| panic!("no buttons held"));
+
+        double.found = Some((FIRST, FIRST));
+        double.searches.set(0);
+        let mut plan = TestPlan::writing();
+        let (answer, _) = call(&mut double, &mut plan, Some(&held));
+        assert!(
+            matches!(
+                answer,
+                Ok(HeadAnswer::Held {
+                    bar: BarState::Hidden,
+                    wrote: true,
+                    ..
+                })
+            ),
+            "{answer:?}"
+        );
+        let read = plan
+            .read
+            .unwrap_or_else(|| panic!("the plan was not asked"));
+        assert_eq!(
+            read.system_buttons_pt, SYSTEM,
+            "the plan got the frames of other buttons than the window's own"
+        );
+        assert!(
+            double.state.contents[FIRST] && double.state.windows[FIRST],
+            "the bar not hidden"
+        );
+        assert_eq!(double.state.held, Some((FIRST, FIRST, SHOWN)));
+        assert_eq!(double.searches.get(), 0, "looked for by their kind");
     }
 
     /// The guard does not hold (no bar, or our close button in our window): the buttons are held,
