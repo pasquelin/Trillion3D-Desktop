@@ -511,13 +511,13 @@ impl SettingsBuilder {
         // raise it; each list is judged again at the cap resolved, once the settings of the
         // registry are.
         registry.own.max_list_items = LIST_ITEMS_MOST;
-        let dense_lists = registry.install_files(self.files, &mut report);
+        let held_lists = registry.install_files(self.files, &mut report);
         step_done("files");
         // The settings of the registry alone first: the command line, the profiles and the
         // limits read them. Then the command line, then everything, then what depends on the
         // shape of the files, then everything again.
         registry.settle_own(&order);
-        registry.refuse_lists_past_cap(&dense_lists, &mut report);
+        registry.refuse_lists_past_cap(held_lists, &mut report);
         step_done("first resolution");
         registry.take_command_line(&self.command_line)?;
         step_done("command line");
@@ -1068,14 +1068,15 @@ impl SettingsRegistry {
     }
 
     /// Makes the dense stores and installs the files, in a fixed order: the project, the
-    /// platforms by name, the files of profiles by path, the user, the session. The lists that
-    /// go into a store by key, with the file each comes from: such a store keeps no path.
+    /// platforms by name, the files of profiles by path, the user, the session. The entries of
+    /// a list setting the user and the session give, held with the file each comes from (a
+    /// store by key keeps no path), in the order of the files: they go in once judged.
     fn install_files(
         &mut self,
         mut files: Vec<ParsedSettingsFile>,
         report: &mut FreezeReport,
-    ) -> Vec<DenseList> {
-        let mut dense_lists = Vec::new();
+    ) -> Vec<HeldList> {
+        let mut held_lists = Vec::new();
         let count = self.settings.len();
         self.session = vec![None; count];
         self.user = vec![None; count];
@@ -1109,25 +1110,28 @@ impl SettingsRegistry {
             }
             let mut snapshot = prepared.snapshot;
             if matches!(prepared.layer, FileLayer::User | FileLayer::Session) {
-                let path = || {
-                    snapshot
-                        .origin
-                        .as_ref()
-                        .map_or_else(Box::default, |origin| origin.path.clone())
-                };
-                dense_lists.extend(
-                    snapshot
-                        .values
-                        .iter()
-                        .filter(|(_, entry)| {
-                            matches!(entry.value, EntryValue::Value(SettingValue::List(_)))
-                        })
-                        .map(|(key, _)| DenseList {
-                            session: prepared.layer == FileLayer::Session,
-                            key: *key,
-                            path: path(),
-                        }),
-                );
+                // The entries of a list setting wait for the cap, in the order of the files: no
+                // setting of the registry is a list, so none of them is read before.
+                let path = snapshot
+                    .origin
+                    .as_ref()
+                    .map_or_else(Box::default, |origin| origin.path.clone());
+                let session = prepared.layer == FileLayer::Session;
+                for (key, entry) in core::mem::take(&mut snapshot.values) {
+                    if self
+                        .info(key)
+                        .is_some_and(|info| info.kind.shape == Shape::List)
+                    {
+                        held_lists.push(HeldList {
+                            session,
+                            key,
+                            path: path.clone(),
+                            entry,
+                        });
+                    } else {
+                        snapshot.values.push((key, entry));
+                    }
+                }
             }
             match prepared.layer {
                 FileLayer::Project => self.project = snapshot,
@@ -1166,14 +1170,15 @@ impl SettingsRegistry {
         }
         self.platforms
             .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-        dense_lists
+        held_lists
     }
 
     /// Refuses each list a file gave past the cap of every list resolved, with the code and the
-    /// message of a refused entry, at its place: the files were judged at the most the cap
-    /// admits, before it was resolved. `dense_lists` says where the lists of the stores by key
-    /// come from.
-    fn refuse_lists_past_cap(&mut self, dense_lists: &[DenseList], report: &mut FreezeReport) {
+    /// message of a refused entry, at its place, naming its own file: the files were judged at
+    /// the most the cap admits, before it was resolved. `held_lists`, the entries of a list
+    /// setting of the user and of the session, go in in the order of their files, each judged in
+    /// its own: one refused leaves the entry of a file before it, as a launch always did.
+    fn refuse_lists_past_cap(&mut self, held_lists: Vec<HeldList>, report: &mut FreezeReport) {
         let cap = self.own.max_list_items;
         let index = &self.index;
         let snapshots = core::iter::once(&mut self.project)
@@ -1186,22 +1191,19 @@ impl SettingsRegistry {
         for snapshot in snapshots {
             refuse_in_snapshot(index, snapshot, cap, report);
         }
-        for list in dense_lists {
+        for list in held_lists {
+            if entry_past_cap(&list.entry.value, cap) {
+                let error = list_refusal(index, list.key, &list.entry);
+                report.file_errors.push((list.path, error));
+                continue;
+            }
             let store = if list.session {
                 &mut self.session
             } else {
                 &mut self.user
             };
-            let Some(slot) = store.get_mut(list.key.index()) else {
-                continue;
-            };
-            if slot
-                .as_ref()
-                .is_some_and(|entry| entry_past_cap(&entry.value, cap))
-                && let Some(entry) = slot.take()
-            {
-                let error = list_refusal(index, list.key, &entry);
-                report.file_errors.push((list.path.clone(), error));
+            if let Some(slot) = store.get_mut(list.key.index()) {
+                *slot = Some(list.entry);
             }
         }
     }
@@ -1576,15 +1578,17 @@ fn layer_rank(layer: FileLayer) -> u8 {
     }) as u8
 }
 
-/// A list a file of the player or of the session gave, and that file: its store, by key,
-/// keeps no path.
-struct DenseList {
+/// The entry of a list setting a file of the player or of the session gave, and that file
+/// (its store, by key, keeps no path): held at the freeze until the cap is resolved.
+struct HeldList {
     /// Of the session; of the player otherwise.
     session: bool,
     /// Its setting.
     key: SettingKey,
     /// Its file.
     path: Box<str>,
+    /// The entry.
+    entry: SourceEntry,
 }
 
 /// Removes from `snapshot` each list past `cap`, an error of its file each.

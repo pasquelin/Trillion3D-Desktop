@@ -398,3 +398,41 @@ fn a_project_file_that_lowers_the_list_cap_refuses_its_longer_list() {
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
     assert_eq!(notes_held(&registry), 512);
 }
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_session_list_past_the_cap_is_refused_in_its_own_file_and_the_one_before_stays() {
+    use t3dd_settings::FileLayer;
+    use t3dd_settings::file::{FileLimits, parse_player_file};
+
+    let index = index_with_choices();
+    let session = |path: &str, count: usize| {
+        let (_, json) = long_notes(count, None);
+        let text =
+            format!("{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"pick.notes\":{json}}}}}");
+        let origin = crate::common::origin(FileLayer::Session, path, &text);
+        parse_player_file(&text, origin, &index, &own(), &FileLimits::default()).0
+    };
+    // The project lowers the cap to 512; two files of the session give the notes, the last one
+    // past that cap.
+    let (toml, _) = long_notes(0, Some(512));
+    let mut builder = crate::common::builder_with_choices();
+    builder.add_source_file(crate::common::project(&toml, &index));
+    builder.add_source_file(session("session/a.json", 10));
+    builder.add_source_file(session("session/b.json", 800));
+    let (registry, report) = match builder.freeze() {
+        Ok(frozen) => frozen,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    // The refusal names the file of the list refused; the list of the file before it stays.
+    let refused: Vec<_> = report
+        .file_errors
+        .iter()
+        .map(|(path, error)| (&**path, error.code.to_string()))
+        .collect();
+    assert_eq!(
+        refused,
+        [("session/b.json", String::from("setting.list_too_long"))]
+    );
+    assert_eq!(notes_held(&registry), 10);
+}
