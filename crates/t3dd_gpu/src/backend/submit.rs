@@ -501,8 +501,8 @@ pub trait SubmitBackend: Send + Sync {
 
     /// Wakes the wait of the watcher, from any thread, without a wait nor an allocation: the
     /// `wait_any` in progress returns `WaitOutcome::Woken` at once; posed while no wait is in
-    /// progress, it is kept, and the next wait returns `Woken` at once, once. Never final, unlike
-    /// a cut. Called by an arm or a wait of a tool lower than the value the watcher awaits, or of
+    /// progress, it is kept, and the next wait returns `Woken` at once, once. A wait that ends
+    /// on `Reached` may take a wake posed during it with it. Never final, unlike a cut. Called by an arm or a wait of a tool lower than the value the watcher awaits, or of
     /// a nearer deadline (§3.11).
     fn wake_wait(&self);
 

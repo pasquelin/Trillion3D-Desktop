@@ -2220,6 +2220,9 @@ impl SubmitBackend for ReferenceDevice {
                 return WaitOutcome::Cut;
             }
             if self.any_reached(armed) {
+                // A wake posed meanwhile is taken with it: what it was for was pushed before
+                // it, and the watcher reads it at its next turn.
+                self.execution.woken.store(false, Ordering::SeqCst);
                 return WaitOutcome::Reached;
             }
             // Taken once: a wake posed before the wait, or during it.

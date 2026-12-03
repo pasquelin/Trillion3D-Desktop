@@ -246,12 +246,16 @@ fn a_woken_wait_returns_once_and_is_not_final() {
     assert!(started.elapsed() < CUT_WITHIN, "{:?}", started.elapsed());
     reference.simulate_progress(MAIN, never);
     assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Reached);
-    // A cut goes before a wake posed with it.
+    // A wait that ends on its value takes a wake posed with it: the wait after it waits.
+    reference.wake_wait();
+    assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Reached);
     let later = reference.simulate_submission(MAIN);
     let armed = [NativeWait {
         queue: MAIN,
         value: later,
     }];
+    assert_eq!(reference.wait_any(&armed, short), WaitOutcome::TimedOut);
+    // A cut goes before a wake posed with it.
     reference.wake_wait();
     reference.cut_wait();
     assert_eq!(reference.wait_any(&armed, long), WaitOutcome::Cut);
