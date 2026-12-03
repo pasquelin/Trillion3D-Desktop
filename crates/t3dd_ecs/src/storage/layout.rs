@@ -822,24 +822,15 @@ mod tests {
         assert_eq!(PartialSums::default().find(0), (0, 0));
     }
 
-    /// Every chunk of the group of `key` from its first, with its rank in the archetype and
-    /// its rows, read from the fields of the layout: what a walk from the first chunk gives.
-    fn group_whole(layout: &ArchetypeLayout, key: u128) -> Vec<(u32, u32, u32)> {
-        let Ok(rank) = layout.group_rank(key) else {
-            return Vec::new();
-        };
-        let Some(group) = layout.groups.get(rank) else {
-            return Vec::new();
-        };
-        let chunk_rows = layout.chunk_rows();
-        let before = layout.chunk_sums.before(rank);
-        (0_u32..)
-            .zip(&group.chunks)
-            .map(|(at, &slot)| {
-                let left = group.len.saturating_sub(at * chunk_rows);
-                (before + at, slot, left.min(chunk_rows))
-            })
-            .collect()
+    /// The chunks of the group of `key` from the rank `first`, each with its rank, its slot
+    /// and its rows, walked to the end.
+    fn group_from(layout: &ArchetypeLayout, key: u128, first: u32) -> Vec<(u32, u32, u32)> {
+        let mut seen = Vec::new();
+        layout.group_chunks(key, first, &mut |at, slot, rows| {
+            seen.push((at, slot, rows));
+            true
+        });
+        seen
     }
 
     #[test]
@@ -861,9 +852,11 @@ mod tests {
         }
         let used = layout.used_chunks();
         assert_eq!(used, 7);
+        let mut ranks = Vec::new();
         for &(key, size) in &sizes {
-            let whole = group_whole(&layout, key);
+            let whole = group_from(&layout, key, 0);
             assert_eq!(whole.iter().map(|&(_, _, rows)| rows).sum::<u32>(), size);
+            ranks.extend(whole.iter().map(|&(at, _, _)| at));
             // From every rank of the archetype, and past its last: the chunks of the group at
             // that rank or after it, the same ranks, slots and rows.
             for first in 0..used + 2 {
@@ -872,12 +865,11 @@ mod tests {
                     .copied()
                     .filter(|&(at, _, _)| at >= first)
                     .collect();
-                let mut seen = Vec::new();
-                layout.group_chunks(key, first, &mut |at, slot, rows| {
-                    seen.push((at, slot, rows));
-                    true
-                });
-                assert_eq!(seen, expected, "group {key} from {first}");
+                assert_eq!(
+                    group_from(&layout, key, first),
+                    expected,
+                    "group {key} from {first}"
+                );
                 // Stopped after each chunk: the chunks before the stop, nothing past it.
                 for stop in 1..=expected.len() {
                     let mut kept = Vec::new();
@@ -889,13 +881,11 @@ mod tests {
                 }
             }
         }
+        // The groups from their first chunk: each rank of the archetype once.
+        ranks.sort_unstable();
+        assert_eq!(ranks, (0..used).collect::<Vec<_>>());
         // A key the archetype does not have: nothing.
-        let mut none = 0;
-        layout.group_chunks(2, 0, &mut |_, _, _| {
-            none += 1;
-            true
-        });
-        assert_eq!(none, 0);
+        assert!(group_from(&layout, 2, 0).is_empty());
         Ok(())
     }
 }

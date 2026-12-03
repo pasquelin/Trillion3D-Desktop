@@ -401,10 +401,6 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             self.checked = 0;
         }
         let archetypes = cells.archetypes.shared()?;
-        // None made since: nothing walked.
-        if archetypes.len() == self.checked {
-            return Ok(());
-        }
         for (id, archetype) in archetypes.iter_from(self.checked) {
             if self.matches(archetype) {
                 self.matched.push(Matched {

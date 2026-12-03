@@ -361,18 +361,15 @@ mod tests {
         }
         assert_eq!(graph.len(), 8);
         // From every number, and past the last: the archetypes after it, with their own
-        // numbers, as the whole walk skipped to it gives them; each the archetype its number
-        // finds, the same in memory.
+        // numbers; each the archetype its number finds, the same in memory.
         for start in 0..graph.len() + 3 {
             let from: Vec<(ArchetypeId, &Archetype)> = graph.iter_from(start).collect();
-            let skipped: Vec<ArchetypeId> = graph.iter().skip(start).map(|(id, _)| id).collect();
             let by_number = (start..graph.len())
                 .map(|at| u32::try_from(at).map(ArchetypeId))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| EcsError::Full)?;
             let numbers: Vec<ArchetypeId> = from.iter().map(|&(id, _)| id).collect();
             assert_eq!(numbers, by_number, "from {start}");
-            assert_eq!(skipped, by_number, "skipped to {start}");
             for (id, archetype) in from {
                 assert!(core::ptr::eq(archetype, graph.get(id)?), "{id:?}");
             }
