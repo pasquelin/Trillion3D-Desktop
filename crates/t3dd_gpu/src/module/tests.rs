@@ -1876,7 +1876,7 @@ fn a_memory_setting_changed_while_running_reaches_the_device() -> Outcome {
 /// asks, and those a service point asks for what it left, on a device of the reference backend
 /// the test reaches through the state of the module.
 mod objects_served {
-    use core::sync::atomic::{AtomicBool, AtomicU64};
+    use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
     use std::sync::Weak;
 
     use crate::queue::timeline::TimelinePoint;
@@ -1909,8 +1909,9 @@ mod objects_served {
     use crate::queue::QueueRole;
     use crate::reference::CaseContent;
     use crate::retire::tests::{
-        CreationStop, DEVICE_ENDED, EndLog, SYSTEM_ENDED, budget_read_from, buffer_desc,
-        ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes, reference, stopped_at, view_of,
+        CreationStop, DEVICE_ENDED, EndLog, RING_CHANGES, RING_NOT_MADE, SYSTEM_ENDED,
+        budget_read_from, buffer_desc, ends_noted_in, fill_the_retire_queue, heap_desc, own_bytes,
+        reference, ring_changes_refused_by, stopped_at, view_of,
     };
     use crate::settings::memory::{OBJECTS_LOWEST, RETIRE_CAPACITY_LOWEST};
 
@@ -3073,6 +3074,7 @@ mod objects_served {
         use crate::queue::QueueRole;
 
         let mut running = ServingHost::start(&P_OPENS)?;
+        let mut heard = Heard::of(&running.registry)?;
         let mut gate = running.gate()?;
         let device = Arc::clone(&running.device);
         let reference = crate::retire::tests::reference(&device);
@@ -3087,23 +3089,22 @@ mod objects_served {
         reference.hold_queue(main, true);
         let value = reference.simulate_submission(main);
         device.arm_submitted(main, value);
-        // The trim answers the bytes the ring gives back, and asks the lot that gives them.
+        // The trim answers the empty blocks it gave back, none here, and asks the lot that
+        // brings the ring back; twice before that lot, the same.
         let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
-        assert_eq!(
-            trimmed,
-            TrimReport {
-                given_back_bytes: (grown - set) * regions,
-                refused_blocks: 0,
-            }
-        );
-        // A second trim before the service point: the ring is asked already, its bytes are
-        // counted once.
+        assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
         let twice: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
-        assert_eq!(twice, TrimReport::default(), "the ring counted once");
+        assert_eq!(twice, TrimReport::default());
         assert!(running.asked());
+        heard.trimmed(&running.registry);
         running.lot();
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
         assert_eq!(ring.switched(), 2);
+        // The lot that brought it back says its bytes, once.
+        assert_eq!(
+            heard.trimmed(&running.registry),
+            [words(&[(grown - set) * regions, 0, 1])]
+        );
         // A lot asked meanwhile gives nothing back while the card holds the buffer, and nothing
         // asks the service before the card moves.
         if running.asked() {
@@ -3143,6 +3144,80 @@ mod objects_served {
         running.lot();
         assert!(!reference.read_content(grown_buffer, &mut |_| {}));
         assert_eq!(device.memory_status().taken_bytes, taken, "the budget");
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    /// The step of a change of the upload ring the devices of `ring_refusing` refuse.
+    static RING_REFUSAL: AtomicU8 = AtomicU8::new(RING_CHANGES);
+
+    /// A card whose changes of the upload ring a test refuses at `RING_REFUSAL`.
+    fn ring_refusing(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+        Ok(Box::new(ring_changes_refused_by(&RING_REFUSAL)))
+    }
+
+    static RING_REFUSED: GpuModule = GpuModule::new(&[realization(ring_refusing)], None);
+    static P_RING_REFUSED: PresentModule = present(&RING_REFUSED);
+
+    #[test]
+    fn a_refused_return_of_the_ring_announces_nothing() -> Outcome {
+        let mut running = ServingHost::start(&P_RING_REFUSED)?;
+        let mut heard = Heard::of(&running.registry)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let ring = device.upload_ring();
+        let set = grow_ring(&mut running)?;
+        let grown = ring.region_bytes();
+        let regions = u64::from(ring.regions() + ring.background_regions());
+        heard.trimmed(&running.registry);
+        // Its return refused by the realization: the answer counts no ring, the lot announces
+        // nothing, the refusal is counted, and the ring keeps its size.
+        RING_REFUSAL.store(RING_NOT_MADE, Ordering::SeqCst);
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(trimmed, TrimReport::default(), "the answer counts no ring");
+        running.lot();
+        let refused = heard.trimmed(&running.registry);
+        let switch_refused = ring.switch_refused();
+        let kept = ring.region_bytes();
+        // Allowed again, the return stays asked: the next lot brings it back and says its bytes.
+        RING_REFUSAL.store(RING_CHANGES, Ordering::SeqCst);
+        running.requester.request();
+        running.lot();
+        let given = heard.trimmed(&running.registry);
+        assert_eq!(refused, Vec::<Words>::new(), "nothing announced");
+        assert_eq!((switch_refused, kept), (1, grown));
+        assert_eq!(ring.region_bytes(), set, "back to the size of its setting");
+        assert_eq!(given, [words(&[(grown - set) * regions, 0, 1])]);
+        drop(device);
+        running.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_trim_of_the_ring_alone_asks_the_service() -> Outcome {
+        let mut running = ServingHost::start(&P_OPENS)?;
+        let mut gate = running.gate()?;
+        let device = Arc::clone(&running.device);
+        let ring = device.upload_ring();
+        let set = grow_ring(&mut running)?;
+        // The buffer the growth left given back by the lot it asked: an engine at rest, nothing
+        // asks the service.
+        if running.asked() {
+            running.lot();
+        }
+        assert!(!running.asked(), "at rest");
+        // No empty block, the ring grown: the answer is 0, and the lot that brings it back is
+        // asked all the same.
+        let trimmed: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(trimmed, TrimReport::default());
+        let asked = running.asked();
+        if asked {
+            running.lot();
+        }
+        let size = ring.region_bytes();
+        assert!(asked, "a trim of the ring alone asks the service");
+        assert_eq!(size, set, "back to the size of its setting");
         drop(device);
         running.stop();
         Ok(())

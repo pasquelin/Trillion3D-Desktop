@@ -1099,7 +1099,6 @@ mod set {
     };
     use crate::commands::refusal_without_state;
     use crate::commands::status::GpuState;
-    use crate::device::GpuDevice;
     use crate::memory::heap::TrimReport;
 
     /// The memory of the device: budget, use, pressure, blocks, resources, upload ring.
@@ -1254,9 +1253,11 @@ mod set {
     /// destruction is taken (given back to the system once every queue passed them, at the
     /// next service point, which it asks), and the blocks whose destruction was refused (the
     /// queue of retirements full, or the realization): they stay open, and a later trim takes
-    /// them again. An upload ring grown past the size of its setting goes back to it at that
-    /// service point, its bytes given back as those of the blocks. Its dry run says what would
-    /// be given back, changing nothing; a refusal is known only at the call.
+    /// them again. The answer counts those blocks only. An upload ring grown past the size of
+    /// its setting is asked back to it: the service point that brings it back says its bytes in
+    /// its `gpu.memory.trimmed`; a return the realization refuses says nothing of them, stays
+    /// asked, and is counted in `upload.switch_refused`. Its dry run says both parts apart,
+    /// changing nothing; a refusal is known only at the call.
     #[command(
         name = "gpu.memory.trim",
         effect = control,
@@ -1272,18 +1273,11 @@ mod set {
         *result = ctx
             .with_module_state::<GpuState, _>(|state| {
                 // The grown upload ring goes back to the size of its setting at the service
-                // point; its bytes are given back as those of the blocks.
-                let asked = state.asked.ring_trim;
+                // point: its bytes are said by the event of that point, once given back.
                 let (report, ring) = on_device(state, |device| {
-                    (device.trim(false), ring_given_back(asked, device))
+                    (device.trim(false), device.upload_ring().trimmable_bytes())
                 })?;
-                let report = TrimReport {
-                    given_back_bytes: report.given_back_bytes.saturating_add(ring),
-                    ..report
-                };
-                if ring != 0 {
-                    state.asked.ring_trim = true;
-                }
+                state.asked.ring_trim |= ring != 0;
                 // Deposited for the service point: the bytes added, the refusals replaced, each
                 // trim taking again the blocks refused before it.
                 let trims = &mut state.asked.trims;
@@ -1291,7 +1285,7 @@ mod set {
                     .given_back_bytes
                     .saturating_add(report.given_back_bytes);
                 trims.refused_blocks = report.refused_blocks;
-                if report != TrimReport::default()
+                if (report != TrimReport::default() || ring != 0)
                     && let Some(requester) = &state.asked.requester
                 {
                     requester.request();
@@ -1309,31 +1303,20 @@ mod set {
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (bytes, blocks, ring) = ctx
             .with_module_state::<GpuState, _>(|state| {
-                let asked = state.asked.ring_trim;
                 on_device(state, |device| {
                     let bytes = device.trim(true).given_back_bytes;
                     let block = device.objects.blocks.block_bytes();
                     let blocks = bytes.checked_div(block).unwrap_or(0);
-                    (bytes, blocks, ring_given_back(asked, device))
+                    (bytes, blocks, device.upload_ring().trimmable_bytes())
                 })
             })
             .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
         Ok(Plan {
             summary: format!(
-                "{bytes} bytes in {blocks} empty blocks and {ring} bytes of the grown upload ring would be given back; a refusal is known only at the call"
+                "{bytes} bytes in {blocks} empty blocks would be given back now, and {ring} bytes of the grown upload ring at the service point that brings it back to the size of its setting; a refusal is known only at the call"
             ),
             ..Plan::default()
         })
-    }
-
-    /// The bytes of the grown upload ring a trim gives back, counted by the trim that asks the
-    /// ring alone: none while it is `asked` already.
-    fn ring_given_back(asked: bool, device: &GpuDevice) -> u64 {
-        if asked {
-            0
-        } else {
-            device.upload_ring().trimmable_bytes()
-        }
     }
 }
 

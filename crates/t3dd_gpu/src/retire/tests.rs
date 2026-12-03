@@ -4,7 +4,7 @@
 
 use core::any::Any;
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
@@ -96,13 +96,21 @@ pub(crate) struct Probe {
     stop: Option<&'static CreationStop>,
     /// What notes its drop, when a test reads the ends of its devices and its own.
     ends: Option<EndNote>,
-    /// Whether its devices refuse to make a buffer of the upload ring, when a test sets it.
-    rings_refused: Option<&'static AtomicBool>,
+    /// The step of a change of the upload ring its devices refuse (`RING_*`), when a test sets
+    /// it.
+    rings_refused: Option<&'static AtomicU8>,
     /// Whether its devices carry no kept form: `encode_kept` refuses, `gpu.path_blocked`.
     kept_blocked: bool,
     /// The calls of `encode` its devices received.
     encodes: Arc<AtomicU32>,
 }
+
+/// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
+pub(crate) const RING_CHANGES: u8 = 0;
+/// Fixed (test): a `Probe` refuses to make a buffer of the upload ring.
+pub(crate) const RING_NOT_MADE: u8 = 1;
+/// Fixed (test): a `Probe` refuses the switch of the upload ring to a new buffer.
+pub(crate) const RING_NOT_SWITCHED: u8 = 2;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -360,9 +368,17 @@ struct ProbeDevice {
     watch: Option<Arc<Watch>>,
     stop: Option<&'static CreationStop>,
     ends: Option<EndNote>,
-    rings_refused: Option<&'static AtomicBool>,
+    rings_refused: Option<&'static AtomicU8>,
     kept_blocked: bool,
     encodes: Arc<AtomicU32>,
+}
+
+impl ProbeDevice {
+    /// Whether the test refuses the step `step` of a change of the upload ring now.
+    fn refuses_ring(&self, step: u8) -> bool {
+        self.rings_refused
+            .is_some_and(|refused| refused.load(Ordering::SeqCst) == step)
+    }
 }
 
 impl DeviceBackend for ProbeDevice {
@@ -459,11 +475,7 @@ impl ObjectBackend for ProbeDevice {
                 ..
             }
         );
-        if ring
-            && self
-                .rings_refused
-                .is_some_and(|refused| refused.load(Ordering::SeqCst))
-        {
+        if ring && self.refuses_ring(RING_NOT_MADE) {
             return Err(GpuError::NativeRefused {
                 object: "a buffer of the upload ring the test refused",
             });
@@ -608,6 +620,11 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        if self.refuses_ring(RING_NOT_SWITCHED) {
+            return Err(GpuError::NativeRefused {
+                object: "a switch of the upload ring the test refused",
+            });
+        }
         self.inner.switch_upload_ring(ring)
     }
 }
@@ -693,6 +710,16 @@ pub(crate) fn device_without_kept_forms() -> GpuDevice {
 pub(crate) fn budget_read_from(budget: &'static AtomicU64) -> Probe {
     Probe {
         budget: Some(budget),
+        ..Probe::forwarding()
+    }
+}
+
+/// The reference backend over one simulated adapter of Vulkan's column, whose devices refuse
+/// the step of a change of the upload ring `step` holds (`RING_*`): what a module of the tests
+/// opens, for a test that refuses a change of the ring of a device it cannot reach.
+pub(crate) fn ring_changes_refused_by(step: &'static AtomicU8) -> Probe {
+    Probe {
+        rings_refused: Some(step),
         ..Probe::forwarding()
     }
 }
@@ -1910,8 +1937,9 @@ fn a_full_region_refuses_and_keeps_its_position() {
     );
 }
 
-/// What the journal says of a change of the upload ring the realization refused.
-const SWITCH_REFUSAL_SAID: &str = "the upload ring did not change to regions of";
+/// What the journal says of a change of the upload ring the realization refused, before the
+/// size of region the ring keeps.
+const SWITCH_KEPT: &str = "it keeps regions of";
 
 #[test]
 fn a_refused_change_of_the_ring_is_counted_and_said_once() {
@@ -1919,45 +1947,62 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     use crate::module::GPU_CHANNEL;
     use crate::module::tests::journal_lines_after;
 
-    static REFUSED: AtomicBool = AtomicBool::new(false);
+    static REFUSED: AtomicU8 = AtomicU8::new(RING_CHANGES);
     let device = device_on(
-        Box::new(Probe {
-            rings_refused: Some(&REFUSED),
-            ..Probe::forwarding()
-        }),
+        Box::new(ring_changes_refused_by(&REFUSED)),
         &DeviceOptions::default(),
     );
     let ring = device.upload_ring();
     device.serve_upload_ring(false);
-    let lease = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a background region leased: {error}"));
     let past = ring.region_bytes().saturating_mul(2);
-    let (index, expected) = lease.pass_region().parts();
-    assert!(matches!(
-        device.take_upload_slice(index, expected, past, past, &mut no_write),
-        Err(GpuError::UploadFull { .. })
-    ));
-    drop(lease);
+    let refuse_past = || {
+        let lease = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a background region leased: {error}"));
+        let (index, expected) = lease.pass_region().parts();
+        assert!(matches!(
+            device.take_upload_slice(index, expected, past, past, &mut no_write),
+            Err(GpuError::UploadFull { .. })
+        ));
+    };
+    refuse_past();
     // The ring wants to grow; its new buffer refused at two service points in a row: both
     // counted, said once.
-    REFUSED.store(true, Ordering::SeqCst);
+    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
     let before = t3dd_journal::newest_sequence();
     let set = ring.region_bytes();
     device.serve_upload_ring(false);
     device.serve_upload_ring(false);
     assert_eq!((ring.switched(), ring.region_bytes()), (0, set));
     assert_eq!(memory_status_of(&device, None).upload.switch_refused, 2);
+    // The line of this ring: it keeps the size of its setting, which a ring of another test
+    // that refuses its return to it does not.
+    let said = format!("{SWITCH_KEPT} {set} bytes");
     assert_eq!(
-        journal_lines_after(before, GPU_CHANNEL, SWITCH_REFUSAL_SAID)
+        journal_lines_after(before, GPU_CHANNEL, &said)
             .unwrap_or_else(|error| panic!("the journal read: {error}")),
         1
     );
     // Made again, the change keeps the size its refusals wanted.
-    REFUSED.store(false, Ordering::SeqCst);
+    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
     device.serve_upload_ring(false);
     assert!(ring.region_bytes() >= past, "the ring grew for the refusal");
     assert_eq!((ring.switched(), ring.switch_refused()), (1, 2));
+    // The switch to a new buffer refused: counted, the new buffer left without a byte of the
+    // budget, the background regions put back. The buffer the growth left given back first.
+    device.serve_upload_ring(false);
+    let grown = ring.region_bytes();
+    let taken = device.memory_status().taken_bytes;
+    let ready = ring.background_ready();
+    REFUSED.store(RING_NOT_SWITCHED, Ordering::SeqCst);
+    device.serve_upload_ring(true);
+    assert_eq!(
+        (ring.region_bytes(), ring.switched(), ring.switch_refused()),
+        (grown, 1, 3)
+    );
+    assert_eq!(device.memory_status().taken_bytes, taken, "nothing taken");
+    assert_eq!(ring.background_ready(), ready, "the regions put back");
+    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
 }
 
 /// Fixed (test): the threads that take slices of one region at once.

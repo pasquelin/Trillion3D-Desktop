@@ -130,12 +130,15 @@ impl ObjectService {
         if shrink && !ring.shrink_left {
             state.asked.ring_trim = false;
         }
-        // Read before it is taken: a service point the command deposited nothing for leaves
-        // the state unwritten.
-        if state.asked.trims == TrimReport::default() {
+        // Read before it is taken: a service point the command deposited nothing for, and where
+        // the ring did not go back, leaves the state unwritten.
+        if state.asked.trims == TrimReport::default() && ring.shrunk_bytes == 0 {
             return;
         }
-        let trims = core::mem::take(&mut state.asked.trims);
+        let mut trims = core::mem::take(&mut state.asked.trims);
+        // The bytes of the ring are said at the point that gives them back, never before: a
+        // return the realization refuses announces nothing.
+        trims.given_back_bytes = trims.given_back_bytes.saturating_add(ring.shrunk_bytes);
         self.trimmed.emit(trimmed_words(trims, TRIMMED_BY_COMMAND));
     }
 }

@@ -201,6 +201,9 @@ pub(crate) struct RingServed {
     pub(crate) leaving_waits: bool,
     /// That buffer left the ring at this service point.
     pub(crate) just_left: bool,
+    /// The bytes the ring gave back by going back to the size of its setting at this service
+    /// point; 0 when it did not.
+    pub(crate) shrunk_bytes: u64,
 }
 
 /// The upload ring of a device.
@@ -235,15 +238,16 @@ pub struct UploadRing {
     switched: AtomicU64,
     /// The service points where a change waited for a background region leased.
     switch_waiting: AtomicU64,
-    /// The changes the realization refused since the opening: its new buffer not made, or the
-    /// switch to it refused.
+    /// The changes the realization refused since the opening: the footprint of its new buffer,
+    /// its new buffer not made, or the switch to it refused.
     switch_refused: AtomicU64,
     /// Whether the journal said a refused change since the last change of the buffer: once per
     /// run of refusals.
     switch_refusal_said: AtomicBool,
     /// The service points where a growth was held by the budget.
     growth_held: AtomicU64,
-    /// Whether the journal said a growth held since the last point that was not held.
+    /// Whether the journal said a growth held since the last change of the buffer or the last
+    /// growth point the budget did not hold.
     growth_held_said: AtomicBool,
 }
 
@@ -762,8 +766,9 @@ impl GpuDevice {
     /// to the size of the setting when `shrink` (a trim asked it), else to the size a sealed
     /// region that refused slices wanted, when it is larger. Returns whether a shrink stays
     /// asked (the ring still larger than the size of the setting), whether a buffer the ring
-    /// left still waits for its return, and whether it left at this point. Off the frame; a
-    /// change makes a buffer and retires one, and allocates nothing in this layer.
+    /// left still waits for its return, whether it left at this point, and the bytes a shrink
+    /// done here gave back. Off the frame; a change makes a buffer and retires one, and
+    /// allocates nothing in this layer.
     pub(crate) fn serve_upload_ring(&self, shrink: bool) -> RingServed {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
@@ -772,12 +777,20 @@ impl GpuDevice {
         ring.open_background(backend, self.objects.queues.native(QueueRole::Main), align);
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
+        let mut shrunk_bytes = 0;
         let shrink_left = match none_leaving
             .then(|| ring.wanted_bytes(backend, align))
             .flatten()
         {
             None => shrinking,
-            Some(_) if shrinking => !self.switch_upload_buffer(ring.set_bytes, align),
+            Some(_) if shrinking => {
+                let trimmable = ring.trimmable_bytes();
+                let shrunk = self.switch_upload_buffer(ring.set_bytes, align);
+                if shrunk {
+                    shrunk_bytes = trimmable;
+                }
+                !shrunk
+            }
             Some(wanted) if wanted > current => {
                 self.grow_upload_ring(wanted, current, align);
                 false
@@ -790,6 +803,7 @@ impl GpuDevice {
             shrink_left,
             leaving_waits,
             just_left: leaving_waits && none_leaving,
+            shrunk_bytes,
         }
     }
 
