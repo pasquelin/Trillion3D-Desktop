@@ -6295,10 +6295,7 @@ mod tests {
             panic!("the prompt laid");
         };
         let point = prompt.middle();
-        assert_eq!(
-            bench.ui.at((f64::from(point.0), f64::from(point.1))),
-            Some(hit)
-        );
+        assert_eq!(bench.ui.at(crate::widgets::middle_of(prompt)), Some(hit));
         let none = Mods::default();
         let mut give = |event| {
             give_form(
