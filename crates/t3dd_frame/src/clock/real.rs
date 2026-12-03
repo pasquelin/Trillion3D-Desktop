@@ -19,6 +19,9 @@ const SPEED_ONE: u64 = 1 << SPEED_ONE_SHIFT;
 /// `sim_span` and `real_span` could pass 128 bits.
 const SPEED_MAX_UNITS: u64 = 1 << 62;
 
+/// The simulated spans `real_span` scales in 64 bits: below it, `sim × 2³²` fits them.
+const SPEED_NARROW_SIM: u64 = 1 << (u64::BITS - SPEED_ONE_SHIFT);
+
 /// How fast simulated time runs against real time: the value of `frame.time_scale`. It
 /// spaces the steps out or brings them closer; it never changes their size, so it never
 /// changes what the simulation computes (DEC-108).
@@ -71,6 +74,15 @@ impl SimSpeed {
     /// and `sim_span(real_span(s) − 1) < s`.
     #[inline]
     pub fn real_span(self, sim_ns: u64) -> u64 {
+        // At normal speed, `⌈sim × 2³² / 2³²⌉ = sim`: no division.
+        if self.units == SPEED_ONE {
+            return sim_ns;
+        }
+        // In 64 bits while `sim × 2³²` fits them: `units ≤ 2⁶²` does, and the quotient is at
+        // most the dividend.
+        if sim_ns < SPEED_NARROW_SIM {
+            return (sim_ns << SPEED_ONE_SHIFT).div_ceil(self.units);
+        }
         // Below 2⁹⁶: `sim < 2⁶⁴`.
         let scaled = u128::from(sim_ns) << SPEED_ONE_SHIFT;
         let units = u128::from(self.units);
@@ -129,6 +141,69 @@ mod tests {
             assert_eq!(normal.real_span(span), span);
         }
         assert_eq!(SimSpeed::new(1.0), Some(normal));
+    }
+
+    /// `real_span` in 128 bits for every span and speed: what its shorter paths must give.
+    fn real_span_wide(units: u64, sim_ns: u64) -> u64 {
+        let scaled = u128::from(sim_ns) << SPEED_ONE_SHIFT;
+        u64::try_from(scaled.div_ceil(u128::from(units))).unwrap_or(u64::MAX)
+    }
+
+    #[test]
+    fn real_span_matches_its_wide_form() {
+        let spans = [
+            0,
+            1,
+            2,
+            8_333_333,
+            SPEED_NARROW_SIM - 1,
+            SPEED_NARROW_SIM,
+            SPEED_NARROW_SIM + 1,
+            u64::MAX >> 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let units = [
+            1,
+            2,
+            3,
+            4_294_967,
+            SPEED_ONE / 3,
+            SPEED_ONE - 1,
+            SPEED_ONE,
+            SPEED_ONE + 1,
+            SPEED_ONE * 64,
+            SPEED_MAX_UNITS - 1,
+            SPEED_MAX_UNITS,
+        ];
+        let same = |units: u64, sim: u64| {
+            assert_eq!(
+                SimSpeed { units }.real_span(sim),
+                real_span_wide(units, sim),
+                "{units} units, {sim} ns"
+            );
+        };
+        for unit in units {
+            for span in spans {
+                same(unit, span);
+            }
+        }
+        // A sweep from a fixed seed (splitmix64): spans of every width, speeds of every size.
+        let mut state = 0x5EED_0F_C10C_u64;
+        let mut draw = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for _ in 0..100_000 {
+            let span = draw() >> (draw() % 64);
+            // At most `2⁶² − 1` units: shifted by 2 to 63 bits.
+            let unit = (draw() >> (draw() % 62 + 2)).max(1);
+            same(unit, span);
+            same(SPEED_ONE, span);
+        }
     }
 
     #[test]
