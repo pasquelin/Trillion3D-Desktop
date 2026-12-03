@@ -451,8 +451,9 @@ pub struct GpuTapeSettings {
     /// `gpu.tape.commands_per_image` commands cut in chunks, plus one chunk per tape of
     /// `gpu.tape.tapes_per_image` (the end each leaves partly empty); then one chunk per tape
     /// kept; brought at most to ⌊`gpu.tape.reservoir_max_bytes` ÷ `gpu.tape.chunk_bytes`⌋, a
-    /// value above refused at the preparation. Empty of a chunk, a recorder refuses its whole pass (`gpu.tape_full`), and the
-    /// reservoir grows at the next service point, up to `gpu.tape.max_growth_factor` times.
+    /// value above refused at the preparation. Empty of a chunk, a recorder refuses its whole
+    /// pass (`gpu.tape_full`), and the reservoir grows at the next service point, up to
+    /// `gpu.tape.max_growth_factor` times.
     #[reflect(range(CHUNKS_LOWEST..=CHUNKS_HIGHEST), unit = "count(chunks)")]
     #[setting(default = derived(chunks_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
