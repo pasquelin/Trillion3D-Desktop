@@ -403,6 +403,9 @@ struct Smooth {
     /// The bytes of the texts laid out so far.
     #[cfg(test)]
     shaped: usize,
+    /// The texts measured or drawn so far, found in the caches or not.
+    #[cfg(test)]
+    laid: usize,
 }
 
 /// The text: its fonts, the density and the scale it draws at, and its glyphs.
@@ -519,6 +522,16 @@ impl Text {
         self.smooth
             .as_ref()
             .map_or(0, |smooth| smooth.borrow().shaped)
+    }
+
+    /// The texts measured or drawn so far, found in the caches or not (none with the font of
+    /// dots): the work of a layout that walks its lines again shows here, where the caches hide
+    /// it from [`Self::shaped`].
+    #[cfg(test)]
+    pub(crate) fn laid(&self) -> usize {
+        self.smooth
+            .as_ref()
+            .map_or(0, |smooth| smooth.borrow().laid)
     }
 
     /// Whether the font was read (else the font of dots draws).
@@ -971,6 +984,10 @@ impl Text {
         let look = STYLES[place(style)];
         let sizes = self.sizes(&look);
         let mut smooth = smooth.borrow_mut();
+        #[cfg(test)]
+        {
+            smooth.laid += 1;
+        }
         if look.draws_direct(&pieces) {
             return smooth.lay_direct(&look, sizes, pieces, x, target);
         }
@@ -1031,6 +1048,8 @@ impl Smooth {
             light: coverage_curve(LIGHT_TEXT_GAMMA),
             #[cfg(test)]
             shaped: 0,
+            #[cfg(test)]
+            laid: 0,
         }
     }
 

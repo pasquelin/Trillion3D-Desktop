@@ -104,8 +104,6 @@ impl RadioList {
 
     /// The height of the line of `round` in a list `width` wide.
     fn line_height(text: &Text, look: &Look, width: i64, (_, about): Round<'_>) -> i64 {
-        #[cfg(test)]
-        LAID.with(|laid| laid.set(laid.get() + 1));
         let (_, words) = Self::words(look, Rect::new(0, 0, width, 0));
         let style = look.caption.1;
         let help = lines_height(text, style, about, words.min(look.legend_width));
@@ -242,12 +240,6 @@ impl RadioList {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// The lines of a list of rounds laid on this thread.
-    static LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
 mod tests {
     use super::super::test_kit::{self, NONE};
     use super::*;
@@ -257,22 +249,32 @@ mod tests {
         let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
         let rounds: [Round<'_>; 6] = [("Une", "La première"); 6];
         let width = 400;
+        // Its height lays each of its lines once: no more for the pointer over the last.
+        let before = text.laid();
         let rect = Rect::new(0, 0, width, RadioList::height(&text, &look, width, &rounds));
+        let once = text.laid() - before;
+        assert!(once > 0, "the work of a layout counted");
         let last = (20.0, (rect.bottom() - 2) as f32);
         let laid = |play: &mut dyn FnMut()| {
-            let before = LAID.with(std::cell::Cell::get);
+            let before = text.laid();
             play();
-            LAID.with(std::cell::Cell::get) - before
+            text.laid() - before
         };
         let mut list = RadioList::default();
         let moved = laid(&mut || {
             list.event(Event::Move(last, NONE), (&text, &look), rect, (&rounds, 0));
         });
         assert_eq!(list.choice.hover(), Some(5));
-        assert!(moved <= rounds.len(), "{moved} lines laid");
+        assert!(
+            moved <= once,
+            "{moved} texts laid, {once} for every line once"
+        );
         let pointed = laid(&mut || {
             RadioList::cursor_at((&text, &look), rect, &rounds, last);
         });
-        assert!(pointed <= rounds.len(), "{pointed} lines laid");
+        assert!(
+            pointed <= once,
+            "{pointed} texts laid, {once} for every line once"
+        );
     }
 }
