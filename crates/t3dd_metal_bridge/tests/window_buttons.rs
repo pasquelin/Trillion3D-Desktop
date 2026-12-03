@@ -1117,7 +1117,7 @@ mod apple {
     }
 
     /// How a test leaves the full screen (presentation.md 16.17 (f)).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy)]
     enum Exit {
         /// The click of a person on the head's green, played ([`Session::click`]).
         Click,
@@ -1154,7 +1154,7 @@ mod apple {
     const FULL_SCREEN_SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
     /// What a pass through an exit from the full screen saw, for the judgment and the notes.
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     struct ExitSeen {
         /// What the giving back answered.
         given: Option<HeadGivenBack>,
@@ -3411,7 +3411,7 @@ mod apple {
     /// The caller of [`full_screen_exit_asked_during_the_entry_is_kept`], at the wait of each turn
     /// of the loop, as a service: the entry asked at the first turn, the exit at the second, kept
     /// through the transition and sent once winit and the mask both say full screen.
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     struct KeptExit {
         /// The turns run.
         turn: u32,
