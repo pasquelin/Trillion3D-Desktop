@@ -1849,22 +1849,16 @@ fn destroy_one(
             .map_or(OnTargetDestroyed::Remove, |relation| {
                 relation.on_target_destroyed
             });
-        let mut pairs = cell.exclusive()?;
-        // Each pair taken at the head of the ring of the target, in its order.
-        let unlinked = &mut |source| {
-            records.extend(link_records(
-                source,
-                entity,
-                relation,
-                StructureKind::Unrelate,
-            ));
-        };
-        match rule {
-            OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                pairs.unlink_target(entity, unlinked);
-            }
-            OnTargetDestroyed::KeepDangling => pairs.dangle_target(entity, unlinked),
-        }
+        // Each pair taken out of the ring of the target, in its order.
+        cell.exclusive()?
+            .release_target(entity, rule, &mut |source| {
+                records.extend(link_records(
+                    source,
+                    entity,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
+            });
         change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.

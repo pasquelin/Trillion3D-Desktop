@@ -2357,7 +2357,7 @@ impl Planner<'_> {
         };
         self.record(entity, None, StructureKind::Destroy);
         let node = self.node;
-        // Only the stores that hold a pair or a value, found when the cascade began.
+        // Only the stores that hold a pair or a value (`find_live_stores`).
         let ApplyState {
             records,
             live_links,
@@ -2366,10 +2366,10 @@ impl Planner<'_> {
             store_turns,
             ..
         } = &mut *self.st;
-        // The three walks below, one turn per store each walk lists.
+        // The three walks below, one turn per store each lists: the pairs of the entity as a
+        // source, then as a target, then its keyed values.
         #[cfg(test)]
         {
-            // The pairs of the entity as a source, then as a target, then its keyed values.
             let turns = live_links.len() + live_links.len() + live_keyed.len();
             *store_turns += u64::try_from(turns).unwrap_or(u64::MAX);
         }
@@ -2387,9 +2387,9 @@ impl Planner<'_> {
             });
             self.change.touch(&[relation]);
         }
-        // Then, type by type in the same order, the pairs that target it, each taken at the
-        // head of the ring of the target, in its order: the rule of the type applies (a source
-        // to destroy is in the cascade already).
+        // Then, type by type in the same order, the pairs that target it, in the order of the
+        // ring of the target: the rule of the type applies (a source to destroy is in the
+        // cascade already).
         for &(relation, rule) in live_links.iter() {
             let mut pairs = cells
                 .pairs(relation)?
@@ -2398,13 +2398,9 @@ impl Planner<'_> {
             if !pairs.has_sources(entity) {
                 continue;
             }
-            let unlinked = &mut |source| push_unlinked(records, node, source, entity, relation);
-            match rule {
-                OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
-                    pairs.unlink_target(entity, unlinked);
-                }
-                OnTargetDestroyed::KeepDangling => pairs.dangle_target(entity, unlinked),
-            }
+            pairs.release_target(entity, rule, &mut |source| {
+                push_unlinked(records, node, source, entity, relation);
+            });
             self.change.touch(&[relation]);
         }
         for &key in live_keyed.iter() {
@@ -2560,11 +2556,11 @@ impl Planner<'_> {
         filter: &'static QueryFilter,
     ) -> Result<(), EcsError> {
         self.matching(filter)?;
-        let fast =
-            !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
         if self.st.list.is_empty() {
             return Ok(());
         }
+        let fast =
+            !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
         // The stores of links and of keyed values found, if not yet, for the whole list.
         self.find_live_stores()?;
         let list = core::mem::take(&mut self.st.list);
