@@ -70,6 +70,26 @@ le réveil d'un worker endormi par une échéance (aucun worker ici) ; armer, d�
 une période ; plusieurs fils ; « poser puis reprendre » une tâche de la réserve (la partie à
 venir du lot `ordonnanceur-banc-reprise`).
 
+## Scène ou charge
+
+Aucune scène : la charge est la ronde ci-dessus, entièrement fixée par les réglages (voir
+« Réglages ») ; rien n'y est tiré au hasard, aucune graine. Aux défauts, pour chaque lancement
+du programme mesuré :
+
+| | Valeur aux défauts |
+|---|---|
+| ordonnanceur | un par chemin, neuf, arrêté après lui ; aucun worker de frame ni de service, sonde éteinte, table de K cases ; le seul fil est le fil principal du programme, attaché en rôle `Participant` (voir « Réglages », les réglages du moteur) |
+| minuteurs | K = 1 024, tous dus à chaque ronde ; chacun joue la tâche `bench.ordonnanceur.count_fire`, une addition atomique relâchée |
+| chemins | les trois, dans l'ordre `periodic-given`, `one-shot`, `periodic-derived` |
+| période, tolérance donnée | 1 ns, 0 ns |
+| lot | R = 16 rondes (N = 16 384 tirs) sur un chemin périodique ; une ronde (N = 1 024) sur `one-shot` |
+| lots par chemin | 50 d'échauffement, écartés, puis 500 gardés |
+| lancements | 10 de chaque bâti, en alternance (20 en tout), chacun un processus neuf |
+| durée d'un lancement | de l'ordre d'une à deux secondes (voir « Durée ») |
+
+Tout cela se reconstruit à l'identique par la commande et ses réglages, écrits dans le résultat
+(`bench_settings`, `params` de chaque lancement, `scheduler_config`).
+
 ## Le cadre commun des deux bâtis
 
 Le même programme mesuré (`timed/`), écrit une fois, **bâti deux fois, où seule la crate
@@ -215,8 +235,8 @@ qu'il écrit : la mesure se rejoue. Le résultat écrit l'issue (`decision.issue
 `decision.words`, `decision.control`) et, par chemin, les deux médianes, les p99 de chaque
 lancement des deux bâtis, leurs médianes, leurs écarts interquartiles, le seuil du bruit, le pas
 réduit et la lecture (`paths[].p50`, `paths[].p99`, `paths[].head.p99_of_each_execution_ns`,
-`paths[].head.p99_of_the_executions`, de même pour `reference`). Un essai (`--trial`) n'est jamais au repos : son issue
-est toujours 3.
+`paths[].head.p99_of_the_executions`, de même pour `reference`). Un essai (`--trial`) n'est
+jamais au repos : son issue est toujours 3.
 
 ## Réglages
 
