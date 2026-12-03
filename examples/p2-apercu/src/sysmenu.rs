@@ -66,15 +66,13 @@ impl RowItem {
     }
 }
 
-/// The keys to write to a row the session plays that shows `shown`, its keys being `keys`, the bar
-/// holding the keys of its rows (`holding`) or none, while a capture of a shortcut waits: none to
-/// write when it shows them already; then shown.
+/// The keys to write to a row the session plays that shows `shown`, the keys it is to hold being
+/// `wanted` (none while a capture of a shortcut waits): none to write when it shows them already;
+/// then shown.
 fn keys_to_write<K: Clone + PartialEq>(
     shown: &mut Option<K>,
-    keys: Option<K>,
-    holding: bool,
+    wanted: Option<K>,
 ) -> Option<Option<K>> {
-    let wanted = keys.filter(|_| holding);
     (*shown != wanted).then(|| {
         shown.clone_from(&wanted);
         wanted
@@ -512,7 +510,7 @@ impl SystemMenu {
                 .holding
                 .then(|| held_accelerator(line, shortcuts))
                 .flatten();
-            if let Some(write) = keys_to_write(shown, keys, self.holding)
+            if let Some(write) = keys_to_write(shown, keys)
                 && let Err(error) = item.hold(write)
             {
                 eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
@@ -908,23 +906,15 @@ mod tests {
     fn a_row_of_the_bar_holds_no_key_while_a_capture_waits() {
         let keys = Some('i');
         let mut shown = keys;
-        assert_eq!(keys_to_write(&mut shown, keys, true), None, "shown already");
-        assert_eq!(
-            keys_to_write(&mut shown, keys, false),
-            Some(None),
-            "it waits"
-        );
-        assert_eq!(keys_to_write(&mut shown, keys, false), None);
+        assert_eq!(keys_to_write(&mut shown, keys), None, "shown already");
+        // While the capture waits, the row is to hold none.
+        assert_eq!(keys_to_write(&mut shown, None), Some(None), "it waits");
+        assert_eq!(keys_to_write(&mut shown, None), None);
         // Given another while the capture waits: shown once it ends.
         let given = Some('u');
-        assert_eq!(keys_to_write(&mut shown, given, false), None);
-        assert_eq!(
-            keys_to_write(&mut shown, given, true),
-            Some(given),
-            "it ended"
-        );
-        assert_eq!(keys_to_write(&mut shown, given, true), None);
-        assert_eq!(keys_to_write(&mut shown, None, true), Some(None), "emptied");
+        assert_eq!(keys_to_write(&mut shown, given), Some(given), "it ended");
+        assert_eq!(keys_to_write(&mut shown, given), None);
+        assert_eq!(keys_to_write(&mut shown, None), Some(None), "emptied");
     }
 
     /// The rows the session does not play keep the keys the table writes beside them with

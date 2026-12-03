@@ -389,6 +389,17 @@ struct ExitSent {
     sends: u32,
 }
 
+/// Where an exit from the full screen asked by a command stands (16.17 (d), (n)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitState {
+    /// None asked, or the one asked ended.
+    Idle,
+    /// Asked while an entry starts: sent once the entry is posed.
+    Kept,
+    /// Sent and not yet seen taken.
+    Sent(ExitSent),
+}
+
 /// What a call answered, as the journal tells it: told when it changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
@@ -456,10 +467,8 @@ pub(crate) struct Follow {
     /// its style not (16.17 (d)). `full_screen` then keeps the style from before: in full screen,
     /// an exit under way; out of it, an entry starting.
     transition: bool,
-    /// The exit sent by a command and not yet seen taken, if one; the one kept while an entry
-    /// starts.
-    exit: Option<ExitSent>,
-    exit_kept: bool,
+    /// The exit asked by a command: kept while an entry starts, or sent and not yet seen taken.
+    exit: ExitState,
 }
 
 impl Follow {
@@ -486,8 +495,7 @@ impl Follow {
             settle_looks: 0,
             settle_due: None,
             transition: false,
-            exit: None,
-            exit_kept: false,
+            exit: ExitState::Idle,
         }
     }
 
@@ -552,13 +560,20 @@ impl Follow {
 
     /// When the loop must wake for the exit sent, if one: its next turn (16.17 (n) (3)).
     pub(crate) fn exit_due(&self) -> Option<Instant> {
-        self.exit.map(|exit| exit.due)
+        match self.exit {
+            ExitState::Sent(sent) => Some(sent.due),
+            ExitState::Idle | ExitState::Kept => None,
+        }
     }
 
     /// Whether a wait at `now` has a turn of the exit to make: a kept exit waiting for the entry
     /// to be posed, or the bound of the exit sent reached.
     fn exit_waits(&self, now: Instant) -> bool {
-        self.exit_kept || self.exit.is_some_and(|exit| now >= exit.due)
+        match self.exit {
+            ExitState::Idle => false,
+            ExitState::Kept => true,
+            ExitState::Sent(sent) => now >= sent.due,
+        }
     }
 
     /// A turn of the exit, at a wait of the loop at `now`, after [`Follow::settle`] (16.17 (d)
@@ -579,60 +594,36 @@ impl Follow {
             self.exit_ends(events);
             return;
         }
-        if self.exit_kept {
-            if !self.transition && self.full_screen {
-                self.exit_kept = false;
-                events.fact(format_args!(
-                    "full screen exit: the entry posed, the exit kept sent"
-                ));
-                self.send_exit(bridge, now, events);
+        match self.exit {
+            ExitState::Idle => {}
+            ExitState::Kept => {
+                if !self.transition && self.full_screen {
+                    events.fact(format_args!(
+                        "full screen exit: the entry posed, the exit kept sent"
+                    ));
+                    self.send_exit(bridge, now, (self.settings.resends(), 1), events);
+                }
             }
-            return;
-        }
-        let Some(mut exit) = self.exit else {
-            return;
-        };
-        if exit.resends_left == 0 {
-            self.exit = None;
-            if bridge.band().is_some_and(|band| band.full_screen) {
-                events.fact(format_args!(
-                    "full screen exit: given up after {} sends, the style still full screen",
-                    exit.sends
-                ));
-            } else {
-                events.fact(format_args!("full screen exit: under way, the style lost"));
+            ExitState::Sent(sent) if sent.resends_left == 0 => {
+                self.exit = ExitState::Idle;
+                if bridge.band().is_some_and(|band| band.full_screen) {
+                    events.fact(format_args!(
+                        "full screen exit: given up after {} sends, the style still full screen",
+                        sent.sends
+                    ));
+                } else {
+                    events.fact(format_args!("full screen exit: under way, the style lost"));
+                }
             }
-            return;
-        }
-        match bridge.leave() {
-            Ok(true) => {
-                let wait = self.settings.exit_answer_wait;
-                exit.resends_left -= 1;
-                exit.sends += 1;
-                exit.due = now + wait;
-                self.exit = Some(exit);
-                events.fact(format_args!(
-                    "full screen exit: ignored by the system, sent again (send {}, {} left), next \
-                     turn asked in {} ms",
-                    exit.sends,
-                    exit.resends_left,
-                    wait.as_millis()
-                ));
-            }
-            Ok(false) => {
-                self.exit = None;
-                events.fact(format_args!("full screen exit: under way, the style lost"));
-            }
-            Err(code) => {
-                self.exit = None;
-                self.write_failure(code);
-                self.tell(Answer::Failed(code), events);
+            // Ignored by the system: sent again.
+            ExitState::Sent(sent) => {
+                self.send_exit(bridge, now, (sent.resends_left - 1, sent.sends + 1), events);
             }
         }
     }
 
     /// An exit from the full screen asked by a command, winit saying the window in full screen or
-    /// not (`window_full`), at `now` (16.17 (d) (i), (ii)): the style read first, as at a moment;
+    /// not (`window_full`), at `now` (16.17 (d) (i), (ii)): the style read first, nothing written;
     /// out of full screen, nothing; an exit under way (sent and not past its turn, or the style
     /// lost), nothing sent; an entry starting, the exit kept, one only; else the message of the
     /// system's menu sent, the resends allowed fixed, the next turn asked one bound later.
@@ -640,17 +631,17 @@ impl Follow {
         &mut self,
         bridge: &mut impl Bridge,
         (window_full, now): (bool, Instant),
-        (scale, events): (f64, &mut EventsLog),
+        events: &mut EventsLog,
     ) -> ExitAnswer {
         let answer = if window_full {
-            self.moment(bridge, (window_full, scale), events);
-            if self.exit.is_some() || (self.transition && self.full_screen) {
+            self.read_style(bridge, window_full, events);
+            if matches!(self.exit, ExitState::Sent(_)) || (self.transition && self.full_screen) {
                 ExitAnswer::UnderWay
             } else if self.transition {
-                self.exit_kept = true;
+                self.exit = ExitState::Kept;
                 ExitAnswer::KeptUntilEntered
             } else {
-                self.send_exit(bridge, now, events)
+                self.send_exit(bridge, now, (self.settings.resends(), 1), events)
             }
         } else {
             ExitAnswer::NotFullScreen
@@ -659,58 +650,92 @@ impl Follow {
         answer
     }
 
-    /// An entry into the full screen asked by a command: the exit sent or kept is dropped, never
-    /// undoing the entry asked (16.17 (n) (4)).
-    pub(crate) fn entry_asked(&mut self, events: &mut EventsLog) {
-        self.exit_ends(events);
-    }
-
-    /// The message of the system's menu sent for an exit: sent, the resends allowed fixed and the
-    /// next turn asked one bound later; the style already lost, an exit under way.
+    /// The message of the system's menu sent for an exit, its send `sends` with `resends_left`
+    /// resends after it (the first send: those the settings allow, 16.17 (n) (2)): sent, the next
+    /// turn asked one bound later; the style already lost, an exit under way; nothing kept but a
+    /// send made.
     fn send_exit(
         &mut self,
         bridge: &mut impl Bridge,
         now: Instant,
+        (resends_left, sends): (u32, u32),
         events: &mut EventsLog,
     ) -> ExitAnswer {
+        self.exit = ExitState::Idle;
         match bridge.leave() {
             Ok(true) => {
                 let wait = self.settings.exit_answer_wait;
-                let resends_left = self.settings.resends();
-                self.exit = Some(ExitSent {
+                self.exit = ExitState::Sent(ExitSent {
                     due: now + wait,
                     resends_left,
-                    sends: 1,
+                    sends,
                 });
                 events.fact(format_args!(
-                    "full screen exit: sent ({resends_left} resends allowed), next turn asked in \
-                     {} ms",
+                    "full screen exit: send {sends}, {resends_left} resends left, next turn asked \
+                     in {} ms",
                     wait.as_millis()
                 ));
                 ExitAnswer::Sent
             }
-            Ok(false) => ExitAnswer::UnderWay,
+            Ok(false) => {
+                events.fact(format_args!("full screen exit: under way, the style lost"));
+                ExitAnswer::UnderWay
+            }
             Err(code) => {
-                self.write_failure(code);
-                self.tell(Answer::Failed(code), events);
+                self.failed(code, events);
                 ExitAnswer::Failed(code)
             }
         }
     }
 
-    /// The exit sent or kept dropped, if one: the « out » of winit, the window closed, an entry
-    /// asked, or the style seen lost.
+    /// The exit sent or kept dropped, if one: the « out » of winit, the window closed, or an entry
+    /// asked by a command, which it never undoes (16.17 (n) (4)).
     fn exit_ends(&mut self, events: &mut EventsLog) {
-        if self.exit.is_some() || self.exit_kept {
-            (self.exit, self.exit_kept) = (None, false);
+        if self.exit != ExitState::Idle {
+            self.exit = ExitState::Idle;
             events.fact(format_args!("full screen exit: no more turn asked"));
         }
+    }
+
+    /// A call to the system failed with `code`: written once, told when it changes.
+    fn failed(&mut self, code: &'static str, events: &mut EventsLog) {
+        self.write_failure(code);
+        self.tell(Answer::Failed(code), events);
     }
 
     /// The band kept free at the top of the window: none out of full screen, the setting off, or
     /// no head held.
     pub(crate) fn band(&self) -> Option<ReservedBand> {
         self.band
+    }
+
+    /// The style of the window read, winit saying the window in full screen or not
+    /// (`window_full`), nothing written: the transition followed (16.17 (d)), and, the style lost
+    /// while it had the full screen, the exit sent taken (an exit under way, ours or the system's:
+    /// nothing more is sent). What the bridge read.
+    fn read_style(
+        &mut self,
+        bridge: &mut impl Bridge,
+        window_full: bool,
+        events: &mut EventsLog,
+    ) -> MenuBand {
+        let band = bridge.band().unwrap_or_default();
+        let transition = window_full && !band.full_screen;
+        if transition != self.transition {
+            self.transition = transition;
+            events.fact(format_args!(
+                "full screen: {}",
+                if transition {
+                    "in transition, nothing called"
+                } else {
+                    "transition ended"
+                }
+            ));
+        }
+        if transition && self.full_screen && matches!(self.exit, ExitState::Sent(_)) {
+            self.exit = ExitState::Idle;
+        }
+        band
     }
 
     /// At a moment the system may have moved the buttons (15.4), winit saying the window in full
@@ -727,25 +752,8 @@ impl Follow {
         (window_full, scale): (bool, f64),
         events: &mut EventsLog,
     ) {
-        let band = bridge.band().unwrap_or_default();
-        let transition = window_full && !band.full_screen;
-        if transition != self.transition {
-            self.transition = transition;
-            events.fact(format_args!(
-                "full screen: {}",
-                if transition {
-                    "in transition, nothing called"
-                } else {
-                    "transition ended"
-                }
-            ));
-        }
-        if transition {
-            // The style lost while it had the full screen: an exit under way, ours or the
-            // system's; the exit sent is taken, nothing more is sent.
-            if self.full_screen {
-                self.exit = None;
-            }
+        let band = self.read_style(bridge, window_full, events);
+        if self.transition {
             return;
         }
         if !band.full_screen {
@@ -1132,15 +1140,14 @@ impl SystemButtons {
     /// [`Follow::leave_asked`].
     pub(crate) fn leave_asked(&mut self, window: &Window, now: Instant, events: &mut EventsLog) {
         let window_full = window.fullscreen().is_some();
-        let scale = window.scale_factor();
         self.with_bridge(window, events, |follow, bridge, events| {
-            follow.leave_asked(bridge, (window_full, now), (scale, events));
+            follow.leave_asked(bridge, (window_full, now), events);
         });
     }
 
-    /// An entry into the full screen asked by a command: see [`Follow::entry_asked`].
+    /// An entry into the full screen asked by a command: see [`Follow::exit_ends`].
     pub(crate) fn entry_asked(&mut self, events: &mut EventsLog) {
-        self.follow.entry_asked(events);
+        self.follow.exit_ends(events);
     }
 
     /// The pointer of `window` at `at` (pixels from its top-left corner), or out of it: see
@@ -1204,10 +1211,7 @@ impl SystemButtons {
                 };
                 act(&mut self.follow, &mut bridge, events);
             }
-            Err(code) => {
-                self.follow.write_failure(code);
-                self.follow.tell(Answer::Failed(code), events);
-            }
+            Err(code) => self.follow.failed(code, events),
         }
     }
 }
@@ -2023,12 +2027,12 @@ mod tests {
         let (mut follow, mut bridge) = held_in_full_screen(at);
         let mut events = events();
         let wait = Duration::from_millis(EXIT_ANSWER_WAIT_MS);
-        let asked = follow.leave_asked(&mut bridge, (true, at), (2.0, &mut events));
+        let asked = follow.leave_asked(&mut bridge, (true, at), &mut events);
         assert_eq!(asked, ExitAnswer::Sent);
         assert_eq!(bridge.leaves, 1);
         assert_eq!(follow.exit_due(), Some(at + wait));
         let soon = at + WAIT_STEP;
-        let again = follow.leave_asked(&mut bridge, (true, soon), (2.0, &mut events));
+        let again = follow.leave_asked(&mut bridge, (true, soon), &mut events);
         assert_eq!(again, ExitAnswer::UnderWay);
         assert_eq!(bridge.leaves, 1, "nothing sent within the bound");
         assert_eq!(follow.exit_due(), Some(at + wait), "nothing restarted");
@@ -2066,7 +2070,7 @@ mod tests {
         let (mut follow, mut bridge) = held_in_full_screen(at);
         let mut events = events();
         bridge.leaves_taken = true;
-        follow.leave_asked(&mut bridge, (true, at), (2.0, &mut events));
+        follow.leave_asked(&mut bridge, (true, at), &mut events);
         follow.exit_turn(
             &mut bridge,
             (true, at + Duration::from_millis(EXIT_ANSWER_WAIT_MS)),
@@ -2077,11 +2081,11 @@ mod tests {
         // A resize of the animation.
         let (mut follow, mut bridge) = held_in_full_screen(at);
         bridge.leaves_taken = true;
-        let asked = follow.leave_asked(&mut bridge, (true, at), (2.0, &mut events));
+        let asked = follow.leave_asked(&mut bridge, (true, at), &mut events);
         assert_eq!(asked, ExitAnswer::Sent);
         follow.moment(&mut bridge, (true, 2.0), &mut events);
         assert_eq!(follow.exit_due(), None, "taken: no turn asked");
-        let again = follow.leave_asked(&mut bridge, (true, at + WAIT_STEP * 2), (2.0, &mut events));
+        let again = follow.leave_asked(&mut bridge, (true, at + WAIT_STEP * 2), &mut events);
         assert_eq!(again, ExitAnswer::UnderWay);
         let mut now = at + WAIT_STEP * 2;
         while now < at + Duration::from_secs(3) {
@@ -2108,11 +2112,7 @@ mod tests {
         let (mut follow, mut bridge) = entry_starting(at);
         let mut events = events();
         for step in [2, 3] {
-            let asked = follow.leave_asked(
-                &mut bridge,
-                (true, at + WAIT_STEP * step),
-                (2.0, &mut events),
-            );
+            let asked = follow.leave_asked(&mut bridge, (true, at + WAIT_STEP * step), &mut events);
             assert_eq!(asked, ExitAnswer::KeptUntilEntered);
         }
         assert_eq!(bridge.leaves, 0);
@@ -2129,8 +2129,7 @@ mod tests {
         // Dropped: (0) the « out » of winit (an entry failed), (1) the close, (2) an entry asked.
         for end in 0..3 {
             let (mut follow, mut bridge) = entry_starting(at);
-            let asked =
-                follow.leave_asked(&mut bridge, (true, at + WAIT_STEP * 2), (2.0, &mut events));
+            let asked = follow.leave_asked(&mut bridge, (true, at + WAIT_STEP * 2), &mut events);
             assert_eq!(asked, ExitAnswer::KeptUntilEntered);
             let later = at + WAIT_STEP * 3;
             match end {
@@ -2138,7 +2137,7 @@ mod tests {
                     follow.settle(&mut bridge, (false, later), (2.0, &mut events));
                 }
                 1 => follow.closed(&mut bridge, &mut events),
-                _ => follow.entry_asked(&mut events),
+                _ => follow.exit_ends(&mut events),
             }
             bridge.band = full_screen_band();
             follow.settle(&mut bridge, (true, later + WAIT_STEP), (2.0, &mut events));
@@ -2153,8 +2152,8 @@ mod tests {
         let at = Instant::now();
         let (mut follow, mut bridge) = held_in_full_screen(at);
         let mut events = events();
-        follow.leave_asked(&mut bridge, (true, at), (2.0, &mut events));
-        follow.entry_asked(&mut events);
+        follow.leave_asked(&mut bridge, (true, at), &mut events);
+        follow.exit_ends(&mut events);
         assert_eq!(follow.exit_due(), None);
         follow.exit_turn(
             &mut bridge,
@@ -2170,9 +2169,13 @@ mod tests {
     fn an_exit_asked_out_of_full_screen_does_nothing() {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut bridge = Double::default();
-        let asked = follow.leave_asked(&mut bridge, (false, Instant::now()), (2.0, &mut events()));
+        let asked = follow.leave_asked(&mut bridge, (false, Instant::now()), &mut events());
         assert_eq!(asked, ExitAnswer::NotFullScreen);
-        assert!(bridge.calls.is_empty() && follow.exit_due().is_none() && !follow.exit_kept);
+        assert!(
+            bridge.calls.is_empty()
+                && follow.exit_due().is_none()
+                && follow.exit == ExitState::Idle
+        );
     }
 
     /// The resends allowed: the span over the bound, rounded down (16.17 (n) (2)).
