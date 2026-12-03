@@ -394,7 +394,7 @@ pub struct PreparedSource {
     /// For a file of the session, each setting it gives a list, sorted, with the path of the
     /// file, made off the frame: the swap moves the path of each list it poses into the table
     /// of the files of the lists of the session, without a copy. Empty for any other source.
-    pub session_lists: Vec<(SettingKey, Box<str>)>,
+    pub(crate) session_lists: Vec<(SettingKey, Box<str>)>,
 }
 
 impl PreparedSource {
