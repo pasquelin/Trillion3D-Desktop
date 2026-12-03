@@ -460,15 +460,7 @@ pub(crate) fn empty_panel(
     (icon, sentence): (Icon, Label),
 ) {
     let body = paint.panel(rect, (panel, title), None, None);
-    let look = paint.inputs.look;
-    let words = paint.word(sentence);
-    crate::widgets::EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        body.control(),
-        (icon, words, None),
-    );
+    empty(paint, body, icon, sentence);
 }
 
 /// The sections of the quality of the rendering, in the order of the editor of the style: the
@@ -653,15 +645,7 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
         Some(tool),
     );
     if done + undone == 0 {
-        let look = paint.inputs.look;
-        let words = paint.word(Label::HistoryEmpty);
-        crate::widgets::EmptyState::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            body.control(),
-            (Icon::History, words, None),
-        );
+        empty(paint, body, Icon::History, Label::HistoryEmpty);
         return;
     }
     let row = paint.p(theme::CONTROL);
@@ -2366,14 +2350,7 @@ pub(crate) fn library_browser(
             );
         }
     } else if count == 0 {
-        let words = paint.word(Label::LibraryNoMatch);
-        crate::widgets::EmptyState::draw(
-            paint.canvas,
-            paint.text,
-            &look,
-            tiles.control(),
-            (Icon::Search, words, None),
-        );
+        empty(paint, tiles, Icon::Search, Label::LibraryNoMatch);
     } else {
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
@@ -2399,14 +2376,14 @@ pub(crate) fn library_browser(
             .filter(|document| recent[..recent_count].contains(document));
         match picked {
             Some(document) => recent_card(paint, inner, document),
-            None => nothing_chosen(paint, inner, (Icon::History, Label::RecentPick)),
+            None => empty(paint, inner, Icon::History, Label::RecentPick),
         }
         return;
     }
     let chosen = library_tile(paint.inputs.library_at(place), searched, language)
         .and_then(|index| specs[..count].get(index));
     let Some(chosen) = chosen else {
-        nothing_chosen(paint, inner, (Icon::Library, Label::LibraryPick));
+        empty(paint, inner, Icon::Library, Label::LibraryPick);
         return;
     };
     // Its card: its picture, its name, its kind; the button that creates it, greyed.
@@ -2422,20 +2399,6 @@ pub(crate) fn library_browser(
     if let Some(button) = button {
         paint.note_inert(Rect::new(button.x, button.y, button.w, button.h));
     }
-}
-
-/// Paints in `rect`, the column of what is chosen in the library, the empty state of `icon` and
-/// `words` that says what to choose to see it there.
-fn nothing_chosen(paint: &mut Paint<'_>, rect: Rect, (icon, words): (Icon, Label)) {
-    let look = paint.inputs.look;
-    let words = paint.word(words);
-    crate::widgets::EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        rect.control(),
-        (icon, words, None),
-    );
 }
 
 /// Paints in `rect` the card of the recent document of place `document` in
