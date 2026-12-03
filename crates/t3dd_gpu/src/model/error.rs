@@ -131,6 +131,13 @@ pub mod codes {
         pub ACCOUNT_REFUSED = "gpu.account_refused"
     );
     t3dd_base::error_code!(
+        /// The system refused the processor memory a part of the device keeps for itself; the
+        /// API refused nothing, and nothing was made on the card. What to do: free processor
+        /// memory, or ask for a smaller object; the error of the system is in the journal,
+        /// channel gpu.
+        pub PROCESSOR_MEMORY_REFUSED = "gpu.processor_memory_refused"
+    );
+    t3dd_base::error_code!(
         /// A size of the device set outside the range of its setting by a code that does not
         /// go through the registry (the options of the objects filled by hand): never brought
         /// back in silence. What to do: set it inside the range the message gives
@@ -253,6 +260,7 @@ pub mod codes {
         &BACKEND_ABSENT,
         &NAME_REFUSED,
         &ACCOUNT_REFUSED,
+        &PROCESSOR_MEMORY_REFUSED,
         &SETTING_OUT_OF_RANGE,
         &TAPE_FULL,
         &QUEUE_BUSY,
@@ -388,6 +396,14 @@ pub enum GpuError {
         /// Why the table refused it.
         error: AccountsFull,
     },
+    /// `gpu.processor_memory_refused`: the system refused the processor memory a part of the
+    /// device keeps for itself; the API refused nothing.
+    ProcessorMemoryRefused {
+        /// What did not get its memory.
+        what: &'static str,
+        /// The bytes asked.
+        bytes: u64,
+    },
     /// `gpu.setting_out_of_range`: a size set outside the range of its setting.
     SettingOutOfRange {
         /// The key of the setting.
@@ -511,6 +527,7 @@ impl HasErrorCode for GpuError {
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
+            Self::ProcessorMemoryRefused { .. } => codes::PROCESSOR_MEMORY_REFUSED,
             Self::SettingOutOfRange { .. }
             | Self::ReservoirPastItsCeiling { .. }
             | Self::WorstImagePastMemory { .. } => codes::SETTING_OUT_OF_RANGE,
@@ -617,6 +634,11 @@ impl fmt::Display for GpuError {
                 f,
                 "{code}: {what} has no account of the memory ({}: {error})",
                 error.code()
+            ),
+            Self::ProcessorMemoryRefused { what, bytes } => write!(
+                f,
+                "{code}: the system refused {bytes} bytes of processor memory for {what}; its \
+                 error is in the journal, channel gpu"
             ),
             Self::SettingOutOfRange {
                 key,
@@ -759,6 +781,10 @@ mod tests {
             GpuError::AccountRefused {
                 what: "the upload ring",
                 error: AccountsFull,
+            },
+            GpuError::ProcessorMemoryRefused {
+                what: "the copy of a buffer of ranges",
+                bytes: 4_096,
             },
             GpuError::SettingOutOfRange {
                 key: "gpu.retire.capacity",

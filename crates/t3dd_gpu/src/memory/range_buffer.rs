@@ -34,12 +34,15 @@
 //! reserved and written at its creation, off the frame.
 
 use t3dd_alloc::DirectBuffer;
+use t3dd_alloc::codes::DIRECT_BUFFER_FAILED;
+use t3dd_journal::journal;
 
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, DeviceObject, MemoryKind};
 use crate::memory::suballoc::{Lists, Range, SubAllocator};
 use crate::model::error::GpuError;
 use crate::model::handles::BufferId;
+use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
 
 /// Fixed (format): what a range is called in a refusal.
@@ -288,8 +291,9 @@ impl GpuDevice {
     /// # Errors
     ///
     /// What `create_buffer` refuses; `gpu.invalid_description` for a buffer that is not of
-    /// `Device` memory or that a copy may not write; `gpu.native_refused` when the system
-    /// refuses the memory of its copy kept on the processor, before anything is made.
+    /// `Device` memory or that a copy may not write; `gpu.processor_memory_refused` when the
+    /// system refuses the memory of its copy kept on the processor, before anything is made on
+    /// the card, the error of the system said in the journal, channel `gpu`.
     pub fn create_range_buffer(
         &self,
         desc: &BufferDesc,
@@ -308,9 +312,23 @@ impl GpuDevice {
         let bytes = usize::try_from(desc.bytes).map_err(|_| GpuError::InvalidDescription {
             reason: "a buffer of ranges is kept on the processor too",
         })?;
-        // Made before the buffer: refused, nothing is left on the card.
-        let kept = DirectBuffer::new(desc.account, bytes).map_err(|_| GpuError::NativeRefused {
-            object: "the copy of a buffer of ranges kept on the processor",
+        // Made before the buffer: refused, nothing is left on the card. The error of the system
+        // cannot travel in a refusal of the layer: the journal says it.
+        let kept = DirectBuffer::new(desc.account, bytes).map_err(|error| {
+            // On the path of a refusal only: its text is written once.
+            let error = error.to_string();
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the copy of a buffer of ranges kept on the processor, {} bytes, was refused by the system ({}): {}",
+                desc.bytes,
+                DIRECT_BUFFER_FAILED,
+                error.as_str()
+            );
+            GpuError::ProcessorMemoryRefused {
+                what: "the copy of a buffer of ranges kept on the processor",
+                bytes: desc.bytes,
+            }
         })?;
         let buffer = self.create_buffer(desc, None)?;
         let nodes = ranges.saturating_mul(NODES_PER_RANGE).saturating_add(1);

@@ -1809,6 +1809,52 @@ fn the_copy_of_a_buffer_of_ranges_is_counted_under_its_account() {
     assert_eq!(reserved(), before);
 }
 
+/// Fixed (test): the bytes of a buffer of ranges whose copy no address space of a program on a
+/// host of 64 bits holds.
+#[cfg(target_pointer_width = "64")]
+const BEYOND_ANY_ADDRESS_SPACE: u64 = 1 << 60;
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_refused_copy_of_a_buffer_of_ranges_names_the_processor_memory() {
+    use crate::module::GPU_CHANNEL;
+    use crate::module::tests::journal_lines_after;
+
+    // Taken straight from the system, the copy is refused; made in the heap, it would stop the
+    // program instead of giving an error.
+    assert!(
+        t3dd_alloc::settings::direct_buffer_policy_in_force()
+            .min_bytes
+            .takes_from_system(BEYOND_ANY_ADDRESS_SPACE),
+        "the rule in force takes the copy from the system"
+    );
+    let device = device(&DeviceOptions::default());
+    let buffers = device.memory_report().buffers;
+    let before = t3dd_journal::newest_sequence();
+    assert_eq!(
+        device
+            .create_range_buffer(&buffer_desc(BEYOND_ANY_ADDRESS_SPACE), 4)
+            .map(|_| ()),
+        Err(GpuError::ProcessorMemoryRefused {
+            what: "the copy of a buffer of ranges kept on the processor",
+            bytes: BEYOND_ANY_ADDRESS_SPACE,
+        })
+    );
+    assert_eq!(
+        device.memory_report().buffers,
+        buffers,
+        "nothing on the card"
+    );
+    let said = format!(
+        "{BEYOND_ANY_ADDRESS_SPACE} bytes, was refused by the system (memory.direct_buffer_failed)"
+    );
+    assert_eq!(
+        journal_lines_after(before, GPU_CHANNEL, &said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}")),
+        1
+    );
+}
+
 #[test]
 fn a_buffer_of_ranges_sends_each_byte_once() {
     let device = device(&DeviceOptions::default());
