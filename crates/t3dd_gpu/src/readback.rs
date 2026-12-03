@@ -437,9 +437,13 @@ impl GpuDevice {
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::commands::memory::memory_status_of;
+    use crate::memory::kinds::{BufferDesc, BufferUsage};
+    use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
-    use crate::retire::tests::{buffer_desc, device};
+    use crate::retire::tests::{buffer_desc, device, reference};
     use crate::settings::tape::{CHUNK_BYTES_LOWEST, CHUNKS_LOWEST};
+    use crate::settings::watch::WatchOptions;
     use crate::submit::BackgroundSubmit;
     use crate::tape::format::BufferRef;
     use crate::tape::recorder::{PassHeader, PassRecorder, PassRegion};
@@ -452,22 +456,37 @@ mod tests {
         accesses: &[],
     };
 
+    /// A buffer of `device` these tests read back from.
+    fn readable(device: &GpuDevice) -> BufferId {
+        let desc = BufferDesc {
+            usage: buffer_desc(64).usage.with(BufferUsage::COPY_SOURCE),
+            ..buffer_desc(64)
+        };
+        device
+            .create_buffer(&desc, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"))
+    }
+
+    /// What these tests read back.
+    fn source(from: BufferId) -> ReadSource {
+        ReadSource::Buffer(BufferRange {
+            buffer: BufferRef::Buffer(from),
+            offset: 0,
+            bytes: 16,
+        })
+    }
+
     /// A pass of copies of `device` that reads `from` back into a case of `ring`, and its ticket.
     fn reading<'d>(
         device: &'d GpuDevice,
         ring: &ReadbackRing,
-        from: crate::model::handles::BufferId,
+        from: BufferId,
     ) -> (PassRecorder<'d>, ReadTicket) {
         let mut pass = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let source = ReadSource::Buffer(BufferRange {
-            buffer: BufferRef::Buffer(from),
-            offset: 0,
-            bytes: 16,
-        });
         let ticket = pass
-            .read_back(ring, source)
+            .read_back(ring, source(from))
             .unwrap_or_else(|error| panic!("a read back: {error}"));
         (pass, ticket)
     }
@@ -481,15 +500,7 @@ mod tests {
         let ring = device
             .create_readback_ring(1, 64)
             .unwrap_or_else(|error| panic!("a ring of one case: {error}"));
-        let readable = crate::memory::kinds::BufferDesc {
-            usage: buffer_desc(64)
-                .usage
-                .with(crate::memory::kinds::BufferUsage::COPY_SOURCE),
-            ..buffer_desc(64)
-        };
-        let from = device
-            .create_buffer(&readable, None)
-            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let from = readable(&device);
         let mut called = false;
         // A tape refused at `finish`, the reservoir emptied on its way: read unwritten, the
         // reader never called; the case is taken again, and the next read back finds none.
@@ -518,13 +529,8 @@ mod tests {
         let mut next = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let source = ReadSource::Buffer(BufferRange {
-            buffer: BufferRef::Buffer(from),
-            offset: 0,
-            bytes: 16,
-        });
         assert!(matches!(
-            next.read_back(&ring, source),
+            next.read_back(&ring, source(from)),
             Err(GpuError::ReadbackFull { .. })
         ));
         drop(next);
@@ -561,45 +567,10 @@ mod tests {
         );
         assert!(called, "the bytes of its own tape");
     }
-}
-
-#[cfg(test)]
-mod giving_back {
-    use super::*;
-    use crate::backend::DeviceOptions;
-    use crate::commands::memory::memory_status_of;
-    use crate::memory::kinds::{BufferDesc, BufferUsage};
-    use crate::queue::QueueRole;
-    use crate::retire::tests::{buffer_desc, device, reference};
-    use crate::settings::watch::WatchOptions;
-    use crate::submit::BackgroundSubmit;
-    use crate::tape::format::BufferRef;
-    use crate::tape::recorder::{PassHeader, PassRegion};
-
-    /// The header of the passes of these tests.
-    const HEADER: PassHeader<'static> = PassHeader {
-        pass: 1,
-        queue: QueueRole::Main,
-        region: PassRegion::without(),
-        accesses: &[],
-    };
-
-    /// What these tests read back.
-    fn source(from: crate::model::handles::BufferId) -> ReadSource {
-        ReadSource::Buffer(BufferRange {
-            buffer: BufferRef::Buffer(from),
-            offset: 0,
-            bytes: 16,
-        })
-    }
 
     /// A ring of one case of `device` whose case a submission copies into, the main queue
     /// held when `held`: the value of the submission.
-    fn copied_into(
-        device: &GpuDevice,
-        from: crate::model::handles::BufferId,
-        held: bool,
-    ) -> (ReadbackRing, u64) {
+    fn copied_into(device: &GpuDevice, from: BufferId, held: bool) -> (ReadbackRing, u64) {
         let main = device.queues().native(QueueRole::Main);
         let ring = device
             .create_readback_ring(1, 64)
@@ -631,15 +602,7 @@ mod giving_back {
     fn a_busy_ring_is_given_back_later() {
         let device = device(&DeviceOptions::default());
         let main = device.queues().native(QueueRole::Main);
-        let from = device
-            .create_buffer(
-                &BufferDesc {
-                    usage: buffer_desc(64).usage.with(BufferUsage::COPY_SOURCE),
-                    ..buffer_desc(64)
-                },
-                None,
-            )
-            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let from = readable(&device);
         // A copy running into its case: given back, later; refused from now on.
         let (ring, value) = copied_into(&device, from, true);
         assert_eq!(device.release_readback_ring(&ring), Ok(()));

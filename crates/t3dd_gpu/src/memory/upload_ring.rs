@@ -384,24 +384,26 @@ impl UploadRing {
         backend: &dyn DeviceBackend,
         region: u32,
         align: u64,
-    ) -> Result<u64, GpuError> {
+    ) -> Result<(), GpuError> {
         let taken = backend.upload_taken(region)?;
         // Relaxed: a count read at the service point and by the commands.
         self.high.fetch_max(taken, Ordering::Relaxed);
-        if let Some(held) = self.regions.get(widen(region))
-            && held.refused_slices.load(Ordering::Relaxed) != 0
-        {
+        let Some(held) = self.regions.get(widen(region)) else {
+            return Ok(());
+        };
+        let slices = held.refused_slices.load(Ordering::Relaxed);
+        if slices != 0 {
             let wanted = wanted_region_bytes(
                 taken,
                 held.refused_bytes.load(Ordering::Relaxed),
-                held.refused_slices.load(Ordering::Relaxed),
+                slices,
                 align,
                 UPLOAD_BYTES_HIGHEST,
             );
             // Relaxed: read and consumed by the service point.
             self.wanted.fetch_max(wanted, Ordering::Relaxed);
         }
-        Ok(taken)
+        Ok(())
     }
 
     /// The bytes of a region that would have held what each region that refused took and
@@ -494,10 +496,22 @@ impl UploadRing {
     /// The bytes a trim gives back: those of the current buffer past the size the setting
     /// gave its regions; 0 when the ring did not grow.
     pub fn trimmable_bytes(&self) -> u64 {
-        let regions = u64::try_from(self.regions.len()).unwrap_or(u64::MAX);
         self.region_bytes()
             .saturating_sub(self.set_bytes)
-            .saturating_mul(regions)
+            .saturating_mul(self.region_count())
+    }
+
+    /// Its regions, of the images and of the background.
+    fn region_count(&self) -> u64 {
+        u64::try_from(self.regions.len()).unwrap_or(u64::MAX)
+    }
+
+    /// The description of a buffer of the ring with regions of `bytes`.
+    fn buffer_desc(&self, bytes: u64) -> BufferDesc {
+        BufferDesc {
+            bytes: bytes.saturating_mul(self.region_count()),
+            ..self.desc
+        }
     }
 
     /// The background regions ready to be leased now: `upload.background_ready` of
@@ -763,7 +777,7 @@ impl GpuDevice {
             .flatten()
         {
             None => shrinking,
-            Some(_) if shrinking => !self.switch_upload_buffer(ring.set_bytes),
+            Some(_) if shrinking => !self.switch_upload_buffer(ring.set_bytes, align),
             Some(wanted) if wanted > current => {
                 self.grow_upload_ring(wanted, current, align);
                 false
@@ -789,21 +803,17 @@ impl GpuDevice {
     fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
-        let regions = u64::try_from(ring.regions.len()).unwrap_or(u64::MAX).max(1);
-        let align = align.max(1);
+        let regions = ring.region_count().max(1);
+        let step = align.max(1);
         let fits = |bytes: u64| {
-            let desc = BufferDesc {
-                bytes: bytes.saturating_mul(regions),
-                ..ring.desc
-            };
             self.backend_ref()
-                .footprint(ResourceDesc::Buffer(&desc))
+                .footprint(ResourceDesc::Buffer(&ring.buffer_desc(bytes)))
                 .is_ok_and(|footprint| footprint.bytes < room)
         };
         let size = if fits(wanted) {
             wanted
         } else {
-            let most = room.saturating_sub(1) / regions / align * align;
+            let most = room.saturating_sub(1) / regions / step * step;
             if most > current && fits(most) {
                 most
             } else {
@@ -826,7 +836,7 @@ impl GpuDevice {
             return;
         }
         ring.growth_held_said.store(false, Ordering::Relaxed);
-        self.switch_upload_buffer(size);
+        self.switch_upload_buffer(size, align);
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
@@ -875,8 +885,9 @@ impl GpuDevice {
     /// their refusals forgotten, and the background regions open there. Not switched, the new
     /// buffer leaves and the regions are put back; a new buffer the realization did not make, or
     /// a switch it refused, is counted ([`UploadRing::switch_refused`]) and said in the journal
-    /// once per run of refusals. Returns whether the ring changed.
-    fn switch_upload_buffer(&self, bytes: u64) -> bool {
+    /// once per run of refusals. The background regions open there read what they took on
+    /// steps of `align`. Returns whether the ring changed.
+    fn switch_upload_buffer(&self, bytes: u64, align: u64) -> bool {
         let objects = &self.objects;
         let ring = &objects.upload;
         let backend = self.backend_ref();
@@ -901,11 +912,7 @@ impl GpuDevice {
             ring.switch_waiting.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let regions = u64::try_from(ring.regions.len()).unwrap_or(u64::MAX);
-        let desc = BufferDesc {
-            bytes: bytes.saturating_mul(regions),
-            ..ring.desc
-        };
+        let desc = ring.buffer_desc(bytes);
         let made = backend
             .footprint(ResourceDesc::Buffer(&desc))
             .and_then(|footprint| {
@@ -955,7 +962,6 @@ impl GpuDevice {
         ring.switched.fetch_add(1, Ordering::Relaxed);
         // A refusal after this change is said again.
         ring.switch_refusal_said.store(false, Ordering::Relaxed);
-        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
         ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true
     }

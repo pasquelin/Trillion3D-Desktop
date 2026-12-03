@@ -1099,6 +1099,7 @@ mod set {
     };
     use crate::commands::refusal_without_state;
     use crate::commands::status::GpuState;
+    use crate::device::GpuDevice;
     use crate::memory::heap::TrimReport;
 
     /// The memory of the device: budget, use, pressure, blocks, resources, upload ring.
@@ -1270,13 +1271,12 @@ mod set {
     ) -> HandlerResult {
         *result = ctx
             .with_module_state::<GpuState, _>(|state| {
-                let (report, ring) = on_device(state, |device| {
-                    (device.trim(false), device.upload_ring().trimmable_bytes())
-                })?;
                 // The grown upload ring goes back to the size of its setting at the service
-                // point; its bytes are given back as those of the blocks, counted by the trim
-                // that asks it alone: a trim while it is asked already gives none of them.
-                let ring = if state.asked.ring_trim { 0 } else { ring };
+                // point; its bytes are given back as those of the blocks.
+                let asked = state.asked.ring_trim;
+                let (report, ring) = on_device(state, |device| {
+                    (device.trim(false), ring_given_back(asked, device))
+                })?;
                 let report = TrimReport {
                     given_back_bytes: report.given_back_bytes.saturating_add(ring),
                     ..report
@@ -1309,18 +1309,13 @@ mod set {
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let (bytes, blocks, ring) = ctx
             .with_module_state::<GpuState, _>(|state| {
-                // The ring asked to go back already: the call would count none of its bytes.
                 let asked = state.asked.ring_trim;
                 on_device(state, |device| {
                     let bytes = device.trim(true).given_back_bytes;
                     let block = device.objects.blocks.block_bytes();
-                    let ring = if asked {
-                        0
-                    } else {
-                        device.upload_ring().trimmable_bytes()
-                    };
-                    Ok::<_, CommandError>((bytes, bytes.checked_div(block).unwrap_or(0), ring))
-                })?
+                    let blocks = bytes.checked_div(block).unwrap_or(0);
+                    (bytes, blocks, ring_given_back(asked, device))
+                })
             })
             .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
         Ok(Plan {
@@ -1329,6 +1324,16 @@ mod set {
             ),
             ..Plan::default()
         })
+    }
+
+    /// The bytes of the grown upload ring a trim gives back, counted by the trim that asks the
+    /// ring alone: none while it is `asked` already.
+    fn ring_given_back(asked: bool, device: &GpuDevice) -> u64 {
+        if asked {
+            0
+        } else {
+            device.upload_ring().trimmable_bytes()
+        }
     }
 }
 
