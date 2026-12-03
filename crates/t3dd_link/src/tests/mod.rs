@@ -714,6 +714,40 @@ fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
     Ok(())
 }
 
+/// The messages of the channel of the link numbered past `after`, read once the journal took
+/// every record written so far (other tests of the process write to it too): an error when it
+/// has not within the guard of a read, or when records were lost before the read.
+fn link_messages_after(after: u64) -> Result<Vec<String>, Box<dyn Error>> {
+    /// What a read of the journal keeps: the text of each message.
+    struct Messages(Vec<String>);
+
+    impl t3dd_journal::JournalSink for Messages {
+        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+            let mut message = String::new();
+            if entry.write_message(&mut message).is_ok() {
+                self.0.push(message);
+            }
+        }
+
+        fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
+    }
+
+    wait_while(
+        || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
+        "the journal never took every record",
+    )?;
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some(crate::CHANNEL),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut messages = Messages(Vec::new());
+    let read = t3dd_journal::read_after(after, &filter, &mut messages);
+    if read.missed > 0 {
+        return Err(format!("{} records were lost before the read", read.missed).into());
+    }
+    Ok(messages.0)
+}
+
 /// Does `exchange` on `raw`, on a thread of its own while the endpoint turns at `start`, which
 /// the thread wakes once done: what it gives back. A message longer than the buffers is written
 /// or read while the endpoint reads or writes it.

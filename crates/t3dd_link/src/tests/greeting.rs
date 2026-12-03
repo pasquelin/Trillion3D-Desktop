@@ -144,38 +144,13 @@ fn a_greeting_already_sent_is_taken_at_accept() -> Outcome {
 /// Fixed (structure): the refusals of one kind a test makes: four lines said, at 1, 2, 4, 8.
 const REFUSALS: u64 = 8;
 
-/// What a read of the journal keeps: the counts said in the lines that end with its text.
-struct Counts<'s>(&'s str, Vec<u64>);
-
-impl t3dd_journal::JournalSink for Counts<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok()
-            && let Some(count) = message.strip_suffix(self.0)
-            && let Ok(count) = count.trim().parse()
-        {
-            self.1.push(count);
-        }
-    }
-
-    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
-}
-
 /// The counts the journal said, after the record `after`, in the lines of the channel of the
-/// link that end with `said`; read once the journal took every record written, an error when
-/// it has not within the guard of a read (other tests of the process write to it too).
+/// link that end with `said`.
 fn journaled_counts(after: u64, said: &str) -> Result<Vec<u64>, Box<dyn Error>> {
-    wait_while(
-        || t3dd_journal::drain().busy || t3dd_journal::any_ring_pending(),
-        "the journal never took every record",
-    )?;
-    let mut counts = Counts(said, Vec::new());
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(crate::CHANNEL),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    t3dd_journal::read_after(after, &filter, &mut counts);
-    Ok(counts.1)
+    Ok(link_messages_after(after)?
+        .iter()
+        .filter_map(|message| message.strip_suffix(said)?.trim().parse().ok())
+        .collect())
 }
 
 /// Whether `counts` holds the powers of two up to `REFUSALS`, and no other count: the other

@@ -433,51 +433,12 @@ impl Hosted {
     }
 }
 
-/// Fixed (structure): the drains of the journal a search waits for, the second started once the
-/// first ended, past any record written before the search.
-const DRAINS_BEFORE_SEARCH: u32 = 2;
-
-/// The records of the channel of the link numbered past `after` that hold `text`, once every
-/// record written before this call is in the history of the journal.
+/// The records of the channel of the link numbered past `after` that hold `text`.
 fn journal_lines_after(after: u64, text: &str) -> Result<usize, Box<dyn Error>> {
-    struct Search<'a> {
-        text: &'a str,
-        found: usize,
-    }
-
-    impl t3dd_journal::JournalSink for Search<'_> {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            let mut message = String::new();
-            if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-                self.found += 1;
-            }
-        }
-
-        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-    }
-
-    let give_up = Instant::now() + READ_GUARD;
-    let mut drained = 0;
-    while drained < DRAINS_BEFORE_SEARCH {
-        if Instant::now() >= give_up {
-            return Err("the journal was never drained".into());
-        }
-        if t3dd_journal::drain().busy {
-            std::thread::yield_now();
-        } else {
-            drained += 1;
-        }
-    }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some(crate::CHANNEL),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let mut search = Search { text, found: 0 };
-    let read = t3dd_journal::read_after(after, &filter, &mut search);
-    if read.missed > 0 {
-        return Err(format!("{} records were lost before the search", read.missed).into());
-    }
-    Ok(search.found)
+    Ok(link_messages_after(after)?
+        .iter()
+        .filter(|message| message.contains(text))
+        .count())
 }
 
 /// Switched off — at its launch, or after it ran —, the module costs no thread and no file;
