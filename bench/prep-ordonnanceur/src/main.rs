@@ -101,48 +101,6 @@ fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
 
-/// Why the machine was not at rest around B4's calm starts, judged as the machine side judges a
-/// run: a trial never waits for a quiet machine; in each of `readings` (the conditions before
-/// and after the calm starts), the load of the other programs under `load_limit` %, the thermal
-/// pressure at most `thermal_limit`, a value not read never at rest, and no compiler, Cargo or
-/// other bench running. Empty when at rest.
-fn not_at_rest(
-    trial: bool,
-    load_limit: u64,
-    thermal_limit: u64,
-    readings: [(&str, &Value); 2],
-) -> Vec<String> {
-    let mut because = Vec::new();
-    if trial {
-        because.push("a trial does not wait for a quiet machine".to_owned());
-    }
-    for (when, conditions) in readings {
-        match conditions["load_percent"].as_u64() {
-            None => because.push(format!("the load {when} the calm starts was not read")),
-            Some(load) if load >= load_limit => because.push(format!(
-                "the load {when} the calm starts was {load} %, the limit {load_limit} %"
-            )),
-            Some(_) => {}
-        }
-        match conditions["thermal_pressure_level"].as_u64() {
-            None => because.push(format!(
-                "the thermal pressure {when} the calm starts was not read"
-            )),
-            Some(level) if level > thermal_limit => because.push(format!(
-                "the thermal pressure {when} the calm starts was {level}, over the limit of {thermal_limit}"
-            )),
-            Some(_) => {}
-        }
-        for key in ["compilers_running", "benches_or_measured_programs_running"] {
-            let running = &conditions[key];
-            if running.as_array().is_none_or(|r| !r.is_empty()) {
-                because.push(format!("{key} {when} the calm starts: {running}"));
-            }
-        }
-    }
-    because
-}
-
 /// The packages whose resolved versions the result writes.
 const WANTED: [&str; 17] = [
     "gdt-cpus",
@@ -1001,17 +959,12 @@ impl PrepOrdonnanceur {
             calm.push(one_start("calm", start)?);
         }
         let conditions_before_load = context.machine.conditions();
-        // The calm starts are calm only on a machine at rest around them (Q-S9 reads them so).
-        let calm_not_at_rest = not_at_rest(
-            context.trial,
-            // The machine side's limits of a machine at rest, in force for this run
-            // (`bench/shared/README.md`): B4's calm starts count as calm by them.
-            context.settings.load_limit_percent(),
-            context.settings.thermal_pressure_limit(),
-            [
-                ("before", conditions_before),
-                ("after", &conditions_before_load),
-            ],
+        // The calm starts are calm only on a machine at rest around them (Q-S9 reads them so),
+        // by the rule and the limits a run is judged by.
+        let calm_not_at_rest = context.not_at_rest_around(
+            "the calm starts",
+            conditions_before,
+            &conditions_before_load,
         );
         let threads = p.whole("B4_LOAD_THREADS");
         // The load runs until stopped; its own limit only bounds a load left behind by a
@@ -1380,34 +1333,6 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_calm_starts_are_at_rest_only_as_a_run_would_be() {
-        let quiet = json!({ "load_percent": 120, "thermal_pressure_level": 0,
-            "compilers_running": [], "benches_or_measured_programs_running": [] });
-        let at = |trial, before: &Value, after: &Value| {
-            not_at_rest(trial, 400, 0, [("before", before), ("after", after)])
-        };
-        assert!(at(false, &quiet, &quiet).is_empty());
-        assert_eq!(at(true, &quiet, &quiet).len(), 1);
-        let mut loaded = quiet.clone();
-        loaded["load_percent"] = json!(400);
-        assert_eq!(
-            at(false, &quiet, &loaded),
-            ["the load after the calm starts was 400 %, the limit 400 %"]
-        );
-        // Unread values, a hot machine, a compiler: each one a reason.
-        let unread = json!({ "thermal_pressure_level": 1, "compilers_running": ["rustc"] });
-        let because = at(false, &unread, &quiet);
-        assert_eq!(because.len(), 4);
-        assert_eq!(because[0], "the load before the calm starts was not read");
-        let unread_level = json!({ "load_percent": 120, "compilers_running": [],
-            "benches_or_measured_programs_running": [] });
-        assert_eq!(
-            at(false, &quiet, &unread_level),
-            ["the thermal pressure after the calm starts was not read"]
-        );
-    }
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
