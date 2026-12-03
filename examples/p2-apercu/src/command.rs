@@ -376,7 +376,9 @@ static REFUSALS: [(&t3dd_base::ErrorCode, Label); 14] = [
 /// The commands of the preview.
 #[t3dd_command::command_set(module = "preview")]
 pub mod preview {
-    use t3dd_command::{CommandError, ControlCtx, NoArgs, NoResult, ObserveCtx, Plan};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+    };
     use t3dd_ecs::EntityHandle;
     use t3dd_math::Vec3;
 
@@ -1478,13 +1480,14 @@ pub mod preview {
     /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none), or `default` to give the place back its
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
-    /// them.
+    /// them. Unchanged when no place changes.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
         args: &ShortcutArgs,
+        _result: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
+    ) -> HandlerResult {
         let keys = args.keys.trim();
         let held = if args.default {
             super::Held::Default
@@ -1504,10 +1507,15 @@ pub mod preview {
             .ok()
             .and_then(|rank| super::BOUND.get(rank).copied());
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
-        if let Some(action) = action {
-            session(ctx)?.shortcuts.set(action, slot, held);
-        }
-        Ok(NoResult::default())
+        let changed = match action {
+            Some(action) => session(ctx)?.shortcuts.set(action, slot, held),
+            None => false,
+        };
+        Ok(if changed {
+            Applied::Done
+        } else {
+            Applied::Unchanged
+        })
     }
     #[plan]
     fn shortcut_set_plan(args: &ShortcutArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -2888,6 +2896,12 @@ mod tests {
             Some(Action::Undo)
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
+        // The same again changes nothing, and says so.
+        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
+        assert!(host.call(name, args).is_none(), "{name} taken");
+        host.boundary(&mut session);
+        let status = host.answer().map(|envelope| envelope.status);
+        assert_eq!(status, Some(Status::Unchanged));
         let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘⌘?!"}}"#);
         assert_eq!(
             code_of((&mut host, &mut session), "preview.shortcut.set", &json),
