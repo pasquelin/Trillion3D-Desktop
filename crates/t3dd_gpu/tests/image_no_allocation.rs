@@ -190,7 +190,7 @@ fn image(device: &GpuDevice, images: &mut Images, round: &mut Round) {
         })
         .unwrap_or_else(|_| panic!("the case read"));
     assert!(matches!(outcome, ReadOutcome::Ready));
-    assert_eq!(read, 4);
+    assert_eq!(u64::try_from(read), Ok(WORD_BYTES));
 }
 
 #[test]

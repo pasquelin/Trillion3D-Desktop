@@ -110,10 +110,21 @@ fn the_options_are_read_and_refused_by_name() {
         Ok(Some(([3, 2], "a.png".to_owned())))
     );
     assert_eq!(parsed(&["--help"]), Ok(None));
-    // By default, a folder of the temporary folder of the system: never the repository.
+    // By default, a folder of the temporary folder of the system, never the repository; each
+    // value of the behaviour of the example at its default.
     assert_eq!(
-        parsed(&[]).map(|options| options.map(|options| options.project)),
-        Ok(Some(std::env::temp_dir().join(DEFAULT_PROJECT)))
+        parsed(&[]).map(|options| options.map(|o| (
+            o.project,
+            o.lease_attempts,
+            o.look_pause_ms,
+            o.prepare_warn_ms
+        ))),
+        Ok(Some((
+            std::env::temp_dir().join(DEFAULT_PROJECT),
+            DEFAULT_LEASE_ATTEMPTS,
+            DEFAULT_LOOK_PAUSE_MS,
+            DEFAULT_PREPARE_WARN_MS
+        )))
     );
     assert!(parsed(&["--size", "0x2"]).is_err());
     assert!(parsed(&["--wait-ms"]).is_err());
@@ -126,7 +137,7 @@ fn the_options_are_read_and_refused_by_name() {
     );
     assert!(parsed(&["--wait-ms", &past]).is_err());
     assert!(parsed(&["--colour", "red"]).is_err());
-    // The values of the behaviour of the example, each an option with its default.
+    // The values of the behaviour of the example, each an option.
     assert_eq!(
         parsed(&[
             "--lease-attempts",
@@ -142,10 +153,6 @@ fn the_options_are_read_and_refused_by_name() {
             o.prepare_warn_ms
         ))),
         Ok(Some((3, 2, 250)))
-    );
-    assert_eq!(
-        parsed(&[]).map(|options| options.map(|o| (o.lease_attempts, o.look_pause_ms))),
-        Ok(Some((DEFAULT_LEASE_ATTEMPTS, DEFAULT_LOOK_PAUSE_MS)))
     );
     assert!(parsed(&["--lease-attempts", "many"]).is_err());
 }
