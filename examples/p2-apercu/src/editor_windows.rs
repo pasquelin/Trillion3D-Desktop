@@ -1122,7 +1122,6 @@ impl EditorWindow {
         })
     }
 
-
     /// Takes `event`, in the pixels of its window, the modules on as `modules` says: the action
     /// it asks, if any. It draws again only when what it shows may have changed.
     pub(crate) fn event(
