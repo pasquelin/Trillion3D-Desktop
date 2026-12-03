@@ -692,6 +692,46 @@ fn the_bytes_of_an_object_given_back_are_freed() {
 }
 
 #[test]
+fn a_release_keeps_the_bytes_a_later_occupant_wrote() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let bytes = 4096;
+    let source = buffer(&device, bytes);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
+    run(&device, &[&fill]);
+    let slot = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw()));
+    // Its rank taken again and written by a later occupant before the release of the first
+    // gives its bytes back: those bytes stay.
+    let later = slot.generation().wrapping_add(1);
+    let len = usize::try_from(bytes).unwrap_or(usize::MAX);
+    reference
+        .execution
+        .content(slot.rank())
+        .unwrap_or_else(|| panic!("the content of its rank"))
+        .of(later, bytes)
+        .fill(7);
+    reference.execution.forget_content(slot);
+    assert!(
+        reference
+            .execution
+            .contents
+            .get(widen(slot.rank()))
+            .is_some_and(|cell| cell.used.load(Ordering::Relaxed)),
+        "its bytes given back at the release of their occupant"
+    );
+    let content = reference
+        .execution
+        .content(slot.rank())
+        .unwrap_or_else(|| panic!("the content of its rank"));
+    assert_eq!(content.generation, later);
+    assert_eq!(
+        content.bytes,
+        vec![7; len],
+        "the later occupant's bytes kept"
+    );
+}
+
+#[test]
 fn a_multisampled_target_is_a_path_the_reference_blocks() {
     let device = device(&DeviceOptions::default());
     let target = device

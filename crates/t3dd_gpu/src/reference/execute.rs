@@ -726,18 +726,29 @@ impl ReferenceExecution {
             .generation
             .compare_exchange(slot.generation(), 0, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok();
+        if forgotten {
+            self.forget_content(slot);
+        }
+    }
+
+    /// Gives back the bytes the occupant `slot`, released, wrote into its rank. The rank is free
+    /// already: a later occupant may have written there meanwhile, its bytes kept.
+    fn forget_content(&self, slot: NativeSlot) {
         // A content never used since its last release holds nothing: no lock taken.
-        if forgotten
-            && let Some(content) = self.contents.get(widen(slot.rank()))
-            && content.used.swap(false, Ordering::Relaxed)
-        {
-            // Off the image: a release passes through the service point, and freeing is no
-            // allocation.
-            content
-                .content
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .bytes = Vec::new();
+        let Some(cell) = self.contents.get(widen(slot.rank())) else {
+            return;
+        };
+        if !cell.used.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        // Off the image: a release passes through the service point, and freeing is no
+        // allocation.
+        let mut content = cell.content.lock().unwrap_or_else(PoisonError::into_inner);
+        if content.generation == slot.generation() {
+            content.bytes = Vec::new();
+        } else {
+            // Relaxed: see `content`; written by a later occupant, given back at its release.
+            cell.used.store(true, Ordering::Relaxed);
         }
     }
 
