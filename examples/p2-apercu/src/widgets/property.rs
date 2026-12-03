@@ -152,16 +152,11 @@ impl PropertyLine {
         name: &str,
         unfolded: bool,
     ) {
-        let chevron = if unfolded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
         self.draw_name(
             canvas,
             (text, look),
             name,
-            Some((chevron, look.glyph_small)),
+            Some((Icon::fold(unfolded), look.glyph_small)),
         );
     }
 

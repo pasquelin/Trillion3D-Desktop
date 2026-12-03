@@ -117,11 +117,7 @@ impl SectionHead {
         spec: &SectionSpec<'_>,
     ) {
         let side = look.glyph_row;
-        let chevron = if self.open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
+        let chevron = Icon::fold(self.open);
         let left = row.x + look.field_padding;
         text.icon(
             canvas,
