@@ -371,3 +371,59 @@ fn an_expired_call_answered_after_the_end_does_not_send_the_mark() -> Outcome {
     run.end(&registry);
     the_mark_waits_for_the_first_move(&registry, &mut track)
 }
+
+/// A source of another machine: its game actions take places in the windows of duplicates.
+fn remote(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        crate::ids::CallOrigin::Network,
+        crate::endpoint::Grants::NONE.grant_all(),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+#[test]
+fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    track.limits.max_per_tick = 1000;
+    // Two replays and a live source, each a place of the one player.
+    let script = crate::record::Script::parse(&script_of(&[MOVE]))?;
+    let grants = crate::endpoint::Grants::interface();
+    let mut first = crate::record::ScriptRun::new(script.clone(), 1, grants, true);
+    let mut second = crate::record::ScriptRun::new(script, 2, grants, true);
+    let tick = t3dd_base::TickIndex(0);
+    let _ = first.submit_due(&registry, tick);
+    let _ = second.submit_due(&registry, tick);
+    let mut held = remote(9);
+    moved(&registry, &mut held, 1)?;
+    track.step(&registry);
+    for envelope in drain(&registry) {
+        let _ = first.collect(&registry, &envelope) || second.collect(&registry, &envelope);
+    }
+    assert_eq!(places_taken(&mut track)?, 3);
+    // The end of the first replay frees its place, and that one alone.
+    first.end(&registry);
+    track.step(&registry);
+    assert_eq!(
+        places_taken(&mut track)?,
+        2,
+        "the second replay and the live source keep theirs"
+    );
+    // The mark of a live source frees its place alone, another live source holding one.
+    let mut other = remote(10);
+    moved(&registry, &mut other, 1)?;
+    track.step(&registry);
+    let _ = drain(&registry);
+    assert_eq!(places_taken(&mut track)?, 3);
+    let live = crate::ids::SourceId::live(9);
+    assert!(crate::boundary::source_ended(&registry, live, MAIN));
+    track.step(&registry);
+    assert_eq!(
+        places_taken(&mut track)?,
+        2,
+        "the second replay and the other live source keep theirs"
+    );
+    Ok(())
+}
