@@ -230,7 +230,11 @@ struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
 impl Drop for SentRound<'_> {
     fn drop(&mut self) {
         for writer in &mut self.0.writers {
-            *writer.sent.get_mut() = false;
+            // Written only where it is set: a writer that sent nothing keeps its line clean.
+            let sent = writer.sent.get_mut();
+            if *sent {
+                *sent = false;
+            }
             let state = writer.state.get_mut();
             if *state == round::APPLIED {
                 for lane in &mut writer.lanes {
@@ -243,10 +247,11 @@ impl Drop for SentRound<'_> {
 }
 
 /// Whether a writer of `table` sent a command the boundary has not run yet: one read of the
-/// mark of each writer.
+/// mark of each writer. Relaxed: the order comes from the borrow of the table, taken with
+/// acquire after the tasks that set the marks gave their own borrows back with release.
 fn any_sent(table: &WriterTable) -> bool {
     table
         .writers
         .iter()
-        .any(|writer| writer.sent.load(Ordering::Acquire))
+        .any(|writer| writer.sent.load(Ordering::Relaxed))
 }
