@@ -5,7 +5,7 @@
 //! From the root of the repository, the head named:
 //!
 //! ```text
-//! T3DD_ORDONNANCEUR_HEAD=<revision> cargo run --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur -- [--trial] [--output <file>]
+//! T3DD_ORDONNANCEUR_HEAD=<revision> cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -33,6 +33,9 @@ use settings::Settings;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+/// The command that launches the bench from the root of the repository, before its arguments,
+/// as the result writes it to be played again: the versions of the lock file, never others.
+const LAUNCH: &str = "cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --";
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 /// Where the CPU level of the builds is read, written in the result with it.
@@ -156,7 +159,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --"
+        LAUNCH
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -311,6 +314,17 @@ impl Bench for Ordonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command the result writes to be played again is the one the card plays, the
+    /// versions of the lock file pinned (`--locked`), with every launch of the card.
+    #[test]
+    fn the_command_played_again_is_the_card_s_locked_one() {
+        assert_eq!(Bench::launch(&Ordonnanceur::default()), LAUNCH);
+        assert!(LAUNCH.starts_with("cargo run --locked "), "{LAUNCH}");
+        let card = include_str!("../README.md");
+        let played = card.matches("cargo run").count();
+        assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
+    }
 
     #[test]
     fn only_another_architecture_is_said_blocked() {
