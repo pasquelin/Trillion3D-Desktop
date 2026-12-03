@@ -9185,7 +9185,8 @@ fn settings_source(event: widgets::Event<'_>) -> Source {
 /// count: the generation of example under way (the operation chosen in the panel of generation,
 /// its share); or the activity, the lines of `log` the levels and the subjects of `filter` keep
 /// (those of the journal; its search is the journal's own), the newest first. Read from the log
-/// as they are drawn: nothing copied, no allocation.
+/// as they are drawn: nothing copied, no allocation; their count kept by the log, counted again
+/// only once it changed ([`Log::kept_count`]).
 fn status_lines<'a>(
     place: u8,
     (log, language, filter): (&'a Log, Language, (u32, u32)),
@@ -9202,14 +9203,16 @@ fn status_lines<'a>(
         (operation, Some(crate::sample_data::GENERATION_DONE))
     });
     let activity = log
-        .lines()
+        .kept(filter)
         .rev()
         .take(if jobs { 0 } else { usize::MAX })
-        .filter(move |line| line.shown(filter, ""))
         .map(|line| (line.text.as_str(), None));
-    let lines = task.into_iter().chain(activity);
-    let count = lines.clone().count();
-    (lines, count)
+    let count = if jobs {
+        task.iter().count()
+    } else {
+        log.kept_count(filter)
+    };
+    (task.into_iter().chain(activity), count)
 }
 
 /// The field of a colour `owner` names, among the controls of the main window and the lines of

@@ -2781,7 +2781,14 @@ pub(crate) struct Log {
     sources: std::collections::VecDeque<Source>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,
+    /// The count of the lines a filter keeps, with the version and the filter it was counted
+    /// for ([`Self::kept_count`]).
+    counted: std::cell::Cell<Option<(CountedFor, usize)>>,
 }
+
+/// What a count of the lines of the log was counted for: the version of the log, and the levels
+/// and the subjects of the filter ([`Log::kept_count`]).
+type CountedFor = (u64, (u32, u32));
 
 impl Log {
     /// An empty log that keeps the last `lines` lines (`preview.log_lines`), one at least and
@@ -2794,6 +2801,7 @@ impl Log {
             count: 0,
             sources: std::collections::VecDeque::with_capacity(lines),
             version: 0,
+            counted: std::cell::Cell::new(None),
         }
     }
 
@@ -2919,6 +2927,29 @@ impl Log {
         let room = self.room();
         let start = (self.next + room - self.count) % room;
         (0..self.count).map(move |offset| &self.lines[(start + offset) % room])
+    }
+
+    /// The lines written the levels and the subjects of `filter` keep ([`LogLine::shown`], no
+    /// words searched), oldest first.
+    pub(crate) fn kept(
+        &self,
+        filter: (u32, u32),
+    ) -> impl DoubleEndedIterator<Item = &LogLine> + Clone {
+        self.lines().filter(move |line| line.shown(filter, ""))
+    }
+
+    /// How many lines `filter` keeps ([`Self::kept`]): counted again only once a line was
+    /// written or cleared, or for another filter, never at each image while nothing changes.
+    pub(crate) fn kept_count(&self, filter: (u32, u32)) -> usize {
+        let at = (self.version, filter);
+        if let Some((counted, count)) = self.counted.get()
+            && counted == at
+        {
+            return count;
+        }
+        let count = self.kept(filter).count();
+        self.counted.set(Some((at, count)));
+        count
     }
 
     /// The last line written, if any.
@@ -3816,6 +3847,27 @@ mod tests {
         assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
+    }
+
+    /// The count of the lines a filter keeps is counted once, then read while the log and the
+    /// filter stand; a line written, the log cleared, another filter, count again.
+    #[test]
+    fn the_count_of_the_lines_a_filter_keeps_is_counted_again_only_once_it_changed() {
+        let mut log = Log::new(LOG_ROOM);
+        let import = LogTopic::Import;
+        log.noted(["a", "1", "b"], (LogLevel::Info, import));
+        log.noted(["c", "2", "d"], (LogLevel::Error, import));
+        let failures = (crate::widgets::bit(2), 0);
+        assert_eq!(log.kept_count(failures), 1);
+        // A line changed behind the log's back is not seen: the count is read, not counted.
+        log.lines[0].level = LogLevel::Error;
+        assert_eq!(log.kept_count(failures), 1, "read again, not counted");
+        assert_eq!(log.kept_count((0, 0)), 2, "another filter counts again");
+        log.noted(["e", "3", "f"], (LogLevel::Info, import));
+        assert_eq!(log.kept_count(failures), 2, "a line written counts again");
+        assert_eq!(log.kept_count((0, 0)), 3);
+        log.clear();
+        assert_eq!(log.kept_count((0, 0)), 0, "cleared");
     }
 
     #[test]
