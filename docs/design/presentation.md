@@ -6222,6 +6222,860 @@ Ce que ce design en tire, retouché en place et marqué « accord du 2026-12-03 
    demande », §3.13, §14) désigne la première image montrée dans une fenêtre, « une piste d'aperçu » (§3.10) et
    « leurs aperçus » (`window.max`) une vue d'aperçu d'un monde : sans rapport avec l'éditeur, inchangés.
 
+**16.17 La sortie du plein écran : un seul jeu de boutons par tous les chemins, et la fenêtre telle que la personne l'a laissée** (2026-12-03 ; **écrit par l'architecte en brouillon, sa validation revient à l'agent qui conduit, DEC-233** ; repris le même jour après sa conformité, `.claude/worktrees/comptes-rendus/conformite/presentation-16-17-barre-conformite-2026-12-03.md` (G1, M1 à M7, m1 à m8), puis après sa seconde conformité, `.claude/worktrees/comptes-rendus/conformite/presentation-16-17-barre-conformite-2-2026-12-03.md` (G1, M1 à M5, m1 à m8) ; chaque reprise est dite en (k) ; l'écart (1) de l'essai à la main du mainteneur du 2026-12-03, 13 h 37 (`docs/plan/ETAT.md`) ; le compte rendu de l'auteur du lot, sections « Le double jeu de boutons vu par le mainteneur dans l'éditeur » et « La barre du système restée visible après une sortie par notre vert », `.claude/worktrees/comptes-rendus/plein-ecran-auteur-boutons-d-origine-2026-12-03.md` ; la règle du mainteneur du même jour et sa réponse sur l'ouverture de l'éditeur, (c) ; aucune promesse retirée, DEC-264 ; aucun `unsafe` neuf ; `gpu.md` amendement 15 ligne 13 le reprend pour la crate). **En mots de tous les jours** : en sortant du plein écran par notre bouton vert, le Mac a laissé un second jeu de trois boutons, un peu décalé. Désormais, quand la sortie est finie, le moteur retire de l'écran la fenêtre où le Mac montrait sa barre pendant le plein écran, avant de lui rendre son contenu, quel que soit le chemin (notre bouton vert, le raccourci, le menu). Votre règle est écrite : entrer en plein écran ne change jamais la taille ni la place de la fenêtre. En sortir la rend comme vous l'aviez laissée : c'est le Mac qui le fait ; les essais le vérifient par chaque chemin de sortie, et s'ils voyaient un jour la fenêtre changer, le travail s'arrêterait et reviendrait à l'architecte. Les essais sortent comme vous, par un clic sur notre bouton vert (imité dans le programme d'essai seulement), partent d'une fenêtre que rien n'agrandit, et vérifient qu'il ne reste qu'un jeu et que la fenêtre a gardé sa taille et sa place.
+
+**(a) Ce qui a été vu.** Les preuves sont copiées dans `.claude/worktrees/comptes-rendus/plein-ecran-preuves-2026-12-03/` : la capture du mainteneur `178.png` et son coin agrandi `crop178b.png` ; le journal de l'éditeur `editeur-events.log` ; les passes montrées `shown-15.log` à `shown-21.log` (`179.png` à `181.png` servent la question 20). Sur `178.png` : devant, sur la ligne de l'en-tête, rouge avec sa croix, jaune, vert avec son signe (les boutons de la fenêtre, placés par F35) ; derrière, environ 3 points plus bas et à droite, rouge, **gris**, vert, sans signe : un jeu de plein écran (réduire grisé). Le journal : entrée par le vert de la fenêtre, `Held(…, Hidden, …)` à 106 731,9 ms ; sortie par **notre** vert, le pointeur immobile dessus ; `Placed(…, true)` à 109 244,8 ms, dernière ligne des boutons : la tête a été rendue avant F35, ses boutons retirés ; aucune ligne de taille entre l'entrée et la sortie. `shown-20.log` (tête du lot `a29af086`) : fenêtre agrandie, entrée et sortie par `toggleFullScreen` : un seul bouton qui ferme, un seul qui agit comme le vert, dans notre fenêtre, aucune autre fenêtre de l'application au-dessus ; `shown-21.log` : l'essai qui sort par `performZoom` rougit « never: full screen false by GreenButton, asked 8 times » : ce message agrandit, il ne sort pas du plein écran (PE25). **Ce qui n'est pas prouvé : à qui est le jeu de derrière.** Deux causes vont avec la capture : **(H1)** la fenêtre où AppKit montrait notre barre pendant le plein écran (16.3 (a)) est restée à l'écran, et la remise de 16.4 y a rendu visible la vue de contenu, avec les boutons de plein écran d'AppKit (l'hypothèse de l'auteur) ; **(H2)** une fenêtre de transition d'AppKit (PE23) est restée, avec une image de notre fenêtre prise au début de la sortie, où les boutons de la tête étaient encore (réduire grisé par nous). (d) tient H1 ; (f) dit laquelle des deux est vraie ; H2 arrête le lot ((h)).
+
+**(b) Sources lues le 2026-12-03** (aucune requête n'a porté le nom du projet, du moteur ni du mainteneur ; le source d'un autre logiciel est un précédent, jamais une autorité) :
+
+| Repère | Source | Adresse |
+|--------|--------|---------|
+| PE22 | JetBrains Runtime, le fichier de PE1 au même commit `e501de3b` (encore le dernier commit du fichier le 2026-12-03). Sa licence n'est pas sur notre liste blanche : rien n'en est repris, seul le fait est retenu. **Ce logiciel rend la barre au début de la sortie, pas à sa fin** : dans le rappel « va sortir du plein écran » de son délégué (l. 1533 à 1541), il rend visible la vue de contenu de la fenêtre qui tient alors les boutons d'origine (l. 1821 à 1825 : la fenêtre de la barre, lue sur leur vue parente) et cache ses propres boutons ; dans le rappel « est sorti » (l. 1561, 1562), il retire ses boutons (l. 1913 à 1918). Ses boutons sont faits par la même fabrique et cliqués par la personne : notre chemin de sortie | https://github.com/JetBrains/JetBrainsRuntime/blob/e501de3b/src/java.desktop/macosx/native/libawt_lwawt/awt/AWTWindow.m |
+| PE23 | Chromium, `components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm` (branche principale), l. 633 à 646 : « AppKit hands this view controller over to a fullscreen transition window before we finally land at the NSToolbarFullScreenWindow » ; à la sortie, rattacher une fenêtre à celle du navigateur « seems to trigger re-entrancy in AppKit and cause crash » ; la fenêtre de la barre y est reconnue par le nom de sa classe privée (l. 164 à 169). Il y a donc au moins une fenêtre de transition d'AppKit en plus de celle de la barre, et toucher aux fenêtres pendant la transition est risqué | https://chromium.googlesource.com/chromium/src/+/main/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm |
+| PE24 | winit 0.30.13, source du cache de la machine, `src/platform_impl/macos/window_delegate.rs` : le rappel « va entrer » garde `maximized = is_zoomed()` (l. 232 à 235) ; le rappel « est sorti » appelle `restore_state_from_fullscreen` (l. 303 à 306), qui efface d'abord son état de plein écran (`fullscreen` à `None`, l. 1227 : ce que rend ensuite `Window::fullscreen()`), remet le masque (`setStyleMask`, l. 859 à 864), puis appelle `set_maximized(maximized)` (l. 1230 à 1233) ; celle-ci ne fait rien si `isZoomed` vaut la valeur gardée ; sinon, pour une fenêtre redimensionnable (la nôtre), `zoom(None)`, et pour une autre, le cadre posé par winit lui-même (la zone utile de l'écran, ou un cadre gardé, ou un cadre par défaut, l. 1275 à 1289). Le même pas passe aussi par un échec d'entrée en plein écran (`windowDidFailToEnterFullScreen`, l. 343) ; `is_zoomed` change un instant le masque d'une fenêtre qui n'est pas « titrée et redimensionnable » (l. 1192 à 1210). La branche principale fait de même (`winit-appkit/src/window_delegate.rs`, l. 250 à 253 et 1804 à 1812). Ces rappels passent à toute sortie : notre vert, celui du système, le menu, le raccourci, `toggleFullScreen`. winit donne `Moved` à chaque déplacement de la fenêtre (`windowDidMove:`, l. 186, l'événement l. 856) | (cache de la machine) ; https://github.com/rust-windowing/winit/blob/master/winit-appkit/src/window_delegate.rs |
+| PE25 | Apple, pages lues par leur version en données : `NSWindow.zoom(_:)` bascule entre l'état standard et celui de la personne, et « If the current frame is within a few pixels of the standard frame in size and location, the system considers it a match » ; `performZoom(_:)` : « simulates the user clicking the zoom box by momentarily highlighting the button and then zooming the window » ; `toggleFullScreen(_:)` : « If an application supports fullscreen, it should add a menu item to the View menu with toggleFullScreen: as the action, and nil as the target » (le menu et son raccourci envoient ce message) ; `orderOut(_:)` : « Removes the window from the screen list […] does not cause it to be released » ; `NSApplication.postEvent(_:atStart:)` : « Adds a given event to the receiver's event queue » | https://developer.apple.com/documentation/appkit/nswindow/zoom(_:) ; https://developer.apple.com/documentation/appkit/nswindow/performzoom(_:) ; https://developer.apple.com/documentation/appkit/nswindow/togglefullscreen(_:) ; https://developer.apple.com/documentation/appkit/nswindow/orderout(_:) ; https://developer.apple.com/documentation/appkit/nsapplication/postevent(_:atstart:) |
+| PE26 | `objc2-app-kit` 0.3.2, source généré du cache : **sûrs** `NSView::window` (`NSView.rs` l. 215), `NSWindow::isVisible`, `orderOut`, `windowNumber` (`NSWindow.rs` l. 1153, 1104, 782), `NSApplication::postEvent_atStart` (`NSApplication.rs` l. 898, option `NSEvent`), `NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure` (`NSEvent.rs` l. 1079, option `NSGraphicsContext`, le contexte passé vide) ; **non sûrs** `NSControl::performClick` et `sendAction` (`NSControl.rs` l. 331, 281). `objc2-foundation` 0.3.2 : `NSProcessInfo::systemUptime` sûr (`NSProcessInfo.rs` l. 156, options `NSProcessInfo` et `NSDate`) ; s'abonner à un avis du système, `addObserverForName_object_queue_usingBlock` et `addObserver_selector_name_object`, **non sûr** (`NSNotification.rs` l. 212, 145) ; observer une propriété d'un objet, `addObserver_forKeyPath_options_context`, **non sûr** (`NSKeyValueObserving.rs` l. 166, 256) | https://docs.rs/objc2-app-kit/0.3.2/ ; https://docs.rs/objc2-foundation/0.3.2/ |
+| PE27 | Cargo, le résolveur d'options de version 2 (le dépôt est en version 3, qui ne change que le choix des versions de Rust) : « Features enabled on dev-dependencies will not be unified when those same dependencies are used as a normal dependency, unless those dev-dependencies are currently being built » | https://doc.rust-lang.org/cargo/reference/resolver.html |
+| PE28 | Electron, iTerm2, kitty, Ghostty, cherchés le 2026-12-03 : rien trouvé sur des boutons de la fabrique gardés dans le contenu en plein écran natif, ni sur la barre restée après la sortie ; non vérifié dans leurs sources | — |
+| PE29 | winit 0.31.0-beta.4 (source du cache de la machine) et `winit-core/src/event.rs` de la branche principale (lu le 2026-12-03) : aucun événement ne dit qu'une fenêtre entre en plein écran ou en sort | (cache de la machine) ; https://github.com/rust-windowing/winit/blob/master/winit-core/src/event.rs |
+| PE30 | Les autres bibliothèques de fenêtres, lues le 2026-12-03, pour la recherche de (h) : la liste des événements de fenêtre de winit 0.30 n'a aucune entrée ni sortie de plein écran ; SDL 3 (une bibliothèque en C, hors de « tout en Rust ») donne `SDL_EVENT_WINDOW_ENTER_FULLSCREEN` et `SDL_EVENT_WINDOW_LEAVE_FULLSCREEN`, « The window has left fullscreen mode » : un fait accompli, pas le début de la sortie | https://docs.rs/winit/0.30/winit/event/enum.WindowEvent.html ; https://wiki.libsdl.org/SDL3/SDL_EventType |
+
+**(c) La règle du mainteneur, ce que ce design en tire, et sa preuve.** **Ses mots, le 2026-12-03** : « on doit pas changer la taille de la fenetre avant de passer en fullscreen ca casse l'organisation utilisateur ». **Sa réponse du même jour sur l'ouverture de l'éditeur** (`docs/plan/ETAT.md`, questionnaire) : « Rouvrir comme je l'ai laissée (Recommandé) » : l'éditeur se rouvre à la taille et à la place de la dernière fois, une taille par défaut à la toute première ouverture seulement (`editeur.md`, à écrire par un architecte). **Ce que ses mots disent** : (1) entrer en plein écran ne change jamais la taille de la fenêtre avant l'entrée : ni le service (16.6), ni l'éditeur, ni le pont, ni un essai ; et rien de ce design n'en change non plus la place. **Ce que ce design en tire, pour le même souci** (« l'organisation » de la personne), une lecture de l'architecte et non ses mots : (2) à la sortie, la fenêtre revient au cadre où la personne l'a laissée avant l'entrée ; rien ne le change ensuite, sauf la personne ; (3) un essai part d'une fenêtre dont la taille et la place sont celles qu'il lui a données à sa création, et n'y touche plus avant l'entrée. C'est ce que fait toute application du Mac, et ce que voit la personne dans le moteur étudié, qui laisse le plein écran au système (`editeur.md` §17, L17-3 ; DEC-277). **Qui tient (2)** : AppKit, seul : à la sortie du plein écran, il rend à la fenêtre le cadre qu'elle avait avant l'entrée (vu dans les passes montrées, `shown-20.log` : un seul jeu, rien d'autre à l'écran ; à prouver dans chaque départ et chaque sortie par (f) 1 (c)). Ni le pont, ni le service, ni l'éditeur n'écrivent le cadre autour du plein écran (`--full-screen` n'y fait qu'appeler le plein écran ; l'agent de l'éditeur le consigne, (g)). **Le seul pas qui pourrait le changer** : winit (PE24), à toute sortie, par tous les chemins, remet « agrandie » par `zoom(None)` si la fenêtre l'était à l'entrée et ne l'est plus, ou l'inverse. D'ordinaire rien ne bouge : AppKit rend le cadre d'avant, et le jugement « agrandie » est le même ; il se fait à quelques pixels près (PE25), et un écran changé pendant le plein écran (le Dock, la barre de menus, un réglage de l'écran, un autre écran) pourrait le faire basculer. **Jamais vu à ce jour.** L'empêcher à la source sans `unsafe` n'est pas possible : le délégué de la fenêtre est celui de winit (16.11 (7)), aucune option ne retire ce pas, et sa branche principale fait de même (PE24). **Reprise du 2026-12-03, après la seconde conformité** : la parade du premier texte repris (une machine qui gardait le cadre et le remettait après la sortie) est **retirée de ce brouillon** et rangée en (i) (14) ; elle corrigeait un pas jamais vu, et pouvait elle-même agrandir la fenêtre ou défaire un geste. **Ce qui la remplace est une preuve** : (f) 1 (c) lit le cadre avant l'entrée et après la sortie, dans chaque départ et par chaque sortie, et rougit s'il diffère ; **si un jour il rougit parce que winit a changé le cadre, le lot s'arrête et revient à l'architecte** ((h) (3)), et l'agent qui conduit signale le pas de winit en amont (une demande générale, sans nom du projet). **Ailleurs que sous macOS**, ce point n'a pas de code ici (16.8) : la règle s'y vérifie par le même essai de cadre au lot qui y porte le plein écran (`fenetre-en-tete`, parts Windows et Linux), conçu sans être mesuré ; sous Wayland, la place d'une fenêtre ne se lit pas (`outer_position` y rend « non pris en charge », winit 0.30.13, `platform_impl/linux/wayland/window/mod.rs` l. 263 à 265) : seule la taille y est comparée.
+
+**(d) La remise de la barre, quel que soit le chemin de sortie** (16.4, `release_full_screen_head` ; 16.16 (a)). **La règle : la remise ne rend jamais la barre visible dans la fenêtre de la barre restée à l'écran, une fois la sortie finie.** **Quand** : hors du plein écran, le service (16.6) et l'éditeur ne rendent la tête qu'une fois la sortie finie : le masque sans `FullScreen` **et** winit qui ne dit plus la fenêtre en plein écran (`Window::fullscreen()` rend `None` : son rappel « est sorti » est passé, PE24) ; puis F35, dans l'ordre de 16.6. Entre la perte du masque et cette fin, ils n'appellent ni `hold`, ni `release`, ni F35 sur cette fenêtre : rien n'est écrit pendant la transition (PE23). **Une exception** : une fenêtre fermée pendant la sortie rend sa tête quand même, à `Destroyed`, comme 16.6 le veut (la fenêtre partie, le plan ne retire rien : (2)). **Ce que le service reçoit pour cela, liste complète** (demandes à 14.1 et 14.12, au lot `fenetre-systeme`, par la même ligne du traitement des événements que 16.14 (b), aucun fichier de plus) : le module `window` lit `Window::fullscreen()` de chaque fenêtre (un champ de winit, aucun message à AppKit) à chaque tour de la boucle du fil principal, tant que winit la dit en plein écran ou que sa sortie n'a pas été vue finie, et appelle le service quand cet état change ; rien d'autre (ni `Moved`, ni appui, ni lecture ou écriture du cadre). L'éditeur, qui tient la fenêtre de winit, fait cette lecture lui-même (il la fait déjà, `system_buttons.rs`). **Qui décide** : comme pour `hold` (16.16 (a)), le pont lit et exécute ; la décision est une fonction pure de `t3dd_platform`, dans `full_screen_exit.rs`, que l'appelant passe à `release` par un plan emprunté. Esquisse :
+
+```rust
+// t3dd_metal_bridge, src/full_screen_head.rs (each struct Clone, Copy)
+pub struct BarWindowSeen { pub exists: bool, pub ours: bool, pub on_screen: bool }
+pub enum ContentIn { Gone, OurWindow, BarWindow, Another { on_screen: bool } } // where the bar's content view is now
+pub struct GiveBackRead { pub our_window: bool, pub full_screen: bool, pub bar_window: BarWindowSeen, pub content_in: ContentIn }
+pub struct GiveBackOrder { pub put_away_bar_window: bool }  // the one write the plan may add; the values are always given back
+pub trait GiveBackPlan { fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder; }
+pub struct HeadGivenBack { pub buttons_removed: bool, pub bar_given_back: bool,
+    pub bar_window_put_away: bool, pub order_refused: bool, pub content_in: ContentIn }
+pub fn release_full_screen_head(main: MainThreadMarker, head: FullScreenHead, plan: &mut dyn GiveBackPlan) -> HeadGivenBack;
+// t3dd_platform, src/full_screen_exit.rs: pure, every target, no dependency, no allocation, never panics;
+// GiveBackReading holds the same values under its own names (16.16 (a)); the caller's adapter only copies the fields
+pub fn bar_window_to_put_away(read: &GiveBackReading, exit_finished: bool) -> bool;
+```
+
+`release_full_screen_head`, dans cet ordre, en un seul appel (aucun tour de la boucle entre la lecture et l'écriture), toutes les lectures avant la première écriture : (1) **les lectures** : notre fenêtre (celle du « fermer » de la tête, `window()`, sûr ; nos boutons sont encore dans notre vue de contenu ; aucune : la fenêtre fermée), son masque, la fenêtre de la barre tenue (sa référence faible ; est-ce la nôtre, comparées par `Retained::as_ptr` comme 16.3 (a) ; `isVisible`), et la fenêtre où est maintenant la vue de contenu tenue (`window()` de cette vue : la nôtre, celle de la barre, une autre, aucune) ; (2) **le plan** : `bar_window_to_put_away` rend vrai **seulement si** notre fenêtre existe, son masque n'a pas `FullScreen`, l'appelant dit la sortie finie (`exit_finished`), la fenêtre de la barre tenue existe, n'est pas la nôtre et est à l'écran ; il ne lit pas `content_in`, qui ne change pas sa réponse : `content_in` est rendu par le pont pour les totaux et l'arrêt de (h) (2) ; l'ordre ne peut viser que la fenêtre de la barre tenue, jamais une autre (M3 de la première lecture) ; (3) **la garde du pont** : un ordre de retrait alors que la fenêtre de la barre lue en (1) est la nôtre, ou n'existe plus, n'est pas exécuté, et la réponse le dit (`order_refused`) ; c'est une garde d'un appel au système, comme celle des valeurs écrites de 16.16 (a), étape (5), pas un choix : inatteignable avec le plan de `t3dd_platform`, que son essai prouve ; (4) **les écritures** : si l'ordre tient, cette fenêtre retirée de l'écran (`orderOut(None)`, sûr) ; puis, comme avant, les trois boutons retirés, et les deux valeurs d'avant rendues à la vue de contenu et à la fenêtre de la barre. La vue rendue visible est donc revenue dans notre fenêtre (le chemin de `toggleFullScreen`, `shown-20.log`, 16.12 (f)), ou dans la fenêtre de la barre, qui n'est plus à l'écran. **Une vue de contenu dans une autre fenêtre** (`ContentIn::Another`, H2) : rien de cette autre fenêtre n'est touché, ses valeurs sont rendues comme avant, la réponse le dit, le service le compte (`full_screen_bar_in_another_window`), l'essai (f) 1 rougit et le lot s'arrête ((h) (2)). **En plein écran** (`hold_head` passé à faux, un `Unheld`, une ligne refusée, 16.6) : le plan ne retire rien, la barre du système doit servir. **Le `Drop` de la tête**, qui n'a pas de plan, rend les valeurs et retire les boutons comme avant, et ne retire aucune fenêtre de l'écran ; il ne sert qu'aux chemins anormaux (une panique, une table jetée) : le service et l'éditeur rendent toujours la tête par `release` (16.6, `Destroyed` compris). **Pourquoi c'est sûr pour AppKit** : `orderOut` retire une fenêtre de l'écran sans la libérer (PE25) ; la sortie finie, la fenêtre de la barre n'a plus de rôle, et AppKit la retire lui-même sur le chemin de `toggleFullScreen` (`shown-20.log`) ; rien n'est fait pendant la transition (PE23) ; la fenêtre n'est jamais rattachée ni déplacée, jamais cherchée par un nom de classe ; à l'entrée suivante, AppKit la remet à l'écran ou en fait une neuve `[à vérifier au lot, essai (f) 3]`. Le service ajoute `bar_window_put_away` au total `full_screen_bar_windows_put_away` de `system_ui.status` (demandé à 14.8), et l'éditeur l'écrit dans la ligne de son journal. **Coûts** : à la seule sortie, au plus six messages de plus (deux `window()`, le masque, `isVisible`, `orderOut`, la relecture de la référence faible déjà comptée) ; en plein écran, la lecture d'un champ de winit par tour ; aucune allocation de Rust ; rien par image ni sur le chemin d'une entrée ; D2, D4, D15 tiennent comme en 16.9, D16 (la lecture par tour cesse avec le plein écran) ; C-10 et C-11 inchangés.
+
+**(e) L'agrandissement laisse-t-il la barre ?** **Non prouvé, et peu probable d'après ce qui est vu** : (i) une fenêtre agrandie, sortie par `toggleFullScreen`, n'a laissé ni second jeu ni autre fenêtre (`shown-20.log`) ; (ii) le pas de winit à la sortie (PE24) est le même pour tous les chemins, et seul le clic sur notre vert a montré le double jeu ; (iii) ce que l'agrandissement changeait bien, c'est **quand** la tête était rendue : sur l'écran du mainteneur, la fenêtre agrandie a la taille du plein écran sous l'encoche, si bien que ni l'entrée ni la sortie n'envoient de `Resized` (aucune ligne de taille au journal), et la remise ne venait qu'avec le drapeau de winit, à la fin de la sortie ; une fenêtre plus petite que l'écran reçoit des `Resized` pendant l'animation, d'autres moments de 15.4, où la remise pouvait tomber pendant la transition. (d) l'attache désormais à la fin de la sortie dans les deux cas. **À vérifier au lot** par l'essai (f) 1 dans ses deux départs, qui consigne aussi, à chaque tour de la sortie, le masque et l'état de winit : si le masque perd `FullScreen` avant que winit ne dise la sortie finie, c'est consigné (c'est ce que demande l'option 1 de la question 22, (h)) ; un second jeu dans un seul départ dirait que l'agrandissement compte : consigné, et (d) doit tenir dans les deux.
+
+**(f) Les essais** (16.10 ; chaque essai vu rouge sur chaque faute posée, seule, avant d'être vu vert, chaque faute consignée au compte rendu). **Deux départs, la taille et la place données à la création, rien n'y touchant ensuite** (règle (3)) : (A) une fenêtre plus petite que l'écran ; (B) une fenêtre que la personne a laissée agrandie (la réponse du mainteneur : l'éditeur se rouvre comme laissé), faite par winit agrandie à sa création (`with_maximized`), son cadre lu une fois que deux lectures de suite, séparées d'au moins `SETTLE_MS`, sont égales (l'agrandissement de la création fini). **Deux sorties** : le clic sur le vert de la tête ; `toggleFullScreen`, le message du menu et de son raccourci (PE25). Le binaire d'essai joue le rôle de l'appelant comme le service le fera : il mène le plan `bar_window_to_put_away` de `t3dd_platform` (déjà sa dépendance d'essai, 16.16 (c)), rend la tête une fois la sortie finie ((d), « Quand »), puis F35. **Le cadre se lit par AppKit** (`frame` de la fenêtre, en points, dans le repère des écrans : une seule mesure, aucune conversion). **La fin de la sortie est un fait borné** : le masque sans `FullScreen`, winit qui ne dit plus la fenêtre en plein écran, puis deux lectures du cadre égales au bit près, prises à des tours séparés d'au moins `SETTLE_MS` (250 ms) ; si ce n'est pas atteint avant `SETTLE_LIMIT_MS` (5 s), l'essai rougit (« never settled ») ; trois constantes nommées de l'essai, avec `FRAME_TOLERANCE_PT` (0,5 point) ; ce ne sont pas des réglages du moteur, qui n'a rien à attendre ni à comparer.
+
+1. **`full_screen_exit_leaves_one_set_of_buttons_and_the_frame`** (fenêtres montrées, `--shown` ; « sauté » en fenêtres cachées) remplace `full_screen_head_one_set_of_buttons_after_the_full_screen` et `full_screen_head_one_set_of_buttons_after_leaving_by_the_green_button` (une seule écriture, DEC-072) : pour chaque départ et chaque sortie, dans les deux sens d'écriture : le cadre lu avant l'entrée ; l'entrée par `toggleFullScreen` ; la tête tenue (`Held { bar: Hidden }`) ; les signes montrés ; la sortie ; la tête rendue avec le plan une fois la sortie finie, puis F35 ; la fin de la sortie établie comme ci-dessus. **Il rougit si** : (a) plus d'un bouton agit comme fermer ou comme le vert, ou l'un d'eux est hors de notre fenêtre — **faute posée** : `release` qui ne retire pas les boutons de la tête ; (b) une autre fenêtre de l'application est montrée au-dessus des boutons, la note disant si c'est la fenêtre de la barre tenue, celle où était sa vue de contenu, ou une autre, avec sa classe (dans la note de l'essai seulement, pour le diagnostic) — **faute posée** : une fenêtre de l'essai posée sur les boutons ; et, consignée seulement, le plan qui ne retire jamais rien (rouge dans les cases du clic si le clic imité reproduit H1) ; (c) le cadre, la sortie finie, diffère du cadre lu avant l'entrée de plus de `FRAME_TOLERANCE_PT` — **faute posée** : l'essai change lui-même le cadre de 10 points entre la fin de la sortie pour winit et la fin de l'animation (`setFrame_display`, sûr), comme le ferait le `zoom` de winit ; (d) le cadre a bougé entre sa lecture et la demande d'entrée — **faute posée** : la fenêtre agrandie (`zoom`) entre la lecture et l'entrée ; (e) la sortie n'a pas eu lieu par le chemin voulu (« never: … ») — **faute posée** : le clic posé sur l'en-tête, hors du vert. Il consigne : `bar_window_put_away`, `order_refused` et `content_in` ; à chaque tour de la sortie, le masque et l'état de winit ((e)) ; le temps entre la fin de la sortie pour winit et deux lectures égales du cadre.
+2. **Le clic, sans `unsafe`, dans le binaire d'essai seulement** : deux événements de souris faits par `NSEvent` (bouton gauche appuyé, puis relâché ; un clic ; pression 1 ; des constantes nommées de l'essai), au centre du vert de la tête (son cadre lu, dans le repère de la fenêtre), avec le numéro de notre fenêtre (`windowNumber`) et l'heure du système (`NSProcessInfo::systemUptime`), postés à l'application (`postEvent_atStart(…, false)`), l'appui puis le relâché, au même tour. L'essai vérifie d'abord, par le test de zone, que ce point donne le vert de la tête ; sinon il rougit (« the click would go elsewhere ») — **faute posée** : le point décalé sur l'en-tête. **Ce qu'il joue** : le chemin d'AppKit d'un clic d'une personne (l'événement à la fenêtre, la vue touchée, le bouton qui suit le clic, son action par la chaîne des répondants, PE18). **Ce qu'il ne joue pas** : le matériel (le serveur de fenêtres ne sait pas qu'un bouton est appuyé) `[à vérifier au lot]` ; si le bouton n'agit pas, (f) 1 (e) rougit et le lot le dit ; `performZoom` sort des essais (PE25, `shown-21.log`).
+3. **`full_screen_bar_back_after_a_put_away`** (neuf, fenêtres montrées, départ (A)) : entrée, tête tenue ; sortie par le clic (par `toggleFullScreen` si le clic n'agit pas, consigné), la tête rendue avec le plan, la sortie finie ; **puis entrée de nouveau, tête tenue** : rougit si l'appel ne rend pas `Held { bar: Hidden }` ; consigne si la fenêtre de la barre est la même qu'à la première entrée (par adresse) ou neuve, et son `isVisible` en plein écran, la barre de menus remontée `[à vérifier au lot]` ; **puis sortie, et entrée sans tête** (comme `hold_head` faux, la promesse de 16.7) : rougit si la vue de contenu de la barre (trouvée par la fenêtre du « fermer » d'origine) est cachée ou si sa fenêtre ignore la souris ; que la barre du système descende au survol est regardé à la main. **Faute posée** : `release` qui ne rend pas les deux valeurs après une mise hors écran.
+4. **`full_screen_head_released_in_full_screen_puts_nothing_away`** (neuf, fenêtres montrées) : en plein écran, tête tenue puis rendue (comme `hold_head` passé à faux) : rougit si `bar_window_put_away` est vrai ou si la vue de contenu reste cachée. **Faute posée, qui rougit à coup sûr** : `release` qui ne rend pas à la vue de contenu sa valeur « cachée » d'avant. La faute « le plan retire en plein écran » ne rougit ici que si la fenêtre de la barre est à l'écran en plein écran `[à vérifier au lot]` : elle rougit à coup sûr dans l'essai 5.
+5. **Dans `t3dd_platform`** (`cargo test -p t3dd_platform`, toutes les cibles, sans macOS, sur des valeurs) : **`bar_put_away_only_once_the_exit_is_finished`** — fautes posées : le test du masque retiré ; le test d'`exit_finished` retiré ; notre fenêtre retirée ; une fenêtre qui n'est pas à l'écran retirée ; une fenêtre de la barre absente retirée.
+6. **Sur le double du pont** : **`release_follows_the_give_back_order`** — fautes posées : une fenêtre retirée sans ordre du plan ; l'ordre exécuté après les valeurs rendues ; un ordre exécuté sur notre fenêtre (le double rend la fenêtre de la barre égale à la nôtre, le plan d'essai ordonne quand même : `order_refused` attendu, aucun retrait) ; le `Drop` qui retire une fenêtre.
+
+**Au service** (lot `fenetre-en-tete`, double ; s'ajoute à 16.10 « Au service ») : **`full_screen_exit_waits_and_counts`** : rougit si la tête est rendue, ou F35 appelée, entre la perte du masque et la fin de la sortie pour winit ; si une fenêtre fermée pendant la sortie ne rend pas sa tête ; si `bar_window_put_away` ne fait pas bouger `full_screen_bar_windows_put_away` ; si `ContentIn::Another` ne fait pas bouger `full_screen_bar_in_another_window`. **Regardé à la main** (16.10, l'implémenteur puis l'agent qui conduit, **avec l'éditeur de la branche de son agent, qui reprend celle du lot et porte déjà (g), avant la fusion du lot**, comme 16.6 le veut) : la sortie par le clic sur notre vert, par le raccourci et par le menu, chacune depuis une fenêtre plus petite que l'écran et depuis une fenêtre laissée agrandie ; un seul jeu vu ; la taille et la place les mêmes avant et après (une capture de chaque) ; consigné au compte rendu.
+
+**(g) Le lot.** `metal-pont-plein-ecran`, **avant sa fusion** (l'écart (1) d'`ETAT.md` se ferme avec lui) : `crates/t3dd_metal_bridge/src/full_screen_head.rs` (la remise de (d), le plan emprunté, sa garde, `HeadGivenBack`, l'essai 6) ; `crates/t3dd_metal_bridge/tests/window_buttons.rs` (les essais 1 à 4 ; les deux essais remplacés ; les départs sans agrandissement avant l'entrée) ; le `Cargo.toml` de la crate, ses seules dépendances d'essai (`gpu.md` amendement 15 ligne 13) ; `crates/t3dd_platform/src/full_screen_exit.rs` (neuf : `bar_window_to_put_away`, l'essai 5) et, dans `crates/t3dd_platform/src/lib.rs`, ses seules lignes. **L'éditeur** (son agent, sur sa branche qui reprend celle du lot, **avant la fusion du lot**, comme 16.6) : son adaptateur du plan de remise ; la tête rendue une fois la sortie finie, et rendue à la fermeture pendant une sortie ; la ligne de son journal (`bar_window_put_away`, `order_refused`, `content_in`) ; et la vérification, consignée, qu'aucun ordre de taille ni de place n'est donné à sa fenêtre principale entre la demande d'entrée et la fin de la sortie. **Le service** (`fenetre-en-tete`) : de même, sans copie (DEC-072) ; demandes à 14.8, comme 16.14 (a) : les totaux `full_screen_bar_windows_put_away` et `full_screen_bar_in_another_window` de `system_ui.status` ; à 14.1 et 14.12 : la lecture par tour de `Window::fullscreen()` et l'appel au changement ((d), « Quand », la liste complète).
+
+**(h) Ce qui arrête le lot, et la question préparée pour le mainteneur.** Le lot s'arrête et revient à l'architecte si : (1) après (d), une case de (f) 1 ou le regard à la main montre encore un second jeu ; (2) la vue de contenu de la barre est dans une autre fenêtre (`ContentIn::Another`), ou le jeu de trop est dans une fenêtre que (d) ne touche pas (H2) : rien ne la touche (aucune recherche par nom de classe) ; (3) **(f) 1 (c) rougit sans faute posée : le cadre après la sortie n'est pas celui d'avant l'entrée** (le pas de winit de (c), ou autre chose), consigné avec les deux cadres et ce qu'a fait winit ; aucune correction n'est prise par un agent avant cette relecture ; (4) le clic imité n'agit pas et le regard à la main voit le second jeu (l'essai ne prouverait pas la correction). 16.12 (c) et ses replis ne s'appliquent pas ici : le vert agit ; donner une cible aux boutons ou dessiner les nôtres n'ôterait pas une fenêtre d'AppKit restée à l'écran. **Ce qui a été cherché, le 2026-12-03, pour savoir sans `unsafe` que la sortie commence** (la règle de DEC-083, avant toute option `unsafe`) : (i) winit 0.30.13 : son délégué reçoit le rappel « va sortir » mais n'en fait aucun événement (PE24) ; sa liste d'événements de fenêtre n'en a aucun (PE30) ; winit 0.31.0-beta.4 et la branche principale non plus (PE29) ; remplacer son délégué casserait winit (16.11 (7)) ; (ii) SDL 3 a des événements de plein écran, mais « a quitté », pas « va quitter », et c'est du C (PE30) ; (iii) Foundation : s'abonner à l'avis du système, ou observer une propriété de la fenêtre, est non sûr (PE26) ; (iv) **lire le masque de la fenêtre à chaque tour de la boucle pendant que la tête est tenue** : sûr (un message par tour, en plein écran seulement), mais utile seulement si le masque perd `FullScreen` **au début** de la sortie, ce que (f) 1 consigne ((e)) ; (v) `Occluded` : vient aussi d'un passage à un autre espace sans sortie ((i) (3)). Aucune bibliothèque sûre trouvée ne donne ce moment ; les tickets de winit sur ce point ne sont pas encore lus : le dossier de l'option `unsafe` les lirait, avec leurs adresses et leurs dates, avant toute recommandation. **Question 22** (les questions 20, 21 et 23 sont celles de l'amendement 17), **à poser seulement si (1) ou (2) est atteint, par un questionnaire, par l'agent qui conduit** : « En sortant du plein écran par le bouton vert, un second jeu de boutons reste visible. Que préférez-vous ? » **Si (f) 1 a vu le masque perdre le plein écran au début de la sortie** : (1) *(recommandé)* rendre la barre et retirer nos boutons au début de la sortie, comme le fait le logiciel de JetBrains (PE22), en lisant le masque à chaque tour pendant que la tête est tenue : sans `unsafe`, un message par tour en plein écran ; (2) le plein écran du système pour de bon (`system_ui.full_screen.hold_head` faux par défaut) : un seul jeu, mais la bande grise redescend sur l'en-tête au survol, et la demande de 16.1 n'est plus tenue ; (3) accepter le second jeu jusqu'à une autre correction. **Sinon**, l'option (1) n'existe pas, et la question devient : (1) *(recommandé)* le plein écran du système en attendant (`hold_head` faux par défaut), le temps d'étudier la voie suivante ; (2) s'abonner à l'avis « va sortir » par une ligne que le compilateur ne vérifie pas (`unsafe`), dans la partie du moteur déjà autorisée : présentée sans recommandation, son dossier (DEC-083, DEC-086) devant être complet avant (la recherche ci-dessus en est le premier écrit) ; (3) accepter le second jeu jusqu'à une correction.
+
+**(i) Alternatives rejetées.** (1) **Ne rendre la vue de contenu que si elle est revenue dans notre fenêtre, sinon la laisser cachée** (la première voie de l'auteur) : une fenêtre d'AppKit resterait à l'écran, invisible ; si AppKit la reprend à l'entrée suivante, sa vue resterait cachée, et, `hold_head` faux, la barre du système serait vide. (2) **Rendre la barre au début de la sortie** (PE22) : il faut savoir que la sortie commence ; voir (h) et la question 22. (3) **Rendre la tête au premier `Occluded`** : il vient aussi d'un passage à un autre espace sans sortie. (4) **Chercher la fenêtre restée parmi celles de l'application par le nom de sa classe** (PE1, PE23) : un nom privé (16.3 (a)). (5) **Retirer de l'écran toute fenêtre où est la vue de contenu** (le premier brouillon de (d)) : elle peut être une fenêtre de transition d'AppKit (PE23), qu'on ne connaît pas ; seule la fenêtre de la barre tenue est retirée. (6) **La décision de (d) dans le pont** (le premier brouillon) : contre 16.16 (a) (« le pont ne décide rien ») ; elle est dans `t3dd_platform`, et le pont n'a qu'une garde d'appel au système. (7) **`performZoom` dans l'essai** : il agrandit, il ne sort pas (PE25). (8) **`performClick` ou `sendAction`** : non sûrs (PE26). (9) **Un clic du système** (un événement de Quartz) : il demande l'autorisation d'accessibilité sur la machine et des options d'`objc2-core-graphics` ; l'événement posté à l'application suit le même chemin d'AppKit. (10) **Une copie de winit sans son pas de sortie** : une dépendance à maintenir, contre la stack, pour un pas jamais vu ; la preuve de (f) 1 (c) dira s'il agit. (11) **Agrandir la fenêtre d'essai avant l'entrée pour imiter l'éditeur** : contre la règle du mainteneur ; le départ (B) est une fenêtre laissée agrandie dès sa création. (12) **Déplacer la fenêtre d'essai avant l'entrée** (le départ (A') du texte repris) : il servait la parade retirée ; une fenêtre que l'essai touche avant l'entrée n'est plus celle que la règle (3) demande. (13) **Comparer le cadre à une copie prise aux seuls moments de 15.4** (le premier brouillon) : la copie pouvait dater d'avant un déplacement de la personne. (14) **La parade du cadre** (le texte repris, « reprise du 2026-12-03 » de (c)) : une machine pure (`FrameKeep`) qui gardait le cadre hors du plein écran, attendait la fin de la sortie et le remettait une fois s'il avait changé, sous trois réglages et un total. **Rejetée après la seconde conformité** (`…/conformite/presentation-16-17-barre-conformite-2-2026-12-03.md`, G1, M1 à M5) : winit donne les `Resized` et `Moved` de l'animation d'entrée avant que l'appelant ne voie l'entrée, si bien que la machine pouvait garder le cadre du plein écran et **agrandir elle-même** la fenêtre à la sortie ; deux lectures égales du même tour ne prouvent pas la fin d'une animation, et rien ne réveille la boucle ; un tirage du bord, le rangement des fenêtres du système ou une commande de fenêtre pendant la surveillance auraient été **défaits** ; le service aurait eu besoin d'événements et d'un accès au cadre qu'il n'a pas ; ses fautes posées ne rougissaient pas sur le vrai AppKit ; et elle corrigeait un pas jamais vu, qu'AppKit ne fait pas : il rend lui-même le cadre à la sortie. La preuve de (f) 1 (c) et l'arrêt de (h) (3) la remplacent.
+
+**(j) Les passages validés qui se lisent avec cet accord** (non retouchés) : 16.4, l'esquisse et `release_full_screen_head`, « ne lit ni n'écrit rien d'autre » : plus le plan emprunté, les lectures, la garde et la mise hors écran de (d) ; 16.4, **Coûts**, « la sortie (`release`) : de l'ordre de sept » : au plus treize ; 16.6, « hors du plein écran : s'il tient une tête, `release_full_screen_head` d'abord, puis F35 » : une fois la sortie finie ((d), « Quand ») ; 16.7 : deux totaux de plus ((d), (g)) ; 16.10 : les essais de (f), et « pas de double jeu de boutons visible plus d'un instant à l'entrée et à la sortie » vaut pour chaque chemin et chaque départ ; 16.12 (f) : la remise de (d), prouvée par (f) 1 ; 16.16 (a) : le plan de remise s'ajoute aux plans de F35 et de F36, de la même forme ; `gpu.md` amendement 15 ligne 10 (b) : `release` reste sans la fenêtre et sans refus.
+
+**(k) Les reprises après les deux conformités.** **Première lecture** (`…/conformite/presentation-16-17-barre-conformite-2026-12-03.md`) : G1 et M1 (la parade) : la parade est retirée ((c), (i) (14)), la règle tenue par AppKit et prouvée par (f) 1 (c) ; M2 : un essai nommé pour le plan et les totaux, une faute posée pour chaque case de (f) 1 et pour le test de zone de (f) 2 ; M3 : seule la fenêtre de la barre tenue est retirée, rien n'est fait avant la fin de la sortie, le moment où le masque change est consigné ; M4 : (f) 3 refait, (f) 4 ajouté ; M5 : la décision dans `t3dd_platform` ; M6 : la question est la 22 ; M7 : la recherche de DEC-083 écrite avant l'option `unsafe`, sans recommandation ; m1 à m8 : PE24 complété, `gpu.md` ligne 13, ses mots séparés de la lecture de l'architecte, les preuves citées dans leur dossier copié. **Seconde lecture** (`…/conformite/presentation-16-17-barre-conformite-2-2026-12-03.md`) : **G1, M1, M2, M4 (sa part sur la remise), M5** : ils portaient sur la parade, retirée (i) (14) ; la preuve de (f) 1 (c) a une faute qui rougit sur le vrai AppKit (le cadre changé par l'essai après la sortie), et (h) (3) arrête le lot si winit change le cadre ; la règle ailleurs que sous macOS est dite en (c) ; **M3** : le service ne reçoit plus que la lecture par tour de `Window::fullscreen()` et l'appel au changement, liste complète en (d), « Quand » ; **M4 (sa part sur (f) 4)** : une faute qui rougit à coup sûr ; **m1** : `shown-17.log` est copié, la liste `shown-15.log` à `shown-21.log` est exacte ; **m2** : le départ (A') est retiré ((i) (12)) ; ses mots ne parlent que de la taille, et rien de ce design ne touche non plus la place ((c) (1)) ; **m3** : la garde du pont dite en (d) (3), sa réponse `order_refused`, sa faute en (f) 6, et « inchangé » corrigé dans `gpu.md` ligne 13 ; **m4** : le plan ne lit pas `content_in`, dit en (d) (2), la faute de (f) 5 remplacée ; **m5**, **m6** : portaient sur la parade ; le cadre de l'essai est celui d'AppKit, en points, une seule mesure ; **m7** : une fenêtre fermée pendant la sortie rend sa tête à `Destroyed` ((d), « Quand ») ; **m8** : la recherche nomme les autres bibliothèques regardées (PE30), et dit que les tickets de winit restent à lire dans le dossier de l'option `unsafe`, qui reste sans recommandation.
+
+**Amendement 17, « Les textes que le système dessine pour nous parlent la langue de l'éditeur » (2026-12-03 ;
+écrit par l'architecte en brouillon ; question 20 répondue le 2026-12-03, « Laisser le Mac décider » (option 3),
+l'amendement accordé en place le même jour ; repris le même jour après sa conformité
+(`.claude/worktrees/comptes-rendus/conformite/presentation-amendement-17-langue-conformite-2026-12-03.md` : 1 grave,
+9 moyens, 12 mineurs), puis après sa seconde conformité
+(`…/presentation-amendement-17-langue-conformite-2-2026-12-03.md` : 1 grave, 6 moyens, 8 mineurs), puis après sa
+troisième (`…-3-2026-12-03.md` : 5 moyens, 9 mineurs) et sa quatrième (`…-4-2026-12-03.md` : 3 moyens, 1 mineur),
+chacun repris écart par écart en 17.17 ; question 21
+répondue le 2026-12-03, « La variante proche » (option 1), le téléchargement de `sys-locale` autorisé, et la
+question 23 répondue, « Une phrase, sans bouton » (option 1), le même jour))** : le constat du
+mainteneur du 2026-12-03, ses mots : « attention au multi langue ». Sur la même machine, réglée en français,
+l'éditeur lancé comme programme nu (`target/release/p2-apercu`) montre en anglais le menu que le système ouvre au
+survol du bouton vert (« Move & Resize », « Fill & Arrange », « Full Screen »), alors que ses propres menus
+(Fichier, Édition…) sont en français ; le Finder montre le même menu en français (« Déplacer et redimensionner »,
+« Remplir et organiser », « Plein écran ») et, en plein écran, « Quitter le mode plein écran », « Placer la
+fenêtre à gauche de l'écran », « Placer la fenêtre à droite de l'écran » (trois captures regardées par l'agent qui
+conduit et par l'architecte). Aucune spec n'en fait une exigence écrite : la règle vient du constat, de DEC-275
+(une application de bureau emploie le système) et de DEC-277 (ce que voit la personne, au moins aussi bien que
+l'éditeur étudié). **Aucune promesse n'est retirée** (DEC-264) : `editor.language` garde « immédiat » pour nos
+mots (`editeur.md` §9) ; ce qui s'ajoute dit quand les textes du système les rejoignent. Le statut et le bloc
+« Validation » ne changent pas. **Qui valide quoi** (mineur 10) : **ce que voit la personne est au mainteneur** :
+les questions 20, 21 et 23 (répondues le 2026-12-03) ; **le reste est validable par l'agent qui conduit (DEC-233)** : c'est la correction d'un défaut que le
+mainteneur a relevé, sans capacité que la personne n'ait déjà (les amendements 15 et 16 ajoutaient une manière
+de voir l'en-tête, d'où DEC-281) ; la fonction `unsafe` FW17 suit DEC-086 : son dossier est 17.9, et l'inscription
+de la crate dans `tools/frontieres-autorisees.txt` reste à l'agent qui conduit, au départ de `win32-pont-langue`.
+**Les lots `win32-pont-langue`, `fenetre-langue-systeme` et `editeur-langues-passage` attendent en plus la validation
+de l'amendement 14**,
+dont ils prennent la crate `t3dd_system_ui`, la crate-frontière de Windows et la file des lots `fenetre-*`.
+
+**17.0 Sources lues le 2026-12-03** (aucune requête n'a porté le nom du projet, du moteur ni du mainteneur ; un fil
+de forum n'est jamais une source d'autorité, même quand un ingénieur d'Apple y répond : LS6 et LS17 sont des
+indices, et aucun choix ne tient sur eux seuls) :
+
+| Repère | Source | Adresse |
+|--------|--------|---------|
+| LS1 | Apple, la clé `CFBundleLocalizations` : « The localizations handled manually by your app » (macOS 10.0 et suivants) : les langues d'une application dont les mots sont dans son code, pas dans des dossiers `.lproj` | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundlelocalizations |
+| LS2 | Apple, `CFBundleDevelopmentRegion` : « The system uses this key as the language if it can't locate a resource for the user's preferred language » ; un identifiant de langue (`en`, `pt-BR`, `zh-Hans`) | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledevelopmentregion |
+| LS3 | Apple, `CFBundleAllowMixedLocalizations` : « whether the bundle supports the retrieval of localized strings from frameworks » | https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleallowmixedlocalizations |
+| LS4 | la source ouverte de CoreFoundation (`swift-corelibs-foundation`, commit `f8e09f2a`) : `CFBundle_Locale.c` l. 823 à 835, une bibliothèque du système (AppKit) prend sa langue **dans la liste de l'application** (ses langues déclarées par `CFBundleLocalizations` et ses dossiers `.lproj`, croisées avec les langues de la personne), sauf `CFBundleAllowMixedLocalizations` ; l. 946 à 1000, une application qui ne déclare aucune langue tombe sur sa langue de développement, puis sur `en` ; l. 581 à 617, la liste des langues de la personne est lue **une fois par processus** et gardée ; `CFRuntime.c` l. 1235 à 1238, l'argument de lancement `-AppleLanguages` est lu au démarrage ; `CFBundle_Main.c` l. 30 à 60, un programme hors paquet prend ses propriétés dans la section `__TEXT,__info_plist` de son exécutable. **La CoreFoundation livrée avec macOS n'est plus publiée** : ce comportement explique exactement les captures, il reste prouvé par l'essai 3 | https://github.com/swiftlang/swift-corelibs-foundation/blob/f8e09f2abbd31afebf9fda438c2a958834e24573/Sources/CoreFoundation/CFBundle_Locale.c ; `…/CFRuntime.c` ; `…/CFBundle_Main.c` (même commit) |
+| LS5 | Apple, aide de macOS 27, « Change the language your Mac uses » : Réglages Système › Général › Langue et région › Applications, une langue par application ; « If the app is open, you may need to quit and then reopen it to see the change » | https://support.apple.com/guide/mac-help/change-the-language-your-mac-uses-mh26684/mac |
+| LS6 | forum des développeurs d'Apple, fil 718512 (réponse d'un ingénieur d'Apple, octobre 2022 ; un indice, pas une autorité) : « `AppleLanguages` is an implementation detail, not something that's considered API » ; « there is no supported mechanism for your app to change its own language. That setting is the preserve of the user » | https://developer.apple.com/forums/thread/718512 |
+| LS7 | Apple, `UserDefaults.argumentDomain` : les valeurs données sur la ligne de lancement, volatiles, « reset with each app launch », passent devant les réglages de l'application ; Apple, « Testing localizations when running your app » : l'outil de développement lance une application dans une langue choisie (option « App Language ») | https://developer.apple.com/documentation/foundation/userdefaults/argumentdomain ; https://developer.apple.com/documentation/xcode/testing-localizations-when-running-your-app |
+| LS8 | le guide de l'édition 2024 de Rust : `link_section` est un attribut `unsafe` ; Cargo : `cargo::rustc-link-arg-bins` passe un argument à l'éditeur de liens pour les seuls programmes, `cargo::rerun-if-changed` borne la relance du script ; l'insertion d'une liste de propriétés dans un programme nu se fait par `-sectcreate __TEXT __info_plist <fichier>` (forum de CMake ; la crate `embed_plist` le fait par un `link_section`) | https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html ; https://doc.rust-lang.org/cargo/reference/build-scripts.html ; https://discourse.cmake.org/t/how-to-embed-info-plist-in-a-simple-mac-binary-file/512 ; https://docs.rs/crate/embed_plist/latest/source/src/lib.rs |
+| LS9 | Microsoft, « User Interface Language Management » (mise à jour le 2025-03-11) : le chargeur de ressources du système essaie dans l'ordre les langues du fil, **celles du processus** (au plus cinq, posées par `SetProcessPreferredUILanguages`), celle de la personne, celle du système ; une langue n'est servie que si ses ressources sont installées ; Microsoft, `SetProcessPreferredUILanguages` : à appeler « as soon as possible after launch », vide la liste avec un tampon nul | https://learn.microsoft.com/en-us/windows/win32/intl/user-interface-language-management ; https://learn.microsoft.com/windows/win32/api/winnls/nf-winnls-setprocesspreferreduilanguages |
+| LS10 | la recherche du dossier de FW17, faite le 2026-12-03 (17.9) : `windows` 0.62.2, source du cache : `pub unsafe fn SetProcessPreferredUILanguages` (`src/Windows/Win32/Globalization/mod.rs` l. 1049) ; `windows-sys` : des liaisons brutes, toutes `unsafe` par construction ; `winsafe`, liste de tous ses éléments : seule `InitMUILanguage` ; **`sys-locale` 0.3.2** (publiée le 2024-11-01, MIT OR Apache-2.0, 15 072 octets, environ 49 millions de téléchargements ; source de la crate lue) : `get_locales()`, **sûre**, lit sous Windows la liste des langues de la personne par `GetUserPreferredUILanguages` (`src/windows.rs` l. 13 à 40, l'`unsafe` dans la crate), sans dépendance sous Windows (ses propres déclarations, `src/windows_sys.rs`) ; elle ne pose ni ne lit les langues du processus ; recherches de crates.io « SetProcessPreferredUILanguages » (aucun résultat), « preferred ui language » (`tauri-kit-locale` 0.35.3, 250 téléchargements, d'après sa description une lecture seule), « ui language windows », « mui language » (rien qui serve) | https://docs.rs/winsafe/latest/winsafe/all.html ; https://crates.io/crates/sys-locale ; https://docs.rs/crate/sys-locale/0.3.2/source/src/windows.rs ; https://crates.io/api/v1/crates?q=SetProcessPreferredUILanguages ; https://crates.io/api/v1/crates?q=preferred%20ui%20language |
+| LS11 | le portail du bureau, « File Chooser », version 4 de l'interface : aucune option de langue ; l'application donne le titre, le libellé du bouton d'acceptation, les noms des filtres et des choix ; la boîte est dessinée par le programme du portail, un autre processus | https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html |
+| LS12 | `rfd` 0.18.0, source du cache : sous macOS, les boutons d'une alerte non personnalisée sont écrits en anglais par la crate (« OK », « Cancel », « Yes », « No » : `src/backend/macos/message_dialog.rs` l. 43 à 47 ; de même `src/backend/gtk4.rs` l. 325 à 336), jamais par le système ; **`rfd` lance `zenity` lui-même** (`src/backend/linux/zenity.rs` l. 39 à 43, `Command::new("zenity")`, sans moyen de lui donner un environnement) ; `muda` 0.21.2, source du cache : une rangée prédéfinie donnée sans texte prend un texte anglais de la crate (« Hide Others », « Show All », « Services », « Quit »… : `src/items/predefined.rs` l. 434 à 487) | (cache de la machine) |
+| LS13 | Google, aide de Chrome : sous macOS, « Chrome will automatically display in the default system language for your Mac » ; sous Windows, un choix de langue dans Chrome, qui demande de le relancer ; `Google Chrome.app` 158.0.8127.107 de la machine : 55 dossiers `.lproj` | https://support.google.com/chrome/answer/173424 |
+| LS14 | Godot : la liste de propriétés de son éditeur ne déclare que `CFBundleDevelopmentRegion` « English » (`misc/dist/macos_tools.app/Contents/Info.plist`, commit `a98fd89c1d46` de sa branche principale) ; la langue de l'éditeur reste marquée « relance nécessaire », le changement à chaud étant incomplet (ticket 104574, Godot 4.5) | https://github.com/godotengine/godot/blob/a98fd89c1d46/misc/dist/macos_tools.app/Contents/Info.plist ; https://github.com/godotengine/godot/issues/104574 |
+| LS15 | les applications de la machine, lues par `PlistBuddy` : Blender 5.2.1 (aucune clé de langue, aucun `.lproj` ; de même sa liste de propriétés publiée, commit `e8a26b360457`), WebStorm 2025.3.6 et Android Studio 2026.1 (anglais seul, un `en.lproj`), Firefox 151.0.2 (un seul `.lproj`, celui de sa version), Safari 27.0 (45 `.lproj`) ; l'éditeur du moteur étudié, 5.8.3 (langue de développement « English », aucune liste, aucun `.lproj` ; la langue de ses propres mots change à chaud, lu dans son source). **Ce que ces applications montrent à l'écran est déduit de leur liste de propriétés et de LS4, non regardé** | https://projects.blender.org/blender/blender/src/commit/e8a26b360457/release/darwin/Blender.app/Contents/Info.plist |
+| LS16 | Electron : `app.getLocale` ; une discussion de sa demande de fusion n° 36035 (pas une source d'autorité) : sous macOS, la langue d'une application Electron est bornée à ses dossiers `.lproj` | https://www.electronjs.org/docs/latest/api/app ; https://github.com/electron/electron/pull/36035 |
+| LS17 | Apple, aide de macOS 27, « Tile windows on Mac » : le menu qui vient quand on tient le pointeur sur le bouton vert ; les mêmes entrées au menu Fenêtre ; forum des développeurs d'Apple, fils 768960 et 805041 (des indices) : AppKit ajoute de lui-même des entrées au menu qu'il prend pour Édition (dictée, émojis, et depuis peu « Remplissage automatique » et « Outils d'écriture ») | https://support.apple.com/guide/mac-help/tile-app-windows-mchl9674d0b0/mac ; https://developer.apple.com/forums/thread/768960 ; https://developer.apple.com/forums/thread/805041 |
+| LS18 | la machine de mesure (macOS 27.0, 26A428) : AppKit porte nos quinze langues (`ar`, `de`, `en`, `es`, `fr`, `hi`, `id`, `it`, `ja`, `ko`, `pt_BR` et `pt_PT`, `ru`, `tr`, `vi`, `zh_CN`, `zh_TW` et `zh_HK`) ; la langue de la personne : `fr-FR` | (lu sur la machine) |
+| LS19 | ouvrir Réglages Système sur Langue et région : l'adresse `x-apple.systempreferences:com.apple.Localization-Settings.extension`, employée par des scripts publiés (des indices ; Apple ne documente pas ces adresses, d'où un réglage, 17.8) ; la page de manuel `open(1)` de la machine : « The open command opens a file (or a directory or URL), just as if you had double-clicked » ; `objc2-app-kit` 0.3.2 : `NSWorkspace::openURL` est sûre (`src/generated/NSWorkspace.rs` l. 58), mais son option `NSWorkspace` serait neuve dans le graphe (winit 0.30.13 prend `objc2-app-kit` 0.2.2 ; ni `rfd`, ni `muda`, ni `t3dd_metal_bridge` ne l'allument) et allume treize options d'`objc2-foundation` et `bitflags` (17.13 (11)) | https://macscripter.net/t/script-system-settings-to-another-language/76538 ; https://gist.github.com/rmcdongit/f66ff91e0dad78d4d6346a75ded4b751 ; `man 1 open` |
+| LS20 | GNU gettext, « The LANGUAGE variable » : `LANGUAGE` passe devant `LC_ALL` et `LANG` pour les messages, et « is ignored if the locale is set to 'C' » ; le manuel de la glibc : l'ordre `LANGUAGE`, `LC_ALL`, `LC_xxx`, `LANG` ; le ticket 12963 de sourceware (un indice) : `LC_ALL` posé à une langue passe en pratique devant `LANGUAGE` | https://www.gnu.org/software/gettext/manual/html_node/The-LANGUAGE-variable.html ; https://ftp.gnu.org/old-gnu/Manuals/glibc-2.2.3/html_node/libc_128.html ; https://sourceware.org/bugzilla/show_bug.cgi?id=12963 |
+| LS21 | les autres plateformes : Android, « Per-app language preferences » (depuis Android 13 : la liste des langues de l'application déclarée par `localeConfig`, le choix par application dans les réglages du système, et `LocaleManager.setApplicationLocales`, par lequel l'application pose elle-même sa langue, « automatically sync with system settings ») ; Apple, la session 403 de la WWDC 2019 (le choix d'une langue par application sous iOS et iPadOS, dans Réglages) et `UIApplication.openSettingsURLString` (ouvre la page de l'application dans Réglages) | https://developer.android.com/guide/topics/resources/app-languages ; https://developer.apple.com/wwdc19/403 ; https://developer.apple.com/documentation/uikit/uiapplication/opensettingsurlstring |
+| LS22 | la seconde lecture de conformité, le 2026-12-03, sur la machine de mesure (macOS 27.0, 26A428) : un programme nu avec, dans sa section `__TEXT,__info_plist`, les seules clés `CFBundleDevelopmentRegion` et `CFBundleLocalizations` (sans identifiant), lancé avec `-AppleLanguages (<x>)` : **les deux clés suffisent à AppKit** ; déclaré `pt`, `zh` : `pt-PT` → application `pt`, AppKit **`pt_BR`** ; `zh-Hant-TW` et `zh-Hant-HK` → **`en`** (ou la langue suivante de la personne) ; déclaré `pt`, `pt-PT`, `zh-Hans`, `zh-Hant` : `pt-BR` → `pt` et `pt_BR` ; `pt-PT` → `pt-PT` et `pt_PT` ; `zh-Hans-CN` → `zh-Hans` et `zh_CN` ; `zh-Hant-TW`, `zh-Hant-HK` et la liste (`zh-Hant-TW`, `ja`) → `zh-Hant` et `zh_TW` ; `es-419`, `fr-CA`, `nl` → `es`, `fr`, `en` (AppKit de même) | `.claude/worktrees/comptes-rendus/conformite/presentation-amendement-17-langue-conformite-2-2026-12-03.md` |
+| LS23 | Cargo, le résolveur d'options de version 2 (le dépôt est en version 3, qui ne change que le choix des versions de Rust) : les dépendances de construction ne partagent pas leurs options avec les dépendances ordinaires ; une dépendance de construction prise avec `default-features = false` ne tire donc pas ce que tirent les options par défaut de la même crate prise ailleurs | https://doc.rust-lang.org/cargo/reference/resolver.html |
+
+**17.1 La cause.** Le menu du bouton vert, ses entrées en plein écran, et tout ce qu'AppKit écrit dans notre fenêtre,
+sont dessinés **par AppKit, dans notre processus**, dans la langue que le système a choisie **pour notre
+application** : la première des langues de la personne que l'application déclare (LS4). L'éditeur n'en déclare
+aucune : le paquet de `--app-bundle` (`examples/p2-apercu/src/bundle.rs` l. 18 à 35, lu à `30d3a5e8`) n'a ni
+`CFBundleLocalizations` ni `CFBundleDevelopmentRegion` ni dossier `.lproj`, et le programme nu n'a aucune liste de
+propriétés : le système tombe sur l'anglais (LS4, l. 946 à 1000). Le Finder déclare ses langues : il parle
+français. **Deux défauts de plus, dans l'éditeur** : (1) il lit « la langue du système » dans les variables
+`LC_ALL`, `LC_MESSAGES`, `LANG`, puis par un programme lancé à l'ouverture (`/usr/bin/defaults read -g AppleLocale` :
+`src/labels.rs` l. 101 à 111 et 190 à 196) ; `AppleLocale` est **la région** (les formats), pas la langue, et un
+terminal pose `LANG` selon ses propres préférences : une personne réglée en anglais avec la région France a nos mots
+en français et ceux du système dans une autre langue ; et l'ouverture attend un programme. (2) Deux bibliothèques
+écrivent des mots anglais à la place du système (LS12) : `rfd` pour les boutons d'une alerte non personnalisée, sous
+macOS et sous GTK ; `muda` pour une rangée prédéfinie sans texte. L'éditeur n'en emploie aucune aujourd'hui
+(`asks.rs` l. 72 donne ses boutons, `sysmenu.rs` n'a que des séparateurs prédéfinis) : la règle de 17.3 empêche
+qu'elles reviennent.
+
+**17.2 Tout ce que le système dessine pour l'éditeur.** « Notre processus » : le système le dessine avec les
+langues que nous lui donnons ; « un autre processus » : le système le dessine dans la langue de la session, que
+nous ne choisissons pas (17.3 (3)).
+
+| Ce que voit la personne | macOS | Windows | Linux X11 et Wayland |
+|-------------------------|-------|---------|----------------------|
+| le menu du bouton vert (hors plein écran : déplacer, remplir, plein écran ; en plein écran : quitter le plein écran, placer à gauche, à droite) ; le menu d'ancrage au survol du bouton agrandir | AppKit, notre processus (LS17) | l'interpréteur du bureau, **un autre processus** (DS7) `[à vérifier au lot win32-pont-langue]` | aucun |
+| le menu de la fenêtre du système (Alt+Espace, clic droit sur le titre) | sans objet | le système, notre processus (DS27) : les langues du processus (LS9) | le gestionnaire de fenêtres ou le compositeur (`show_window_menu`), **un autre processus** |
+| les entrées qu'AppKit ajoute de lui-même : au menu qu'il prend pour Édition (dictée, émojis, remplissage automatique, outils d'écriture), au menu Fenêtre s'il lui est donné (liste des fenêtres, disposition, tout ramener au premier plan) | AppKit, notre processus (LS17) ; si elles viennent dans nos menus aujourd'hui `[à vérifier au lot]` (aucune capture ne les montre) | sans objet | sans objet |
+| les rangées de nos menus, le menu de l'application (À propos, Quitter) | nos mots (`shell::MENUS`, `labels.rs`) ; **jamais le texte par défaut de `muda`** (17.3 (2)) | idem (question 13) | idem (question 13) |
+| les boutons d'une alerte | **nos mots** : `rfd` ne laisse pas le système les écrire (LS12) | la boîte du système : ses boutons dans les langues du processus ; nos mots exigent la boîte de tâche (14.6, 14.13) | nos alertes (14.6) ; l'alerte par `zenity` (`system_ui.alert.linux = zenity`, 14.6) est lancée par `rfd` : **la langue de la session** (17.6) |
+| les boîtes « ouvrir, enregistrer, choisir un dossier » : boutons, barre latérale, colonnes | AppKit, notre processus pour une application hors bac à sable ; dans un service du système pour une application en bac à sable `[à vérifier au lot]` ; le titre est à nous | la boîte commune, notre processus : les langues du processus (LS9) `[à vérifier au lot win32-pont-langue]` | le portail : **un autre processus**, aucune option de langue (LS11) ; sans portail, `zenity` : la langue de l'éditeur s'il est lancé par notre code, celle de la session s'il l'est par `rfd` (17.6) |
+| le bandeau d'une notification : son texte est à nous ; ses boutons du système (options, fermer) | le centre de notifications, **un autre processus** | l'interpréteur du bureau, **un autre processus** | le service de notifications, **un autre processus** |
+| les bulles du système (FA9, FW12) | nos mots, aucun mot du système | idem | nos bulles |
+| la description des rôles que lit un lecteur d'écran (« bouton », « case à cocher ») | AppKit la fournit dans notre processus `[à vérifier au lot]` ; la voix est celle de la personne | le lecteur d'écran, **un autre processus** | idem |
+| la saisie : fenêtre des candidats d'une méthode de saisie, palette des émojis, dictée | **un autre processus** | idem | idem |
+| le correcteur | sans objet : nos champs sont à nous, aucun n'emploie le correcteur du système | idem | idem |
+| le nom de l'application dans la barre de menus | « Trillion3D » dans le paquet ; « p2-apercu » pour le programme nu, qui ne reçoit que ses langues (17.4) | sans objet | sans objet |
+| un message d'erreur que le système nous rend et que nous montrons (une lecture de fichier refusée) | **nos mots** et le code du système entre parenthèses (le texte de la bibliothèque C n'est pas traduit) | idem | idem |
+
+**Les autres plateformes** (DEC-142, DEC-148 ; écrites ici, chacune bloquée tant que son hôte n'existe pas, sans
+lot dans cet amendement ; demande en 17.14). **iOS et iPadOS** : les mêmes clés que macOS (17.4) dans le paquet ; la
+personne choisit la langue de l'application dans Réglages (LS21) ; la même règle que la réponse à la question 20 :
+le système décide, l'écart est dit, et le bouton ouvre la page de l'application dans Réglages
+(`UIApplication.openSettingsURLString`, documentée, LS21). **Android** (13 et suivants) : la liste des quinze langues
+déclarée par `localeConfig` ; **là, on peut faire mieux que sous macOS** : une langue choisie dans l'éditeur ou le
+jeu est posée au système par `LocaleManager.setApplicationLocales`, qui tient la même valeur que les réglages du
+système (LS21) : les textes du système suivent, sans écart ; sous Android 12 et avant, ce qu'offre la bibliothèque
+de compatibilité, à établir avec l'hôte d'Android (`t3dd_android_bridge`). **Consoles** : la langue est celle que le
+kit de la console donne au jeu ; aucun choix par application connu ; la règle 17.3 (2) vaut (nos mots, jamais ceux
+d'une bibliothèque) ; le reste est écrit et bloqué jusqu'au kit (`ShellBackend` du kit, 14.6). **Apple TV et
+casque d'Apple** : reportés (DEC-256).
+
+**17.3 La règle.** (1) **Tout ce que le système dessine dans notre processus parle la langue de l'éditeur**, sur
+toutes les plateformes : l'application déclare ses langues au système (17.4), lit « la langue du système » là où le
+système la choisit pour elle (17.5), et, sous Windows et Linux, lui demande la langue de l'éditeur quand la personne
+en a choisi une autre (17.6) ; **sous macOS, le Mac décide** (question 20, option 3) : quand la personne a choisi dans
+l'éditeur une autre langue que celle que le Mac donne à l'éditeur, les textes du système gardent celle du Mac,
+l'écart est dit et un bouton mène à Réglages Système (17.6). (2) **Aucun mot à l'écran ne vient du défaut d'une
+bibliothèque** : chaque bouton d'alerte et chaque rangée prédéfinie reçoivent nos mots, de la table de
+`labels.rs` ; une seule fonction de l'éditeur construit les boutons d'une alerte et elle n'a pas de variante sans
+nos mots ; la barre ne crée aucune rangée prédéfinie sans texte, hors séparateur. (3) **Ce qu'un autre processus
+dessine parle la langue de la session** (et sous Linux, ce que `rfd` lance) : nous ne la changeons pas (le système
+ne l'offre pas, LS11, LS12) ; l'écart est **dit** par `preview.language.status` (17.8) quand la langue de l'éditeur
+diffère, jamais caché. (4) **Une seule liste** : la table des langues de l'éditeur (`languages.rs`, 17.10 : le
+code, **le ou les identifiants pour le système** (17.4), chacun sous ses trois formes (celle d'Apple, `zh-Hant` ;
+celle de Windows, `zh-TW` ; celle de gettext, `zh_TW` : 17.6), et le nom de chaque langue dans sa propre langue ;
+dans le moteur, la même table est un contrat de `t3dd_languages`, `LanguageTable`, que l'hôte offre : l'éditeur la
+tire de `languages.rs`, un jeu de son projet, 17.5) ; la déclaration, la lecture,
+la demande, la liste de la fenêtre Réglages (`sample_data.rs` l. 125 à 141 la prend de là, au lieu de sa copie) et
+les noms de la phrase de 17.7 en sont tirés, rien n'est écrit deux fois.
+
+**17.4 Ce que l'application déclare** (macOS ; Windows et Linux n'ont aucune déclaration de ce genre pour un
+programme non empaqueté : la langue s'y demande, 17.6). **Les quinze langues** de la table, en
+`CFBundleLocalizations`, sous **leurs identifiants pour le système** : une colonne de la table, qui en porte un ou
+plusieurs par langue, tous rapportés aux mêmes mots (`fr`, `en`, `de`, `es`, `hi`, `id`, `it`, `ja`, `ko`, `ru`,
+`tr`, `vi`, `ar` ; **pour le portugais `pt` et `pt-PT`, pour le chinois `zh-Hans` et `zh-Hant`** : dix-sept
+identifiants pour quinze langues). C'est ce que tient la réponse du mainteneur à la question 21 (« La variante
+proche », option 1) : une personne en portugais du Portugal ou en chinois traditionnel voit nos mots les plus
+proches (ceux du Brésil, « Arquivo » ; en caractères simplifiés, « 文件 ») et les textes du Mac dans sa variante.
+**Mesuré** (LS22) : `pt` et `zh` seuls ne la tenaient pas (le chinois traditionnel tombait sur l'anglais, le
+portugais du Portugal avait AppKit en portugais du Brésil) ; ce jeu la tient (`pt_PT` et `zh_TW` chez AppKit, nos
+mots portugais ou chinois). Une variante qu'aucun identifiant ne nomme suit la règle du système : la plus proche
+des déclarées, sinon la langue suivante de la personne (`zh-Hant-HK` → `zh-Hant`, mesuré) ; **la langue de
+développement**, `CFBundleDevelopmentRegion`, est celle de repli de la table (`FALLBACK`, l'anglais aujourd'hui,
+`en`), lue de la table et non écrite à part. `CFBundleAllowMixedLocalizations` n'est pas posée (17.13 (1)). **Le
+paquet** (`--app-bundle`) porte les propriétés d'aujourd'hui plus ces deux clés. **Le programme nu** (`cargo run`,
+les essais, `target/release/p2-apercu`) ne porte **que ces deux clés** (M1) : **aucun identifiant**, ni nom, ni clé
+de paquet. Ainsi le programme nu reste, pour le système, un programme sans paquet : la garde des notifications de
+14.10 (« sans paquet », lue sur l'identifiant du paquet principal, DS10) le voit toujours sans paquet et n'appelle
+jamais le centre de notifications (aucun plantage possible ; l'essai `notification_without_bundle_never_calls_the_center`
+ne change pas, et l'essai 1 vérifie qu'aucun identifiant n'est mis) ; ses préférences du système, l'état des
+fenêtres gardé par le système et les autorisations (qui suivent l'identité et la signature du programme) restent
+ceux d'aujourd'hui. Le script de construction de l'éditeur écrit la liste du programme nu dans son dossier de sortie
+et la donne à l'éditeur de liens par `cargo::rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,<fichier>`
+(LS8), **seulement quand la cible est macOS** (`CARGO_CFG_TARGET_OS`, la décision prise par une fonction pure,
+essai 1) ; ailleurs il n'écrit rien et ne passe rien ; `cargo::rerun-if-changed` pour `build.rs` et
+`src/languages.rs` seuls ; **aucun `unsafe`** (un `link_section` en demanderait un, LS8 ; 17.13 (3)). Le manifeste
+de l'éditeur porte la clé `build-script = "docs/design/presentation.md#15. Amendements"` dans `[package.metadata.t3dd]`
+(DEC-094 : le titre de la section qui porte cet amendement, celui que lit `dev.crate_graph.check`). **La fonction
+qui écrit la liste** est une fonction pure, dans **une petite crate neuve, sans aucune dépendance,
+`t3dd_languages`** (couche 0 ; M2 de la quatrième conformité, et 17.13 (20) pour la voie écartée) : elle tient le
+contrat de la table (`src/language_table.rs`), la liste de propriétés (`src/app_facts.rs`) et le rapport d'un
+identifiant à la table avec la règle des variantes (`src/system_language.rs`) ; nom, identifiant, version,
+identifiants des langues, langue de développement, paquet ou programme ; l'éditeur l'appelle de `bundle.rs` et de
+son script de construction (dépendance ordinaire et dépendance de construction) ; le script ne tire donc rien
+d'autre que cette crate, quoi que gagne `t3dd_platform` (winit, `sys-locale`, `objc2-foundation`) ; `t3dd_platform`
+et `t3dd_system_ui` la prennent aussi ;
+demain le paquet d'un jeu livré la prend avec les langues de son projet (17.14). Effets attendus, chacun vu par
+l'essai : le menu du bouton vert, les boîtes et les entrées d'AppKit suivent ; la liste « Applications » de Langue
+et région peut proposer l'éditeur avec ses quinze langues (LS5) `[à vérifier au lot]` : **c'est la voie** par
+laquelle la personne donne, sous macOS, une autre langue aux textes du système (question 20, option 3 ; 17.6), et
+que 17.5 lit. **Le programme nu n'y entre pas** `[à vérifier au lot, par une passe à la main]` : la liste prend des
+applications, et un programme sans paquet n'en est pas une ; 17.6 dit ce qu'il montre alors.
+
+**17.5 « La langue du système »** (le défaut de `editor.language`, `editeur.md` §9 ; §3.8 « celle du système »),
+lue **une fois, à l'ouverture**, comme le système la lit pour lui (LS4, l. 581 à 617) : nos mots et les siens partent
+donc de la même langue. **macOS** : la première des langues que le système a choisies pour notre application
+(`NSBundle::mainBundle().preferredLocalizations()`, sûre dans `objc2-foundation` 0.3.2, `src/generated/NSBundle.rs`
+l. 392 ; options `NSBundle` (aucune dépendance de plus) et `NSArray` (`bitflags`, déjà dans le graphe) sur la crate
+déjà prise, MIT), rapportée à la table par son identifiant ; elle tient compte de la langue donnée à l'éditeur dans
+Réglages Système et de nos quinze langues. Ni `LANG`, ni `AppleLocale`, ni programme lancé (17.1). **Windows** : la
+première des langues de la personne qui est dans la table, par son identifiant puis par sa langue seule ; la liste
+est lue par `sys-locale` (`get_locales`, sûre, LS10 ; 17.9). **Linux** : l'ordre de gettext (LS20) : si la langue
+des messages (`LC_ALL`, sinon `LC_MESSAGES`, sinon `LANG`) est `C` ou `POSIX`, ou absente, **la langue de repli,
+sans lire `LANGUAGE`** (gettext l'ignore alors : nos mots et ceux d'un programme que nous lançons restent
+d'accord, mineur 4) ; sinon `LANGUAGE` (sa liste, séparée par des deux-points, la première qui est dans la table),
+puis `LC_ALL`, `LC_MESSAGES`, `LANG` (aujourd'hui `LANGUAGE` n'est pas lue). Le rapport d'un identifiant à la table
+est une fonction pure de `t3dd_languages` (`src/system_language.rs`), la même pour les trois, essayée par l'essai 9.
+**Où vit la lecture** (M3 de la seconde conformité) : dans l'éditeur (`editeur-langues-systeme`) tant qu'il n'a pas
+pris le service du moteur ; dans le moteur, **le module `window` de `t3dd_platform`**, présent dans tout hôte
+fenêtré, jeu compris, la fait une fois à l'ouverture (`src/language.rs`) et la publie comme le fait
+`platform.language.system`
+(`fenetre-langue-lecture`, 17.10 ; sous macOS par `objc2-foundation`, sûre, sous Windows par `sys-locale`, sous
+Linux par les variables) ; `ui.locale` (17.14) et le service de `system_ui` la lisent là, jamais ailleurs. **La
+table, dans le moteur** (M3 de la troisième conformité, M1 de la quatrième) : `t3dd_languages` déclare le contrat
+`LanguageTable` (esquisse ci-dessous). **L'hôte la donne au lancement** par le mécanisme du point 177 de `core.md`
+(amendement 25) : le programme de l'hôte la met dans `HostLaunch.host_offers` sous le nom `language_table`
+(l'éditeur la tire de `languages.rs`, un jeu des données de son projet, 17.14) ; **un seul preneur, le module
+`window`**, qui la déclare par `takes_from_host("language_table")` et la prend dans sa préparation par
+`take_host_offer("language_table")` ; il la tient sous ce bail, qui revient à l'arrêt du module et qu'un rallumage
+reprend ; une offre absente rend `module.offer_absent` sans faire échouer `window`, et les faits sont alors absents
+avec la raison « aucune table offerte ». **Ce que lisent les autres, sans copie de la table et sans seconde prise**
+(le point 131 refuse deux preneurs, `module.offer_taken_twice`) : **`ui`** ne lit que des faits, que `window`
+publie une fois à l'ouverture : `platform.language.system` (le code choisi), `platform.language.codes` (la liste des
+codes de la table, dans son ordre : « les langues livrées » de `ui.locale`) et `platform.language.fallback` (le code
+de repli) ; **`system_ui`**, qui a besoin des formes des identifiants (la règle des variantes, 17.6), prend une
+**vue en lecture** de la table que `window` tient, par une offre de module (`offers("language_table_view")` chez
+`window`, `takes("language_table_view")` chez `system_ui`, points 131 et 132, comme `main_thread_hooks` en 14.1) :
+un seul preneur, aucune copie, une vue qui vit sous le bail de `system_ui`, qui requiert `window`
+`[à vérifier au lot : la forme d'une vue sous le bail d'une offre de module]`. Aucune table n'est écrite dans
+`t3dd_platform` ni dans `t3dd_languages`. **Les trois faits** : des valeurs des types admis (un texte borné, une
+liste de textes bornés, `reglages.md` §3.3), lues une fois à l'ouverture ; absents, avec leur raison (« aucune table
+offerte », « lecture impossible »), comme les faits `platform.a11y.*` (§3.18), dans la famille des faits de la
+plateforme de `reglages.md` (demande en 17.14).
+
+```text
+// t3dd_languages — contract given by the host (HostLaunch.host_offers, "language_table"), sketch only
+pub struct LanguageTable { pub entries: Box<[LanguageEntry]>, pub fallback: u16 } // fallback: index in entries
+pub struct LanguageEntry { pub code: Box<str>, pub native_name: Box<str>, pub system_ids: Box<[SystemId]> } // one id or more
+pub struct SystemId { pub apple: Box<str>, pub windows: Box<str>, pub gettext: Box<str> } // zh-Hant, zh-TW, zh_TW
+```
+
+Une langue hors de la table donne la langue de repli, à nous comme au système (macOS : le système fait de même,
+LS4). Si la personne change la langue de son système pendant la séance, ni nos mots ni ceux du système ne bougent
+avant le prochain lancement : les deux restent d'accord.
+
+**17.6 Quand la personne choisit une autre langue que celle du système** (`editor.language` posé dans la fenêtre
+Réglages, ou `--language` à la ligne de lancement, qui en est la valeur de séance). **Nos mots** : aussitôt, comme
+aujourd'hui (`follow_language`, `app.rs` l. 3549). **Les textes du système** :
+
+- **macOS : le Mac décide** (question 20, réponse du mainteneur du 2026-12-03, « Laisser le Mac décider »,
+  option 3). Les textes du système suivent **la langue que le Mac donne à l'éditeur** : celle de la liste
+  « Applications » de Réglages Système › Général › Langue et région si la personne y a mis l'éditeur, sinon la
+  première de ses langues que l'éditeur déclare (17.4, 17.5). Le système la lit au démarrage et la garde pour tout
+  le processus (LS4, LS5) : un changement dans Réglages Système prend effet au lancement suivant, comme le dit l'aide
+  d'Apple. **L'éditeur ne se rouvre jamais de lui-même, ne passe aucun argument de langue au système et n'écrit rien
+  dans les réglages du système.** Quand `editor.language` diffère de la langue que le Mac a donnée à l'éditeur à
+  l'ouverture (17.5), la fenêtre Réglages le dit sous la ligne de la langue (la phrase de 17.7, qui donne toujours le
+  chemin à suivre) et offre **« Ouvrir Réglages Système »** (`preview.language.open_system_settings`, 17.8) : la
+  commande lance `/usr/bin/open` avec l'adresse du réglage `editor.language.system_settings_address` (LS19 ; un
+  programme lancé sans l'attendre, `Command::spawn`, sûr ; sa fin relevée par `Child::try_wait`, sans fil ni attente, à une
+  échéance de réveil que la boucle de l'éditeur pose tant que la demande est en cours, toutes les
+  `editor.language.open_check_ms` (sinon la boucle ne se réveille qu'à la demande, D16), jusqu'à la fin d'`open`, au
+  plus `editor.language.open_wait_ms` ; passé ce délai, la réponse est `refused` avec la raison « pas de réponse »,
+  l'échéance est retirée, et la fin d'`open` est encore relevée à la première passe qui vient d'elle-même) ; elle ne sait que ce que le système lui dit : **la demande acceptée
+  ou refusée** (le code de sortie de `open`), jamais quel volet s'est ouvert (M7). Quand les deux langues sont les
+  mêmes, ni phrase ni bouton. **Le programme nu** (lancé par `cargo run` ou `target/release/…`, comme le fait le
+  mainteneur) n'entre pas dans la liste « Applications » (17.4) : la phrase ne l'y envoie pas et n'a **pas de
+  bouton** ; elle dit, selon la réponse du mainteneur à la question 23 (« Une phrase, sans bouton », option 1) :
+  « Lancé sans paquet, l'éditeur
+  prend pour les menus et fenêtres du Mac la première de vos langues qu'il connaît (« Français »). Pour leur donner
+  une autre langue, ouvrez-le par son paquet (`--app-bundle`). » ; le programme nu se reconnaît sans rien lire de
+  plus : son paquet principal n'a pas d'identifiant (`NSBundle::mainBundle().bundleIdentifier()`, la lecture de la
+  garde de 14.10).
+- **Windows** : à l'ouverture, avant toute fenêtre, puis **à chaque changement**, l'hôte pose les langues du
+  processus (FW17, `SetProcessPreferredUILanguages`, LS9) : la langue de l'éditeur, dans la forme que donne la règle
+  des variantes (ci-dessous), puis les quatre premières de la personne (le système n'en prend que cinq, LS9) ;
+  **chaque boîte, menu de fenêtre et alerte ouverts ensuite** la prennent, si les ressources de cette langue sont
+  installées sur la machine ; une boîte déjà ouverte garde les siennes ; une langue absente de la machine est dite
+  (`absent`, 17.8). **Avec `editor.language` au « système », la même règle** : la langue que parlent nos mots (17.5 :
+  la première de la personne qui est dans la table, sinon le repli), puis les quatre premières de la personne ; une
+  seule règle pour une même valeur, à l'ouverture comme après un retour au « système » (essai 15) ; seul
+  `editor.language.system_texts = system` vide la liste (LS9).
+- **Linux** : **seul un programme que notre code lance suit** : il reçoit `LANGUAGE=<forme gettext>` (la règle des variantes, ci-dessous) dans **son**
+  environnement (`Command::env`, sûr : l'environnement de notre processus n'est jamais modifié, ce que Rust 2024
+  marque `unsafe`) ; c'est le cas de `zenity` quand `fenetre-boites-fichiers` le lance lui-même pour une boîte de
+  fichiers sans portail (14.6) `[à vérifier au départ de ce lot : s'il passe par rfd, il rejoint le cas suivant]`.
+  **Ce que `rfd` lance garde la langue de la session** : `rfd` lance `zenity` lui-même, sans moyen de lui donner un
+  environnement (LS12), pour l'alerte quand `system_ui.alert.linux = zenity` (14.6) et pour ses boîtes ; l'état le
+  dit (`session`, avec la raison « lancé par rfd »). Si la langue des messages de la session est `C` ou
+  `POSIX`, gettext ignore `LANGUAGE` (LS20) : au défaut, nos mots sont aussi la langue de repli (17.5), rien ne se
+  sépare ; si la personne a choisi une langue dans l'éditeur, le programme lancé reste dans la langue de repli et
+  l'état le dit (`session`, raison « session en C : le programme lancé ignore LANGUAGE »), jamais `follows` (essai 8). Le portail, le gestionnaire de
+  fenêtres et le service de notifications parlent la langue de la session : dit (17.3 (3)).
+
+**La règle des variantes, sous Windows et Linux** (M2 de la troisième conformité ; elle tient la réponse à la
+question 21 sur toutes les plateformes ; une fonction pure de `t3dd_languages`, `system_language.rs`, essai 9) :
+pour la langue de l'éditeur, **la variante de la personne** si sa liste porte une entrée de cette langue (reconnue
+à sa langue seule : `zh-TW`, `zh_HK.UTF-8`), donnée telle quelle, dans la forme que son système lui a déjà donnée
+(sous Linux sans son codage : `zh_HK`) ; sinon **le premier identifiant de la table** pour cette langue, dans la
+forme de ce système, **lue dans la table** (chaque identifiant y porte ses trois formes, 17.3 (4)), jamais écrite
+dans le code. Ce que Windows accepte pour le chinois traditionnel (`zh-TW` ou `zh-Hant`) est `[à vérifier au lot
+win32-pont-langue]` (essai 7) ; la table porte `zh-TW` d'ici là. Sous macOS, le Mac fait ce choix lui-même (LS22).
+
+`editor.language.system_texts` à `system` laisse les textes du système au choix du système sous Windows et Linux
+aussi (aucune langue posée, aucune variable donnée) ; sous macOS il ne change rien, le Mac décidant toujours, et son
+écriture le dit (17.8, REG-14) ; l'état le dit aussi.
+
+**17.7 Ce que voit la personne.** Sous macOS réglé en français : le menu du bouton vert, ses entrées en plein écran,
+les boîtes de fichiers et les entrées qu'AppKit ajoute sont en français, comme dans le Finder, dans le paquet comme
+dans le programme nu. Si elle choisit l'allemand dans l'éditeur : tout ce qui est à nous passe en allemand aussitôt ;
+les menus et fenêtres du système restent en français ; sous la ligne de la langue, une phrase le dit, dans la langue
+de l'éditeur, avec les deux langues nommées chacune dans sa propre langue, par la table (17.3 (4)) : « Les menus et
+fenêtres du Mac restent en « Français », la langue que le Mac donne à Trillion3D. Pour les mettre en « Deutsch » :
+Réglages Système › Général › Langue et région › Applications, puis rouvrir l'éditeur. » (une seule étiquette de
+`labels.rs`, en quinze langues), et un bouton « Ouvrir Réglages Système ». Dans le programme nu, la phrase de 17.6
+(question 23), sans bouton. Si elle donne l'allemand à l'éditeur dans
+Réglages Système, au lancement suivant tout est en allemand, nos mots compris tant que `editor.language` reste au
+« système » (17.5). Sous Windows : la boîte ouverte après le changement est en allemand si Windows a la langue
+allemande installée, sinon la ligne le dit. Sous Linux : la boîte du portail, et ce que lance `rfd`, restent dans la
+langue de la session, et la ligne le dit. La phrase et le bouton emploient les composants de la ligne de réglage, de
+son aide et du bouton de ligne ; un composant qui manque se demande à l'agent des composants (DEC-265), jamais
+dessiné sur place.
+
+**17.8 Tout pilotable, tout réglable** (règles 3 et 4). **Les commandes** se déclarent dans le module de commandes de
+l'éditeur (`src/command.rs`, module `preview`) sous son préfixe du moment : `preview.` aujourd'hui, `editor.` quand
+`editeur.md` renomme toutes les siennes (son pas 2), puis `system_ui.language.` ; **un nom à la fois, jamais deux** :
+`fenetre-langue-systeme` et `editeur-langues-passage`, qui retire ceux de l'éditeur et passe l'éditeur au service
+du moteur, se fusionnent dans `develop` **par une seule fusion** (le lot de l'éditeur part de la branche de
+`fenetre-langue-systeme`, et sa fusion porte les deux) : aucun état de `develop` n'a les deux noms (17.10).
+**Les réglages** sont aujourd'hui des lignes d'exemple de la fenêtre Réglages, sous `general.` comme la langue
+elle-même (`general.language`, `sample_data.rs` l. 238, écrite par `preview.setting.set`) :
+`general.language_system_texts`, `general.language_settings_address`, `general.language_open_check_ms`,
+`general.language_open_wait_ms` ; ils prennent les noms `editor.language.*` du tableau ci-dessous quand
+`editeur.md` déclare `editor.language` (avec elle), puis `system_ui.language.*` à la même fusion que les commandes.
+**Les noms du moteur**, servis par `system_ui` (demande à 14.8 en 17.14) : `system_ui.language.status`,
+`system_ui.language.open_system_settings`, l'événement `system_ui.language.changed`, les réglages
+`system_ui.language.system_texts`, `system_ui.language.system_settings_address`,
+`system_ui.language.open_check_ms`, `system_ui.language.open_wait_ms`, avec les mêmes types, défauts et bornes que
+le tableau ci-dessous.
+
+| Commande ou événement | Arguments | Rend | Classe |
+|----------|-----------|------|--------|
+| `preview.language.status` | — | la langue de l'éditeur, celle que le système a choisie pour l'application à l'ouverture, celle que parlent ses textes maintenant ; par sorte de surface de 17.2 : `follows` (la langue de l'éditeur), `system_choice` (macOS : la langue que le Mac donne à l'éditeur, autre que la sienne, 17.6), `session` (un autre processus, ou un programme lancé par `rfd`), `absent` (langue non installée ou non prise), et sa raison ; la réponse de la dernière demande d'ouverture de Réglages Système (`accepted`, `refused`, `pending`) | `observe` |
+| `preview.language.open_system_settings` | — | macOS : lance la demande (17.6) et rend `pending` ; la réponse vient par l'état et par l'événement ; sans session graphique, ce que dit `open` (`[à vérifier au lot]` : depuis un terminal à distance, `open` peut ouvrir Réglages Système sur la session de la personne connectée ; la commande rend alors « acceptée », ce qui est vrai) (PIL-5) ; Windows et Linux : `absent`, avec la raison (les textes du système y suivent la langue de l'éditeur, 17.6) | `control` (n'écrit rien ; ouvre une fenêtre d'une autre application) |
+| événement `preview.language.changed` (PIL-12) | — | émis quand la langue de l'éditeur change, et quand la réponse d'une demande d'ouverture arrive : le contenu de `preview.language.status` | — |
+
+`preview.language.status` et l'événement marchent sans fenêtre (PIL-5). Le changement de langue lui-même est
+aujourd'hui `preview.setting.set` sur `general.language`, puis `setting.set editor.language` quand `editeur.md` la
+déclare. **Réglages** (portée utilisateur ou poste, sources de `editeur.md` §9 :
+Global, joueur, séance ; aucune valeur par niveau de rendu ; leurs noms d'exemple d'aujourd'hui sont dits plus haut) :
+
+| Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
+|---------|------|--------------------------|--------|-------|--------|---------------|----------------------------|
+| `editor.language.system_texts` | choix : `editor`, `system` | `editor` : la demande du mainteneur du 2026-12-03 (« attention au multi langue ») | les deux valeurs | — | utilisateur | Windows : à la prochaine boîte ; Linux : au prochain programme lancé ; **macOS : sans effet, le Mac décide (question 20)** : son écriture répond « sans effet sous macOS » avec la raison (REG-14), comme celles que `editeur.md` §9 marque « sans effet » | — |
+| `editor.language.system_settings_address` | texte | `x-apple.systempreferences:com.apple.Localization-Settings.extension` (LS19) : une adresse qu'Apple ne documente pas, donc changeable sans reconstruire si un macOS la change | une adresse qui commence par `x-apple.systempreferences:`, rien d'autre : aucun `-` en tête, aucun autre schéma, aucun chemin (`open` ouvre aussi un fichier ou lance une application, et un texte qui commence par `-` serait lu comme une de ses options) ; une valeur hors de cette plage est refusée avec le message qui la dit (REG-6, PIL-9) | — | poste | au prochain clic | — |
+| `editor.language.open_check_ms` | entier | 100 ; **à mesurer au lot** (le temps de réponse d'`open`, relevé au compte rendu, REG-3) ; raison : la réponse vient avant qu'on la remarque attendre, et la boucle ne se réveille que pendant une demande en cours, au plus dix fois par seconde | 10 à 1 000 | ms | poste | immédiat | — |
+| `editor.language.open_wait_ms` | entier | 10 000 ; **à mesurer au lot** (même relevé, REG-3) ; raison : `open` rend la main en moins d'une seconde quand il le peut ; au-delà, la demande est tenue pour perdue, et dite | 1 000 à 60 000 | ms | poste | à la prochaine demande | — |
+
+La phrase et le bouton de 17.7 ne sont pas des réglages : ils se montrent quand les deux langues diffèrent, et
+seulement alors. Rien d'autre n'est une valeur : les identifiants et les noms viennent de la table, la langue de
+développement de `FALLBACK`.
+
+**17.9 La frontière de Windows : FW17, et son dossier `unsafe`** (DEC-083, DEC-086 ; à porter à l'annexe du §10 à la
+validation). **La lecture des langues de la personne ne passe pas par la frontière** : `sys-locale` 0.3.2 la fait par
+une fonction sûre, `get_locales` (LS10), MIT OR Apache-2.0 (deux licences de la liste blanche de `deny.toml`,
+l. 24 et 25), 15 072 octets, **aucune dépendance sous Windows** (ses propres déclarations ; `libc` sous Android, des
+crates du web en option) ; elle n'est prise que pour la cible Windows de `t3dd_platform`, dont le module `window` fait la lecture de
+la langue du système (17.5) ; son téléchargement est autorisé par le mainteneur (DEC-276 (4) ; sa réponse du
+2026-12-03, sous la question 21) et se fait au lot qui la prend, `fenetre-langue-lecture`. **FW17 ne garde que ce qu'aucune crate sûre ne fait** : `t3dd_win32_bridge`,
+`src/shell/language.rs` : `set_process_languages(ids: &[&str]) -> Result<u32, LanguageRefused>` (rend le nombre de
+langues que le système a prises, 0 si aucune), `clear_process_languages()`, `process_languages(out: &mut Vec<String>)`
+(la relecture qui vérifie la pose) ; appels `SetProcessPreferredUILanguages`, `GetProcessPreferredUILanguages` ;
+option `Win32_Globalization` de la crate `windows` déjà prise (MIT OR Apache-2.0) ; marques PW de l'annexe : la
+liste à double fin nul faite et bornée côté sûr, la taille lue avant l'appel qui écrit. **Recherche faite le
+2026-12-03** (LS10, ses adresses) : `winsafe` n'offre ni la pose ni la lecture ; `windows` et `windows-sys` les
+marquent `unsafe` ; `sys-locale` ne lit que les langues de la personne ; `tauri-kit-locale` (250 téléchargements)
+ne fait, d'après sa description, qu'une lecture ; crates.io ne rend rien pour « SetProcessPreferredUILanguages » ;
+la seule autre voie, la langue d'un fil (`SetThreadPreferredUILanguages`), est `unsafe` de même et devrait être
+posée sur chaque fil qui ouvre une boîte. **Aucun `unsafe` neuf sous macOS ni sous Linux.** Conçue sans être
+mesurée (DEC-148, DEC-142) : essayée par la CI de Windows à la porte (14.12, la règle de fusion).
+
+**17.10 Les lots.** Deux lots ne possèdent jamais le même fichier, **sauf dans la file unique de l'éditeur**
+(`editeur.md` §14.2) : `editeur-langues-systeme` puis `editeur-langues-passage` touchent tous deux `src/command.rs`,
+`src/labels.rs`, `src/languages.rs`, `src/app.rs`, `src/sample_data.rs` et `Cargo.toml` de l'éditeur ; la file les
+fait passer l'un après l'autre, un lot à la fois (presque tous ses lots touchent `app.rs` et `command.rs`) : aucun
+ne tient un fichier pendant que l'autre tourne. Ailleurs, une ligne de rangement ou de manifeste suit la règle de
+partage du §14 (« Règle de partage des fichiers »). Les chemins de l'éditeur sont ceux d'aujourd'hui
+(`examples/p2-apercu/`) ; si un lot part après E2 d'`editeur.md`, ce sont les mêmes sous `crates/t3dd_editor/`.
+**Le moteur a deux lots** (M4 de la troisième conformité) : `fenetre-langue-lecture` (la table offerte et le fait,
+**sans aucune commande** : aucun nom en double avec l'éditeur, il fusionne seul, dès qu'il est prêt, et un jeu a la
+langue de ses mots sans attendre l'éditeur) et `fenetre-langue-systeme` (le service de `system_ui`, ses commandes et
+ses réglages), qui fusionne avec `editeur-langues-passage` par une seule fusion (17.8). **Ce que cette fusion unique
+fait attendre, et seulement cela** : le service de `system_ui` (la phrase, l'ouverture de Réglages Système, la pose
+des langues sous Windows, l'environnement sous Linux) n'arrive dans le moteur, jeux compris, qu'avec le passage de
+l'éditeur, après ses pas 3, 8 et 8a ; d'ici là, un jeu a ses mots dans sa langue (le fait) et les textes du système
+au choix du système, comme aujourd'hui : accepté, pour ne jamais avoir deux noms d'une même commande.
+
+| Lot | Contenu | Fichiers possédés | Attend | Critère de fin | Essais nommés |
+|-----|---------|-------------------|--------|----------------|---------------|
+| `editeur-langues-systeme` | macOS, l'éditeur : 17.3 (2) et (4), 17.4, 17.5 (sa lecture à lui, en attendant le service), 17.6 (macOS : le Mac décide ; la phrase propre au programme nu, réponse à la question 23), 17.7, les deux commandes, l'événement, les quatre lignes d'exemple ; la crate `t3dd_languages` | **la crate neuve `crates/t3dd_languages/**`** : `Cargo.toml` (aucune dépendance), `src/lib.rs`, `src/language_table.rs` (le contrat), `src/app_facts.rs` (la liste de propriétés et le choix de l'argument de l'éditeur de liens ; essai 1), `src/system_language.rs` (le rapport d'un identifiant à une table, la lecture des variables de Linux, la règle des variantes ; essai 9) : fonctions pures, toutes les cibles ; sa ligne dans `tools/crates.tsv` (nom, P2, couche 0, ce design, `lib`, « Language tables and the language the system picks: pure functions, no dependency. ») et `docs/architecture/crates.md` regénéré par `dev.crate_map.generate` (une ligne chacun : règle de partage du §14) ; dans l'éditeur : `build.rs` (neuf), `tests/system_texts_language.rs` (neuf : le lanceur des essais 3 et 4 (a)), `src/languages.rs` (neuf : la table des quinze langues, sous la forme de `LanguageTable`, leurs noms dans leur propre langue, la langue de repli ; lue aussi par `build.rs`), une ligne `mod languages;` dans `src/main.rs` (règle de partage), `src/labels.rs` (la table prise de `languages.rs` ; 17.5 ; les étiquettes des deux phrases ; essai 6), `src/bundle.rs` (essai 2), `src/args.rs` (`--print-languages` ; `-AppleLanguages` et sa valeur acceptés et laissés au système), `src/command.rs` (les deux commandes, l'événement ; essai 11), `src/asks.rs` (la seule fonction des boutons d'alerte ; essai 5 (b)), `src/sysmenu.rs` (essai 5 (a)), `src/sample_data.rs` (la liste des langues prise de la table ; l'aide de `general.language` ; les quatre lignes d'exemple), `src/app.rs` (les deux phrases, le bouton, la demande en cours, son échéance de réveil et sa fin), `src/selftest.rs` (essai 4 (b)), `Cargo.toml` (options `NSBundle` et `NSArray` de `objc2-foundation` ; `t3dd_languages` en dépendance ordinaire et de construction ; la clé `build-script`) | la validation de cet amendement ; sa place dans la file unique d'`editeur.md` | les essais 1, 2, 3, 4, 5 (a) et (b), 6, 9 et 11 verts sur la machine de mesure, chacun vu rouge sur sa faute ; C-1 mesuré avec le script de construction (le temps du build incrémental de l'éditeur, une ligne changée dans une crate feuille), versé au compte rendu ; le temps de réponse d'`open` relevé (17.8) ; `cargo check` de l'éditeur pour une cible Linux sans l'argument d'Apple (règle de 14.12) ; `dev.crate_graph.check` passé avec la crate neuve ; les passes à la main de 17.15 ; `tools/check.sh` | 1, 2, 3, 4, 5 (a), 5 (b), 6, 9, 11 |
+| `win32-pont-langue` | FW17 et ses marques PW | `crates/t3dd_win32_bridge/src/shell/language.rs` (neuf, avec l'essai 7) ; une ligne `mod language;` dans `crates/t3dd_win32_bridge/src/shell/mod.rs` et l'option `Win32_Globalization` dans la liste des options de `windows` de `crates/t3dd_win32_bridge/Cargo.toml` (règle de partage du §14 : une ligne de rangement, une ligne d'option ajoutée par le premier lot qui l'emploie) | `win32-pont-L1` ; la validation de l'amendement 14 ; l'inscription de la crate par l'agent qui conduit (DEC-086) | audit de chaque appel ; compilé sur le Mac pour les deux cibles Windows ; essais à la porte | 7 |
+| `fenetre-langue-lecture` | **pour tout hôte fenêtré, jeu compris** : la prise de la table donnée par l'hôte (17.5), la lecture de « la langue du système » sur les trois plateformes par le module `window` de `t3dd_platform`, les trois faits `platform.language.*`, l'offre de module `language_table_view` ; aucune commande | `crates/t3dd_platform/src/language.rs` (neuf : la prise, la lecture, les faits, l'offre de la vue ; avec l'essai 12) ; une ligne `mod language;` dans `crates/t3dd_platform/src/lib.rs` et **une ligne d'enregistrement** dans `crates/t3dd_platform/src/module.rs` (`language::register`, qui déclare `takes_from_host("language_table")`, `offers("language_table_view")` et les trois faits) (règle de partage du §14 ; ces deux fichiers sont à `fenetre-L1`) ; dans `crates/t3dd_platform/Cargo.toml`, la ligne de `t3dd_languages`, celle de `sys-locale` (table des dépendances propres à Windows) et celle d'`objc2-foundation` avec `NSBundle` et `NSArray` (table propre à macOS), toutes `workspace = true` (les lignes qu'un lot emploie, règle de partage) ; dans le `Cargo.toml` racine, la ligne `sys-locale = "=0.3.2"` de `[workspace.dependencies]` (règle 04, point 3 ; un fichier commun du dépôt : une ligne, ajoutée par le premier lot qui l'emploie) | `fenetre-L1` (le module `window`) ; **`core-L6b`** (l'hôte et le contrat de l'offre de l'hôte) et **`core-L7b`** (`HostLaunch.host_offers`), point 177 de `core.md` ; `editeur-langues-systeme` (la crate `t3dd_languages`) | l'essai 12 vert ; Windows et Linux selon la règle de 14.12 ; il fusionne seul | 12 |
+| `fenetre-langue-systeme` | le service de `system_ui` : sous macOS la phrase, l'état et l'ouverture de Réglages Système (`/usr/bin/open`, son échéance et son délai), sous Windows la pose par FW17 (la règle des variantes, la coupe à cinq), sous Linux l'environnement d'un programme que notre code lance ; l'état, l'événement, les commandes et réglages `system_ui.language.*` | `crates/t3dd_system_ui/src/shell/language/**` (neuf : le service, ses commandes, ses réglages, la prise de la vue `language_table_view`, `tests.rs` avec les essais 8, 10, 14 et 15) ; une ligne `mod language;` dans `crates/t3dd_system_ui/src/shell/mod.rs`, une ligne d'enregistrement dans `crates/t3dd_system_ui/src/module.rs` (ses commandes, ses réglages et `takes("language_table_view")`), la ligne de `t3dd_languages` dans `crates/t3dd_system_ui/Cargo.toml` (règle de partage du §14) | `fenetre-systeme` (et l'exclusion de `src/shell/language/**` de ses fichiers, demandée en 17.14), `win32-pont-langue`, `fenetre-langue-lecture` ; la validation de l'amendement 14 | essais de la machine de mesure ; Windows et Linux selon la règle de 14.12 ; il fusionne **avec** `editeur-langues-passage`, par une seule fusion (17.8) | 8, 10, 14, 15 |
+| `editeur-langues-passage` | l'éditeur passe au service du moteur : son programme met sa table (`languages.rs`) dans `HostLaunch.host_offers` (`language_table`, 17.5), retire sa lecture de la langue du système, ses deux commandes, son événement et ses quatre lignes d'exemple, et lit le fait `platform.language.system` et le service de `system_ui` | dans l'éditeur : `src/languages.rs` et `src/main.rs` (la table donnée au lancement), `src/command.rs` (essai 13), `src/labels.rs`, `src/app.rs`, `src/sample_data.rs`, `Cargo.toml` (exception de la file unique, plus haut) | **il ne part pas avant que l'éditeur publie la langue** : le pas 3 d'`editeur.md` (`editeur-lien` : le registre de l'hôte, où vont ses commandes), le pas 8 (`editeur-fenetre` : la boucle et les fenêtres par le module `window`, sans quoi personne ne publie le fait dans l'éditeur), le pas 8a (`editeur-boutons-systeme` : l'éditeur prend le module `system_ui`) ; `fenetre-langue-lecture` fusionné ; `fenetre-langue-systeme` (il part de sa branche) ; sa place dans la file unique ; `src/main.rs` est aussi à la file unique | l'essai 13 et ceux de l'éditeur verts ; nos mots dans la même langue avant et après le passage (l'essai 3 repassé) ; `tools/check.sh` ; **une seule fusion avec `fenetre-langue-systeme`** | 13 |
+
+**Ce qu'aucun de ces lots ne touche** : les fichiers de `fenetre-boites-fichiers` (14.12, non parti), qui prend
+l'environnement de `zenity` d'une fonction de `src/shell/language/` dans ses propres fichiers, s'il lance `zenity`
+lui-même.
+
+**17.11 Les essais**, chacun vu rouge sur sa faute posée avant d'être vu vert, la faute consignée au compte rendu.
+(1) `app_facts_declare_each_language_once` (`crates/t3dd_languages/src/app_facts.rs`, toutes les cibles) : la liste porte les identifiants
+donnés, dans l'ordre, chacun une fois, la langue de développement donnée ; le paquet porte ses clés, le programme nu
+**seulement les deux clés de langue, sans identifiant** ; l'argument de l'éditeur de liens n'est rendu que pour
+macOS (fautes : une langue sautée ; une langue en double ; un des deux identifiants du portugais ou du chinois
+perdu ; la langue de développement écrite à part ; un
+identifiant dans le programme nu ; l'argument rendu pour Linux). (2) `the_bundle_names_the_program_by_its_one_name_and_holds_it`
+(l'essai existant de `bundle.rs`) gagne : la liste du paquet porte les dix-sept identifiants de la table et la langue
+de repli (**rouge aujourd'hui** ; faute : la liste du programme nu écrite dans le paquet, sans identifiant).
+(3) `the_system_texts_speak_the_language_of_the_editor` (**`tests/system_texts_language.rs`, macOS seulement, sans
+fenêtre, dans `cargo test`** : il lance le programme construit, une fois par cas, `CARGO_BIN_EXE_…`, avec `--print-languages`,
+qui écrit sur une ligne la langue de nos mots, la première langue choisie pour l'application et celle qu'AppKit
+choisit pour lui-même (`NSBundle::bundleWithIdentifier("com.apple.AppKit")`, ses `preferredLocalizations`), puis sort
+avant toute fenêtre ; la langue n'étant lue qu'une fois par processus, chaque cas est un processus), sans `--language` et sans langue choisie dans l'éditeur (le défaut, « la
+langue du système ») ; `-AppleLanguages` y tient lieu de la liste de la personne, celle que Réglages Système
+donnerait, sans rien changer à la machine (LS7) ; **jugé : la langue de nos mots est l'entrée de la table de
+l'identifiant choisi pour l'application, et AppKit a la variante de cet identifiant** ; l'essai reste juste avec la
+réponse à la question 20 (nos mots, au défaut, viennent de `preferredLocalizations` de l'application, 17.5, le même
+calcul que celui d'AppKit) et tient celle de la question 21. Les cas, et ce qu'ils attendent (mesurés, LS22) :
+`fr` → `fr`, AppKit `fr` ; `en`, `de`, `id`, `it`, `ja`, `ko`, `ru`, `tr`, `vi`, `ar`, `hi` → eux-mêmes ; `pt-BR` → `pt`, AppKit `pt_BR` ; `pt-PT` → `pt-PT`
+(nos mots portugais), AppKit `pt_PT` ; `zh-Hans-CN` → `zh-Hans`, AppKit `zh_CN` ; `zh-Hant-TW` → `zh-Hant` (nos mots
+chinois), AppKit `zh_TW` ; `zh-Hant-HK` → `zh-Hant`, AppKit `zh_TW` ; la liste (`zh-Hant-TW`, `ja`) → `zh-Hant`,
+AppKit `zh_TW` ; `es-419` → `es` ; `fr-CA` → `fr` ; `nl` (hors de la table) → `en`, AppKit `en` ; la langue prise
+pour chaque cas est écrite au compte rendu (**rouge aujourd'hui** : AppKit choisit `en` pour `fr`) ; un cas qui ne
+donne pas ce qu'il attend arrête le lot, qui revient à l'architecte (fautes : la liste retirée du programme nu ; la
+langue de nos mots lue dans `LANG` ; l'argument de l'éditeur de liens non passé ; `zh-Hant` retiré de la table, qui
+fait tomber le chinois traditionnel sur l'anglais). (4) `a_different_language_is_said_and_leads_to_the_system_settings`,
+en deux parts. (a) Dans le même fichier, sans fenêtre : `--print-languages --language de -AppleLanguages (fr)` : nos
+mots en allemand, AppKit en `fr`, l'état `system_choice` et la phrase (en allemand) écrits ;
+`--language fr -AppleLanguages (fr)` : aucun écart, aucune phrase (fautes : l'écart non dit ; l'écart dit quand les
+langues sont les mêmes ; le nom d'une langue pris ailleurs que dans la table). (b) Dans l'auto-essai de l'éditeur
+(`--self-test`, en fenêtres montrées, une passe à la fin du travail ; les pas qui posent déjà `general.language`,
+`selftest.rs` l. 976 à 984) : une langue autre que celle de la machine posée ; l'auto-essai joue les deux cas de
+17.6, le paquet étant imité par un double de la lecture de l'identifiant du paquet principal (le seul fait qui les
+sépare) : programme nu, la phrase de la question 23, sans bouton ; paquet, la phrase de 17.7 et le bouton ; le bouton appelle `preview.language.open_system_settings`, dont le lancement passe, dans l'auto-essai, par
+un double qui note le programme et l'adresse demandés au lieu de les lancer ; l'état passe à `pending` puis à la
+réponse du double ; le processus ne s'est pas rouvert (son numéro inchangé) ; la langue revenue au « système » :
+ni phrase ni bouton (fautes : la phrase absente quand les langues diffèrent ; la phrase montrée quand elles sont les
+mêmes ; une réouverture ; l'adresse écrite en dur au lieu du réglage ; le bouton montré dans le programme nu). (5) (a) `no_predefined_row_without_our_words`
+(`src/sysmenu.rs`, unitaire) : la barre bâtie dans chacune des quinze langues n'a aucune rangée prédéfinie sans nos
+mots, hors séparateur (faute : une rangée prédéfinie sans texte) ; (b) `alert_buttons_are_always_ours`
+(`src/asks.rs`, unitaire) : la fonction des boutons d'alerte ne rend que des boutons à nos mots (faute : une alerte
+`MessageButtons::OkCancel`). (6) `the_system_language_is_read_without_a_program` (`src/labels.rs`) :
+l'ouverture ne lance aucun programme pour lire la langue (faute : le retour de `defaults`). (7)
+`process_languages_follow_the_editor` (`crates/t3dd_win32_bridge/src/shell/language.rs`, FW17, à la porte) : après la pose de `de-DE`, la relecture rend `de-DE` en
+tête ; la pose de `zh-TW` relue `zh-TW` (ce que Windows accepte, 17.6) ; avec six langues données, la pose est
+refusée ; après le retour au système, la liste est vide (fautes : la liste finie par une
+seule fin nulle ; `clear` qui pose une liste vide au lieu du tampon nul ; six langues passées au système). (8) `a_launched_program_gets_the_language_of_the_editor`
+(`crates/t3dd_system_ui/src/shell/language/tests.rs`, toutes les cibles ; **seulement ce que notre code lance**) : la
+commande préparée porte `LANGUAGE` de l'éditeur dans la forme de gettext (`zh_TW`, `pt_PT`), et l'environnement de
+notre processus est inchangé ; une langue
+choisie avec une session en `C` : l'état dit `session` et sa raison, jamais `follows` (fautes : `LANGUAGE` absent ;
+l'environnement du processus modifié ; `follows` sous `C` ; `LANGUAGE=zh-Hant`, la forme d'Apple). (9) `system_language_maps_each_platform` (`crates/t3dd_languages/src/system_language.rs`, toutes les cibles,
+fonctions pures) : macOS, les identifiants choisis `pt` et `pt-PT` → portugais, `zh-Hans` et `zh-Hant` → chinois,
+`es` → espagnol, `nl` → repli ; Windows, `["de-CH", "fr-FR"]` → `de` (par la langue seule), `["zh-TW"]` et
+`["zh-HK"]` → chinois, `["pt-PT"]` → portugais, `["nl-NL", "fr-FR"]` → `fr`, liste vide → repli ; Linux,
+`LANGUAGE=zh_TW` avec `LANG=fr_FR.UTF-8` → chinois,
+`LANGUAGE=nl:de` avec `LANG=fr_FR.UTF-8` → `de`, `LANGUAGE=de` avec `LC_ALL=C` → repli, `LC_MESSAGES=it_IT` sans
+`LANGUAGE` → `it`, `LANG=POSIX` → repli (fautes : la région non retirée ; la seule première entrée lue ; `LANGUAGE`
+lue sous `C` ; `LANG` lue avant `LC_ALL` ; la seule première langue de `LANGUAGE` ; `pt-PT` ou `zh-Hant` non rapportés
+à leur langue) ; **la règle des variantes** (17.6), sur une table donnée : Windows, éditeur en chinois, la personne
+`["zh-TW", "en-US"]` → `zh-TW` ; la personne `["fr-FR"]` → `zh-CN` (la forme de Windows du premier identifiant,
+`zh-Hans`) ; éditeur en portugais, `["pt-PT"]` → `pt-PT`, `["fr-FR"]` → `pt-BR` ; Linux, éditeur en chinois,
+`LANG=zh_HK.UTF-8` → `zh_HK` ; `LANG=fr_FR.UTF-8` → `zh_CN` (fautes : la forme d'Apple rendue, `zh-Hant` ; la
+variante de la personne perdue, `zh-TW` → `zh-CN` ; une forme écrite dans le code au lieu de la table ; le codage
+gardé, `zh_HK.UTF-8`). (10)
+`system_texts_system_asks_nothing` (`crates/t3dd_system_ui/src/shell/language/tests.rs`, toutes les cibles, FW17 par
+un double) : `system_texts = system` :
+aucune pose de langues sous Windows, aucune variable donnée sous Linux, l'état le dit (fautes : la pose faite ; la
+variable donnée). (11) `open_system_settings_follows_the_platform` (`src/command.rs`, unitaire) : sous macOS
+la commande préparée est `/usr/bin/open` avec l'adresse lue dans le réglage ; une adresse hors de
+`x-apple.systempreferences:`, ou qui commence par `-`, est refusée à l'écriture avec la plage admise ; ailleurs,
+`absent` et sa raison ; l'écriture du réglage des textes du système sous macOS répond « sans effet » ; une demande
+en cours pose une échéance de réveil, retirée à la fin d'`open` ou au délai (fautes : l'adresse écrite en dur ;
+`-a Terminal` ou `file:///` acceptés ; une réponse `ok` hors de macOS ; une écriture sans effet acceptée en
+silence ; aucune échéance pendant `pending`). (12) `the_system_language_fact_is_read_once`
+(`crates/t3dd_platform/src/language.rs`, toutes les cibles, chaque plateforme par sa lecture, la table donnée par
+`HostLaunch.host_offers`) : le fait
+`platform.language.system` vaut, sous macOS, la première des `preferredLocalizations` de l'application rapportée à
+la table **offerte par l'essai** (une table de trois langues donnée au module), sous Windows la liste de
+`sys-locale` rapportée, sous Linux les variables ; sans table offerte, absent avec sa raison ; il est lu une fois, à
+l'ouverture ; `platform.language.codes` et `platform.language.fallback` valent les codes et le repli de la table
+donnée ; un hôte où un second module déclare `takes_from_host("language_table")` est refusé au lancement
+(`module.offer_taken_twice`), et dans l'hôte de l'essai seul `window` la prend ; la vue `language_table_view` n'a
+qu'un preneur (fautes : `LANG` lue sous macOS ; une seconde lecture pendant la séance ; une table écrite dans
+`t3dd_platform` ; un fait publié sans table offerte ; **deux modules qui prennent l'offre de l'hôte** ; la vue
+prise par deux modules). (13)
+`the_language_has_one_name_at_a_time` (`src/command.rs` de l'éditeur, lot `editeur-langues-passage`) : le
+registre de l'hôte éditeur a `system_ui.language.status` et `system_ui.language.open_system_settings`, aucune
+commande `preview.language.*` ni `editor.language.*`, aucune ligne d'exemple `general.language_*`, aucun réglage
+`editor.language.system_texts`, `editor.language.system_settings_address`, `editor.language.open_check_ms`,
+`editor.language.open_wait_ms` (fautes : une commande de l'éditeur gardée ; une ligne d'exemple gardée ; un
+réglage `editor.language.*` gardé sous son nom du pas 2). (14) `the_system_ui_language_service_on_macos`
+(`crates/t3dd_system_ui/src/shell/language/tests.rs`, toutes les cibles, le lancement d'`open` et la lecture de
+l'identifiant du paquet par des doubles) : les cas et les fautes de l'essai 11, dans le moteur (l'adresse lue dans
+`system_ui.language.system_settings_address` ; `-a Terminal` et `file:///` refusés à l'écriture avec la plage
+admise ; « sans effet » à l'écriture de `system_ui.language.system_texts` ; une échéance de réveil pendant
+`pending`, retirée à la fin d'`open` ou au délai ; `accepted`, `refused`) ; la langue du Mac autre que celle de
+l'hôte : l'état dit `system_choice` ; programme nu : la phrase propre, aucun bouton (fautes : l'adresse en dur ;
+`-a Terminal` accepté ; aucune échéance pendant `pending` ; une écriture sans effet acceptée en silence ;
+`follows` quand le Mac a donné une autre langue ; un bouton au programme nu). (15)
+`system_texts_get_the_person_variant` (`crates/t3dd_system_ui/src/shell/language/tests.rs`, toutes les cibles, FW17
+par un double) : le service passe au pont la langue de l'éditeur dans la forme de la règle des variantes, puis les
+quatre premières de la personne : cinq au plus, même quand la personne en a six ; avec `editor.language` au
+« système », une personne en néerlandais (hors de la table) : la même liste à l'ouverture et après un aller-retour
+dans la fenêtre Réglages (l'anglais, puis ses langues) (fautes : six langues passées au pont ; la langue de
+l'éditeur hors de la tête ; deux listes pour la même valeur ; la liste vidée au retour au « système »).
+
+**17.12 Les seize défauts, et ce que l'amendement fait mieux.**
+
+| # | Évité ? | Comment | Vérification |
+|---|---------|---------|--------------|
+| D1 | sans objet | aucune donnée de jeu ni objet partagé : la langue est un réglage et un fait | — |
+| D2 | sans objet | rien sur le chemin d'une image ; la lecture est faite une fois, à l'ouverture, avec le reste du module `window` | — |
+| D3 | sans objet | rien de la simulation ni du rendu | — |
+| D4 | oui | rien dans une image : tout se fait à l'ouverture, au changement de langue et au clic | aucun appel dans le chemin d'une image (relecture) |
+| D5 | sans objet | aucune réflexion ; commandes et réglages déclarés comme les autres | — |
+| D6 | sans objet | aucun shader | — |
+| D7 | sans objet | aucun rendu | — |
+| D8 | sans objet | aucune synchronisation de la carte | — |
+| D9 | sans objet | aucun script | — |
+| D10 | oui | changer de langue ne demande jamais de reconstruire : nos mots changent aussitôt ; le script de construction ne se relance que pour `build.rs` et `languages.rs` | C-1 mesuré au lot |
+| D11 | sans objet | le mode Play n'est pas touché ; un jeu lancé par l'éditeur lit sa propre langue (17.14) | — |
+| D12 | sans objet | aucun monde ni réseau | — |
+| D13 | oui | l'ouverture n'attend plus un programme pour lire la langue (17.1 (1)) ; le clic n'attend pas `open` | essais 6 et 4 (b) |
+| D14 | oui, à mesurer | un script de construction relancé seulement quand `build.rs` ou `languages.rs` change ; sa dépendance de construction est `t3dd_languages`, une crate sans aucune dépendance, quoi que gagne `t3dd_platform` | C-1 mesuré au lot `editeur-langues-systeme` (17.10) |
+| D15 | oui | aucune latence ajoutée à une image ; à l'ouverture, une lecture (`preferredLocalizations`) et rien d'autre : aucune réouverture | essai 4, essai 6 |
+| D16 | oui | la langue est lue une fois et l'état calculé au changement seulement | relecture ; essai 4 |
+
+**Mieux que l'éditeur étudié, et mesurable** : il ne déclare au système que l'anglais (LS15) ; sur un Mac en
+français, ses menus du système et ses boîtes sont donc en anglais, comme les nôtres aujourd'hui (**déduit** de sa
+liste de propriétés et de LS4, non regardé à l'écran) ; ses propres mots changent à chaud. Ici : les textes du
+système suivent la langue de l'éditeur dans chacune des quinze langues (essai 3), d'accord avec nos mots tant que la
+personne n'a choisi aucune langue dans l'éditeur ; sous macOS, si elle en choisit une autre que celle que le Mac donne
+à l'éditeur, l'écart est dit et un bouton mène là où le Mac la règle (essai 4) ; sous Windows, un changement atteint
+la boîte suivante. **C-10, C-11** : sans objet (aucun coût dans une image ; rien de l'image). **Le coût** : une
+lecture à l'ouverture au lieu d'un programme lancé (17.1 (1)) ; rien de plus, aucune réouverture. **État de l'art**
+(LS13 à LS16, LS21) : Chrome sous macOS suit seulement la langue du système et déclare ses langues (55 `.lproj`) ;
+Godot, Blender, les éditeurs de JetBrains ne déclarent que l'anglais (ce qu'ils montrent est déduit de leur liste,
+non regardé) ; Godot demande une relance pour sa langue ; Electron est borné à ses `.lproj` ; sous Android 13 et
+suivants, le système offre à une application de poser sa propre langue, synchronisée avec ses réglages (LS21).
+**Aucune des applications de bureau lues ici** ne fait suivre au système une langue choisie dans l'application.
+**Notions tirées de Trillion3D** : l'éditeur web déclare la langue de sa page au navigateur (`src/runtime/player.ts`
+l. 68, `src/features/export/page.ts` l. 14) : c'est la même idée, dire au système qui dessine ses propres textes
+quelle langue parler. **Export web** : sans objet ici (le navigateur dessine ses textes dans sa langue ; la page
+déclare la sienne, comme le web le fait déjà).
+
+**17.13 Alternatives rejetées.** (1) **`CFBundleAllowMixedLocalizations`** (LS3) : AppKit suivrait la liste de la
+personne sans regarder la nôtre : une seizième langue (le néerlandais) chez AppKit à côté de nos mots de repli en
+anglais, deux langues à l'écran. (2) **Des dossiers `.lproj`** vides : seulement dans le paquet, jamais dans le
+programme nu ; une seconde liste, en dossiers ; LS1 est la clé faite pour des mots tenus dans le code. (3) **Un
+`#[unsafe(link_section = "__TEXT,__info_plist")]`** (la voie d'`embed_plist`) : un `unsafe` hors d'une
+crate-frontière, quand l'argument de l'éditeur de liens fait la même chose sans (DEC-083). (4) **Toujours lancer par
+le paquet** (un lanceur de Cargo qui fait un `.app` à chaque `cargo run`) : une copie à chaque essai, et le programme
+nu reste faux pour qui le lance tel quel. (5) **Poser `AppleLanguages` dans les préférences de notre processus au
+démarrage** : la liste est lue une fois et gardée (LS4), et l'ordre du premier usage n'est pas à nous (winit,
+AppKit) ; la clé n'est en outre pas une interface (LS6, un indice). (6) **Dessiner nous-mêmes le menu du bouton vert
+et les boîtes** pour en choisir la langue : contraire à DEC-275 (une surface du système reste celle du système).
+(7) **Sous Linux, `zenity` à la place du portail quand les langues diffèrent** : la boîte du bureau (celle de KDE sous
+KDE) est perdue, `zenity` manque dans un bac à sable, pour un écart que la langue de la session ferme ; l'écart est
+dit. (8) **Garder `LANG` et `AppleLocale` sous macOS** : la région n'est pas la langue, et un terminal pose `LANG` à
+sa guise : nos mots et ceux d'AppKit se sépareraient (17.1 (1)). (9) **Sous macOS, l'éditeur qui se rouvre seul une
+fois à l'ouverture avec `-AppleLanguages`** (option 1 de la question 20, que l'architecte recommandait) : écartée par
+la réponse du mainteneur (« Laisser le Mac décider ») ; avec elle partent `editor.relaunch`,
+`editor.language.restart_at_opening`, la réouverture dans `src/main.rs` et son essai. (10) **Écrire la langue choisie
+dans les réglages du système propres à l'éditeur** (option 2) : écartée par la même réponse ; deux endroits
+garderaient la même langue (et la clé n'est pas une interface, LS6). (11) **Ouvrir Réglages Système par
+`NSWorkspace::openURL`** (sûre) : son option `NSWorkspace` serait neuve dans le graphe et allume treize options
+d'`objc2-foundation` et `bitflags` dans toutes les crates qui prennent `objc2-app-kit` 0.3.2, `t3dd_metal_bridge`
+comprise (les options s'unifient), pour un clic rare ; `/usr/bin/open` rend la même réponse (acceptée ou refusée) sans
+rien ajouter (LS19). (12) **Prendre `sys-locale` aussi sous macOS et Linux** : sous macOS elle lit la liste de la
+personne, pas le choix du système pour notre application (17.5) ; sous Linux elle ne suit pas la règle de `C` de
+gettext (LS20) ; la fonction pure de 17.5 suffit. (13) **Déclarer seulement `pt-BR` et `zh-Hans`** (option 2 de la
+question 21) : écartée par la réponse du mainteneur (« La variante proche ») : une personne en portugais du Portugal
+ou en chinois traditionnel aurait perdu une langue qu'elle lit. (14) **Traduire deux langues de plus** (portugais du
+Portugal, chinois traditionnel ; option 3) : écartée pour maintenant ; elle reste possible plus tard, par deux
+colonnes de la table et leurs identifiants, sans rien changer d'autre. (15) **Déclarer `pt` et `zh` seuls** (le
+premier texte de 17.4) : mesuré (LS22), le chinois traditionnel tombait sur l'anglais et le portugais du Portugal
+avait AppKit en portugais du Brésil : la réponse à la question 21 n'était pas tenue. (16) **Garder la lecture de
+macOS dans l'éditeur seul** : un jeu livré sous macOS n'aurait nulle part où lire sa langue comme 17.5 le dit, et
+l'éditeur la perdrait en passant au service du moteur ; elle va au module `window` (17.5). (17) **Pour le programme
+nu, un bouton qui fait le paquet et l'ouvre** (option 2 de la question 23) : écartée par la réponse du mainteneur
+(« Une phrase, sans bouton ») ; l'éditeur se serait fermé et rouvert ; avec elle part la création d'un paquet par
+l'éditeur lui-même. (18) **Pour le seul programme nu, se relancer à l'ouverture en demandant sa langue au Mac**
+(option 3 de la question 23) : écartée par la même réponse ; une exception à la réponse à la question 20 ; avec
+elle part toute relance de l'éditeur par lui-même. (19) **Un seul lot du moteur, fusionné avec le passage de
+l'éditeur** (le texte de la seconde lecture) : la lecture de la langue des jeux aurait attendu les pas 3, 8 et 8a
+de l'éditeur sans raison, puisqu'elle n'a aucun nom en double ; elle part dans `fenetre-langue-lecture` (17.10).
+(20) **Garder les fonctions pures dans `t3dd_platform` et y mettre une option `window`** (active par défaut, qui
+porterait winit, le module et ses dépendances ; le texte de la troisième reprise, LS23) : il aurait fallu demander
+à `fenetre-L1` de réécrire ses lignes de `Cargo.toml` et de `src/lib.rs` pour les mettre sous l'option, rendre
+facultatives `sys-locale` et `objc2-foundation`, mesurer C-1 à deux lots, et l'éditeur aurait tiré winit entre la
+fusion de `fenetre-L1` et celle de `fenetre-langue-lecture` ; **une petite crate sans dépendance est plus simple** :
+aucun fichier d'un autre lot, aucune option, une mesure, et la dépendance de construction reste légère par
+construction, pas par une option qu'il faut garder juste.
+
+**17.14 Ce que cet amendement demande aux autres designs** (texte à reprendre tel quel). **`editeur.md`** : §3.8,
+« la langue par `--language` ou celle du système » est complété par « celle du système étant lue comme
+`presentation.md` amendement 17 point 17.5 le dit, et les textes du système suivant `presentation.md` 17.6 (sous
+macOS, la langue que le Mac donne à l'éditeur) » ; §9, la ligne `editor.language` garde « immédiat » et gagne « pour
+les textes du système, `presentation.md` 17.6 » ; les quatre réglages, les deux commandes et l'événement de 17.8
+entrent dans ses tables ; les lots `editeur-langues-systeme` et `editeur-langues-passage` entrent dans sa file unique
+(§14.2), le second fusionné avec `fenetre-langue-systeme` par une seule fusion (17.8, 17.10) ; quand l'éditeur passe
+à `t3dd_ui`, `editor.language` devient `ui.locale` (un nom, jamais deux, comme ses autres réglages `editor.*` qui
+deviennent `ui.*`) ; **son manuel**, quand la page de sa ligne de commande s'écrit
+(`docs/manual/`, en anglais) : `--print-languages` (« prints the language of the editor's words, the language the
+system chose for the application and the one the system's own texts use, then exits ») et une phrase :
+`-AppleLanguages` est accepté et laissé au système, qui le lit lui-même ; c'est un détail interne du système, que les
+essais emploient ; la langue se choisit par `editor.language` ou par Réglages Système. **`presentation.md`
+amendement 14, à sa validation** : 14.12, la ligne de `fenetre-systeme`, « sauf `src/shell/{header,popup,menu,dialog,notify,drag,tips}/**` »
+devient « sauf `src/shell/{header,popup,menu,dialog,notify,drag,tips,language}/**` » ; la règle de partage du §14
+compte `src/shell/mod.rs` parmi les fichiers de rangement de `t3dd_system_ui` et de `t3dd_win32_bridge` ; 14.11, la liste unique des dépendances neuves des deux designs,
+gagne `sys-locale` 0.3.2 (crates.io, MIT OR Apache-2.0, 15 072 octets, aucune dépendance sous Windows ; la cible
+Windows de `t3dd_platform` ; autorisée par le mainteneur le 2026-12-03 ; lot `fenetre-langue-lecture`) ; 14.8, la
+surface de `system_ui`, gagne les commandes, l'événement et les réglages `system_ui.language.*` de 17.8, avec
+leurs types, défauts, bornes et classes ; 14.6, la
+ligne « alerte », colonne Windows, « boutons aux libellés du système (Oui, Non, Annuler, dans la langue du système) »
+devient « boutons aux libellés du système (Oui, Non, Annuler), dans les langues du processus (amendement 17, 17.6) ».
+**`interface-de-jeu.md`** (M4 de la seconde conformité ; un seul propriétaire par chose, 14.16) : (a) la langue de nos
+mots dans le moteur est `ui.locale` ; c'est elle que `system_ui` lit comme « la langue de l'éditeur ou du jeu »
+(`presentation.md` 17.6) ; dans l'éditeur, `editor.language` en tient lieu jusqu'à son passage à `t3dd_ui`, où elle
+devient `ui.locale` ; (b) la règle de `ui.locale`, « la langue du système », se lit dans le fait
+`platform.language.system` (`presentation.md` 17.5), jamais par une lecture à elle ; (c) son repli, « sinon `fr`
+(référence de la charte) », devient « sinon la langue de repli du projet, celle que son paquet déclare au système
+comme langue de développement (`presentation.md` 17.4) » : pour l'éditeur, l'anglais (`labels.rs` l. 69) ; pour un
+jeu, celle de son projet, le réglage `project.languages.fallback` (17.14, `application-native.md`) ; sans cela, pour une langue hors de la table, nos mots et ceux du système se sépareraient ;
+la charte garde le français comme langue de référence de ses maquettes ; (d) la ligne « alerte » de son tableau des
+surfaces, « sous Windows, les libellés du système (Oui, Non, Annuler, dans la langue du système) », devient « sous
+Windows, les libellés du système (Oui, Non, Annuler), dans les langues du processus (`presentation.md` amendement 17,
+17.6) » ; (e) « les langues livrées » de `ui.locale` sont le fait `platform.language.codes`, et son repli le fait
+`platform.language.fallback`, que publie le module `window` depuis la table donnée par l'hôte (`LanguageTable`,
+`presentation.md` 17.5) : jamais une autre liste, et `ui` ne prend pas lui-même l'offre de l'hôte (un seul
+preneur, `window`). **Ce que le mainteneur valide avec
+`interface-de-jeu.md`** (la réserve de la troisième conformité) : l'agent qui conduit inscrit dans son §13.11 que
+le repli de `ui.locale` passe du français à la langue de repli du projet : pour l'éditeur et pour un jeu dont le
+projet garde l'anglais, une personne dont la langue n'est pas dans la table voit l'anglais au lieu du français.
+**`reglages.md`** : les faits `platform.language.system`, `platform.language.codes` et `platform.language.fallback`
+(17.5) entrent dans la famille des faits de la plateforme (§3.4), comme `platform.a11y.*`. **`core.md`, amendement
+25 point 177** : « Aucun lot de la fenêtre n'en dépend » devient « `fenetre-langue-lecture` en dépend : la table des
+langues donnée par l'hôte (`language_table`), prise par le seul module `window` (`presentation.md` 17.5) ».
+**`docs/specs/editeur.md` §17** (demande au lecteur de specs) : ce que fait l'éditeur étudié pour les textes du
+système et sa langue (LS15 : il ne déclare que l'anglais, ses mots changent à chaud), relu dans son source et reporté
+en mots propres. **`application-native.md`** (P7, crate `t3dd_bundle` : ce qu'est un jeu livré, son paquet et ses
+réglages ; à son écriture ; M3 de la quatrième conformité) et **les hôtes d'iOS, d'iPadOS, d'Android et des
+consoles** : le paquet déclare les langues du projet par `t3dd_languages::app_facts` (iOS, iPadOS ; `localeConfig`
+sous Android) ; **la table des langues d'un jeu est une donnée du projet**, pas un réglage : un fichier du projet,
+à côté de ses traductions, sous la forme de `LanguageTable` (sa forme imbriquée, des entrées qui portent chacune
+plusieurs identifiants sous trois formes, n'est pas un type admis d'un réglage, `reglages.md` §3.3) ; le programme
+de l'hôte du jeu la lit au lancement et la met dans `HostLaunch.host_offers` (`language_table`, 17.5) ; **sa langue
+de repli est un réglage**, `project.languages.fallback`, déclaré par `application-native.md` : un texte borné
+(`SettingText`) qui doit être un des codes de la table (vérifié au gel du registre, refusé sinon avec la liste des
+codes), défaut le code de repli que la table du projet porte, l'anglais dans le gabarit d'un projet neuf (celui de
+l'éditeur) ; **l'export web** (P8b) ne reçoit que ce que le navigateur lit : la langue de la page, ce que le web
+fait déjà (17.12) ; un jeu dont la langue choisie diffère de celle du système suit 17.6 et « Les autres
+plateformes » de 17.2.
+
+**17.15 Ce qui n'a pas pu être vérifié.** *À vérifier au lot* (chacun tranché par l'essai ou la passe nommés ; si
+l'essai échoue, le lot s'arrête et revient à l'architecte) : que la CoreFoundation livrée avec macOS 27 se conduise
+comme sa source ouverte (essai 3) ; les deux clés seules, dans la section du programme nu, suffisent à AppKit : **mesuré**
+(LS22), l'essai 3 le garde ; **que la liste « Applications » de Langue et région propose l'éditeur, et ses quinze langues** (une passe
+à la main sur le paquet ; avec la réponse à la question 20, c'est la seule voie sous macOS pour donner une autre
+langue aux textes du système) ; **que le programme nu n'y entre pas** (une passe à la main ; s'il y entre, il a la
+phrase et le bouton du paquet, et sa phrase propre n'est plus montrée) ; que l'adresse de `editor.language.system_settings_address` ouvre bien Langue et région
+sous macOS 27 (une passe à la main ; sinon la phrase, qui donne toujours le chemin, suffit, et le défaut du réglage
+change) ; qu'AppKit ajoute ou non ses entrées à nos menus (17.2) ; au départ de `fenetre-boites-fichiers`, si son
+`zenity` sans portail est le sien ou celui de `rfd` (17.6) ; sous Windows, ce qu'il accepte pour le chinois traditionnel (`zh-TW` ou `zh-Hant`, essai 7), que la boîte commune et
+le menu de la fenêtre suivent les langues du processus, et que le menu d'ancrage n'est pas de notre processus (essai 7 et la porte).
+
+**17.16 Les questions 21 et 23.** **La question 21 est répondue** (2026-12-03, « La variante proche », option 1) :
+17.4 la tient par ses dix-sept identifiants. Le texte de son option 1 nommait `pt` et `zh` seuls ; mesuré (LS22),
+ces deux-là ne la tenaient pas (le chinois traditionnel tombait sur l'anglais, le portugais du Portugal avait les
+textes du Mac en portugais du Brésil) ; les identifiants de 17.4 rendent exactement ce que l'option décrivait (nos
+mots les plus proches, les textes du système dans la variante de la personne) : la réponse tient, aucune question
+neuve ; l'agent qui conduit le dit au mainteneur. **La question 23 est répondue** (2026-12-03, « Une phrase, sans
+bouton », option 1 ; la question 22 est celle de 16.17) : 17.6 et 17.7 la suivent ; ses options 2 et 3 sont en
+17.13 (17) et (18) ; aucun lot ne l'attend plus.
+
+**17.17 Les reprises après la conformité, écart par écart.** **G1** : la lecture des langues de la personne passe par
+`sys-locale` (sûre, LS10) ; FW17 ne garde que la pose, le vidage et la relecture des langues du processus ; la
+recherche est écrite avec ses adresses et sa date (17.9). **M1** : le programme nu ne reçoit que ses deux clés de
+langue, sans identifiant : la garde de 14.10 tient sans changer (17.4, essai 1). **M2** : plus d'`objc2-app-kit` ni
+de `NSWorkspace` ; Réglages Système s'ouvre par `/usr/bin/open` (17.6, 17.13 (11)) ; les options de
+`objc2-foundation` ajoutées sont dites avec ce qu'elles tirent (17.5). **M3** : chaque fichier nommé à un seul lot,
+les lignes partagées sous la règle du §14, la file unique de l'éditeur, l'exclusion demandée à `fenetre-systeme`,
+le retrait des noms de l'éditeur dans un lot de sa file (17.10, 17.14). **M4** : une faute posée par essai ; les
+essais 9 à 11 neufs ; le lanceur des essais 3 et 4 (a) nommé, un essai de Cargo, sans script (17.11). **M5** :
+l'argument de l'éditeur de liens réservé à macOS, `rerun-if-changed`, la clé `build-script`, C-1 mesuré (17.4,
+17.10, 17.12). **M6** : ce que `rfd` lance garde la langue de la session, dit ; l'essai 8 borné à ce que notre code
+lance (17.2, 17.6, 17.11). **M7** : la commande dit « acceptée » ou « refusée », jamais quel volet (17.6, 17.8).
+**M8** : iOS, iPadOS, Android, consoles, Apple TV et casque (17.2, « Les autres plateformes »). **M9** : ce que
+montrent les autres applications est dit déduit ; la phrase bornée aux applications de bureau lues (17.12, LS15).
+**Mineurs** : (1) la table du réglage complète, et sa réponse « sans effet » sous macOS (17.8) ; (2) les deux lignes
+`pub mod` sous la règle de partage du §14 (17.10) ; (3) l'en-tête des sources, LS4 au commit, LS14 et LS15 datés par
+version et commit (17.0) ; (4) gettext sourcé (LS20) et suivi par nos mots (17.5) ; (5) 14.6 accordé par une demande
+(17.14) ; (6) la question 21 ; (7) l'adresse devient un réglage (17.8) ; (8) l'événement et le cas sans fenêtre
+(17.8) ; (9) `-AppleLanguages` et le manuel (17.10, 17.14) ; (10) qui valide quoi, et l'attente de l'amendement 14
+(en-tête) ; (11) `t3dd_platform` sur `develop` et sur la branche de l'éditeur (17.4) ; (12) une seule liste, les noms
+des langues dans la table (17.3 (4), 17.7).
+
+**Après la seconde conformité.** **G1** : dix-sept identifiants pour quinze langues (`pt`, `pt-PT`, `zh-Hans`,
+`zh-Hant`), mesurés (LS22) ; la table porte plusieurs identifiants par langue ; essais 3 et 9 réécrits, `zh-Hant-HK`
+ajouté (17.3 (4), 17.4, 17.11, 17.16). **M1** : le corps suit les deux réponses du 2026-12-03 (la question 21,
+`sys-locale` autorisé) ; les options 2 et 3 de la question 21 en 17.13 (13) et (14). **M2** : à 16.17 (sa question
+devient la 22), pas à cet amendement. **M3** : la lecture de « la langue du système » a sa maison dans le moteur (le
+module `window`, le fait `platform.language.system`), le service de macOS dans `system_ui` ; `editeur-langues-passage`
+fusionné avec `fenetre-langue-systeme` par une seule fusion : jamais deux noms (17.5, 17.8, 17.10). **M4** :
+`interface-de-jeu.md` accordé par une demande sur ses quatre points (17.14). **M5** : l'adresse bornée au préfixe
+`x-apple.systempreferences:`, aucun `-` en tête (17.8, essai 11). **M6** : le programme nu n'a pas de bouton ; sa
+phrase est la question 23 (17.6, 17.16). **Mineurs** : (1) les noms d'exemple réels (`general.*`) et leur passage
+aux noms d'`editeur.md` (17.8) ; (2) Linux en `C` avec une langue choisie : `session`, jamais `follows` (17.6,
+essai 8) ; (3) les seize lignes des défauts (17.12) ; (4) l'échéance de réveil pendant une demande et ses deux
+réglages (17.6, 17.8) ; (5) un essai, un lot, un fichier ; les essais 12 et 13 neufs (17.10, 17.11) ; (6)
+`sys-locale` au `Cargo.toml` racine et à 14.11 (17.10, 17.14) ; (7) `open` sans session graphique, à vérifier au
+lot (17.8) ; (8) cinq langues au plus sous Windows (17.6, essai 7).
+
+**Après la troisième conformité.** **M1** : le corps suit la réponse à la question 23 (en-tête, 17.6, 17.10,
+17.15, 17.16, son titre) ; ses options 2 et 3 en 17.13 (17) et (18). **M2** : la règle des variantes, une fois,
+pour Windows et Linux ; les trois formes de chaque identifiant dans la table ; essais 7, 8, 9 et 15 (17.3 (4),
+17.6, 17.11). **M3** : le contrat `LanguageTable`, offert par l'hôte au module `window`, lu par `ui.locale` et
+`system_ui` ; le fait et sa forme ; l'essai 12 nourri par une table donnée ; la demande à `interface-de-jeu.md`
+complétée (e) (17.5, 17.14). **M4** : `editeur-langues-passage` attend les pas 3, 8 et 8a ; la lecture du moteur
+part seule dans `fenetre-langue-lecture` ; ce que la fusion unique fait attendre est dit et accepté (17.10, 17.13
+(19)). **M5** : l'essai 14 du service de macOS dans `system_ui` (17.11). **Mineurs** : (1) l'exception de la file
+unique de l'éditeur dite (17.10) ; (2) les noms du moteur, la demande à 14.8 et celle du fait à `reglages.md` (17.8,
+17.14) ; (3) l'essai 13 cherche aussi les quatre réglages `editor.language.*` ; (4) la coupe à cinq essayée dans
+`system_ui` (essai 15), l'essai 7 garde le refus de six ; (5) l'essai 3 couvre les quinze langues ; (6) la
+dépendance de construction sans le module `window`, C-1 remesuré (17.4, 17.12, LS23) ; (7) une seule règle sous
+Windows pour le « système » (17.6, essai 15) ; (8) les deux délais « à mesurer au lot » (17.8) ; (9)
+`project.languages.fallback` demandé à l'export (17.14). **La réserve sur le repli de `ui.locale`** : inscrite dans
+ce que le mainteneur valide avec `interface-de-jeu.md` (17.14).
+
+**Après la quatrième conformité.** **M1** : la table passe par le point 177 de `core.md` (`HostLaunch.host_offers`,
+`takes_from_host`, `take_host_offer`), un seul preneur, `window` ; `ui` lit trois faits, `system_ui` une vue offerte
+par `window` à un seul preneur ; `core-L6b` et `core-L7b` dans « Attend » ; la ligne d'enregistrement de
+`src/module.rs` nommée ; la demande à `core.md` ; la faute « deux preneurs » à l'essai 12 (17.5, 17.10, 17.11,
+17.14). **M2** : la voie la plus simple, une petite crate sans dépendance, `t3dd_languages`, qui porte les fonctions
+pures et le contrat ; l'option `window` écartée (17.4, 17.10, 17.12, 17.13 (20)). **M3** : la table et le repli d'un
+jeu demandés à `application-native.md` (P7) ; la table, une donnée du projet ; le repli, un réglage `SettingText`
+borné aux codes de la table ; l'export web seulement pour la langue de la page (17.14). **Mineur** : plus de
+`src/window/mod.rs` : la lecture vit dans `crates/t3dd_platform/src/language.rs`, rangée par une ligne de
+`src/lib.rs` (17.10, 17.11, 17.14).
+
+**Question 20 (amendement 17 ; répondue le 2026-12-03 : option 3, la réponse sous les options ; le texte de la
+question est gardé tel qu'il a été posé) : sous macOS, quand la langue choisie dans l'éditeur diffère de celle du système, comment
+les menus et fenêtres que dessine le système la rejoignent-ils ?** Le système ne permet pas de les changer pendant
+que l'éditeur tourne ; nos propres mots changent aussitôt dans tous les cas.
+
+1. **(Recommandée) Dès l'ouverture suivante, l'éditeur se rouvre seul une fois** (17.6) : au lancement, si les deux
+   langues diffèrent, l'éditeur se relance aussitôt, avant de montrer une fenêtre, en demandant au système sa langue
+   pour ce lancement seulement ; rien n'est écrit dans les réglages du système ; un bouton « Relancer maintenant »
+   dans la fenêtre Réglages. Coût : un démarrage de plus, seulement dans ce cas (mesuré au lot) ; un réglage
+   (`editor.language.restart_at_opening`) l'éteint.
+2. **Écrire la langue choisie dans les réglages du système propres à l'éditeur**, comme le fait la liste
+   « Applications » de Langue et région : pas de relance, le choix se voit aussi dans Réglages Système ; mais Apple dit
+   que cette clé n'est pas une interface et que ce choix appartient à la personne (LS6), et deux endroits gardent la
+   même langue et peuvent se contredire.
+3. **Laisser le système décider** : les menus et fenêtres du système suivent seulement la langue donnée à l'éditeur
+   dans Réglages Système (ce que fait Chrome sous macOS, et ce que conseille Apple) ; quand la langue de l'éditeur
+   diffère, la fenêtre Réglages le dit et ouvre Réglages Système d'un bouton. Le plus simple, mais deux langues à
+   l'écran tant que la personne n'a pas fait ce second geste.
+
+**Réponse du mainteneur au questionnaire (2026-12-03) : « Laisser le Mac décider » (option 3).**
+
+**Question 21 (amendement 17, 17.16 ; répondue le 2026-12-03 : option 1, la réponse sous les options ; le texte de la
+question est gardé tel qu'il a été posé ; ses identifiants sont corrigés en 17.4, mesure LS22) : une personne dont le système est en portugais du Portugal, ou en
+chinois traditionnel : dans quelle langue l'éditeur lui parle-t-il ?** Nos mots portugais sont ceux du Brésil
+(« Arquivo ») et nos mots chinois sont en caractères simplifiés (« 文件 ») ; le choix vaut pour nos mots et pour les
+textes du système (17.4), sur toutes les plateformes.
+
+1. **(Recommandée) Nos mots les plus proches** : l'éditeur déclare au système le portugais et le chinois sans
+   variante (`pt`, `zh`) ; la personne voit nos mots du Brésil ou en caractères simplifiés, et les textes du système
+   dans la variante que le système choisit (sans doute la sienne, vérifié par l'essai 3). C'est ce que fait
+   l'éditeur aujourd'hui pour ses mots (il reconnaît une langue à ses deux premières lettres, `labels.rs` l. 86 à 96) :
+   rien ne change pour elle.
+2. **L'anglais, ou sa langue suivante** : l'éditeur déclare `pt-BR` et `zh-Hans` seulement ; une personne en
+   portugais du Portugal ou en chinois traditionnel voit l'éditeur et les textes du système dans la langue suivante
+   de sa liste que l'éditeur a, sinon en anglais. Plus exact, mais elle perd une langue qu'elle lit, ce qu'elle a
+   aujourd'hui.
+3. **Deux langues de plus** (portugais du Portugal, chinois traditionnel) traduites dans la table ; d'ici là,
+   l'option 1.
+
+**Réponse du mainteneur au questionnaire (2026-12-03) : « La variante proche (Recommandé) » (option 1).**
+
+**Réponse du mainteneur au questionnaire (2026-12-03), téléchargement de `sys-locale` 0.3.2 (crates.io, 15 Ko, MIT OR Apache-2.0, pour la seule cible Windows, 17.9) : « Oui, l'autoriser (Recommandé) »** ; téléchargée au lot qui la prend.
+
+**Question 23 (amendement 17, 17.16 ; répondue le 2026-12-03 : option 1, la réponse sous les options ; le texte de la
+question est gardé tel qu'il a été posé ; la question 22 est celle de 16.17) : sous macOS, l'éditeur lancé comme
+programme nu (`cargo run`, `target/release/…`, comme vous le lancez aujourd'hui), quand la langue choisie dans
+l'éditeur diffère de celle du Mac, que doit-il dire ?** Le Mac ne laisse choisir la langue d'une application dans
+Réglages Système que pour une application en paquet (`.app`) : le programme nu n'y entre pas, et il prend la première
+de vos langues que l'éditeur connaît. Votre réponse à la question 20 tient dans tous les cas : le Mac décide ; nos
+propres mots changent aussitôt.
+
+1. **(Recommandée) Une phrase propre au programme nu, sans bouton** : « Lancé sans paquet, l'éditeur prend pour les
+   menus et fenêtres du Mac la première de vos langues qu'il connaît (« Français »). Pour leur donner une autre
+   langue, ouvrez-le par son paquet (`--app-bundle`). » Rien d'autre n'est fait ; dans le paquet, la phrase et le
+   bouton « Ouvrir Réglages Système » de 17.7.
+2. **La même phrase, et un bouton qui fait le paquet et l'ouvre** à la place du programme nu (l'option `--app-bundle`
+   jouée pour vous, dans un dossier de votre choix) : un geste de moins, mais l'éditeur se ferme et se rouvre, ce que
+   votre réponse à la question 20 écartait.
+3. **Pour le seul programme nu, l'éditeur se relance une fois à l'ouverture en demandant sa langue au Mac** (l'option
+   1 de la question 20, limitée au programme nu, qui sert aux essais) : les menus du Mac suivent la langue de
+   l'éditeur dès l'ouverture, sans réglage à faire ; une exception à votre réponse à la question 20.
+
+**Réponse du mainteneur au questionnaire (2026-12-03) : « Une phrase, sans bouton (Recommandé) » (option 1).**
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

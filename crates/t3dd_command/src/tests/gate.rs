@@ -560,6 +560,37 @@ fn author_set_by_gate() -> Outcome {
 }
 
 #[test]
+fn session_info_says_the_project() -> Outcome {
+    let info = |registry: &Registry| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut source = interface();
+        let envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
+        Ok(serde_json::from_str(&envelope.to_json(registry))?)
+    };
+    // A registry the facade named: `session.info` says the name, a text not to trust.
+    let named = registry_with(&settings(), host(true), |builder| {
+        builder.project("demo");
+        Ok(())
+    })?;
+    assert_eq!(named.project(), "demo");
+    let said = info(&named)?;
+    assert_eq!(said["result"]["project"], "demo", "{said}");
+    let describe: serde_json::Value = serde_json::from_slice(named.describe("session.info")?)?;
+    assert_eq!(
+        describe["result_schema"]["properties"]["project"]["x-t3dd-untrusted"], true,
+        "{describe}"
+    );
+    // A registry nobody named says an empty name; one made again receives its name as it
+    // receives its facts, never from the registry it replaces.
+    let said = info(&registry()?)?;
+    assert_eq!(said["result"]["project"], "", "{said}");
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&named);
+    assert_eq!(builder.freeze()?.project(), "");
+    Ok(())
+}
+
+#[test]
 fn refused_by_host_reaches_envelope() -> Outcome {
     let registry = registry()?;
     let mut source = interface();
