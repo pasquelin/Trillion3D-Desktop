@@ -381,6 +381,10 @@ pub(crate) struct Config {
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
     conflict: Option<Conflict>,
+    /// The line whose capture of a shortcut waits for a combination, if one does: noted where a
+    /// capture starts or ends ([`Config::capture_event`]), read for nothing at each pass of the
+    /// loop ([`Config::capture_waits`]).
+    waiting: Option<usize>,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -571,6 +575,7 @@ impl Config {
             fixed: Label::SetFixedByProject.text(language),
             tip: None,
             conflict: None,
+            waiting: None,
             colour_clicked: false,
             colour_before: None,
             typing: None,
@@ -1446,20 +1451,25 @@ impl Config {
     /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
     /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
-        self.open_surface().or_else(|| self.waiting_capture())
-    }
-
-    /// The row whose capture of a shortcut waits for a combination, if one does.
-    fn waiting_capture(&self) -> Option<usize> {
-        self.rows.iter().position(
-            |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.waiting().is_some()),
-        )
+        self.open_surface().or(self.waiting)
     }
 
     /// Whether a capture of a shortcut waits for a combination: it is to take every one, the bar
     /// of menus of the system holding none meanwhile.
     pub(crate) fn capture_waits(&self) -> bool {
-        self.waiting_capture().is_some()
+        self.waiting.is_some()
+    }
+
+    /// Its window lost the keys to another window or application: a capture that waits ends, its
+    /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
+    /// with the focus (18.15). Whether one waited: the window shows it ended.
+    pub(crate) fn keys_gone(&mut self, (text, look): (&Text, &Look)) -> bool {
+        let Some(index) = self.waiting else {
+            return false;
+        };
+        let rect = self.control_of(index, text, look).unwrap_or_default();
+        self.capture_event(index, Event::FocusLost, rect, (text, look));
+        true
     }
 
     /// Whether `event` closes the warning of a combination held, keeping nothing: Escape, the
@@ -1622,6 +1632,11 @@ impl Config {
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
             shortcut.captures = captures;
+            if shortcut.waiting().is_some() {
+                self.waiting = Some(index);
+            } else if self.waiting == Some(index) {
+                self.waiting = None;
+            }
             // A combination its other place holds already: the capture ends, nothing changes. Its
             // own place showing it by default takes it given: the key that types it.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
@@ -3741,6 +3756,31 @@ mod tests {
         assert!(config.capture_waits());
         let _ = config.event(Event::FocusLost, setup, &session);
         assert!(!config.capture_waits(), "the focus lost ends it");
+    }
+
+    /// Its window losing the keys (a click in the editor, another application in front) ends a
+    /// capture that waits, its place as it was: the bar of menus of the system holds its keys
+    /// again. A field edited keeps its edit, for the focus back (18.15).
+    #[test]
+    fn a_capture_waiting_ends_when_its_window_loses_the_keys_and_a_field_keeps_its_edit() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let before = config.capture_seen(Action::Undo);
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        assert!(config.capture_waits());
+        assert!(config.keys_gone(setup), "it waited");
+        assert!(!config.capture_waits(), "ended: the bar holds its keys");
+        assert_eq!(config.capture_seen(Action::Undo), before, "as it was");
+        assert!(!config.keys_gone(setup), "none waits");
+        let search = Rect::middle(config.layout.search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("max"), setup, &session);
+        assert!(!config.keys_gone(setup));
+        assert!(config.search.is_editing(), "the search edited still");
+        assert_eq!(config.focus, Some(Focus::Search));
     }
 
     /// A combination a row of the menus of the system keeps is not taken: its warning names that

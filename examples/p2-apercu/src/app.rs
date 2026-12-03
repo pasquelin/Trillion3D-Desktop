@@ -767,6 +767,20 @@ impl Running {
         self.give_settings(widgets::pointer_gone(mods));
     }
 
+    /// The window of the settings lost the keys (a click in another window, another application
+    /// in front): a capture of a shortcut that waits ends, its place as it was, and shows it; a
+    /// field edited keeps its edit, given back with the focus ([`Config::keys_gone`]).
+    fn settings_keys_gone(&mut self) {
+        let Some(config) = self.config.as_mut() else {
+            return;
+        };
+        if config.keys_gone((&self.text, &self.inputs.look))
+            && let Some(pane) = self.settings_pane.as_mut()
+        {
+            pane.stale = true;
+        }
+    }
+
     /// The pointer gone from the window of the editor at `index`: its point forgotten, its controls
     /// told the pointer is gone, which puts out what it lit and leaves a field typed in typing.
     fn window_left(&mut self, index: usize, mods: widgets::Mods) {
@@ -1611,8 +1625,6 @@ impl Running {
                 self.config = None;
                 self.asked = None;
                 self.question = None;
-                // A capture waiting is gone with it: the bar holds its keys again.
-                self.follow_capture();
                 if let Some(pane) = self.settings_pane.take()
                     && let Err(message) = pane.close(&mut self.gpu)
                 {
@@ -3647,12 +3659,12 @@ impl Running {
             Ok(menu) => self.system_menu = menu,
             Err(message) => eprintln!("p2-apercu: {message}"),
         }
-        self.follow_capture();
     }
 
     /// The bar of menus of the system holds its keys, or none while a capture of a shortcut
     /// waits in the window of settings: the system plays the keys of its menus first, and the
-    /// capture is to take every combination.
+    /// capture is to take every combination. Read at each pass of the loop, for nothing: a
+    /// capture that starts or ends anyhow, a bar put anew, the window closed, all follow it.
     fn follow_capture(&mut self) {
         let waits = self.config.as_ref().is_some_and(Config::capture_waits);
         self.system_menu.hold_keys(!waits, &self.session.shortcuts);
@@ -3745,14 +3757,6 @@ impl Running {
             picker.pane.stale = true;
         }
         self.play_settings(intent, settings_source(event));
-        // Time passing, the pointer moving or the wheel neither start nor end a capture: its rows
-        // are not read again for them.
-        if !matches!(
-            event,
-            widgets::Event::Tick(_) | widgets::Event::Move(..) | widgets::Event::Wheel(..)
-        ) {
-            self.follow_capture();
-        }
         true
     }
 
@@ -6832,6 +6836,7 @@ impl App {
                 if gone {
                     running.settings_gone(mods);
                 }
+                running.settings_keys_gone();
             }
             // The focus back to the window (an alert over it closed, the application came back
             // in front): its field that held the keys keeps them, all its text selected (18.15).
@@ -9081,6 +9086,7 @@ impl ApplicationHandler<Wake> for App {
             None => None,
         };
         if let Some(running) = self.running.as_mut() {
+            running.follow_capture();
             running.tell_floating();
             // A pause after the last image the readout says it rests: one image asked for that
             // alone when none other is drawn, once; at rest nothing wakes. A window that shows
