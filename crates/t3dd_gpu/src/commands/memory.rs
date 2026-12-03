@@ -629,8 +629,8 @@ pub(crate) struct UploadResult {
     pub(crate) high_bytes: u64,
     /// The service points where a change of the ring waited for a background region leased.
     pub(crate) switch_waiting: u64,
-    /// The changes of the ring the realization refused since the opening: its new buffer not
-    /// made, or the switch to it refused.
+    /// The changes of the ring the realization refused since the opening: the footprint of its
+    /// new buffer, its new buffer not made, or the switch to it refused.
     pub(crate) switch_refused: u64,
     /// The service points where a growth of the ring was held by the budget.
     pub(crate) growth_held: u64,
