@@ -1071,10 +1071,11 @@ impl GpuDevice {
                 if let Some(region) = deposit.region {
                     ring.seal_given(region, None, main);
                 }
-                // Relaxed: published by the release store of the word below.
+                // Release: a reader that reads this code reads the generation of the deposit
+                // it refuses, raised before; the word below publishes it to the others.
                 ticket
                     .refusal
-                    .store(code_rank(error.code()), Ordering::Relaxed);
+                    .store(code_rank(error.code()), Ordering::Release);
                 journal!(
                     warn,
                     GPU_CHANNEL,
@@ -1299,9 +1300,9 @@ impl GpuDevice {
         // Acquire: the word is written last, after the refusal and the generation.
         let state = match case.word.load(Ordering::Acquire) {
             PENDING => BackgroundState::Pending,
-            // Relaxed: ordered after the acquire load of the word; a case taken again meanwhile
-            // is told by its generation, read again below.
-            REFUSED => BackgroundState::Refused(code_of_rank(case.refusal.load(Ordering::Relaxed))),
+            // Acquire: a code of a later refusal is read with the generation of its deposit,
+            // which the second read below then finds raised: a case taken again is told stale.
+            REFUSED => BackgroundState::Refused(code_of_rank(case.refusal.load(Ordering::Acquire))),
             value => BackgroundState::Submitted(TimelinePoint {
                 role: ticket.role,
                 value,
