@@ -148,6 +148,9 @@ pub(crate) struct EngineSettings {
     invocation: u64,
     /// Where the settings of the preview lie.
     preview: PreviewKeys,
+    /// The settings of the preview as they stand, read again after each write: a key pressed,
+    /// a line of the wheel or a command reads them without a search of the registry.
+    preview_now: PreviewSettings,
 }
 
 impl std::fmt::Debug for EngineSettings {
@@ -228,19 +231,28 @@ impl EngineSettings {
             key_steps: found("preview.key_steps")?,
             log_lines: found("preview.log_lines")?,
         };
-        Ok(Self {
+        let mut settings = Self {
             registry,
             sources,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
             preview,
-        })
+            preview_now: PreviewSettings::default(),
+        };
+        settings.preview_now = settings.read_preview();
+        Ok(settings)
     }
 
     /// The settings of the preview as they stand: what the commands and the keys read when
-    /// they play. A value the registry would not hold (none: never) is its default.
-    pub(crate) fn preview(&self) -> PreviewSettings {
+    /// they play.
+    pub(crate) fn preview(&self) -> &PreviewSettings {
+        &self.preview_now
+    }
+
+    /// The settings of the preview read from the registry. A value the registry would not hold
+    /// (none: never) is its default.
+    fn read_preview(&self) -> PreviewSettings {
         let keys = self.preview;
         let defaults = PreviewSettings::default();
         let whole = |key, default| match self.value(key) {
@@ -396,6 +408,7 @@ impl EngineSettings {
         if let Some(version) = self.registry.apply_batch(&mut self.batch, &mut self.out) {
             self.batch.give_back_version(version);
         }
+        self.preview_now = self.read_preview();
         match self.out.replies.first().map(|reply| &reply.outcome) {
             Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {
                 Err(Refusal::Unfit)
@@ -493,7 +506,7 @@ mod tests {
         let Ok(mut settings) = EngineSettings::open() else {
             panic!("the registry of settings opens");
         };
-        assert_eq!(settings.preview(), PreviewSettings::default());
+        assert_eq!(*settings.preview(), PreviewSettings::default());
         assert_eq!(settings.preview().most_boxes, MOST_BOXES_DEFAULT);
         assert_eq!(settings.set("preview.key_turn", "0.25"), Ok(()));
         assert_eq!(settings.set("preview.log_lines", "16"), Ok(()));

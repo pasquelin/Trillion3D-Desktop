@@ -3752,10 +3752,8 @@ impl Running {
             }
             ConfigIntent::Shortcuts(places) => {
                 for (action, slot, combination) in places {
-                    let rank =
-                        command::bound_rank(action).and_then(|rank| u32::try_from(rank).ok());
-                    if let (Some(rank), Ok(slot)) = (rank, u32::try_from(slot)) {
-                        self.call(Action::Shortcut(rank, slot, combination), Source::Key);
+                    if let Some(call) = Action::shortcut_of(action, slot, combination) {
+                        self.call(call, Source::Key);
                     }
                 }
             }

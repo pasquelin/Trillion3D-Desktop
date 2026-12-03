@@ -539,7 +539,7 @@ pub mod preview {
         not_making(session)?;
         let PreviewSettings {
             most_boxes, growth, ..
-        } = session.settings.preview();
+        } = *session.settings.preview();
         let boxes = session.swarm.swarm();
         if boxes >= most_boxes {
             return Err(refuse(
@@ -1890,6 +1890,17 @@ impl Action {
             other => other,
         }
     }
+
+    /// The call that gives the place `slot` of the shortcut of `action` the combination
+    /// `combination` (none: empties it), by their numbers; none for an action no key plays.
+    pub(crate) fn shortcut_of(
+        action: Self,
+        slot: usize,
+        combination: Option<Combination>,
+    ) -> Option<Self> {
+        let rank = u32::try_from(bound_rank(action)?).ok()?;
+        Some(Self::Shortcut(rank, u32::try_from(slot).ok()?, combination))
+    }
 }
 
 /// The words of the row of a menu that opens the window `kind`.
@@ -2060,7 +2071,7 @@ pub(crate) const BOUND: [Action; BOUND_COUNT] = [
 ];
 
 /// The place of `action` among [`BOUND`], if a key plays it.
-pub(crate) fn bound_rank(action: Action) -> Option<usize> {
+fn bound_rank(action: Action) -> Option<usize> {
     BOUND.iter().position(|known| *known == action)
 }
 
@@ -2248,7 +2259,7 @@ pub(crate) fn control_key(
 /// The combination the words `words` write, as the page of the shortcuts writes one: the signs
 /// of the keys held, then the key, its name or its letter ([`KEY_WORDS`]); none for words that
 /// write none.
-pub(crate) fn read_combination(words: &str) -> Option<Combination> {
+fn read_combination(words: &str) -> Option<Combination> {
     let [shift, command, option] = KEY_WORDS.mods;
     let mut mods = crate::widgets::Mods::NONE;
     let mut rest = words;
@@ -2284,7 +2295,7 @@ pub(crate) fn read_combination(words: &str) -> Option<Combination> {
 
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
 /// reads them back).
-pub(crate) fn combination_words(combination: Combination) -> String {
+fn combination_words(combination: Combination) -> String {
     let mut words = crate::widgets::Small::new();
     crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
     words.as_str().to_owned()
@@ -2693,9 +2704,6 @@ impl Log {
 mod tests {
     use super::*;
 
-    /// The boxes of the swarm of a test that wants one.
-    const BASE_ENTITIES_OF_TEST: u64 = crate::swarm::BASE_ENTITIES;
-
     /// The action of a key by the shortcuts by default.
     fn key_action(
         logical: &Key,
@@ -2707,7 +2715,13 @@ mod tests {
 
     /// The registry and the session of the preview over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
-        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+        opened_with(0)
+    }
+
+    /// The registry and the session of the preview over the world of the opening and a swarm of
+    /// `boxes` boxes.
+    fn opened_with(boxes: u64) -> (crate::session::Host, crate::session::Session) {
+        let swarm = match crate::swarm::Swarm::new(boxes, Some(120)) {
             Ok(swarm) => swarm,
             Err(error) => panic!("a world: {error}"),
         };
@@ -3079,14 +3093,7 @@ mod tests {
     /// refuses; under it, the swarm grows by `preview.growth`, up to that bound.
     #[test]
     fn more_boxes_grows_by_its_setting_up_to_its_bound_and_refuses_past_it() {
-        let swarm = match crate::swarm::Swarm::new(BASE_ENTITIES_OF_TEST, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
         let mut play = |session: &mut crate::session::Session, setting: (&str, u64)| {
             let (name, value) = setting;
@@ -3117,14 +3124,7 @@ mod tests {
     /// A line of the wheel is `preview.wheel_rows` rows of the tree.
     #[test]
     fn a_line_of_the_wheel_scrolls_the_rows_its_setting_gives() {
-        let swarm = match crate::swarm::Swarm::new(BASE_ENTITIES_OF_TEST, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened_with(crate::swarm::BASE_ENTITIES);
         let json = r#"{"name": "preview.wheel_rows", "value": "1"}"#;
         assert_eq!(
             code_of((&mut host, &mut session), "preview.setting.set", json),

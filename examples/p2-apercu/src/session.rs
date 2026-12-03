@@ -570,7 +570,7 @@ impl Session {
         modifiers: winit::keyboard::ModifiersState,
     ) -> Option<command::Action> {
         let action = self.shortcuts.action_of(logical, physical, modifiers)?;
-        Some(action.stepped(&self.settings.preview()))
+        Some(action.stepped(self.settings.preview()))
     }
 
     /// Gives the setting `name` the value `words`: a line of example, or a setting of the

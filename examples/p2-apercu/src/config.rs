@@ -3590,17 +3590,17 @@ mod tests {
             panic!("the capture is told to the session: {intent:?}");
         };
         assert_eq!(places, [(Action::Undo, 0, Some(undo_u))]);
-        let mut play = |session: &mut Session, action: Action| {
-            let (name, args) = action.request(false);
+        // A place of a shortcut given by its command, as the window plays what it tells.
+        let mut play = |session: &mut Session, action: Action, slot: usize, combination| {
+            let Some(call) = Action::shortcut_of(action, slot, combination) else {
+                panic!("a place of a shortcut");
+            };
+            let (name, args) = call.request(false);
             assert!(host.call(name, args).is_none(), "{name} taken");
             host.boundary(session);
         };
         for (action, slot, combination) in places {
-            let rank = command::bound_rank(action).and_then(|rank| u32::try_from(rank).ok());
-            let (Some(rank), Ok(slot)) = (rank, u32::try_from(slot)) else {
-                panic!("a place of a shortcut");
-            };
-            play(&mut session, Action::Shortcut(rank, slot, combination));
+            play(&mut session, action, slot, combination);
         }
         let u = winit::keyboard::Key::Character("u".into());
         let u_place = winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyU);
@@ -3610,13 +3610,8 @@ mod tests {
         let quiet = config.event(Event::FocusLost, setup, &session);
         assert!(!matches!(quiet, ConfigIntent::Shortcuts(_)), "{quiet:?}");
         // Set by its command elsewhere: the page follows.
-        let Some(redo) =
-            command::bound_rank(Action::Redo).and_then(|rank| u32::try_from(rank).ok())
-        else {
-            panic!("a key plays redo");
-        };
         let redo_y = (Key::Letter('y'), command);
-        play(&mut session, Action::Shortcut(redo, 1, Some(redo_y)));
+        play(&mut session, Action::Redo, 1, Some(redo_y));
         assert!(config.follow(&session));
         assert_eq!(
             config.capture_seen(Action::Redo),
