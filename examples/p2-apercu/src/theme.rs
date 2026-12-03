@@ -74,8 +74,13 @@ pub(crate) const ACCENT_CONTENT: Pixel = rgb(0xff, 0xff, 0xff);
 /// The row chosen in a list: the accent at 55 % over a panel, never a second opaque blue.
 pub(crate) const ACCENT_SOFT: Pixel = rgb(0x28, 0x48, 0x92);
 
-/// States: a refusal, a warning, a success.
+/// The accent written as text, a link: lighter than the accent, to be read on the panel
+/// (`--color-accent-ink`).
+pub(crate) const ACCENT_INK: Pixel = rgb(0x61, 0x93, 0xf3);
+
+/// States: a refusal, a warning (a document not saved, `--color-warning`), a success.
 pub(crate) const DANGER: Pixel = rgb(0xff, 0x71, 0x5b);
+pub(crate) const WARNING: Pixel = rgb(0xe0, 0xa3, 0x50);
 pub(crate) const SUCCESS: Pixel = rgb(0x57, 0xa7, 0x73);
 /// What is written on the danger's color (`--color-error-content`).
 pub(crate) const DANGER_CONTENT: Pixel = rgb(0x2a, 0x0d, 0x08);
@@ -182,9 +187,10 @@ pub(crate) const TINT_EFFECTS: Pixel = rgb(0xff, 0xbe, 0xd5);
 pub(crate) const TINT_CONTROLS: Pixel = rgb(0x65, 0xa7, 0xfd);
 pub(crate) const TINT_ANIMATION: Pixel = rgb(0x91, 0xf6, 0xa1);
 /// The light wears the warning's ink (`--color-warning`), as the web editor inks its lights.
-pub(crate) const TINT_LIGHT: Pixel = rgb(0xe0, 0xa3, 0x50);
+pub(crate) const TINT_LIGHT: Pixel = WARNING;
 pub(crate) const TINT_CAMERA: Pixel = rgb(0xde, 0x92, 0x8a);
-pub(crate) const TINT_PLAYER: Pixel = rgb(0x61, 0x93, 0xf3);
+/// The player wears the accent's ink (`--color-accent-ink`).
+pub(crate) const TINT_PLAYER: Pixel = ACCENT_INK;
 pub(crate) const TINT_TRIGGER: Pixel = rgb(0x36, 0xb9, 0x98);
 pub(crate) const TINT_GROUP: Pixel = MUTED;
 /// The parts of an avatar: the arm its camera hangs from (the danger's ink), the capsule its body

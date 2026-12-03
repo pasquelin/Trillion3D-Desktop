@@ -874,11 +874,6 @@ const TICK: f64 = 16.0;
 const FLYOUT: f64 = 320.0;
 /// Default (setting): the opacity of the glyph of an empty panel, 40 %.
 const EMPTY_GLYPH_OPACITY: u8 = 102;
-/// Default (setting): the accent written as text, a link: lighter than the accent, to be read on
-/// the panel.
-const ACCENT_INK: Pixel = rgb(0x61, 0x93, 0xf3);
-/// Default (setting): a warning, a document not saved.
-const WARNING: Pixel = rgb(0xe0, 0xa3, 0x50);
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -982,9 +977,9 @@ impl Look {
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
-            accent_ink: ACCENT_INK,
+            accent_ink: theme::ACCENT_INK,
             danger: theme::DANGER,
-            warning: WARNING,
+            warning: theme::WARNING,
             success: theme::SUCCESS,
             axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
             furniture_shadow: (FURNITURE_SHADOW, px(2.0), px(1.0)),

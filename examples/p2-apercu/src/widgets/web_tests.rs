@@ -21,6 +21,18 @@ fn drawn(canvas: &Canvas, rect: Rect, ground: crate::canvas::Pixel) -> bool {
         .any(|pixel| pixel.is_some_and(|pixel| pixel != ground))
 }
 
+/// The accent's ink and the warning are the web editor's tokens (`--color-accent-ink`,
+/// `--color-warning`), one each: the link and the document not saved wear them, and so do the
+/// player and the light of the tree.
+#[test]
+fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player_and_the_light() {
+    let look = Look::chart(1.0);
+    assert_eq!(look.accent_ink, crate::canvas::rgb(0x61, 0x93, 0xf3));
+    assert_eq!(look.warning, crate::canvas::rgb(0xe0, 0xa3, 0x50));
+    assert_eq!(theme::TINT_PLAYER, look.accent_ink);
+    assert_eq!(theme::TINT_LIGHT, look.warning);
+}
+
 #[test]
 fn the_chart_reads_the_measures_of_the_lines_and_the_share_of_a_tile_from_the_theme() {
     let look = Look::chart(2.0);
