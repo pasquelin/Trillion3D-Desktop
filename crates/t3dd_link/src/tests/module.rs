@@ -787,6 +787,72 @@ fn a_link_setting_change_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+/// Each value that takes effect without a restart changed alone — each list of scopes alone
+/// too —, then set back: each change is counted, rings the loop, and the loop holds it at its
+/// next turn.
+#[test]
+fn each_hot_link_setting_changed_alone_rings_the_loop() -> Outcome {
+    let settings = LinkSettings::default();
+    let mut stepped = Stepped::open(settings.clone())?;
+    let start = Instant::now();
+    // What the opening left to read, taken.
+    stepped.turn_now(start)?;
+    let mut told = Told::over(&stepped.endpoint)?;
+    let alone = [
+        LinkSettings {
+            max_connections: 2,
+            ..settings.clone()
+        },
+        LinkSettings {
+            socket_buffer_bytes: crate::SOCKET_BUFFER_LEAST,
+            ..settings.clone()
+        },
+        LinkSettings {
+            request_keys_kept: 3,
+            ..settings.clone()
+        },
+        LinkSettings {
+            request_keys_bytes: crate::MESSAGE_BYTES_LEAST,
+            ..settings.clone()
+        },
+        LinkSettings {
+            write_timeout_ms: 20,
+            ..settings.clone()
+        },
+        LinkSettings {
+            greeting_timeout_ms: 30,
+            ..settings.clone()
+        },
+        LinkSettings {
+            greeting_max_bytes: 512,
+            ..settings.clone()
+        },
+        LinkSettings {
+            grants: SettingList::of(&[LinkScope::Observe]),
+            ..settings.clone()
+        },
+        LinkSettings {
+            terminal_grants: SettingList::of(&[crate::TerminalScope::Observe]),
+            ..settings.clone()
+        },
+        LinkSettings {
+            confirm_classes: SettingList::of(&[crate::LinkClass::External]),
+            ..settings.clone()
+        },
+    ];
+    let mut written = 0;
+    for told_now in alone.iter().flat_map(|changed| [changed, &settings]) {
+        told.tell(told_now);
+        written += 1;
+        assert_eq!(stepped.endpoint.hot_changes_written(), written);
+        stepped.turn_now(start)?;
+        assert!(!stepped.events.is_empty(), "the loop was not rung");
+        assert_eq!(stepped.endpoint.hot_changes_read(), written);
+        assert!(stepped.endpoint.holds_hot(told_now), "{told_now:?}");
+    }
+    Ok(())
+}
+
 /// The call of the installation — every field marked, the values the endpoint opened with —, or
 /// a set whose hot values did not change: nothing is written, nothing rings, the loop sleeps on.
 #[test]

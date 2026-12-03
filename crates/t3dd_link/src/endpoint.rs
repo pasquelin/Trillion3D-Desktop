@@ -120,38 +120,159 @@ pub struct EndpointStatus {
     pub greetings_displaced: u64,
 }
 
-/// The settings `link.*` that take effect without a restart, as the loop holds them: read from
-/// the settings when the endpoint opens, then from the words of [`HotWords`] when they change.
-/// `link.socket_dir`, `link.local_transport` and `link.max_message_bytes` are not among them:
-/// they serve the opening and the announcement alone, and wait for the module to start again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct HotSettings {
-    max_connections: u32,
-    socket_buffer_bytes: u64,
-    request_keys_kept: u32,
-    request_keys_bytes: u64,
-    write_timeout_ms: u32,
-    greeting_timeout_ms: u32,
-    greeting_max_bytes: u64,
-    scopes: ScopeWord,
+/// A value of a setting that takes effect without a restart, and the atomic word that carries
+/// it from the writer of [`EndpointHandle::set_live`] to the loop.
+trait HotValue: Copy + PartialEq {
+    /// The atomic word that carries it.
+    type Word;
+
+    /// A word that holds `self`.
+    fn into_word(self) -> Self::Word;
+
+    /// What `word` holds now.
+    fn load(word: &Self::Word) -> Self;
+
+    /// Writes `self` to `word`.
+    fn store(self, word: &Self::Word);
+}
+
+impl HotValue for u32 {
+    type Word = AtomicU32;
+
+    fn into_word(self) -> AtomicU32 {
+        AtomicU32::new(self)
+    }
+
+    fn load(word: &AtomicU32) -> Self {
+        word.load(Ordering::Relaxed)
+    }
+
+    fn store(self, word: &AtomicU32) {
+        word.store(self, Ordering::Relaxed);
+    }
+}
+
+impl HotValue for u64 {
+    type Word = AtomicU64;
+
+    fn into_word(self) -> AtomicU64 {
+        AtomicU64::new(self)
+    }
+
+    fn load(word: &AtomicU64) -> Self {
+        word.load(Ordering::Relaxed)
+    }
+
+    fn store(self, word: &AtomicU64) {
+        word.store(self, Ordering::Relaxed);
+    }
+}
+
+impl HotValue for ScopeWord {
+    type Word = AtomicU64;
+
+    fn into_word(self) -> AtomicU64 {
+        AtomicU64::new(self.bits())
+    }
+
+    fn load(word: &AtomicU64) -> Self {
+        Self::from_bits(word.load(Ordering::Relaxed))
+    }
+
+    fn store(self, word: &AtomicU64) {
+        word.store(self.bits(), Ordering::Relaxed);
+    }
+}
+
+/// Writes `value` to `word` when it differs: whether it did.
+fn write_word<T: HotValue>(word: &T::Word, value: T) -> bool {
+    let differs = T::load(word) != value;
+    if differs {
+        value.store(word);
+    }
+    differs
+}
+
+/// Declares, from one list, the settings `link.*` that take effect without a restart: their
+/// values as the loop holds them ([`HotSettings`], each read from the settings by the reader
+/// named beside it), and their words ([`HotWords`]), made, written and read field by field. A
+/// setting is named once, here: none can be held by one and forgotten by another.
+macro_rules! hot_settings {
+    ($($field:ident: $value:ty = $reader:path,)*) => {
+        /// The settings `link.*` that take effect without a restart, as the loop holds them:
+        /// read from the settings when the endpoint opens, then from the words of [`HotWords`]
+        /// when they change. `link.socket_dir`, `link.local_transport` and
+        /// `link.max_message_bytes` are not among them: they serve the opening and the
+        /// announcement alone, and wait for the module to start again.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct HotSettings {
+            $($field: $value,)*
+        }
+
+        impl HotSettings {
+            /// The values of `settings` that take effect without a restart: a walk of its
+            /// lists of scopes, nothing copied.
+            fn of(settings: &LinkSettings) -> Self {
+                Self {
+                    $($field: $reader(settings),)*
+                }
+            }
+        }
+
+        /// The settings that take effect without a restart, one atomic word each, the three
+        /// sets of scopes in one, and the count of their changes: written by the one writer of
+        /// [`EndpointHandle::set_live`], read by the loop at the start of a turn, once the
+        /// count moved. No lock, no allocation.
+        struct HotWords {
+            $($field: <$value as HotValue>::Word,)*
+            /// The changes written since the endpoint opened.
+            changes: AtomicU64,
+        }
+
+        impl HotWords {
+            /// The words of `values`, no change counted.
+            fn new(values: HotSettings) -> Self {
+                Self {
+                    $($field: values.$field.into_word(),)*
+                    changes: AtomicU64::new(0),
+                }
+            }
+
+            /// Writes each word that differs from `values`: whether one did. The count is
+            /// raised once after the words, so that the loop that reads it reads them all.
+            fn write(&self, values: HotSettings) -> bool {
+                let mut changed = false;
+                $(changed |= write_word(&self.$field, values.$field);)*
+                if changed {
+                    self.changes.fetch_add(1, Ordering::Release);
+                }
+                changed
+            }
+
+            /// The values of the words, now. Two changes written while they are read may mix,
+            /// each value valid; the second raised the count after its words, so the next turn
+            /// reads again.
+            fn read(&self) -> HotSettings {
+                HotSettings {
+                    $($field: <$value as HotValue>::load(&self.$field),)*
+                }
+            }
+        }
+    };
+}
+
+hot_settings! {
+    max_connections: u32 = LinkSettings::max_connections,
+    socket_buffer_bytes: u64 = LinkSettings::socket_buffer_bytes,
+    request_keys_kept: u32 = LinkSettings::request_keys_kept,
+    request_keys_bytes: u64 = LinkSettings::request_keys_bytes,
+    write_timeout_ms: u32 = LinkSettings::write_timeout_ms,
+    greeting_timeout_ms: u32 = LinkSettings::greeting_timeout_ms,
+    greeting_max_bytes: u64 = LinkSettings::greeting_max_bytes,
+    scopes: ScopeWord = ScopeWord::of,
 }
 
 impl HotSettings {
-    /// The values of `settings` that take effect without a restart: a walk of its lists of
-    /// scopes, nothing copied.
-    fn of(settings: &LinkSettings) -> Self {
-        Self {
-            max_connections: settings.max_connections(),
-            socket_buffer_bytes: settings.socket_buffer_bytes(),
-            request_keys_kept: settings.request_keys_kept(),
-            request_keys_bytes: settings.request_keys_bytes(),
-            write_timeout_ms: settings.write_timeout_ms(),
-            greeting_timeout_ms: settings.greeting_timeout_ms(),
-            greeting_max_bytes: settings.greeting_max_bytes(),
-            scopes: ScopeWord::of(settings),
-        }
-    }
-
     /// The places of connections, from `link.max_connections`.
     fn places(&self) -> usize {
         usize::try_from(self.max_connections).unwrap_or(usize::MAX)
@@ -173,94 +294,11 @@ impl HotSettings {
     }
 }
 
-/// The settings that take effect without a restart, one atomic word each, the three sets of
-/// scopes in one, and the count of their changes: written by the one writer of
-/// [`EndpointHandle::set_live`], read by the loop at the start of a turn, once the count moved.
-/// No lock, no allocation.
-struct HotWords {
-    max_connections: AtomicU32,
-    socket_buffer_bytes: AtomicU64,
-    request_keys_kept: AtomicU32,
-    request_keys_bytes: AtomicU64,
-    write_timeout_ms: AtomicU32,
-    greeting_timeout_ms: AtomicU32,
-    greeting_max_bytes: AtomicU64,
-    scopes: AtomicU64,
-    /// The changes written since the endpoint opened.
-    changes: AtomicU64,
-}
-
 impl HotWords {
-    /// The words of `values`, no change counted.
-    fn new(values: HotSettings) -> Self {
-        Self {
-            max_connections: AtomicU32::new(values.max_connections),
-            socket_buffer_bytes: AtomicU64::new(values.socket_buffer_bytes),
-            request_keys_kept: AtomicU32::new(values.request_keys_kept),
-            request_keys_bytes: AtomicU64::new(values.request_keys_bytes),
-            write_timeout_ms: AtomicU32::new(values.write_timeout_ms),
-            greeting_timeout_ms: AtomicU32::new(values.greeting_timeout_ms),
-            greeting_max_bytes: AtomicU64::new(values.greeting_max_bytes),
-            scopes: AtomicU64::new(values.scopes.bits()),
-            changes: AtomicU64::new(0),
-        }
-    }
-
-    /// Writes each word that differs from `values`: whether one did. The count is raised once
-    /// after the words, so that the loop that reads it reads them all.
-    fn write(&self, values: HotSettings) -> bool {
-        let mut changed = false;
-        changed |= write_word32(&self.max_connections, values.max_connections);
-        changed |= write_word64(&self.socket_buffer_bytes, values.socket_buffer_bytes);
-        changed |= write_word32(&self.request_keys_kept, values.request_keys_kept);
-        changed |= write_word64(&self.request_keys_bytes, values.request_keys_bytes);
-        changed |= write_word32(&self.write_timeout_ms, values.write_timeout_ms);
-        changed |= write_word32(&self.greeting_timeout_ms, values.greeting_timeout_ms);
-        changed |= write_word64(&self.greeting_max_bytes, values.greeting_max_bytes);
-        changed |= write_word64(&self.scopes, values.scopes.bits());
-        if changed {
-            self.changes.fetch_add(1, Ordering::Release);
-        }
-        changed
-    }
-
     /// The changes written so far: read before the words, so that they hold at least those.
     fn changes(&self) -> u64 {
         self.changes.load(Ordering::Acquire)
     }
-
-    /// The values of the words, now. Two changes written while they are read may mix, each
-    /// value valid; the second raised the count after its words, so the next turn reads again.
-    fn read(&self) -> HotSettings {
-        HotSettings {
-            max_connections: self.max_connections.load(Ordering::Relaxed),
-            socket_buffer_bytes: self.socket_buffer_bytes.load(Ordering::Relaxed),
-            request_keys_kept: self.request_keys_kept.load(Ordering::Relaxed),
-            request_keys_bytes: self.request_keys_bytes.load(Ordering::Relaxed),
-            write_timeout_ms: self.write_timeout_ms.load(Ordering::Relaxed),
-            greeting_timeout_ms: self.greeting_timeout_ms.load(Ordering::Relaxed),
-            greeting_max_bytes: self.greeting_max_bytes.load(Ordering::Relaxed),
-            scopes: ScopeWord::from_bits(self.scopes.load(Ordering::Relaxed)),
-        }
-    }
-}
-
-/// Writes `value` to `word` when it differs: whether it did.
-fn write_word32(word: &AtomicU32, value: u32) -> bool {
-    let differs = word.load(Ordering::Relaxed) != value;
-    if differs {
-        word.store(value, Ordering::Relaxed);
-    }
-    differs
-}
-
-/// Writes `value` to `word` when it differs: whether it did.
-fn write_word64(word: &AtomicU64, value: u64) -> bool {
-    let differs = word.load(Ordering::Relaxed) != value;
-    if differs {
-        word.store(value, Ordering::Relaxed);
-    }
-    differs
 }
 
 /// What the loop and its handles share.
