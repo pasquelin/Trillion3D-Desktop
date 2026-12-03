@@ -5,6 +5,8 @@
 //! world. A world made again keeps the edits of the entities it carries over; those of the
 //! entities it drops are forgotten, and the log says how many.
 
+use std::collections::VecDeque;
+
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 
@@ -60,8 +62,8 @@ impl Edit {
 /// The two piles: the edits to undo, the newest last, and those undone that can be redone.
 #[derive(Debug)]
 pub(crate) struct History {
-    done: Vec<Edit>,
-    undone: Vec<Edit>,
+    done: VecDeque<Edit>,
+    undone: VecDeque<Edit>,
     depth: usize,
 }
 
@@ -70,8 +72,8 @@ impl History {
     pub(crate) fn new(depth: usize) -> Self {
         let depth = depth.max(1);
         Self {
-            done: Vec::with_capacity(depth),
-            undone: Vec::with_capacity(depth),
+            done: VecDeque::with_capacity(depth),
+            undone: VecDeque::with_capacity(depth),
             depth,
         }
     }
@@ -90,7 +92,7 @@ impl History {
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
-        self.done.pop()
+        self.done.pop_back()
     }
 
     /// The edit undone, as played back (a handle may have changed): it can be redone.
@@ -100,7 +102,7 @@ impl History {
 
     /// The edit to redo, if any, taken off its pile; once played again, [`History::redone`].
     pub(crate) fn redo(&mut self) -> Option<Edit> {
-        self.undone.pop()
+        self.undone.pop_back()
     }
 
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
@@ -148,20 +150,15 @@ impl History {
     pub(crate) fn depths(&self) -> (usize, usize) {
         (self.done.len(), self.undone.len())
     }
-
-    /// The edits that can be undone, and redone.
-    #[cfg(test)]
-    pub(crate) fn counts(&self) -> (usize, usize) {
-        (self.done.len(), self.undone.len())
-    }
 }
 
-/// Pushes `edit` on `pile`, the oldest forgotten past `depth`: never beyond its room.
-fn push_bounded(pile: &mut Vec<Edit>, edit: Edit, depth: usize) {
+/// Pushes `edit` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
+/// without moving the others.
+fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) {
     if pile.len() >= depth {
-        pile.remove(0);
+        pile.pop_front();
     }
-    pile.push(edit);
+    pile.push_back(edit);
 }
 
 #[cfg(test)]
@@ -184,16 +181,16 @@ mod tests {
         history.record(edit(2));
         assert_eq!(history.undo(), Some(edit(2)));
         history.undone(edit(2));
-        assert_eq!(history.counts(), (1, 1));
+        assert_eq!(history.depths(), (1, 1));
         assert_eq!(history.redo(), Some(edit(2)));
         history.redone(edit(2));
-        assert_eq!(history.counts(), (2, 0));
+        assert_eq!(history.depths(), (2, 0));
         assert_eq!(history.undo(), Some(edit(2)));
         history.undone(edit(2));
         history.record(edit(3));
-        assert_eq!(history.counts(), (2, 0), "a new edit: nothing to redo");
+        assert_eq!(history.depths(), (2, 0), "a new edit: nothing to redo");
         assert_eq!(history.carry_over(|_| None), 2);
-        assert_eq!(history.counts(), (0, 0));
+        assert_eq!(history.depths(), (0, 0));
     }
 
     #[test]
@@ -221,7 +218,7 @@ mod tests {
         for rank in 0..(depth + 10) {
             history.record(edit(rank));
         }
-        assert_eq!(history.counts(), (DEPTH, 0));
+        assert_eq!(history.depths(), (DEPTH, 0));
         assert_eq!(history.done.capacity(), room, "never grown");
         assert_eq!(history.undo(), Some(edit(depth + 9)));
     }

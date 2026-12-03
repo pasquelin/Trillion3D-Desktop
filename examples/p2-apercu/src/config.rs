@@ -49,10 +49,11 @@ const REPLACED_SHORTCUT: &str = "shortcut.replaced";
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
 
-/// A page: what names it, what it is for, the settings of the engine it shows (by the first
-/// segment of their names).
+/// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
+/// settings of the engine it shows (by the first segment of their names).
 struct PageDecl {
     id: PageId,
+    name: &'static str,
     title: Label,
     about: Option<Label>,
     engine: &'static [&'static str],
@@ -66,21 +67,21 @@ const FALLBACK: PageId = PageId::Debug;
 /// The pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
-    PageDecl { id: PageId::Appearance, title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Account, title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Project, title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
-    PageDecl { id: PageId::Quality, title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
-    PageDecl { id: PageId::Rendering, title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::World, title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
-    PageDecl { id: PageId::Physics, title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
-    PageDecl { id: PageId::Audio, title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Debug, title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
-    PageDecl { id: PageId::Compiler, title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Three, title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Input, title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Shortcuts, title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Mcp, title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], scoped: false },
+    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
+    PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
+    PageDecl { id: PageId::Quality, name: "quality", title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
+    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
+    PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
+    PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
+    PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Shortcuts, name: "shortcuts", title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
+    PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session"], scoped: false },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -143,9 +144,15 @@ impl Shortcut {
     fn waiting(&self) -> Option<usize> {
         self.captures.iter().position(KeyCapture::is_waiting)
     }
+
+    /// Whether a place holds another combination than its default: the button of the line that
+    /// puts the defaults back plays.
+    fn changed(&self) -> bool {
+        self.slots != self.defaults
+    }
 }
 
-/// The middle of `rect`, where a press of the self-test falls.
+/// The middle of `rect`, where a press or a turn of the wheel of the self-test falls.
 fn middle_of(rect: Rect) -> (f32, f32) {
     ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
 }
@@ -256,6 +263,21 @@ struct Row {
     settable: bool,
 }
 
+impl Row {
+    /// Whether it has a button that puts the default back: a value the window sets (not a
+    /// button that acts, nor what is only shown).
+    fn resettable(&self) -> bool {
+        self.source != Source::Shown
+            && self.settable
+            && !matches!(self.control, Control::Action(..))
+    }
+
+    /// Whether its value, waiting for Apply or written, is not its default.
+    fn off_default(&self) -> bool {
+        self.differs || self.staged.is_some()
+    }
+}
+
 /// A section of a page: a domain of the settings of the engine; only the first of a page unfolded
 /// at first.
 #[derive(Debug)]
@@ -349,12 +371,11 @@ pub(crate) struct Config {
     footer: [ButtonState; 3],
     /// The words of the footer, of the search's placeholder, of the results.
     words: [&'static str; 5],
-    /// The question asked before closing on values not applied, while it is asked, and its
-    /// words.
     /// The question before closing on values not applied is asked, in its own window: this one
     /// takes no input meanwhile.
     asking: bool,
-    discard: Discard,
+    /// The words of that question.
+    discard: DialogWords<'static>,
     /// Where the values are written: the whole project (0) or this scene only (1); its two
     /// choices, their words and what each does.
     scope: usize,
@@ -392,26 +413,6 @@ fn clash_mark(look: &Look, control: Rect) -> Rect {
     )
 }
 
-/// The words of the question asked before closing on values not applied.
-#[derive(Debug, Clone, Copy)]
-struct Discard {
-    title: &'static str,
-    message: &'static str,
-    confirm: &'static str,
-    cancel: &'static str,
-}
-
-impl Discard {
-    pub(crate) fn dialog(&self) -> DialogWords<'static> {
-        DialogWords {
-            title: self.title,
-            message: self.message,
-            confirm: self.confirm,
-            cancel: self.cancel,
-        }
-    }
-}
-
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
@@ -432,11 +433,14 @@ fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
         .collect()
 }
 
-/// The words of `value` with `decimals`, its decimal sign the one of the regional formats.
-fn decimal_words(value: f64, decimals: usize) -> String {
-    let mut out = String::new();
-    let _ = widgets::write_number(&mut out, value, decimals, crate::labels::decimal_sign());
-    out
+/// The decimals a slider writes its value with.
+const SLIDER_DECIMALS: usize = 2;
+
+/// `words` become those of the value `value` of a slider, its decimal sign the one of the regional
+/// formats: written in their room, which a drag reuses at each step.
+fn write_slider_words(words: &mut String, value: f64) {
+    words.clear();
+    let _ = widgets::write_number(words, value, SLIDER_DECIMALS, crate::labels::decimal_sign());
 }
 
 /// The words of a value a command carries.
@@ -452,23 +456,29 @@ fn value_words(value: &Value, whole: bool) -> Option<String> {
     })
 }
 
-/// The words of a value of the engine the window shows without setting it.
-fn engine_words(value: &SettingValue) -> String {
-    match value {
-        SettingValue::Empty => "—".to_owned(),
-        SettingValue::Bool(on) => on.to_string(),
-        SettingValue::Signed(number) => number.to_string(),
-        SettingValue::Unsigned(number) => number.to_string(),
-        SettingValue::Float(number) => number.to_string(),
-        SettingValue::Choice(rank) => rank.to_string(),
-        SettingValue::Text(text) => text.to_string(),
-        SettingValue::List(items) => items
-            .iter()
-            .map(engine_words)
-            .collect::<Vec<_>>()
-            .join(", "),
-        other => format!("{other:?}"),
-    }
+/// Writes after `out` the words of a value of the engine the window shows without setting it: in
+/// the room `out` already has, a list without a storage of its own.
+fn write_engine_words(out: &mut String, value: &SettingValue) {
+    use std::fmt::Write as _;
+    let _ = match value {
+        SettingValue::Empty => out.write_str("—"),
+        SettingValue::Bool(on) => write!(out, "{on}"),
+        SettingValue::Signed(number) => write!(out, "{number}"),
+        SettingValue::Unsigned(number) => write!(out, "{number}"),
+        SettingValue::Float(number) => write!(out, "{number}"),
+        SettingValue::Choice(rank) => write!(out, "{rank}"),
+        SettingValue::Text(text) => out.write_str(text),
+        SettingValue::List(items) => {
+            for (rank, item) in items.iter().enumerate() {
+                if rank > 0 {
+                    out.push_str(", ");
+                }
+                write_engine_words(out, item);
+            }
+            Ok(())
+        }
+        other => write!(out, "{other:?}"),
+    };
 }
 
 impl Config {
@@ -531,7 +541,7 @@ impl Config {
                 Label::SetResults.text(language),
             ],
             asking: false,
-            discard: Discard {
+            discard: DialogWords {
                 title: Label::SetDiscardTitle.text(language),
                 message: Label::SetDiscardBody.text(language),
                 confirm: Label::SetDiscard.text(language),
@@ -779,15 +789,16 @@ impl Config {
 
     /// The settings of the engine, a section per domain, on the page that names their domain.
     fn add_engine(&mut self, settings: &EngineSettings) {
-        let names: Vec<String> = settings.names().map(str::to_owned).collect();
-        for name in names {
-            let Some(key) = settings.key(&name) else {
+        // The lines of each section, counted as they come.
+        let mut counts = vec![0_usize; self.sections.len()];
+        for name in settings.names() {
+            let Some(key) = settings.key(name) else {
                 continue;
             };
-            let domain = name.split('.').next().unwrap_or_default().to_owned();
+            let domain = name.split('.').next().unwrap_or_default();
             let page = PAGES
                 .iter()
-                .find(|page| page.engine.contains(&domain.as_str()))
+                .find(|page| page.engine.contains(&domain))
                 .map_or(FALLBACK, |page| page.id);
             let section = match self
                 .sections
@@ -800,15 +811,19 @@ impl Config {
                     let first = !self.sections.iter().any(|section| section.page == page);
                     self.sections.push(Section {
                         page,
-                        title: Cow::Owned(domain),
+                        title: Cow::Owned(domain.to_owned()),
                         count: String::new(),
                         head: SectionHead::new(first),
                     });
+                    counts.push(0);
                     self.sections.len() - 1
                 }
             };
+            if let Some(count) = counts.get_mut(section) {
+                *count += 1;
+            }
             let kind = settings.kind(key);
-            let (control, whole) = match kind.map(|kind| (kind.scalar, kind.shape)) {
+            let (mut control, whole) = match kind.map(|kind| (kind.scalar, kind.shape)) {
                 Some((ScalarKind::Bool, Shape::One)) => {
                     (Control::Toggle(Toggle::new(), false), false)
                 }
@@ -849,7 +864,6 @@ impl Config {
                 _ => (Control::Readout(String::new()), false),
             };
             let settable = settings.source(key).is_some();
-            let (mut control, whole) = (control, whole);
             if !settable {
                 disable(&mut control);
             }
@@ -858,8 +872,8 @@ impl Config {
                 page,
                 section: Some(section),
                 words: name.to_lowercase(),
-                title: Cow::Owned(name.clone()),
-                name: Cow::Owned(name),
+                title: Cow::Owned(name.to_owned()),
+                name: Cow::Owned(name.to_owned()),
                 help,
                 source: Source::Engine(key),
                 control,
@@ -870,12 +884,7 @@ impl Config {
                 settable,
             });
         }
-        for (index, section) in self.sections.iter_mut().enumerate() {
-            let count = self
-                .rows
-                .iter()
-                .filter(|row| row.section == Some(index))
-                .count();
+        for (section, count) in self.sections.iter_mut().zip(counts) {
             section.count = count.to_string();
         }
     }
@@ -883,7 +892,6 @@ impl Config {
     /// Reads the value of every line from `session`, but those changed and waiting, and the one
     /// being edited.
     pub(crate) fn sync(&mut self, session: &Session) {
-        let language = self.language;
         let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
         if let Some(Value::Choice(scope)) = scope {
             self.scope = usize::from(*scope);
@@ -902,7 +910,7 @@ impl Config {
                 Source::Engine(key) => {
                     row.differs = session.settings.changed(key);
                     if let Some(value) = session.settings.value(key) {
-                        show_engine(&mut row.control, value, language);
+                        show_engine(&mut row.control, value);
                     }
                 }
                 Source::Shown => {}
@@ -1174,27 +1182,25 @@ impl Config {
             if !layout.view.contains(point) {
                 return None;
             }
-            self.visible.iter().find_map(|(item, rect)| match *item {
+            self.visible.iter().find_map(|(item, rect)| {
+                let Item::Row(index) = *item else {
+                    return None;
+                };
+                if !rect.contains(point) {
+                    return None;
+                }
                 // The mark of a combination two commands hold says so.
-                Item::Row(index)
-                    if rect.contains(point)
-                        && clash_mark(look, self.own_control(index, (text, look), *rect))
-                            .contains(point)
-                        && self.clashing(index).contains(&true) =>
-                {
-                    let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
-                    Some((TIP_CLASH + index as u64, mark))
+                let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
+                if mark.contains(point) && self.clashing(index).contains(&true) {
+                    return Some((TIP_CLASH + index as u64, mark));
                 }
-                Item::Row(index)
-                    if rect.contains(point)
-                        && self.rows.get(index).is_some_and(|row| {
-                            !row.settable && matches!(row.source, Source::Engine(_))
-                        }) =>
-                {
-                    let line = SettingLine::at(text, look, *rect);
-                    Some((TIP_ROW + index as u64, line.label))
-                }
-                _ => None,
+                self.rows
+                    .get(index)
+                    .is_some_and(|row| !row.settable && matches!(row.source, Source::Engine(_)))
+                    .then(|| {
+                        let line = SettingLine::at(text, look, *rect);
+                        (TIP_ROW + index as u64, line.label)
+                    })
             })
         });
     }
@@ -1205,12 +1211,17 @@ impl Config {
         self.visible.clear();
         self.view = layout.view;
         let mut y = layout.view.y - self.offset.round() as i64;
+        let width = self.row_width(layout, look);
         for rank in 0..self.items.len() {
+            // What follows lies under the view.
+            if y >= layout.view.bottom() {
+                break;
+            }
             let item = self.items[rank];
             let height = self.height(item, text, look);
-            let rect = Rect::new(layout.view.x, y, self.row_width(layout, look), height);
+            let rect = Rect::new(layout.view.x, y, width, height);
             // Lines cut by the edges of the view are drawn too, the canvas clipped to it.
-            if rect.bottom() > layout.view.y && rect.y < layout.view.bottom() {
+            if rect.bottom() > layout.view.y {
                 self.visible.push((item, rect));
             }
             y += height;
@@ -1285,10 +1296,9 @@ impl Config {
         };
         if line.reset.contains(point) {
             let differs = match &row.control {
-                Control::Capture(shortcut) => shortcut.slots != shortcut.defaults,
-                Control::Action(..) => return Cursor::Default,
-                _ if row.source == Source::Shown || !row.settable => return Cursor::Default,
-                _ => row.differs || row.staged.is_some(),
+                Control::Capture(shortcut) => shortcut.changed(),
+                _ if !row.resettable() => return Cursor::Default,
+                _ => row.off_default(),
             };
             return Cursor::hand(!differs);
         }
@@ -1494,7 +1504,7 @@ impl Config {
         let Control::Capture(shortcut) = &row.control else {
             return false;
         };
-        let differs = shortcut.slots != shortcut.defaults;
+        let differs = shortcut.changed();
         if row.reset.event(event, rect, differs) != Intent::Pressed {
             return false;
         }
@@ -1757,7 +1767,7 @@ impl Config {
             return ConfigIntent::Close;
         }
         self.asking = true;
-        ConfigIntent::Ask(self.discard.dialog())
+        ConfigIntent::Ask(self.discard)
     }
 
     /// The question before closing was answered: `drop` the values not applied and close, or
@@ -1882,13 +1892,10 @@ impl Config {
         rect: Rect,
     ) -> Option<(String, Option<String>)> {
         let row = self.rows.get_mut(index)?;
-        if row.source == Source::Shown
-            || !row.settable
-            || matches!(row.control, Control::Action(..))
-        {
+        if !row.resettable() {
             return None;
         }
-        let differs = row.differs || row.staged.is_some();
+        let differs = row.off_default();
         if row.reset.event(event, rect, differs) != Intent::Pressed {
             return None;
         }
@@ -1949,12 +1956,12 @@ impl Config {
                 match slider.event(event, track, look, spec, *value) {
                     Intent::Changed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2);
+                        write_slider_words(words, now);
                         None
                     }
                     Intent::Committed(now) => {
                         *value = now;
-                        *words = decimal_words(now, 2);
+                        write_slider_words(words, now);
                         Some(Value::Number(now))
                     }
                     _ => None,
@@ -2383,11 +2390,7 @@ impl Config {
             self.place(&layout, text, look);
         }
         // Under the end of the view: the page is scrolled down to it, as the wheel would.
-        let middle = self.layout(text, look).view;
-        let middle = (
-            (middle.x + middle.w / 2) as f32,
-            (middle.y + middle.h / 2) as f32,
-        );
+        let middle = middle_of(self.layout(text, look).view);
         for _ in 0..self.rows.len() {
             if self.control_of(index, text, look).is_some() {
                 break;
@@ -2481,12 +2484,8 @@ impl Config {
                     );
                 }
                 // Its button puts both places back to their defaults, once one differs.
-                row.reset.draw_in_window(
-                    canvas,
-                    (text, look),
-                    line.reset,
-                    shortcut.slots != shortcut.defaults,
-                );
+                row.reset
+                    .draw_in_window(canvas, (text, look), line.reset, shortcut.changed());
             }
             Control::Keys(keys) => {
                 let mut pieces = [""; 4];
@@ -2498,16 +2497,10 @@ impl Config {
             }
             Control::None => {}
         }
-        if row.source != Source::Shown
-            && row.settable
-            && !matches!(row.control, Control::Action(..))
-        {
-            row.reset.draw_in_window(
-                canvas,
-                (text, look),
-                line.reset,
-                row.differs || row.staged.is_some(),
-            );
+        if row.resettable() {
+            let differs = row.off_default();
+            row.reset
+                .draw_in_window(canvas, (text, look), line.reset, differs);
         }
     }
 }
@@ -2601,7 +2594,7 @@ fn show_value(control: &mut Control, value: &Value) {
         (Control::Number(field, _), Value::Number(number)) => field.set(*number),
         (Control::Slider(_, _, shown, words), Value::Number(number)) => {
             *shown = *number;
-            *words = decimal_words(*number, 2);
+            write_slider_words(words, *number);
         }
         (Control::Text(field), Value::Text(words)) => field.set(words),
         (Control::Color(field), Value::Color(color)) => field.set(*color),
@@ -2610,7 +2603,7 @@ fn show_value(control: &mut Control, value: &Value) {
 }
 
 /// Shows the value of the engine `value` in `control`.
-fn show_engine(control: &mut Control, value: &SettingValue, _language: Language) {
+fn show_engine(control: &mut Control, value: &SettingValue) {
     match (control, value) {
         (Control::Toggle(_, on), SettingValue::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), SettingValue::Choice(rank)) => {
@@ -2620,36 +2613,20 @@ fn show_engine(control: &mut Control, value: &SettingValue, _language: Language)
         (Control::Number(field, _), SettingValue::Signed(number)) => field.set(*number as f64),
         (Control::Number(field, _), SettingValue::Float(number)) => field.set(*number),
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
-        (Control::Readout(words), value) => *words = engine_words(value),
+        (Control::Readout(words), value) => {
+            words.clear();
+            write_engine_words(words, value);
+        }
         _ => {}
     }
 }
 
-/// The names of the pages for the command line (`--settings`), in the order of [`PAGES`].
-const PAGE_NAMES: [(&str, PageId); 15] = [
-    ("general", PageId::General),
-    ("appearance", PageId::Appearance),
-    ("keys", PageId::Account),
-    ("project", PageId::Project),
-    ("quality", PageId::Quality),
-    ("rendering", PageId::Rendering),
-    ("world", PageId::World),
-    ("physics", PageId::Physics),
-    ("audio", PageId::Audio),
-    ("debug", PageId::Debug),
-    ("compiler", PageId::Compiler),
-    ("view", PageId::Three),
-    ("devices", PageId::Input),
-    ("shortcuts", PageId::Shortcuts),
-    ("mcp", PageId::Mcp),
-];
-
 /// The page named `name` on the command line, if one is.
 pub(crate) fn page_named(name: &str) -> Option<PageId> {
-    PAGE_NAMES
+    PAGES
         .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, page)| *page)
+        .find(|decl| decl.name == name)
+        .map(|decl| decl.id)
 }
 
 #[cfg(test)]
@@ -2666,14 +2643,7 @@ mod tests {
     fn the_column_of_the_pages_keeps_the_wider_space_before_its_words() {
         // `10-reglages-et-clic-droit.md`: a line of page « remplissage 0 12 », wider than a
         // list's elsewhere.
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let config = Config::open(
@@ -2688,14 +2658,7 @@ mod tests {
 
     #[test]
     fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_, session) = opened();
         let text = crate::widgets::test_kit::text(1.0);
         // The font of dots counts no layout: without the font of the system, nothing to see.
         if !text.smooth() {
@@ -2718,14 +2681,7 @@ mod tests {
 
     #[test]
     fn the_bar_of_the_page_hides_on_time_even_while_a_list_is_open() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_, session) = opened();
         let text = crate::widgets::test_kit::text(1.0);
         let look = Look::chart(1.0);
         let setup = (&text, &look);
@@ -2755,15 +2711,22 @@ mod tests {
         let Some(list) = config.control_of(index, &text, &look) else {
             panic!("seen whole");
         };
-        click(&mut config, middle(list), setup, &session);
+        click(&mut config, middle_of(list), setup, &session);
         assert!(config.open_popup().is_some(), "the list open");
         config.event(Event::Tick(look.scroll_linger + 1), setup, &session);
         assert!(!config.scroll.lingers(), "the bar hidden all the same");
     }
 
-    /// The middle of `rect`.
-    fn middle(rect: Rect) -> (f32, f32) {
-        ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
+    /// The registry of commands and the session of a world of 120 entities.
+    fn opened() -> (Host, Session) {
+        let swarm = match Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        match Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        }
     }
 
     /// A click at `point`.
@@ -2803,14 +2766,7 @@ mod tests {
 
     #[test]
     fn a_line_changed_waits_then_apply_writes_it_and_the_default_comes_back() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (mut host, mut session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (mut host, mut session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let setup = (&text, &look);
@@ -2861,7 +2817,7 @@ mod tests {
             let Some(head) = head else {
                 panic!("the head of {} is seen", config.sections[index].title)
             };
-            let _ = click(&mut config, middle(head), setup, &session);
+            let _ = click(&mut config, middle_of(head), setup, &session);
         }
         let Source::Engine(key) = config.rows[rank].source else {
             panic!("of the engine")
@@ -2873,7 +2829,7 @@ mod tests {
             if config.control_of(rank, &text, &look).is_some() {
                 break;
             }
-            let wheel = Event::Wheel(middle(layout.view), look.control as f32);
+            let wheel = Event::Wheel(middle_of(layout.view), look.control as f32);
             let _ = config.event(wheel, setup, &session);
         }
         config.place(&layout, &text, &look);
@@ -2882,7 +2838,7 @@ mod tests {
         };
         let _ = click(
             &mut config,
-            middle(Toggle::at_end(&look, control, 0)),
+            middle_of(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
@@ -2892,7 +2848,7 @@ mod tests {
             before,
             "nothing written before Apply"
         );
-        let intent = click(&mut config, middle(layout.buttons[1]), setup, &session);
+        let intent = click(&mut config, middle_of(layout.buttons[1]), setup, &session);
         let ConfigIntent::Calls(calls, false) = intent else {
             panic!("Apply calls: {intent:?}")
         };
@@ -2913,7 +2869,7 @@ mod tests {
         };
         let intent = click(
             &mut config,
-            middle(SettingLine::at(&text, &look, rect).reset),
+            middle_of(SettingLine::at(&text, &look, rect).reset),
             setup,
             &session,
         );
@@ -2925,7 +2881,7 @@ mod tests {
         assert_eq!(session.settings.value(key).cloned(), before);
         assert!(!config.rows[rank].differs);
         // A line of example, changed then forgotten by Cancel (the page scrolled back up).
-        let up = Event::Wheel(middle(layout.view), -1.0e6);
+        let up = Event::Wheel(middle_of(layout.view), -1.0e6);
         let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "debug.stats");
         config.place(&layout, &text, &look);
@@ -2934,18 +2890,18 @@ mod tests {
         };
         let _ = click(
             &mut config,
-            middle(Toggle::at_end(&look, control, 0)),
+            middle_of(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
         assert!(config.rows[sample].staged.is_some());
-        let _ = click(&mut config, middle(layout.buttons[0]), setup, &session);
+        let _ = click(&mut config, middle_of(layout.buttons[0]), setup, &session);
         assert!(config.rows[sample].staged.is_none());
         // Closing on a value not applied asks first: Escape keeps the window, Enter drops it.
         let mods = Mods::default();
         let _ = click(
             &mut config,
-            middle(Toggle::at_end(&look, control, 0)),
+            middle_of(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
@@ -2971,7 +2927,7 @@ mod tests {
         assert!(!config.pending(), "dropped");
         // The search finds a line of another page.
         let mods = Mods::default();
-        let _ = click(&mut config, middle(layout.search), setup, &session);
+        let _ = click(&mut config, middle_of(layout.search), setup, &session);
         let _ = config.event(Event::Text("max_steps"), setup, &session);
         let found = row_named(&config, "history.max_steps");
         assert!(
@@ -2992,14 +2948,7 @@ mod tests {
 
     #[test]
     fn each_control_of_a_setting_has_a_width_of_its_own_at_the_end_of_its_line() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let mut config = Config::open(
@@ -3065,14 +3014,7 @@ mod tests {
 
     #[test]
     fn the_pointer_of_the_window_of_settings_is_what_the_piece_under_it_says() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let mut text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         text.prepare(1.0);
         let look = Look::chart(1.0);
@@ -3090,14 +3032,17 @@ mod tests {
         // The title of the page in 16 points semibold, as the web editor's.
         assert_eq!(layout.title.h, text.line_height(Style::PageTitle));
         assert!(text.line_height(Style::PageTitle) > text.line_height(Style::Title));
-        assert_eq!(config.cursor_at(setup, middle(layout.search)), Cursor::Text);
+        assert_eq!(
+            config.cursor_at(setup, middle_of(layout.search)),
+            Cursor::Text
+        );
         // OK and Cancel play; Apply waits for a value changed.
         assert_eq!(
-            config.cursor_at(setup, middle(layout.buttons[0])),
+            config.cursor_at(setup, middle_of(layout.buttons[0])),
             Cursor::Pointer
         );
         assert_eq!(
-            config.cursor_at(setup, middle(layout.buttons[1])),
+            config.cursor_at(setup, middle_of(layout.buttons[1])),
             Cursor::NotAllowed
         );
         // The button of the default of a line at its default: its place, not allowed.
@@ -3110,7 +3055,10 @@ mod tests {
         let Some(reset) = reset else {
             panic!("a line at its default");
         };
-        assert_eq!(config.cursor_at(setup, middle(reset)), Cursor::NotAllowed);
+        assert_eq!(
+            config.cursor_at(setup, middle_of(reset)),
+            Cursor::NotAllowed
+        );
         assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
         // Drawn, its place stays empty: one color all over it.
         let mut canvas = Canvas::with_capacity(2000 * 1500);
@@ -3124,14 +3072,7 @@ mod tests {
 
     #[test]
     fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
@@ -3166,7 +3107,7 @@ mod tests {
             assert!((rect.y + rect.h / 2 - line).abs() <= 1, "on its line");
         }
         assert_eq!(world.scope(), 0);
-        let intent = click(&mut world, middle(rects[1]), (&text, &look), &session);
+        let intent = click(&mut world, middle_of(rects[1]), (&text, &look), &session);
         assert_eq!(world.scope(), 1, "this scene only");
         assert!(
             matches!(&intent, ConfigIntent::Calls(calls, false)
@@ -3176,7 +3117,7 @@ mod tests {
         // Its tooltip says what it does.
         let mods = Mods::default();
         let _ = world.event(
-            Event::Move(middle(rects[0]), mods),
+            Event::Move(middle_of(rects[0]), mods),
             (&text, &look),
             &session,
         );
@@ -3195,7 +3136,11 @@ mod tests {
         let Some(greyed) = greyed else {
             panic!("the world shows a line it does not set");
         };
-        let _ = world.event(Event::Move(middle(greyed), mods), (&text, &look), &session);
+        let _ = world.event(
+            Event::Move(middle_of(greyed), mods),
+            (&text, &look),
+            &session,
+        );
         let Some((_, tip)) = world.tip() else {
             panic!("a greyed line has a tooltip");
         };
@@ -3213,14 +3158,7 @@ mod tests {
 
     #[test]
     fn the_groups_of_the_rendering_are_pages_under_its_page() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
@@ -3269,14 +3207,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_held_is_kept_only_by_replacing_and_escape_is_a_key() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let setup = (&text, &look);
@@ -3357,14 +3288,7 @@ mod tests {
 
     #[test]
     fn a_replacement_empties_only_the_place_that_held_the_combination() {
-        let swarm = match Swarm::new(0, Some(120)) {
-            Ok(swarm) => swarm,
-            Err(error) => panic!("a world: {error}"),
-        };
-        let (_host, session) = match Host::open(swarm, 120, 64) {
-            Ok(opened) => opened,
-            Err(error) => panic!("the registry: {error}"),
-        };
+        let (_host, session) = opened();
         let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
         let look = Look::chart(1.0);
         let setup = (&text, &look);
@@ -3406,19 +3330,12 @@ mod tests {
         );
         // Put back to its defaults: both places; the undo still holds Backspace: the conflict is
         // said, and its button takes it back from the undo.
-        let line_of = |config: &Config, action| {
-            config
-                .rows
-                .iter()
-                .position(
-                    |row| matches!(&row.control, Control::Capture(held) if held.action == action),
-                )
-                .unwrap_or(usize::MAX)
+        let (Some(remove), Some(undo_line)) = (
+            config.shortcut_row(Action::Remove),
+            config.shortcut_row(Action::Undo),
+        ) else {
+            panic!("the lines of removing and of the undo");
         };
-        let (remove, undo_line) = (
-            line_of(&config, Action::Remove),
-            line_of(&config, Action::Undo),
-        );
         assert_eq!(config.clashing(remove), [false; SLOTS]);
         assert!(config.press_shortcut_reset(Action::Remove, setup, &session));
         assert_eq!(
@@ -3439,8 +3356,7 @@ mod tests {
             panic!("the line of the command in view");
         };
         let mark = clash_mark(&look, config.own_control(remove, setup, row));
-        let over = ((mark.x + mark.w / 2) as f32, (mark.y + mark.h / 2) as f32);
-        let _ = config.event(Event::Move(over, Mods::NONE), setup, &session);
+        let _ = config.event(Event::Move(middle_of(mark), Mods::NONE), setup, &session);
         let Some((at, tip)) = config.tip() else {
             panic!("the mark of the alert has a bubble");
         };
@@ -3462,7 +3378,7 @@ mod tests {
     #[test]
     fn every_page_has_a_name_on_the_command_line() {
         for decl in &PAGES {
-            assert!(PAGE_NAMES.iter().any(|(_, page)| *page == decl.id));
+            assert_eq!(page_named(decl.name), Some(decl.id), "{}", decl.name);
         }
         assert_eq!(page_named("rendering"), Some(PageId::Rendering));
         assert_eq!(page_named("rendering-1"), None);
