@@ -2862,6 +2862,42 @@ fn retain_from(list: &mut Vec<EntityHandle>, start: usize, keeps: impl Fn(Entity
     list.truncate(kept);
 }
 
+/// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
+/// handed to `f`; its pending entities were replaced when its block was planned.
+fn lane_slot<R>(
+    cx: &LaneCx<'_>,
+    key: ComponentKey,
+    index: u32,
+    copy: bool,
+    f: impl FnOnce(&mut dyn Any) -> Result<R, EcsError>,
+) -> Result<R, EcsError> {
+    let cell = cx
+        .lane
+        .values
+        .get(key.index())
+        .ok_or(EcsError::UnknownType)?;
+    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
+    let slot = if copy {
+        queue.copy_to_spare(index)?
+    } else {
+        queue.slot_mut(index).ok_or(EcsError::NoComponent)?
+    };
+    f(slot)
+}
+
+/// The items `start..start + count` of a lane.
+fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsError> {
+    let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
+    let end = start.saturating_add(usize::try_from(count).map_err(|_| EcsError::Full)?);
+    items.get(start..end).ok_or(EcsError::NoSuchRow)
+}
+
+/// The index of `entity`, as a rank of a set of bits.
+fn index_of(entity: EntityHandle) -> usize {
+    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
+}
+
 #[cfg(test)]
 mod store_walk_tests {
     use t3dd_tasks::NodeRank;
@@ -3049,42 +3085,6 @@ mod store_walk_tests {
         assert_eq!(few.1, u64::try_from(3 * TARGETS).unwrap_or(u64::MAX));
         Ok(())
     }
-}
-
-/// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
-/// handed to `f`; its pending entities were replaced when its block was planned.
-fn lane_slot<R>(
-    cx: &LaneCx<'_>,
-    key: ComponentKey,
-    index: u32,
-    copy: bool,
-    f: impl FnOnce(&mut dyn Any) -> Result<R, EcsError>,
-) -> Result<R, EcsError> {
-    let cell = cx
-        .lane
-        .values
-        .get(key.index())
-        .ok_or(EcsError::UnknownType)?;
-    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-    let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
-    let slot = if copy {
-        queue.copy_to_spare(index)?
-    } else {
-        queue.slot_mut(index).ok_or(EcsError::NoComponent)?
-    };
-    f(slot)
-}
-
-/// The items `start..start + count` of a lane.
-fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsError> {
-    let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
-    let end = start.saturating_add(usize::try_from(count).map_err(|_| EcsError::Full)?);
-    items.get(start..end).ok_or(EcsError::NoSuchRow)
-}
-
-/// The index of `entity`, as a rank of a set of bits.
-fn index_of(entity: EntityHandle) -> usize {
-    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
