@@ -71,6 +71,8 @@ use crate::tape::recorder::CommandTape;
 
 /// Fixed (format): why the reference skips a command it does not execute.
 const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
+/// Fixed (format): why the reference skips a render pass on a target of several samples.
+const SINGLE_SAMPLE: &str = "the reference executes single-sample targets";
 /// Fixed (structure): the buffers of the upload ring of a device, one, that the table of the
 /// native objects holds beside the tables of the layer.
 const UPLOAD_RING_BUFFERS: u32 = 1;
@@ -1535,6 +1537,15 @@ impl ReferenceDevice {
                         return Err(faulty(GpuError::UsageMismatch {
                             what: "a transient attachment loaded or stored",
                         }));
+                    }
+                    if shape.sort == Sort::Texture && shape.samples > 1 {
+                        return Err((
+                            SkipReason::PathBlocked,
+                            GpuError::PathBlocked {
+                                capability: Opcode::BeginRender.as_str(),
+                                reason: SINGLE_SAMPLE,
+                            },
+                        ));
                     }
                     if !shape.holds(place.1, [1, 1]) {
                         return Err(faulty(OUTSIDE));

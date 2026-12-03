@@ -639,6 +639,49 @@ fn a_pass_whose_target_is_released_after_encoding_clears_none() {
 }
 
 #[test]
+fn a_multisampled_target_is_a_path_the_reference_blocks() {
+    let device = device(&DeviceOptions::default());
+    let target = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                samples: 4,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a multisampled target: {error}"));
+    let colors = [ColorAttachment {
+        target: origin(target),
+        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    }];
+    let pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &HEADER,
+        )
+        .and_then(crate::tape::recorder::PassRecorder::finish)
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let report = run(&device, &[&pass]);
+    assert_eq!(report.skipped[SkipReason::PathBlocked as usize], 1);
+    assert_eq!(
+        report.skipped[SkipReason::Faulty as usize],
+        0,
+        "never at fault"
+    );
+    assert!(matches!(
+        report.first_skip,
+        Some(GpuError::PathBlocked { .. })
+    ));
+}
+
+#[test]
 fn a_read_back_of_an_object_released_after_encoding_is_never_said_ready() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);
