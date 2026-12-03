@@ -3,7 +3,7 @@
 use core::ops::{Add, Mul, Neg, Sub};
 
 use crate::fixed::AFFINE_TERMS;
-use crate::packed::{Columns, Lane};
+use crate::packed::{self, Columns, Lane};
 use crate::stored::{Mat3, Mat4, Quat, Vec3};
 
 /// A vector of three `f32` in the aligned form the operations want: 16 bytes, aligned on 16.
@@ -49,10 +49,20 @@ impl Vec3A {
     }
 
     /// The cross product `self × other`.
+    ///
+    /// Under `deterministic`, computed by the crate's scalar code: `x = y·z' − z·y'`,
+    /// `y = z·x' − x·z'`, `z = x·y' − y·x'`, each product rounded, then the difference. The
+    /// library fuses the second product into the difference on some machines and not on
+    /// others. Without the option, the library's form.
     #[inline]
     #[must_use]
     pub fn cross(self, other: Self) -> Self {
-        Self(self.0.cross(other.0))
+        if cfg!(feature = "deterministic") {
+            let [x, y, z] = packed::cross(self.0.to_array(), other.0.to_array());
+            Self::new(x, y, z)
+        } else {
+            Self(self.0.cross(other.0))
+        }
     }
 
     /// The length.
