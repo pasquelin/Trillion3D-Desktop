@@ -1616,18 +1616,22 @@ impl Config {
                 outcome = Some((slot, intent));
             }
         }
-        // Held by another command, or kept by a row of the menus of the system: the system would
-        // play that row, never this command; nothing takes it.
-        let held = match outcome {
-            Some((slot, CaptureIntent::Captured(key, mods))) => {
-                crate::sysmenu::kept_by_bar((key, mods))
-                    .map(|row| (slot, Holder::Menu(row), (key, mods)))
-            }
-            Some((slot, CaptureIntent::Conflict(key, mods, holder))) => {
-                Some((slot, Holder::Line(holder), (key, mods)))
-            }
-            _ => None,
-        };
+        // Kept by a row of the menus of the system first, another command holding it too or not
+        // (a file of an earlier version may give it one): the system would play that row, never
+        // this command, and nothing takes it from there. Else held by another command.
+        let held = outcome.and_then(|(slot, intent)| {
+            let (combination, line) = match intent {
+                CaptureIntent::Captured(key, mods) => ((key, mods), None),
+                CaptureIntent::Conflict(key, mods, holder) => ((key, mods), Some(holder)),
+                CaptureIntent::None | CaptureIntent::Waiting | CaptureIntent::Cancelled => {
+                    return None;
+                }
+            };
+            let holder = crate::sysmenu::kept_by_bar(combination)
+                .map(Holder::Menu)
+                .or(line.map(Holder::Line))?;
+            Some((slot, holder, combination))
+        });
         if let Some(Control::Capture(shortcut)) =
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
@@ -3818,6 +3822,48 @@ mod tests {
         // Escape closes the warning: the place is as it was.
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(Action::Undo), before);
+    }
+
+    /// A file of an earlier version gives a command a combination a row of the menus of the
+    /// system keeps (Command C to removing): a capture of it for another command warns of that
+    /// row, never of the command, with no button to replace it; both lines stay as they were.
+    #[test]
+    fn a_combination_a_row_of_the_menus_keeps_is_warned_of_that_row_though_a_command_holds_it() {
+        let (_host, mut session) = opened();
+        let copy = (Key::Letter('c'), Mods::NONE.with_command(true));
+        let Some(row) = crate::sysmenu::kept_by_bar(copy) else {
+            panic!("Command C is kept by a row of the menus");
+        };
+        let mut earlier = command::Shortcuts::new();
+        assert!(earlier.set(Action::Remove, 0, Held::Given(Some(copy))));
+        session.shortcuts = match command::Shortcuts::read(&earlier.written()) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}"),
+        };
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let (undo, remove) = (
+            config.capture_seen(Action::Undo),
+            config.capture_seen(Action::Remove),
+        );
+        assert!(config.press_shortcut((Action::Undo, 0), setup, &session));
+        let told = config.event(Event::Key(copy.0, copy.1), setup, &session);
+        assert_eq!(told, ConfigIntent::None, "nothing told to the session");
+        let words = config
+            .conflict
+            .as_ref()
+            .map(|conflict| conflict.words.as_str());
+        let named = format!("Déjà employé par « {} »", row.text(Language::French));
+        assert_eq!(words, Some(named.as_str()));
+        assert!(
+            !config.press_replace(setup, &session),
+            "no button to replace"
+        );
+        assert_eq!(config.capture_seen(Action::Remove), remove);
+        let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
+        assert_eq!(config.capture_seen(Action::Undo), undo);
     }
 
     #[test]
