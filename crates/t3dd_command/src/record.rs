@@ -935,7 +935,10 @@ impl ScriptRun {
     /// said withdrawn (`confirmation.resolved`). Each track it gave a game action to owes a mark
     /// of its end (§3.16), deposited once node 1 is done with every game action of the replay
     /// on that track: a mark read before one of them would free a place that action takes
-    /// again, for ever. The host collects the answers it took out before it calls this.
+    /// again, for ever. The host collects the answers it took out before it calls this: it takes
+    /// them (`Registry::take_outbound`) and calls this on one thread, or, on two, gives each
+    /// answer taken to `collect` before this is called. An answer taken out before the end and
+    /// never collected finds no mark owed yet; the mark then waits for it for ever.
     pub fn end(&mut self, registry: &Registry) {
         // For a replay driven by its host; the end of a job of `script.run` handed them over
         // already, under the lock of its inbox, and this finds nothing left, unless that end
