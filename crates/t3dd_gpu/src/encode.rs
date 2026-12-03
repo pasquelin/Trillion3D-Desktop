@@ -569,29 +569,32 @@ impl ImageWork {
         let workers = participants.clamp(1, self.max_per_queue.max(1));
         let queues = device.queues();
         let native_of = |tape: &CommandTape| queues.native(tape.header().queue).0;
-        self.choose_forms(device, &tapes.tapes, workers, &mut notes);
+        // Three passes over the tapes in all: the forms chosen and the words to encode summed,
+        // the blocks of every queue counted, then written.
+        let words = self.choose_forms(device, &tapes.tapes, workers, &mut notes);
         // Relaxed: a value of a setting, read alone.
         let floor = self.min_block_words.load(Ordering::Relaxed);
-        let target = block_target(&tapes.tapes, device, workers, floor).unwrap_or(u64::MAX);
+        let target = block_target(words, workers, floor).unwrap_or(u64::MAX);
         let natives = u32::try_from(self.lists.len()).unwrap_or(u32::MAX);
-        // First pass: the blocks of each queue, summed into the starts.
+        let counts = share(
+            &tapes.tapes,
+            (device, native_of),
+            natives,
+            target,
+            |_, _, _, _| {},
+            |_, _| {},
+        );
+        // The starts of the blocks of each queue, summed.
+        let mut starts = [0_u32; QueueRole::COUNT];
         let mut total = 0_u32;
-        let mut most = 0_u32;
-        for queue in 0..natives {
-            let count = share(
-                &tapes.tapes,
-                (device, native_of),
-                queue,
-                target,
-                |_, _| {},
-                |_, _| {},
-            );
-            if let Some(start) = self.starts.get(widen(queue)) {
-                start.store(total, Ordering::Relaxed);
+        for (queue, (count, start)) in counts.iter().zip(&mut starts).enumerate() {
+            *start = total;
+            if let Some(shared) = self.starts.get(queue).filter(|_| queue < widen(natives)) {
+                shared.store(total, Ordering::Relaxed);
             }
-            total = total.saturating_add(count);
-            most = most.max(count);
+            total = total.saturating_add(*count);
         }
+        let most = counts.iter().copied().max().unwrap_or(0);
         if let Some(end) = self.starts.get(widen(natives)) {
             end.store(total, Ordering::Relaxed);
         }
@@ -599,39 +602,37 @@ impl ImageWork {
             self.refuse(error.code());
             return 0;
         }
-        // Second pass: each block's tapes and queue written into its case, and each form chosen
-        // its blocks before it.
-        let mut block = 0_u32;
-        for queue in 0..natives {
-            let mut cursor = 0;
-            share(
-                &tapes.tapes,
-                (device, native_of),
-                queue,
-                target,
-                |first, last| {
-                    let written = self.blocks.write(block, |case| {
-                        case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
-                        case.first = first;
-                        case.last = last;
-                    });
-                    if let Err(error) = written {
-                        self.refuse(error.code());
+        // Each block's tapes and queue written into its case, and each form chosen its blocks
+        // before it: the notes come in the order of submission, as the forms do.
+        let mut cursor = 0;
+        share(
+            &tapes.tapes,
+            (device, native_of),
+            natives,
+            target,
+            |queue, rank, first, last| {
+                let at = starts
+                    .get(widen(queue))
+                    .map_or(u32::MAX, |start| start.saturating_add(rank));
+                let written = self.blocks.write(at, |case| {
+                    case.batch = NativeBatch::empty(BatchKind::Image, NativeQueue(queue));
+                    case.first = first;
+                    case.last = last;
+                });
+                if let Err(error) = written {
+                    self.refuse(error.code());
+                }
+            },
+            |rank, before| {
+                while let Some(note) = notes.get_mut(cursor) {
+                    cursor += 1;
+                    if note.rank == rank {
+                        note.before = before;
+                        break;
                     }
-                    block += 1;
-                },
-                |rank, before| {
-                    // The notes in the order of submission, as the forms of the queue come.
-                    while let Some(note) = notes.get_mut(cursor) {
-                        cursor += 1;
-                        if note.rank == rank {
-                            note.before = before;
-                            break;
-                        }
-                    }
-                },
-            );
-        }
+                }
+            },
+        );
         if self.is_refused() { 0 } else { most }
     }
 
@@ -639,20 +640,22 @@ impl ImageWork {
     /// form when it is to ask; a form made is chosen, a closure of a block reserved from the
     /// budget (`gpu.pools.max_per_queue` − W') when it closes the current block of its queue
     /// that holds tapes, then verified, and noted in `notes`; the others are encoded in their
-    /// block and counted. The service of the module asked once when a request entered.
+    /// block and counted. The service of the module asked once when a request entered. The
+    /// words of the tapes to encode, a form chosen counting for none.
     fn choose_forms(
         &self,
         device: &GpuDevice,
         tapes: &[ImageTape],
         workers: u32,
         notes: &mut Vec<KeptNote>,
-    ) {
+    ) -> u64 {
         let queues = device.queues();
         let mut closures = self.max_per_queue.saturating_sub(workers);
         // Per native queue, whether its current block holds a tape.
         let mut open = [false; QueueRole::COUNT];
         let mut asked = false;
         let mut reencoded = 0_u64;
+        let mut words = 0_u64;
         for (rank, tape) in tapes.iter().enumerate() {
             let command = tape.command();
             if command.words() == 0 {
@@ -660,10 +663,12 @@ impl ImageWork {
             }
             let queue = queues.native(command.header().queue);
             let Some(open) = open.get_mut(widen(queue.0)) else {
+                words = words.saturating_add(command.words());
                 continue;
             };
             let ImageTape::Kept(kept) = tape else {
                 *open = true;
+                words = words.saturating_add(command.words());
                 continue;
             };
             match kept.choose(device, queue, *open, &mut closures, &mut asked) {
@@ -686,6 +691,7 @@ impl ImageWork {
                 None => {
                     reencoded += 1;
                     *open = true;
+                    words = words.saturating_add(command.words());
                 }
             }
         }
@@ -696,6 +702,7 @@ impl ImageWork {
         if asked {
             device.ask_kept_service();
         }
+        words
     }
 
     /// Encodes, for each part of `parts`, the block of that rank of each native queue.
@@ -797,15 +804,10 @@ pub(crate) fn add(sum: &mut EncodeReport, report: &EncodeReport) {
     }
 }
 
-/// The words a block of `tapes` aims at (§3.10 point 2): the words of the image divided by
-/// `workers`, rounded up, never under `floor`; `None` when the image has no word to encode. A
-/// kept form resubmitted on `device` counts for none.
-fn block_target(tapes: &[ImageTape], device: &GpuDevice, workers: u32, floor: u32) -> Option<u64> {
-    let total: u64 = tapes
-        .iter()
-        .filter(|tape| !tape.resubmitted(device))
-        .map(|tape| tape.command().words())
-        .sum();
+/// The words a block aims at (§3.10 point 2): `total`, the words of the image to encode,
+/// divided by `workers`, rounded up, never under `floor`; `None` when the image has no word to
+/// encode.
+fn block_target(total: u64, workers: u32, floor: u32) -> Option<u64> {
     (total > 0).then(|| {
         total
             .div_ceil(u64::from(workers.max(1)))
@@ -813,53 +815,75 @@ fn block_target(tapes: &[ImageTape], device: &GpuDevice, workers: u32, floor: u3
     })
 }
 
-/// Shares the tapes of the native queue `queue` in blocks (§3.10 point 3): its tapes, in the
-/// order of submission, are added to its current block while it stays under `target`. Calls
-/// `block` with the ranks of the first and of the last tape of each block, in order; returns
-/// its blocks. A tape without a word enters no block. A kept form resubmitted on the device
-/// enters none either: it closes the current block, and `form` is called with the rank of its
-/// tape and the blocks of the queue before it. One pass, no allocation.
+/// The sharing of one native queue on the way: its blocks closed, the words of its current
+/// block, and the ranks of the first and of the last tape of that block.
+#[derive(Clone, Copy, Default)]
+struct Sharing {
+    count: u32,
+    words: u64,
+    open: Option<(u32, u32)>,
+}
+
+/// Shares the tapes of the first `natives` native queues in blocks (§3.10 point 3), every
+/// queue in the same pass: the tapes of a queue, in the order of submission, are added to its
+/// current block while it stays under `target`. Calls `block` with the queue, the rank of the
+/// block in its queue, and the ranks of its first and of its last tape; returns the blocks of
+/// each queue. A tape without a word enters no block. A kept form resubmitted on the device
+/// enters none either: it closes the current block of its queue, and `form` is called with the
+/// rank of its tape and the blocks of its queue before it, in the order of submission. One
+/// pass, no allocation.
 fn share(
     tapes: &[ImageTape],
     (device, native_of): (&GpuDevice, impl Fn(&CommandTape) -> u32),
-    queue: u32,
+    natives: u32,
     target: u64,
-    mut block: impl FnMut(u32, u32),
+    mut block: impl FnMut(u32, u32, u32, u32),
     mut form: impl FnMut(u32, u32),
-) -> u32 {
-    let mut count = 0;
-    let mut words = 0_u64;
-    let mut open: Option<(u32, u32)> = None;
+) -> [u32; QueueRole::COUNT] {
+    let mut sharing = [Sharing::default(); QueueRole::COUNT];
     for (rank, image_tape) in tapes.iter().enumerate() {
         let tape = image_tape.command();
-        if tape.words() == 0 || native_of(tape) != queue {
+        let queue = native_of(tape);
+        let Some(on) = sharing
+            .get_mut(widen(queue))
+            .filter(|_| tape.words() > 0 && queue < natives)
+        else {
             continue;
-        }
+        };
         let rank = u32::try_from(rank).unwrap_or(u32::MAX);
         if image_tape.resubmitted(device) {
-            if let Some((first, last)) = open.take() {
-                block(first, last);
-                count += 1;
-                words = 0;
+            if let Some((first, last)) = on.open.take() {
+                block(queue, on.count, first, last);
+                on.count += 1;
+                on.words = 0;
             }
-            form(rank, count);
+            form(rank, on.count);
             continue;
         }
-        let (first, _) = open.unwrap_or((rank, rank));
-        open = Some((first, rank));
-        words = words.saturating_add(tape.words());
-        if words >= target {
-            block(first, rank);
-            count += 1;
-            words = 0;
-            open = None;
+        let (first, _) = on.open.unwrap_or((rank, rank));
+        on.open = Some((first, rank));
+        on.words = on.words.saturating_add(tape.words());
+        if on.words >= target {
+            block(queue, on.count, first, rank);
+            on.count += 1;
+            on.words = 0;
+            on.open = None;
         }
     }
-    if let Some((first, last)) = open {
-        block(first, last);
-        count += 1;
+    let mut counts = [0; QueueRole::COUNT];
+    for (queue, (on, count)) in sharing.iter_mut().zip(&mut counts).enumerate() {
+        if let Some((first, last)) = on.open {
+            block(
+                u32::try_from(queue).unwrap_or(u32::MAX),
+                on.count,
+                first,
+                last,
+            );
+            on.count += 1;
+        }
+        *count = on.count;
     }
-    count
+    counts
 }
 
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
