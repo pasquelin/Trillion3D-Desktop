@@ -69,7 +69,8 @@ type Ask = (u64, std::path::PathBuf);
 /// The thread of a window that reads the folders in a folder, started at the first folder it
 /// asks: where folders are asked, numbered, and where their folders come back with the number of
 /// the ask. While it reads, only the last folder asked is read next, those before it skipped. It
-/// ends once the window lets go of where folders are asked, and is joined then.
+/// ends once the window lets go of it, at the end of the folder it reads, without the window
+/// waiting for it.
 #[derive(Debug)]
 struct ReaderThread {
     asks: Option<Sender<Ask>>,
@@ -117,11 +118,15 @@ impl ReaderThread {
 }
 
 impl Drop for ReaderThread {
-    /// Lets go of where folders are asked, then joins the thread: it ends at the end of the folder
-    /// it reads, if any.
+    /// Lets go of where folders are asked, and never waits for the thread: a folder on a slow or
+    /// silent disk would hold the loop as long. The thread already ended is joined; the one still
+    /// reading is let go, and ends alone at the end of its folder: where its folders come back is
+    /// gone once this is, so it then reads no other folder asked and does not wake the loop; it
+    /// holds nothing of the window.
     fn drop(&mut self) {
         self.asks = None;
         if let Some(thread) = self.thread.take()
+            && thread.is_finished()
             && thread.join().is_err()
         {
             eprintln!("p2-apercu: the reader of the folders stopped on an error");
@@ -207,7 +212,7 @@ impl Places {
         {
             self.reading = Some(Reading { column, number });
         } else {
-            // The thread stopped: joined, and started again at the next folder asked.
+            // The thread stopped: let go, and started again at the next folder asked.
             self.thread = None;
         }
     }
@@ -1892,6 +1897,7 @@ fn module_words(
 mod tests {
     use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn the_greyed_new_folder_and_create_of_a_new_document_say_why_in_their_bubble() {
@@ -1988,15 +1994,20 @@ mod tests {
         Places::reading(&project, home, reader)
     }
 
-    /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
-    fn settle(places: &mut Places) {
+    /// Waits, five seconds at most, until `done` says so; then fails, saying what was waited for.
+    fn until(mut done: impl FnMut() -> bool, what: &str) {
         for _ in 0..5_000 {
-            if places.take_read() {
+            if done() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("the folders were never read");
+        panic!("{what} never came");
+    }
+
+    /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
+    fn settle(places: &mut Places) {
+        until(|| places.take_read(), "the folders read");
     }
 
     #[test]
@@ -2050,19 +2061,14 @@ mod tests {
 
     /// Waits until [`LOGGED`] holds `count` entries.
     fn logged_up_to(count: usize) {
-        for _ in 0..5_000 {
-            if reads().len() >= count {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("the folders were never read");
+        until(|| reads().len() >= count, "the folders read");
     }
 
     /// The folders of a window are read by one thread of its own, off the loop; while it reads,
-    /// only the last folder chosen is read next; the window closed, the thread ends, joined.
+    /// only the last folder chosen is read next; the window closed, the thread ends its reading
+    /// alone, and reads nothing more.
     #[test]
-    fn one_thread_of_the_window_reads_only_the_last_folder_chosen_and_is_joined_at_its_closing() {
+    fn one_thread_of_the_window_reads_only_the_last_folder_chosen_and_ends_alone_at_its_closing() {
         let project = crate::panels::Project {
             name: "logged-project".to_owned(),
             root: std::path::PathBuf::from("/logged-project"),
@@ -2100,13 +2106,85 @@ mod tests {
             "one thread"
         );
         assert_ne!(threads[0], std::thread::current().id(), "off the loop");
-        // Closed while it reads: the thread is joined once its reading ends.
+        // Closed while it reads: the closing does not wait, the thread ends its reading alone.
         places.choose(0, 0);
         logged_up_to(5);
         drop(places);
+        logged_up_to(6);
         assert_eq!(
             reads().last(),
             Some(&(threads[0], read("Slow", true).0, true))
+        );
+    }
+
+    /// Whether the held folder answers: not until the test says so.
+    static HELD_ANSWERS: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    /// Wakes the reading of the held folder once [`HELD_ANSWERS`] says it answers.
+    static HELD_WOKEN: std::sync::Condvar = std::sync::Condvar::new();
+    /// Whether the reading of the held folder started.
+    static HELD_STARTED: AtomicBool = AtomicBool::new(false);
+    /// Whether the thread that read the held folder ended.
+    static HELD_THREAD_ENDED: AtomicBool = AtomicBool::new(false);
+
+    /// Says, as the thread that holds it ends, that the thread that read the held folder ended.
+    struct EndOfHeldThread;
+
+    impl Drop for EndOfHeldThread {
+        fn drop(&mut self) {
+            HELD_THREAD_ENDED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    std::thread_local! {
+        static END_OF_HELD_THREAD: EndOfHeldThread = const { EndOfHeldThread };
+    }
+
+    /// Reads no folder, as a share that does not answer: not until [`HELD_ANSWERS`] says so.
+    fn held(_: &std::path::Path) -> Vec<String> {
+        END_OF_HELD_THREAD.with(|_| ());
+        HELD_STARTED.store(true, Ordering::SeqCst);
+        if let Ok(answers) = HELD_ANSWERS.lock() {
+            let _answered = HELD_WOKEN.wait_while(answers, |answers| !*answers);
+        }
+        Vec::new()
+    }
+
+    /// Lets the held folder answer.
+    fn let_held_answer() {
+        if let Ok(mut answers) = HELD_ANSWERS.lock() {
+            *answers = true;
+        }
+        HELD_WOKEN.notify_all();
+    }
+
+    /// Closing the window while one of its folders never answers gives the hand back at once,
+    /// never waiting for the folder; the thread that reads it ends alone once it answers.
+    #[test]
+    fn closing_while_a_folder_never_answers_gives_the_hand_back_at_once() {
+        let project = crate::panels::Project {
+            name: "held-project".to_owned(),
+            root: std::path::PathBuf::from("/held-project"),
+            folders: vec!["Held".to_owned()],
+        };
+        let reader = super::Reader {
+            read: held,
+            wake: None,
+        };
+        let places = Places::reading(&project, "Held", reader);
+        until(|| HELD_STARTED.load(Ordering::SeqCst), "the held reading");
+        let (closed, closing) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            drop(places);
+            let _ = closed.send(());
+        });
+        let given_back = closing.recv_timeout(std::time::Duration::from_secs(2));
+        // Answered however the closing went, so that a closing that waits ends too.
+        let_held_answer();
+        assert!(closer.join().is_ok());
+        assert!(given_back.is_ok(), "the closing waited for the folder");
+        until(
+            || HELD_THREAD_ENDED.load(Ordering::SeqCst),
+            "the end of the thread that read the held folder",
         );
     }
 
