@@ -576,8 +576,10 @@ impl GpuDevice {
     /// tests and the stop only. A value reached already returns at once. Otherwise the wait
     /// takes a place of the box of the waits for a value, apart from the arms of the image, and
     /// the watcher wakes it once the value is reached or its deadline passed, then gives its
-    /// place back; a wake without cause rereads the value. A device without a watcher arms
-    /// nothing: the wait gives the value reached, or its deadline. Never on the path of an image.
+    /// place back; a wake without cause rereads the value. A device without a watcher that
+    /// serves arms nothing: the wait looks at the value again at least every
+    /// `gpu.watch.hang_ms`, and gives the value reached, or its deadline. Never on the path of an
+    /// image.
     ///
     /// # Errors
     ///
@@ -637,7 +639,14 @@ impl GpuDevice {
                     reached,
                 });
             };
-            thread::park_timeout(left);
+            // Without a watcher that serves it, no one wakes the wait: it looks again at least
+            // every `gpu.watch.hang_ms`.
+            let slice = if self.watch.served() {
+                left
+            } else {
+                left.min(Duration::from_nanos(shared.hang().0))
+            };
+            thread::park_timeout(slice);
         }
     }
 
@@ -715,6 +724,14 @@ impl GpuDevice {
 }
 
 impl WatchShared {
+    /// How long one wait of the watcher lasts at most now, `gpu.watch.hang_ms`; and one sleep of
+    /// a wait of a tool no watcher serves.
+    fn hang(&self) -> NanoDuration {
+        // Relaxed: a value of a setting, read once per wait.
+        let hang = u64::from(self.hang_ms.load(Ordering::Relaxed));
+        NanoDuration(hang.saturating_mul(NANOS_PER_MS))
+    }
+
     /// The deadline of a wait of `timeout` from now, on the monotonic clock of the standard
     /// library.
     ///
@@ -809,9 +826,7 @@ fn watch(
             shared.idle.store(false, Ordering::SeqCst);
             continue;
         }
-        // Relaxed: a value of a setting, read alone.
-        let hang = u64::from(shared.hang_ms.load(Ordering::Relaxed));
-        let mut timeout = NanoDuration(hang.saturating_mul(NANOS_PER_MS));
+        let mut timeout = shared.hang();
         // At most until the nearest deadline of a wait of a tool: its place is given back at
         // its deadline, never later.
         if let Some(nearest) = nearest {
@@ -988,7 +1003,7 @@ mod tests {
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
     use crate::settings::watch::{
-        GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, WatchOptions,
+        GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
     };
 
     type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -1384,7 +1399,7 @@ mod tests {
     #[test]
     fn a_watcher_that_ends_lets_go_of_its_waits() -> Outcome {
         let scheduler = scheduler()?;
-        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let device = watched(&options(1, HANG_MS_LOWEST), &scheduler)?;
         let point = submitted(&device);
         let tool = {
             let device = Arc::clone(&device);
@@ -1402,6 +1417,27 @@ mod tests {
         assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(()));
         drop(device);
         scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_wait_no_watcher_serves_sees_its_value_within_a_hang() -> Outcome {
+        // No watcher: no one wakes the wait; it looks again every `gpu.watch.hang_ms`, and sees
+        // its value reached long before its deadline.
+        let device = Arc::new(device(&options(1, HANG_MS_LOWEST)));
+        let point = submitted(&device);
+        let tool = {
+            let device = Arc::clone(&device);
+            thread::spawn(move || {
+                let start = Instant::now();
+                (device.wait_until(point, nanos(BOUND)), start.elapsed())
+            })
+        };
+        thread::sleep(SHORT);
+        reach(&device, point);
+        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert_eq!(result, Ok(()));
+        assert!(took < BOUND / 2, "seen within a hang: {took:?}");
         Ok(())
     }
 
