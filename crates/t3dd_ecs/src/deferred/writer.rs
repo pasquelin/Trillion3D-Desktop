@@ -520,8 +520,8 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        let quiet = self.deferred.quiet();
-        if writer.waits(quiet) {
+        let points = self.deferred.points();
+        if writer.waits(points) {
             return Err(EcsError::Busy);
         }
         let mut cases = writer.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -532,7 +532,7 @@ impl WorldCells {
         writer.round.fetch_add(1, Ordering::AcqRel);
         // Open, not written: a round that records nothing makes no work for the point of
         // application, which reads only `DeferredCells::waiting`.
-        writer.opened.store(quiet, Ordering::Release);
+        writer.opened.store(points, Ordering::Release);
         writer.state.store(round::OPEN, Ordering::Release);
         Ok(())
     }
@@ -556,7 +556,7 @@ impl WorldCells {
             .map_err(|_| EcsError::Busy)?;
         // A writer retired, or its place given to another: `Stale`, never another's writer.
         let writer = table.live(writer)?;
-        if !writer.in_round(self.deferred.quiet()) {
+        if !writer.in_round(self.deferred.points()) {
             return Err(EcsError::Busy);
         }
         let lane = writer

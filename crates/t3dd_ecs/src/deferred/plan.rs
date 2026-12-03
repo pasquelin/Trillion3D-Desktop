@@ -12,8 +12,9 @@
 //! closes the rounds left empty) and hands on the moves an immediate change left: no cell of
 //! the stores is borrowed, no writer walked, nothing allocated. A point where something waits
 //! begins a change of the stores, borrows the layouts, the table of the entities and the index
-//! of the identities, and walks every writer in the order of the systems and, for each whose
-//! round is open, every block of its round; its end borrows the log of each lane of the
+//! of the identities, and walks, in the order of the systems, the writers whose round is
+//! written, every block of each; it closes the rounds left empty by counting itself, as a
+//! quiet point does, without walking them. Its end borrows the log of each lane of the
 //! writers applied and empties the queues those lanes filled, none other. The hooks add to
 //! it, unplugged, one boolean (the mode of authority) and two options (the check of the
 //! records, the sinks) per application; a lane writes nothing shared.
@@ -513,12 +514,12 @@ struct Planner<'a> {
 
 impl World {
     /// The node of plan: plans every record waiting in the lanes of the writers whose round
-    /// is open, in the order of the key, and leaves the steps of each store. `Busy` when a
+    /// is written, in the order of the key, and leaves the steps of each store. `Busy` when a
     /// cell is borrowed elsewhere (a defect of ordering, never a race).
     ///
     /// A point where nothing waits has no plan (docs/design/ecs.md §5): one read of
     /// `DeferredCells::waiting`, and the point ends. It closes the rounds begun and left
-    /// empty by counting itself among the quiet points, marks where the step is, and gives
+    /// empty by counting itself among the points passed, marks where the step is, and gives
     /// the observers the moves an earlier change left them; it borrows no cell, walks no
     /// writer, and its node "entities and log" ends at its first read.
     pub(crate) fn plan_application(&mut self) -> Result<(), EcsError> {
@@ -530,11 +531,7 @@ impl World {
         // shared. No task writes it meanwhile (the node is exclusive): taken down below by a
         // store, not an exchange.
         if !deferred.waiting.load(Ordering::Acquire) {
-            // The count, written by this exclusive node alone: a load and a store.
-            let quiet = deferred.quiet_points.load(Ordering::Acquire);
-            deferred
-                .quiet_points
-                .store(quiet.wrapping_add(1), Ordering::Release);
+            deferred.pass_point();
             if self.step.is_some() {
                 // Nothing of the nodes before it waits: an abandon keeps them.
                 self.apply.point_in_step = Some(self.version);
@@ -846,19 +843,23 @@ impl ReplaySource for NodeSource<'_> {
 }
 
 impl Planner<'_> {
-    /// Plans every writer whose round is open, in the order of the systems, its blocks in
-    /// order.
+    /// Plans every writer whose round is written, in the order of the systems, its blocks in
+    /// order. A round left `OPEN` holds nothing (a record or a refusal writes it): it is not
+    /// walked, and the point closes it by counting itself once every writer is reached.
     fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
-        let quiet = self.cells.deferred.quiet();
+        let points = self.cells.deferred.points();
         for (at, &id) in table.order.iter().enumerate() {
             let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
                 continue;
             };
-            if !writer.in_round(quiet) {
+            if writer.state.load(Ordering::Acquire) != round::WRITTEN {
                 continue;
             }
             let current = writer.round.load(Ordering::Acquire);
-            let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+            let Ok(cases) = writer.cases.try_borrow() else {
+                close_open_before(table, at);
+                return Err(EcsError::Busy);
+            };
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
@@ -908,17 +909,21 @@ impl Planner<'_> {
             if outcome.is_err() {
                 // The writers left are not reached: they wait for the next application, never
                 // refused; in a step abandoned, their systems are taken back and play them
-                // again (amendment 24 point 20).
+                // again (amendment 24 point 20). Those whose round is open count, read at the
+                // points passed before this one, which is not counted.
                 self.first_not_reached = table
                     .order
                     .iter()
                     .skip(at.saturating_add(1))
                     .filter_map(|&next| table.writers.get(usize::try_from(next).ok()?))
-                    .find(|next| next.in_round(quiet))
+                    .find(|next| next.in_round(points))
                     .map(|next| next.system);
+                close_open_before(table, at);
                 return outcome;
             }
         }
+        // Every writer reached: the rounds left open close.
+        self.cells.deferred.pass_point();
         Ok(())
     }
 
@@ -2828,6 +2833,23 @@ fn lane_slot<R>(
     f(slot)
 }
 
+/// The rounds left `OPEN` of the writers before the one at `at` in the order, closed: a plan
+/// stopped at `at` passed them, the writers after it are not reached and stay as they are,
+/// the point not being counted. Only when a plan stops.
+#[cold]
+fn close_open_before(table: &WriterTable, at: usize) {
+    let passed = table
+        .order
+        .iter()
+        .take(at)
+        .filter_map(|&id| table.writers.get(usize::try_from(id).ok()?));
+    for writer in passed {
+        if writer.state.load(Ordering::Acquire) == round::OPEN {
+            writer.state.store(round::IDLE, Ordering::Release);
+        }
+    }
+}
+
 /// The items `start..start + count` of a lane.
 fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsError> {
     let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
@@ -3046,6 +3068,67 @@ mod tests {
         assert_eq!(world.end_application(false)?.refused, 1);
         assert_eq!(world.write_queued_now()?.created, 1);
         assert_eq!(world.status()?.entities, 1);
+        Ok(())
+    }
+
+    /// Begins a round of `writer` and writes its block with nothing: left open.
+    fn left_open(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})
+    }
+
+    /// A point with something waiting applies the writers whose round is written, and closes
+    /// the round another left open without walking it: that writer begins again at once.
+    #[test]
+    fn a_full_point_closes_the_rounds_left_open() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(2)?;
+        left_open(&mut world, writers[0])?;
+        create_one(&mut world, writers[1])?;
+        assert_eq!(world.begin_writes(writers[0], 1), Err(EcsError::Busy));
+        assert_eq!(world.write_queued_now()?.created, 1);
+        world.begin_writes(writers[0], 1)?;
+        Ok(())
+    }
+
+    /// A plan stopped on its way, in a step: the round left open before the writer it stopped
+    /// in is closed, as the plan passed it; the one after is not reached and stays open, and
+    /// the systems taken back if the step is abandoned start from its own (amendment 24
+    /// point 20), not from the next written.
+    #[test]
+    fn a_plan_stopped_resumes_from_the_first_round_open_it_did_not_reach() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(4)?;
+        let start = 10;
+        world.open_step_untimed(crate::change::VersionRange {
+            start: crate::change::WorldVersion(start),
+            end: crate::change::WorldVersion(start + 8),
+        })?;
+        world.enter_node(crate::change::WorldVersion(start + 6))?;
+        left_open(&mut world, writers[0])?;
+        create_one(&mut world, writers[1])?;
+        left_open(&mut world, writers[2])?;
+        create_one(&mut world, writers[3])?;
+        let cells = Arc::clone(&world.cells);
+        {
+            // The lane of the second writer read elsewhere: the plan stops in it.
+            let table = cells
+                .deferred
+                .writers
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            let _read = table
+                .live(writers[1])?
+                .lanes
+                .first()
+                .ok_or(EcsError::NoSuchRow)?
+                .log
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
+        }
+        // The third writer's system, of rank 3: the first not reached.
+        assert_eq!(world.apply.point_in_step, Some(start + 3));
+        world.begin_writes(writers[0], 1)?;
+        assert_eq!(world.begin_writes(writers[2], 1), Err(EcsError::Busy));
         Ok(())
     }
 

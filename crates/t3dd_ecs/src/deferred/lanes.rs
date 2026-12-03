@@ -408,8 +408,8 @@ pub(crate) mod round {
     /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
     pub(crate) const APPLIED: u32 = 2;
     /// Fixed (structure): a round begun, nothing recorded in it yet. Open until the next point
-    /// of application; past a point that had nothing to apply, it is at rest, as `IDLE`
-    /// (`Writer::in_round`). The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
+    /// of application; past it, at rest, as `IDLE` (`Writer::in_round`), without the point
+    /// walking it. The fourth state, after `IDLE`, `WRITTEN` and `APPLIED`.
     pub(crate) const OPEN: u32 = 3;
 }
 
@@ -428,33 +428,33 @@ pub(crate) struct Writer {
     pub(crate) round: AtomicU32,
     /// `round::IDLE`, `OPEN`, `WRITTEN` or `APPLIED`.
     pub(crate) state: AtomicU32,
-    /// The count of the quiet points of application (`DeferredCells::quiet_points`) when its
-    /// round was begun: a round left `OPEN` is open only while no quiet point passed since.
+    /// The count of the points of application passed (`DeferredCells::points_passed`) when
+    /// its round was begun: a round left `OPEN` is open only while no point passed since.
     pub(crate) opened: AtomicU64,
     /// Whether a command was sent this round: its lanes wait for the boundary.
     pub(crate) sent: AtomicBool,
 }
 
 impl Writer {
-    /// Its state, read once: a round left `OPEN` that a quiet point closed reads `IDLE`.
-    /// `quiet` is the count of the quiet points (`DeferredCells::quiet_points`).
-    fn state_at(&self, quiet: u64) -> u32 {
+    /// Its state, read once: a round left `OPEN` that a point closed reads `IDLE`. `points` is
+    /// the count of the points passed (`DeferredCells::points_passed`).
+    fn state_at(&self, points: u64) -> u32 {
         match self.state.load(Ordering::Acquire) {
-            round::OPEN if self.opened.load(Ordering::Acquire) != quiet => round::IDLE,
+            round::OPEN if self.opened.load(Ordering::Acquire) != points => round::IDLE,
             state => state,
         }
     }
 
     /// Whether its round is open: records that wait for a point of application, or a round
     /// begun since the last point with nothing recorded yet.
-    pub(crate) fn in_round(&self, quiet: u64) -> bool {
-        matches!(self.state_at(quiet), round::WRITTEN | round::OPEN)
+    pub(crate) fn in_round(&self, points: u64) -> bool {
+        matches!(self.state_at(points), round::WRITTEN | round::OPEN)
     }
 
     /// Whether it waits for something: its round open (`in_round`), or the boundary for the
     /// commands it sent.
-    pub(crate) fn waits(&self, quiet: u64) -> bool {
-        match self.state_at(quiet) {
+    pub(crate) fn waits(&self, points: u64) -> bool {
+        match self.state_at(points) {
             round::WRITTEN | round::OPEN => true,
             round::APPLIED => self.sent.load(Ordering::Acquire),
             _ => false,
@@ -462,9 +462,9 @@ impl Writer {
     }
 
     /// Whether it is at rest, with nothing in its lanes: `IDLE`, or a round left empty that a
-    /// quiet point closed.
-    fn at_rest(&self, quiet: u64) -> bool {
-        self.state_at(quiet) == round::IDLE
+    /// point closed.
+    fn at_rest(&self, points: u64) -> bool {
+        self.state_at(points) == round::IDLE
     }
 }
 
@@ -524,10 +524,11 @@ pub(crate) struct DeferredCells {
     /// it, raised again by a plan stopped on its way. Down, the point has nothing to apply and
     /// its plan ends at this one read (docs/design/ecs.md §5).
     pub(crate) waiting: AtomicBool,
-    /// The count of the quiet points of application: those that had nothing to apply. Each
-    /// closes the rounds begun before it and left empty (`Writer::in_round`), without a walk
-    /// of the writers. Written by the plan alone, in its exclusive node.
-    pub(crate) quiet_points: AtomicU64,
+    /// The count of the points of application passed: a quiet point, or a plan that reached
+    /// every writer. Each closes the rounds begun before it and left empty
+    /// (`Writer::in_round`), without a walk of them. Written by the plan alone, in its
+    /// exclusive node.
+    pub(crate) points_passed: AtomicU64,
 }
 
 impl DeferredCells {
@@ -545,13 +546,21 @@ impl DeferredCells {
             version: core::sync::atomic::AtomicU64::new(0),
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
             waiting: AtomicBool::new(false),
-            quiet_points: AtomicU64::new(0),
+            points_passed: AtomicU64::new(0),
         }
     }
 
-    /// The count of the quiet points of application (`quiet_points`).
-    pub(crate) fn quiet(&self) -> u64 {
-        self.quiet_points.load(Ordering::Acquire)
+    /// The count of the points of application passed (`points_passed`).
+    pub(crate) fn points(&self) -> u64 {
+        self.points_passed.load(Ordering::Acquire)
+    }
+
+    /// Counts one more point passed: the rounds left `OPEN` before it close. By the plan
+    /// alone, in its exclusive node: a load and a store.
+    pub(crate) fn pass_point(&self) {
+        let points = self.points();
+        self.points_passed
+            .store(points.wrapping_add(1), Ordering::Release);
     }
 
     /// Whether the values of the type `key` may hold a reference to an entity.
@@ -584,9 +593,9 @@ impl DeferredCells {
             return 0;
         };
         let mut given_back = 0_u64;
-        let quiet = self.quiet();
+        let points = self.points();
         for writer in &table.writers {
-            if !writer.at_rest(quiet) {
+            if !writer.at_rest(points) {
                 continue;
             }
             for lane in &writer.lanes {
@@ -646,8 +655,8 @@ impl DeferredCells {
         let Ok(table) = self.writers.try_borrow() else {
             return true;
         };
-        let quiet = self.quiet();
-        let waits = table.writers.iter().any(|writer| writer.waits(quiet));
+        let points = self.points();
+        let waits = table.writers.iter().any(|writer| writer.waits(points));
         waits
             || self
                 .store_ops
@@ -869,13 +878,13 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        let quiet = self.cells.deferred.quiet();
+        let points = self.cells.deferred.points();
         let WriterTable { writers, order, .. } = &mut *table;
         for (at, writer) in writers.iter_mut().enumerate() {
             if writer.system == RETIRED
                 || writer.graph != graph
                 || keep(writer.system)
-                || writer.waits(quiet)
+                || writer.waits(points)
             {
                 continue;
             }
