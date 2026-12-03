@@ -343,6 +343,29 @@ enum StepsRule {
     Hold,
 }
 
+/// What `launch_tracks` reads of a track at home, in one search and one look at its input, for
+/// its lot of steps in the same cycle.
+#[derive(Clone, Copy, Debug)]
+struct HomeRead {
+    /// Whether its last lot was a lot of service.
+    served_last: bool,
+    /// What its input says, if it is a lot of a track.
+    lot: Option<LotRead>,
+}
+
+/// What `launch_tracks` reads of the input of a track at home.
+#[derive(Clone, Copy, Debug)]
+struct LotRead {
+    /// It asks for its lot of service (`TrackLot::wants_service`).
+    wants_service: bool,
+    /// Its lot of service is asked again once its retry is due (`TrackLot::wait_retry`).
+    wait_retry: bool,
+    /// It asks for its lot of service, for any reason (`TrackLot::asks_service`).
+    asks_service: bool,
+    /// Its mailbox holds buffers.
+    mail: bool,
+}
+
 /// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
 /// in lockstep that plays, the beats in `external`; otherwise its own schedule.
 #[derive(Clone, Copy)]
@@ -499,11 +522,23 @@ fn track_lot(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut TrackLot> {
     carrier.as_mut()?.as_any_mut().downcast_mut::<TrackLot>()
 }
 
-/// Whether the mailbox of the lot in `carrier`, at home, holds buffers, `seen` keeping what was
-/// read: read once, at its first use.
+/// What a track at home, without a lot of service to launch now, may play: nothing while its
+/// lot asks for its service, which comes first, unless its last lot was a lot of service (§3.8:
+/// the next service then comes after its steps); the main track held back that way
+/// (`main_held`) plays a lot of no step when its mailbox is not empty, so that its own buffers
+/// never hold its service for ever. Nothing without its input.
 #[inline]
-fn mail_waits(seen: &mut Option<bool>, carrier: &mut Option<Box<dyn RunInput>>) -> bool {
-    *seen.get_or_insert_with(|| track_lot(carrier).is_some_and(|lot| !lot.mailbox.is_empty()))
+fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
+    let Some(lot) = home.lot else {
+        return StepsRule::Hold;
+    };
+    if !lot.asks_service || (home.served_last && !main_held) {
+        StepsRule::Play
+    } else if main_held && lot.mail {
+        StepsRule::MailOnly
+    } else {
+        StepsRule::Hold
+    }
 }
 
 /// Sets the track whose lot of steps `entry` waits on, `waiting` counting the tracks that wait
@@ -2207,26 +2242,6 @@ impl FrameConductor {
             .is_some_and(|entry| entry.flight.is_none() && entry.carrier.is_some())
     }
 
-    /// What `track`, at home and without a lot of service to launch now, may play:
-    /// nothing while its lot asks for its service, which comes
-    /// first, unless its last lot was a lot of service (§3.8: the next service then comes
-    /// after its steps); the main track held back that way plays a lot of no step when its
-    /// mailbox is not empty, so that its own buffers never hold its service for ever.
-    fn steps_rule(&mut self, track: TrackId) -> StepsRule {
-        let main_held = self.main_steps_held && self.main_track == Some(track);
-        let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
-        let Some(lot) = self.lot_home(track) else {
-            return StepsRule::Hold;
-        };
-        if !lot.asks_service() || (served_last && !main_held) {
-            StepsRule::Play
-        } else if main_held && !lot.mailbox.is_empty() {
-            StepsRule::MailOnly
-        } else {
-            StepsRule::Hold
-        }
-    }
-
     /// Takes back every lot that came back.
     fn take_back(
         &mut self,
@@ -3162,15 +3177,6 @@ impl FrameConductor {
             };
             place += 1;
             let track = TrackId::from_raw(raw);
-            // At home: no lot in flight, its input here; what the loop reads of its entry, read
-            // in one search.
-            let Some((costs_seen, retry_at, served_last)) = self
-                .entry(track)
-                .filter(|entry| entry.flight.is_none() && entry.carrier.is_some())
-                .map(|entry| (entry.costs_seen, entry.retry_at, entry.served_last))
-            else {
-                continue;
-            };
             if self.port_flight >= port_room {
                 continue;
             }
@@ -3180,14 +3186,35 @@ impl FrameConductor {
             // another track, and only while its service carries node S2's own (the settings
             // service and the state of the global commands placed): without them no pass
             // serves the work, and each cycle would launch a lot for nothing.
-            let global = is_main
+            let reads_global = is_main
                 && self
                     .main_load
                     .as_deref()
-                    .is_some_and(|load| load.global.is_some() && load.settings.is_some())
-                && self
-                    .track_lot(track)
-                    .is_some_and(|lot| lot.boundary.global_wake_taken());
+                    .is_some_and(|load| load.global.is_some() && load.settings.is_some());
+            // At home: no lot in flight, its input here; what the loop and its lot of steps read
+            // of its entry and of its input, read in one search and one look at the input.
+            let Some((costs_seen, retry_at, home, global)) = entry_in(&mut self.entries, track)
+                .filter(|entry| entry.flight.is_none() && entry.carrier.is_some())
+                .map(|entry| {
+                    let lot = track_lot(&mut entry.carrier);
+                    let global = reads_global
+                        && lot
+                            .as_deref()
+                            .is_some_and(|lot| lot.boundary.global_wake_taken());
+                    let home = HomeRead {
+                        served_last: entry.served_last,
+                        lot: lot.map(|lot| LotRead {
+                            wants_service: lot.wants_service,
+                            wait_retry: lot.wait_retry,
+                            asks_service: lot.asks_service(),
+                            mail: !lot.mailbox.is_empty(),
+                        }),
+                    };
+                    (entry.costs_seen, entry.retry_at, home, global)
+                })
+            else {
+                continue;
+            };
             let mut demand = services.pending(track);
             if global {
                 demand = demand.with(ServiceDemand::COMMANDS);
@@ -3199,8 +3226,8 @@ impl FrameConductor {
             // after a refused installation, goes once its retry is due, as a lot refused does:
             // never in a loop. Asked for any other reason, or by the facade, it goes all the same.
             // The retry is looked at only for a lot asked again that way.
-            let (asks, retries) = self
-                .lot_home(track)
+            let (asks, retries) = home
+                .lot
                 .map_or((false, false), |lot| (lot.wants_service, lot.wait_retry));
             let retry = retries && !retry_at.is_some_and(|retry| retry.holds(now));
             let wants = costs_stale || asks || retry;
@@ -3240,8 +3267,8 @@ impl FrameConductor {
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next.
-            if wanted && served_last {
-                match self.launch_steps(track, now, master_image, report) {
+            if wanted && home.served_last {
+                match self.launch_steps(track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
                     StepsLaunch::Left | StepsLaunch::QueueFull => continue,
@@ -3252,7 +3279,7 @@ impl FrameConductor {
             if wanted {
                 self.launch_service(scheduler, services, track, demand, reasons, report);
             } else {
-                self.launch_steps(track, now, master_image, report);
+                self.launch_steps(track, now, master_image, home, report);
             }
         }
     }
@@ -3560,15 +3587,18 @@ impl FrameConductor {
     /// Launches the lot of steps of `track`, if steps are due and it may (`steps_rule`, the one
     /// rule of the fixed and of the variable steps); when the rule says so, a lot of no step
     /// that empties its mailbox, if it is not empty. `master_image`: the number of the next image
-    /// of the phase master, if there is a stage.
+    /// of the phase master, if there is a stage; `home`: what `launch_tracks` read of the track
+    /// at home in this cycle, nothing having moved it since.
     fn launch_steps(
         &mut self,
         track: TrackId,
         now: Nanos,
         master_image: Option<u64>,
+        home: HomeRead,
         report: &mut CycleReport,
     ) -> StepsLaunch {
-        let mail_only = match self.steps_rule(track) {
+        let main_held = self.main_steps_held && self.main_track == Some(track);
+        let mail_only = match steps_rule(main_held, home) {
             StepsRule::Play => false,
             StepsRule::MailOnly => true,
             StepsRule::Hold => return StepsLaunch::Nothing,
@@ -3594,21 +3624,21 @@ impl FrameConductor {
             say_reloaded(track, entry, &mut self.reloaded);
             reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
-        // Whether its mailbox holds buffers: read where it decides, never for a track awake whose
-        // steps are not due; nothing here moves the buffers of the mailbox.
-        let mut mailbox = None;
+        // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
+        // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
+        let mail = home.lot.is_some_and(|lot| lot.mail);
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left.
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
             _ if mail_only => {
-                if !mail_waits(&mut mailbox, &mut entry.carrier) {
+                if !mail {
                     return StepsLaunch::Nothing;
                 }
                 false
             }
-            TrackState::Paused { .. } if mail_waits(&mut mailbox, &mut entry.carrier) => false,
+            TrackState::Paused { .. } if mail => false,
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
                 // Read for a track in pause only.
@@ -3627,7 +3657,7 @@ impl FrameConductor {
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
                 // calls in its table, played at its next boundary. Read for a track asleep only.
                 if !reached
-                    && !mail_waits(&mut mailbox, &mut entry.carrier)
+                    && !mail
                     && !track_lot(&mut entry.carrier)
                         .is_some_and(|lot| lot.boundary.calls_waiting(track))
                 {
@@ -3735,7 +3765,7 @@ impl FrameConductor {
                 }
                 block(entry, &mut self.blocked, Blocked::Room);
             }
-            if !calls && !mail_waits(&mut mailbox, &mut entry.carrier) {
+            if !calls && !mail {
                 return StepsLaunch::Nothing;
             }
             None
