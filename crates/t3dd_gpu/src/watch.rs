@@ -1725,9 +1725,17 @@ mod tests {
     }
 
     /// Three values submitted on the main queue and held by the card; the watcher in its wait
-    /// for the highest, which it publishes.
+    /// for the highest, which it publishes. The three are submitted before one arm of the
+    /// highest: an arm of each would let the watcher take a lower one first, and wait for it
+    /// until a hang.
     fn three_held(device: &GpuDevice) -> [TimelinePoint; 3] {
-        let points = [submitted(device), submitted(device), submitted(device)];
+        let main = device.queues().native(QueueRole::Main);
+        let submit = || TimelinePoint {
+            role: QueueRole::Main,
+            value: reference(device).simulate_submission(main),
+        };
+        let points = [submit(), submit(), submit()];
+        device.arm_submitted(main, points[2].value);
         let awaits_highest =
             until(|| reference(device).is_waiting() && publishes(device, points[2]));
         assert!(awaits_highest, "the watcher waits for the highest value");
