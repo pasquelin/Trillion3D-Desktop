@@ -1237,13 +1237,17 @@ mod set {
     #[event_topic(name = "gpu.memory.pressure_changed")]
     pub(crate) type PressureChanged = GpuEventWords;
 
-    /// Empty blocks of the device's own heaps were given back.
+    /// Empty blocks of the device's own heaps, or the bytes of its grown upload ring, were given
+    /// back.
     ///
     /// Once per service point for the trim of a critical pressure, and once for all the trims
     /// of `gpu.memory.trim` since the service point before: the bytes given back (once every
     /// queue passed them), the blocks whose destruction was refused (those of the last trim of
     /// the command, which takes again every block refused before it), and whether the command
-    /// asked it.
+    /// asked it. For the command, the bytes given back also count those of the upload ring
+    /// brought back to the size of its setting at this service point; that return sends the
+    /// event even when no block was given back, and a return the realization refused counts
+    /// nothing.
     #[event_topic(name = "gpu.memory.trimmed")]
     pub(crate) type Trimmed = GpuEventWords;
 
