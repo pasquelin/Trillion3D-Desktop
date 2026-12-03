@@ -499,20 +499,16 @@ fn refused_at_queue(code: ErrorCode) -> CommandError {
     )
 }
 
-/// The texels of `what`, a whole level of a texture, as rows of red, green, blue and alpha of
-/// eight bits, from `tight`, its rows tight in its format.
-///
-/// # Errors
-///
-/// `gpu.invalid_description` for a format a PNG file of eight bits does not hold.
-fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> Result<Vec<u8>, GpuError> {
-    png_holds(format)?;
+/// The texels of a whole level of a texture of `format`, one a PNG file of eight bits holds
+/// ([`png_holds`], checked before), as rows of red, green, blue and alpha of eight bits, from
+/// `tight`, its rows tight in its format: the channels swapped in place for `bgra8_unorm`.
+fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> Vec<u8> {
     if format == TextureFormat::Bgra8Unorm {
         for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
             texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
         }
     }
-    Ok(tight)
+    tight
 }
 
 /// Whether a PNG file of eight bits holds the texels of `format`.
@@ -561,7 +557,7 @@ pub(crate) fn texture_png(
     // Refused before the ring is made.
     png_holds(format).map_err(|error| gpu_refusal(&error))?;
     let tight = read_tight(device, what, until)?;
-    let rgba = rgba_of(format, tight).map_err(|error| gpu_refusal(&error))?;
+    let rgba = rgba_of(format, tight);
     let png = png_file(extent, &rgba)
         .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))?;
     Ok((png, extent))
