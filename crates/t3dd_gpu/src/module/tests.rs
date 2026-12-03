@@ -2991,6 +2991,10 @@ mod objects_served {
                 refused_blocks: 0,
             }
         );
+        // A second trim before the service point: the ring is asked already, its bytes are
+        // counted once.
+        let twice: TrimReport = gate.result(&mut running.world, TRIM, "{}")?;
+        assert_eq!(twice, TrimReport::default(), "the ring counted once");
         assert!(running.asked());
         running.lot();
         assert_eq!(ring.region_bytes(), set, "back to the size of its setting");

@@ -1252,7 +1252,9 @@ mod set {
                     (device.trim(false), device.upload_ring().trimmable_bytes())
                 })?;
                 // The grown upload ring goes back to the size of its setting at the service
-                // point; its bytes are given back as those of the blocks.
+                // point; its bytes are given back as those of the blocks, counted by the trim
+                // that asks it alone: a trim while it is asked already gives none of them.
+                let ring = if state.asked.ring_trim { 0 } else { ring };
                 let report = TrimReport {
                     given_back_bytes: report.given_back_bytes.saturating_add(ring),
                     ..report
@@ -1283,12 +1285,22 @@ mod set {
     /// call, never a promise.
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (bytes, blocks, ring) = observe_device(ctx, |device| {
-            let bytes = device.trim(true).given_back_bytes;
-            let block = device.objects.blocks.block_bytes();
-            let ring = device.upload_ring().trimmable_bytes();
-            Ok((bytes, bytes.checked_div(block).unwrap_or(0), ring))
-        })?;
+        let (bytes, blocks, ring) = ctx
+            .with_module_state::<GpuState, _>(|state| {
+                // The ring asked to go back already: the call would count none of its bytes.
+                let asked = state.asked.ring_trim;
+                on_device(state, |device| {
+                    let bytes = device.trim(true).given_back_bytes;
+                    let block = device.objects.blocks.block_bytes();
+                    let ring = if asked {
+                        0
+                    } else {
+                        device.upload_ring().trimmable_bytes()
+                    };
+                    Ok::<_, CommandError>((bytes, bytes.checked_div(block).unwrap_or(0), ring))
+                })?
+            })
+            .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
         Ok(Plan {
             summary: format!(
                 "{bytes} bytes in {blocks} empty blocks and {ring} bytes of the grown upload ring would be given back; a refusal is known only at the call"
