@@ -2377,22 +2377,18 @@ impl Planner<'_> {
         }
         let archetype = location.archetype;
         if self.clearing != Some(archetype) {
-            self.copy_columns(archetype, false)?;
             let last = self.change.last_of(archetype, location.row)?;
-            for at in 0..self.st.from_columns.len() {
-                let key = self.st.from_columns[at];
-                self.op(
-                    cx,
-                    key,
-                    StoreOp::Take {
-                        from: archetype,
-                        hole: location.row,
-                        last,
-                        to: None,
-                        entity,
-                    },
-                )?;
-            }
+            self.op_per_column(
+                cx,
+                archetype,
+                StoreOp::Take {
+                    from: archetype,
+                    hole: location.row,
+                    last,
+                    to: None,
+                    entity,
+                },
+            )?;
             let moved = self.change.free_row(archetype, location.row, last)?;
             self.moved_one();
             if let Some(moved) = moved {
@@ -2413,6 +2409,22 @@ impl Planner<'_> {
             IndexFate::Hold => self.entities.hold(entity)?,
         }
         self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
+        Ok(())
+    }
+
+    /// Adds the step `step` to the store of each column of `archetype`, in the order of its
+    /// columns: the columns read in the graph one by one, never copied out of it.
+    fn op_per_column(
+        &mut self,
+        cx: &LaneCx<'_>,
+        archetype: ArchetypeId,
+        step: StoreOp,
+    ) -> Result<(), EcsError> {
+        let mut at = 0;
+        while let Some(&key) = self.graph.get(archetype)?.columns().get(at) {
+            self.op(cx, key, step)?;
+            at += 1;
+        }
         Ok(())
     }
 
@@ -2555,11 +2567,7 @@ impl Planner<'_> {
 
     /// Empties `archetype` at once: its layout and every column, without a move.
     fn clear_archetype(&mut self, cx: &LaneCx<'_>, archetype: ArchetypeId) -> Result<(), EcsError> {
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let key = self.st.from_columns[at];
-            self.op(cx, key, StoreOp::Clear { archetype })?;
-        }
+        self.op_per_column(cx, archetype, StoreOp::Clear { archetype })?;
         self.change.clear_layout(archetype)?;
         self.st.report.cleared_archetypes = self.st.report.cleared_archetypes.saturating_add(1);
         Ok(())
@@ -2664,18 +2672,14 @@ impl Planner<'_> {
             return Ok(false);
         }
         self.change.swap_layouts(archetype, to)?;
-        self.copy_columns(archetype, false)?;
-        for at in 0..self.st.from_columns.len() {
-            let column = self.st.from_columns[at];
-            self.op(
-                cx,
-                column,
-                StoreOp::Swap {
-                    a: archetype,
-                    b: to,
-                },
-            )?;
-        }
+        self.op_per_column(
+            cx,
+            archetype,
+            StoreOp::Swap {
+                a: archetype,
+                b: to,
+            },
+        )?;
         let entities_table = &mut self.entities;
         let moved_list = &mut self.st.moved;
         let mut result = Ok(());
