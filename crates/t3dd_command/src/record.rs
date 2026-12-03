@@ -934,6 +934,8 @@ impl ScriptRun {
     /// on that track: a mark read before one of them would free a place that action takes
     /// again, for ever. The host collects the answers it took out before it calls this.
     pub fn end(&mut self, registry: &Registry) {
+        // For a replay driven by its host; the end of a job of `script.run` handed them over
+        // already, under the lock of its inbox, and this finds nothing left.
         self.hand_over_marks(registry);
         self.person = None;
         registry.withdraw_replay(self.source.id());

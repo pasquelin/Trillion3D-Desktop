@@ -144,7 +144,8 @@ fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let runner = runner_of(&registry);
-    // Its move given, then a line refused at once that stops it, the move still to apply.
+    // Its move given, then a line that stops it: past the gate, its handler, played at once on
+    // the caller's thread, refuses an unknown player; the move is still to apply.
     let refused = "{\"call\":\"play.binding.set\",\"args\":{\"player\":40},\"track\":0}";
     let script = script_of(&[MOVE, refused]);
     for round in 1..=places(&track) + 1 {
@@ -244,7 +245,11 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
         }
     }
     assert_eq!(registry.scripts.owed_count(), 0);
-    assert_eq!(places_taken(&mut track)?, 1, "the place of the replay is held");
+    assert_eq!(
+        places_taken(&mut track)?,
+        1,
+        "the place of the replay is held"
+    );
     // Node 1 reads the mark deposited again, after what fills its queue still: the place goes.
     let inbound = registry.track(MAIN).ok_or("the track")?;
     for _ in 0..64 {
