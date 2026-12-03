@@ -899,7 +899,10 @@ fn run_turns(
                     // The last searcher found work: it wakes the next, and the rise in load
                     // follows the work.
                     stop_searching(shared, family, place, StopSearch::Found);
-                } else if marks.left_keeper() && family == Family::Service {
+                } else {
+                    // A mark is posed, and not the searching one: the role of keeper was left,
+                    // which only a worker of service takes (`park`). Nothing more to test.
+                    debug_assert!(marks.left_keeper() && family == Family::Service);
                     hand_over_time(shared, place, false);
                 }
             }
