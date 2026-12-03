@@ -1436,9 +1436,12 @@ mod tests {
         values: Rc<[Cell<bool>; 2]>,
         reads: Rc<Cell<usize>>,
         writes: Rc<Cell<usize>>,
+        /// Kept, the reference gives nothing, as one of AppKit once its object is freed; set only
+        /// by a test.
+        let_go: bool,
     }
 
-    /// The five gestures on the indices of the double; a part is never let go.
+    /// The five gestures on the indices of the double; a kept part gives nothing once let go.
     impl BarPart for DoublePart {
         type Kept = DoublePart;
 
@@ -1456,6 +1459,9 @@ mod tests {
         }
 
         fn write_kept(kept: &DoublePart, value: bool) -> bool {
+            if kept.let_go {
+                return false;
+            }
             kept.write(value);
             true
         }
@@ -1549,6 +1555,7 @@ mod tests {
                 values: Rc::clone(values),
                 reads: Rc::clone(&self.reads),
                 writes: Rc::clone(&self.writes),
+                let_go: false,
             }
         }
 
@@ -2018,10 +2025,13 @@ mod tests {
     /// the values of its own parts, each read on its own, and the two parts compared each to its
     /// own, and answers `Held { bar: Hidden, wrote: true }`; then the giving back of
     /// `release_full_screen_head` and of the drop of a head: every part of both bars has its value
-    /// from before the first call, and the bar is said given back. Red if the value read is kept
-    /// for the part shared, if the window is compared twice, if the flags of the two parts are
+    /// from before the first call, and the bar is said given back; with the same references once
+    /// the objects of one part or of both are let go, each part still giving an object is written,
+    /// and the bar is said given back while one does, not once none does. Red if the value read is
+    /// kept for the part shared, if the window is compared twice, if the flags of the two parts are
     /// crossed, if the giving back at the exit is bounded to the parts not shared, if the two
-    /// fields are crossed at the read, or if one part is read for both fields.
+    /// fields are crossed at the read, if one part is read for both fields, or if the bar is said
+    /// given back whatever its references give, or only while both give an object.
     #[test]
     fn replaced_in_part_then_given_back_gives_each_part_its_value() {
         // The case, the bar found once the part is replaced (window, content view), the parts of
@@ -2103,7 +2113,24 @@ mod tests {
             };
             assert_eq!(read.held_bar, compared, "{case}: the parts compared");
 
-            let given_back = give_whole_bar_back(double.state.held.take());
+            let held = double
+                .state
+                .held
+                .take()
+                .unwrap_or_else(|| panic!("{case}: no bar held"));
+            let kept_with =
+                |content_let_go: bool, window_let_go: bool| HiddenBar::<DoublePart, DoublePart> {
+                    content: DoublePart {
+                        let_go: content_let_go,
+                        ..held.content.clone()
+                    },
+                    window: DoublePart {
+                        let_go: window_let_go,
+                        ..held.window.clone()
+                    },
+                    before: held.before,
+                };
+            let given_back = give_whole_bar_back(Some(kept_with(false, false)));
             assert!(given_back, "{case}: the bar not said given back");
             let after = double.seen();
             assert_eq!(
@@ -2111,6 +2138,20 @@ mod tests {
                 (before.windows, before.contents),
                 "{case}: (windows ignoring the mouse, content views hidden), the head given back"
             );
+
+            // The same references once AppKit let the objects of some go: each part still giving
+            // an object is written, and the bar is said given back while one does.
+            for (content_let_go, window_let_go) in [(true, false), (false, true), (true, true)] {
+                let writes = double.writes.get();
+                let said = give_whole_bar_back(Some(kept_with(content_let_go, window_let_go)));
+                let alive = usize::from(!content_let_go) + usize::from(!window_let_go);
+                assert_eq!(
+                    (said, double.writes.get() - writes),
+                    (alive > 0, alive),
+                    "{case}: (said given back, parts written), the content view let go \
+                     {content_let_go}, the window let go {window_let_go}"
+                );
+            }
         }
     }
 
