@@ -481,6 +481,13 @@ fn track_lot(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut TrackLot> {
     carrier.as_mut()?.as_any_mut().downcast_mut::<TrackLot>()
 }
 
+/// Whether the mailbox of the lot in `carrier`, at home, holds buffers, `seen` keeping what was
+/// read: read once, at its first use.
+#[inline]
+fn mail_waits(seen: &mut Option<bool>, carrier: &mut Option<Box<dyn RunInput>>) -> bool {
+    *seen.get_or_insert_with(|| track_lot(carrier).is_some_and(|lot| !lot.mailbox.is_empty()))
+}
+
 /// The input of a stage's images, from its carrier.
 #[inline]
 fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInput> {
@@ -3463,19 +3470,21 @@ impl FrameConductor {
             say_reloaded(track, entry, &mut self.reloaded);
             reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
-        let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
+        // Whether its mailbox holds buffers: read where it decides, never for a track awake whose
+        // steps are not due; nothing here moves the buffers of the mailbox.
+        let mut mailbox = None;
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left.
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
             _ if mail_only => {
-                if !mailbox {
+                if !mail_waits(&mut mailbox, &mut entry.carrier) {
                     return StepsLaunch::Nothing;
                 }
                 false
             }
-            TrackState::Paused { .. } if mailbox => false,
+            TrackState::Paused { .. } if mail_waits(&mut mailbox, &mut entry.carrier) => false,
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
                 // Read for a track in pause only.
@@ -3491,7 +3500,7 @@ impl FrameConductor {
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
                 // calls in its table, played at its next boundary. Read for a track asleep only.
                 if !reached
-                    && !mailbox
+                    && !mail_waits(&mut mailbox, &mut entry.carrier)
                     && !track_lot(&mut entry.carrier)
                         .is_some_and(|lot| lot.boundary.calls_waiting(track))
                 {
@@ -3599,7 +3608,7 @@ impl FrameConductor {
                 }
                 entry.blocked = Blocked::Room;
             }
-            if !mailbox && !calls {
+            if !calls && !mail_waits(&mut mailbox, &mut entry.carrier) {
                 return StepsLaunch::Nothing;
             }
             None
