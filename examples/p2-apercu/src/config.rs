@@ -998,6 +998,10 @@ impl Config {
         {
             self.items.insert(at + 1, Item::Conflict);
         }
+        // The width of a control holds for one look and one text: measured once for them.
+        if self.laid_for.as_ref() != Some(look) {
+            self.forget_widths();
+        }
         self.heights.clear();
         for rank in 0..self.items.len() {
             let item = self.items[rank];
@@ -1005,6 +1009,7 @@ impl Config {
             self.heights.push(height);
             if let Item::Row(index) = item
                 && let Some(row) = self.rows.get_mut(index)
+                && row.width.is_none()
             {
                 row.width = own_width(&row.control, (text, look));
             }
@@ -1015,6 +1020,13 @@ impl Config {
         self.placed = None;
         let room = self.layout.view.h as f64;
         self.offset = self.offset.min((self.content - room).max(0.0));
+    }
+
+    /// Forgets the width of the control of every line: measured again when shown.
+    fn forget_widths(&mut self) {
+        for row in &mut self.rows {
+            row.width = None;
+        }
     }
 
     /// Lays the window out again if `look` is not the one it was laid out with.
@@ -1230,8 +1242,10 @@ impl Config {
         }
     }
 
-    /// The text changed its size: the page is laid out again, where it is.
+    /// The text changed its size: the page is laid out again, where it is, its controls measured
+    /// again.
     pub(crate) fn text_resized(&mut self, text: &Text, look: &Look) {
+        self.forget_widths();
         self.show(text, look);
     }
 
@@ -4051,6 +4065,44 @@ mod tests {
             counted.count_total, 0,
             "a key in the search allocates nothing"
         );
+    }
+
+    #[test]
+    fn a_control_is_measured_once_for_a_look_and_a_text() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let is_list = |row: &Row| matches!(row.control, Control::Choice(..));
+        let (index, _) = shown_line(&mut config, PageId::General, &is_list, setup);
+        let measured = config.rows[index].width;
+        assert!(measured.is_some(), "a list has a width");
+        // A width no measure gives, to see whether the line is measured again.
+        let unmeasured = Some(-1);
+        config.rows[index].width = unmeasured;
+        // Typed in the search, the line found still: not measured again.
+        let search = Rect::middle(config.layout.search);
+        let _ = click(&mut config, search, setup, &session);
+        let words = config.rows[index].words.clone();
+        let _ = config.event(Event::Text(&words[..1]), setup, &session);
+        assert!(config.items.contains(&Item::Row(index)), "found");
+        assert_eq!(
+            config.rows[index].width, unmeasured,
+            "a key measures nothing"
+        );
+        // Another look (the next event lays the window out for it): measured again.
+        let larger = Look::chart(1.5);
+        let _ = config.event(
+            Event::Move((5.0, 5.0), Mods::NONE),
+            (&text, &larger),
+            &session,
+        );
+        assert_ne!(config.rows[index].width, unmeasured, "another look");
+        // The text of another size: measured again.
+        config.rows[index].width = unmeasured;
+        config.text_resized(&text, &larger);
+        assert_ne!(config.rows[index].width, unmeasured, "another text");
     }
 
     #[test]
