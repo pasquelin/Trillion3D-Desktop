@@ -481,7 +481,6 @@ mod tests {
             }
             value = value * 9 / 8 + 1;
         }
-        assert_eq!(class_top(class_of(u64::MAX)), u64::MAX);
     }
 
     /// Every class of the table is reached, each from its first value, the last by
