@@ -100,17 +100,19 @@ impl ServiceLot {
     /// Service lots of `hosted` until `calls` more are applied: the sets of settings the module
     /// was told of meanwhile; an error when they never are.
     fn until_applied(&mut self, hosted: &mut Hosted, calls: u32) -> Result<u32, Box<dyn Error>> {
-        let give_up = Instant::now() + READ_GUARD;
         let (mut applied, mut told) = (0, 0);
-        while applied < calls {
-            if Instant::now() >= give_up {
-                return Err("the service lots never applied the calls".into());
-            }
-            let (now_applied, now_told) = self.run(hosted);
-            applied += now_applied;
-            told += now_told;
-            std::thread::yield_now();
-        }
+        wait_while(
+            || {
+                let waiting = applied < calls;
+                if waiting {
+                    let (now_applied, now_told) = self.run(hosted);
+                    applied += now_applied;
+                    told += now_told;
+                }
+                waiting
+            },
+            "the service lots never applied the calls",
+        )?;
         Ok(told)
     }
 }

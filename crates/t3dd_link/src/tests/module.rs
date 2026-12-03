@@ -373,15 +373,16 @@ impl Hosted {
 
     /// Serves until `done` holds of the host: an error when it never does.
     fn serve_until(&mut self, done: impl Fn(&Self) -> bool) -> Outcome {
-        let give_up = Instant::now() + READ_GUARD;
-        while !done(self) {
-            if Instant::now() >= give_up {
-                return Err("the host never came to what the test waits for".into());
-            }
-            self.serve_once();
-            std::thread::yield_now();
-        }
-        Ok(())
+        wait_while(
+            || {
+                let waiting = !done(self);
+                if waiting {
+                    self.serve_once();
+                }
+                waiting
+            },
+            "the host never came to what the test waits for",
+        )
     }
 
     /// Asks the module on, and serves until it runs.

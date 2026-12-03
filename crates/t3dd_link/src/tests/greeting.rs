@@ -434,13 +434,12 @@ fn a_life_removes_its_files_before_it_gives_its_loop_back() -> Outcome {
     assert!(files()? > 0);
     let home = doorbell.hold_home();
     let ending = std::thread::spawn(move || drop(endpoint));
-    let give_up = Instant::now() + READ_GUARD;
-    while files()? > 0 {
-        if Instant::now() >= give_up {
-            return Err("the life that ends kept its files until its loop came home".into());
-        }
-        std::thread::yield_now();
-    }
+    // A folder that cannot be read ends the wait, and says why below.
+    wait_while(
+        || files().is_ok_and(|count| count > 0),
+        "the life that ends kept its files until its loop came home",
+    )?;
+    assert_eq!(files()?, 0);
     assert!(
         !ending.is_finished(),
         "the life waits to give its loop back"
