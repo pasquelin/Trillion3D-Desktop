@@ -1470,7 +1470,9 @@ impl Config {
             self.rows.get_mut(index).map(|row| &mut row.control)
         {
             shortcut.captures = captures;
+            // A combination its other place holds already: the capture ends, nothing changes.
             if let Some((slot, CaptureIntent::Captured(key, mods))) = outcome
+                && !shortcut.slots.contains(&Some((key, mods)))
                 && let Some(place) = shortcut.slots.get_mut(slot)
             {
                 *place = Some((key, mods));
@@ -3769,6 +3771,25 @@ mod tests {
         assert!(config.nav_intent(NavIntent::Fold(rendering, false), &text, &look));
         assert_eq!(config.page, rendering);
         assert_ne!(config.nav_chosen(), usize::MAX, "a line of the list chosen");
+    }
+
+    #[test]
+    fn a_command_never_holds_one_combination_in_both_its_places() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let [Some((key, mods)), second] = command::combinations_of(Action::Undo) else {
+            panic!("the undo has a key");
+        };
+        // Its first combination pressed in its second place: nothing changes.
+        assert!(config.press_shortcut((Action::Undo, 1), setup, &session));
+        let _ = config.event(Event::Key(key, mods), setup, &session);
+        assert_eq!(
+            config.capture_seen(Action::Undo),
+            Some(CaptureSeen::Shows([Some((key, mods)), second]))
+        );
     }
 
     #[test]
