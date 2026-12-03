@@ -371,7 +371,8 @@ impl GpuDevice {
     /// follows on it is refused (`gpu.stale_handle`). Marked given back first, then asked of the
     /// realization; refused while a case is written, waits to be read, is borrowed, or is
     /// abandoned with its copy running, it enters the list of the rings to give back, which the
-    /// service point visits.
+    /// service point visits: the service is armed on the values in flight, or asked at once
+    /// when none is.
     ///
     /// # Errors
     ///
@@ -395,6 +396,11 @@ impl GpuDevice {
                 // One place per ring of the table, and a ring enters once, by its flag: never
                 // full.
                 let _ = self.releasing.push((ring.id, ring.slots));
+                // The service point that gives it back comes once the card moves; with nothing
+                // in flight to wait for, at once.
+                if !self.arm_service_on_submitted() {
+                    self.objects.ask_service();
+                }
                 Ok(())
             }
             given => given,
@@ -605,7 +611,10 @@ mod tests {
         let from = readable(&device);
         // A copy running into its case: given back, later; refused from now on.
         let (ring, value) = copied_into(&device, from, true);
+        assert_eq!(device.service_armed(main), 0);
         assert_eq!(device.release_readback_ring(&ring), Ok(()));
+        // The service armed on the value of the copy: the point that gives it back comes.
+        assert_eq!(device.service_armed(main), value);
         let mut next = device
             .begin_copy(&HEADER)
             .unwrap_or_else(|error| panic!("a pass: {error}"));

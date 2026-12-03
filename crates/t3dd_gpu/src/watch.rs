@@ -760,6 +760,16 @@ impl GpuDevice {
         self.watch.shared.tools.grown_at_end.load(Ordering::SeqCst)
     }
 
+    /// The value whose reach asks the service of the module on `queue`; 0 for none.
+    #[cfg(test)]
+    pub(crate) fn service_armed(&self, queue: NativeQueue) -> u64 {
+        self.watch
+            .shared
+            .service
+            .get(widen(queue.0))
+            .map_or(0, |service| service.load(Ordering::SeqCst))
+    }
+
     /// The waits for a value refused since the opening because every place was taken.
     #[cfg(test)]
     pub(crate) fn value_waits_refused(&self) -> u64 {
