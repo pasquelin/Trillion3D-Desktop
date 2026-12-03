@@ -9,6 +9,10 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3 validé ; s'appuie sur P1 (ECS, réflexion, document de scène, commandes, réglages), P2 (device partagé, fenêtre, entrées), P3 (renderer) |
 
+## L'éditeur existe déjà (2026-12-03)
+
+Décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour ». L'éditeur n'est plus bâti ici de zéro : celui qui s'écrivait comme aperçu (`examples/p2-apercu`) devient l'éditeur du moteur, reçoit son design `editeur.md` d'après ce qui existe, et se fusionne avant ce chantier. P3b y branche la vue 3D sur le rendu du moteur et le fait grandir (arbre de scène, inspecteur, manipulateurs, annulation…). Le rapport entre ses composants et `interface-de-jeu.md` (`t3dd_ui`, encore en brouillon) est à trancher par l'architecte de `editeur.md` : partir des composants relus de l'éditeur plutôt que de les refaire.
+
 ## Études d'entrée obligatoires (DEC-150)
 
 Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
