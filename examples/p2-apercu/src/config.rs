@@ -1664,10 +1664,11 @@ impl Config {
     /// Forgets what the lines waited for before an edit or a picker under way: once what waits is
     /// written or forgotten, giving either up never brings it back.
     fn forget_before(&mut self) {
-        // A text typed from nothing waiting holds the room of what waited, which goes with it:
-        // another is reserved for the next edit.
-        if let Some((_, false)) = self.typing.take() {
-            self.typed_before = text_room();
+        // A text typed from nothing waiting is kept as it waits, in the room of what waited.
+        if let Some((line, false)) = self.typing.take()
+            && let Some(row) = self.rows.get_mut(line)
+        {
+            end_typed(&mut self.typed_before, &mut row.staged, true);
         }
         self.colour_before = None;
     }
@@ -2172,9 +2173,8 @@ impl Config {
                         stage_text(&mut row.staged, field.text());
                     }
                     // Given up, or validated as it began: what waited before waits again, its
-                    // room trading places with the one of the text typed; with nothing waiting
-                    // before, the room of the text typed comes back. Kept, a text typed from
-                    // nothing waiting keeps that room: another is reserved for the next edit.
+                    // room trading places with the one of the text typed. A text typed from
+                    // nothing waiting ends as `end_typed` says.
                     Intent::Reverted | Intent::Submitted if typing => {
                         if let Some((_, waited)) = self.typing.take() {
                             let given_up = intent == Intent::Reverted || !field.changed();
@@ -2182,15 +2182,11 @@ impl Config {
                                 (Some(Value::Text(typed)), true, true) => {
                                     std::mem::swap(typed, &mut self.typed_before);
                                 }
-                                (staged, false, true) => {
-                                    self.typed_before = match staged.take() {
-                                        Some(Value::Text(typed)) => typed,
-                                        _ => text_room(),
-                                    };
-                                }
                                 (staged, true, true) => *staged = None,
-                                (_, false, false) => self.typed_before = text_room(),
                                 (_, true, false) => {}
+                                (staged, false, given_up) => {
+                                    end_typed(&mut self.typed_before, staged, !given_up);
+                                }
                             }
                         }
                     }
@@ -2838,6 +2834,17 @@ fn stage_text(staged: &mut Option<Value>, words: &str) {
 /// key never grows. Every such room is made here.
 fn text_room() -> String {
     String::with_capacity(TEXT_BYTES)
+}
+
+/// The edit of a text typed from nothing waiting ends, the text in `staged` written in the room
+/// `typed_before` lent it: given up (`kept` false), nothing waits and that room comes back for the
+/// next edit; kept, the room stays with the text, and another is reserved, once.
+fn end_typed(typed_before: &mut String, staged: &mut Option<Value>, kept: bool) {
+    let given_back = if kept { None } else { staged.take() };
+    *typed_before = match given_back {
+        Some(Value::Text(room)) => room,
+        _ => text_room(),
+    };
 }
 
 /// Makes `control` inactive, at the opacity of the chart: its setting is not set here.
