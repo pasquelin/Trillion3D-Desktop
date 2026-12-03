@@ -862,24 +862,20 @@ mod tests {
         }
         let used = layout.used_chunks();
         assert_eq!(used, 7);
-        // The slots of the archetype in the order of its rows, by the walk of every chunk.
-        let mut in_order = Vec::new();
-        layout.chunks_in_order(&mut |slot, _| in_order.push(slot));
-        assert_eq!(in_order.len(), 7);
-        // The groups by key: their ranks in the archetype and the rows of each chunk.
-        let groups: [(u128, &[u32], &[u32]); 3] = [
-            (1, &[0], &[3]),
-            (5, &[1, 2, 3, 4], &[4, 4, 4, 1]),
-            (9, &[5, 6], &[4, 4]),
+        // The groups by key: their ranks in the archetype, the slots of their chunks (made in
+        // the order the rows were taken) and the rows of each chunk.
+        let groups: [(u128, &[u32], &[u32], &[u32]); 3] = [
+            (1, &[0], &[0], &[3]),
+            (5, &[1, 2, 3, 4], &[1, 3, 5, 6], &[4, 4, 4, 1]),
+            (9, &[5, 6], &[2, 4], &[4, 4]),
         ];
-        for (key, ranks, rows) in groups {
-            let mut whole = Vec::new();
-            for (&at, &count) in ranks.iter().zip(rows) {
-                let slot = *in_order
-                    .get(usize::try_from(at).map_err(|_| EcsError::Full)?)
-                    .ok_or(EcsError::NoSuchRow)?;
-                whole.push((at, slot, count));
-            }
+        for (key, ranks, slots, rows) in groups {
+            let whole: Vec<_> = ranks
+                .iter()
+                .zip(slots)
+                .zip(rows)
+                .map(|((&at, &slot), &count)| (at, slot, count))
+                .collect();
             assert_eq!(group_from(&layout, key, 0), whole, "group {key}");
             // From every rank of the archetype, and past its last: the chunks of the group at
             // that rank or after it, the same ranks, slots and rows.
