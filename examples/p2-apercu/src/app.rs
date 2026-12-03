@@ -5561,9 +5561,14 @@ impl App {
         // The layout the person left, unless the self-test or a snapshot wants the opening's.
         let lines = session.settings.preview().log_lines;
         let mut log = Log::new(usize::try_from(lines).unwrap_or(command::LOG_ROOM));
-        if let Some(path) = self.layout_file() {
+        if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let log = (&mut log, language);
             restore_layout(&path, &mut session.editor, log, &mut self.events);
+        }
+        // The shortcuts the person gave, beside it.
+        if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
+            let log = (&mut log, language);
+            restore_shortcuts(&path, &mut session.shortcuts, log, &mut self.events);
         }
         let inputs = Inputs::new();
         let system_menu = SystemMenu::install(sysmenu::MenuState {
@@ -8161,21 +8166,17 @@ impl App {
             return;
         };
         running.events.fact(format_args!("the editor closes"));
-        // The layout kept for the next session, where the person's preferences lie.
-        if let Some(path) = self.layout_file() {
+        // The layout and the shortcuts kept for the next session, where the person's preferences
+        // lie.
+        if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
             let words = crate::layout::written(&editor.layout, &open, editor.readout);
-            let kept = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, words));
-            match kept {
-                Ok(()) => running
-                    .events
-                    .fact(format_args!("the layout kept in {}", path.display())),
-                Err(error) => eprintln!("p2-apercu: the layout not kept: {error}"),
-            }
+            keep_file(&path, &words, "the layout", &mut running.events);
+        }
+        if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
+            let words = running.session.shortcuts.written();
+            keep_file(&path, &words, "the shortcuts", &mut running.events);
         }
         running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
@@ -9478,10 +9479,11 @@ fn bring_front(window: &Window, quiet: bool) {
 }
 
 impl App {
-    /// The file the layout is kept in from one session to the next, in the folder of the
-    /// program's own files of the person (`~/Library/Application Support/<program>/`); none while
-    /// the self-test runs or a snapshot is asked, which want the layout of the opening.
-    fn layout_file(&self) -> Option<std::path::PathBuf> {
+    /// The file of the name `name` a preference of the person is kept in from one session to the
+    /// next (the layout, the shortcuts), in the folder of the program's own files of the person
+    /// (`~/Library/Application Support/<program>/`); none while the self-test runs or a snapshot
+    /// is asked, which want those of the opening.
+    fn preferences_file(&self, name: &str) -> Option<std::path::PathBuf> {
         if self.options.self_test || self.options.snapshot.is_some() {
             return None;
         }
@@ -9489,43 +9491,94 @@ impl App {
         let mut path = std::path::PathBuf::from(home);
         path.push(crate::layout::PREFERENCES_FOLDER);
         path.push(crate::labels::PROGRAM_NAME);
-        path.push(crate::layout::FILE_NAME);
+        path.push(name);
         Some(path)
     }
 }
 
-/// Reads the layout kept at `path` into `editor`. No file: the layout of the opening. A file that
-/// cannot be read, of another version or wrong: the layout of the opening too, and the log says
-/// it (the events log says why).
-fn restore_layout(
+/// Writes `words` in the file at `path`, where the person's preferences lie, its folder made if
+/// need be: the events log says so, the stream of errors why not (`what` names it).
+fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut EventsLog) {
+    let kept = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(path, words));
+    match kept {
+        Ok(()) => events.fact(format_args!("{what} kept in {}", path.display())),
+        Err(error) => eprintln!("p2-apercu: {what} not kept: {error}"),
+    }
+}
+
+/// How a file a preference is kept in is read: the reading of its words, its name in the events
+/// log, the words of the log when it cannot be read.
+type KeptReading<T> = (fn(&str) -> Result<T, String>, &'static str, Label);
+
+/// What the file kept at `path` says, as `read` reads it (`what` names it in the events log). No
+/// file: none, said nowhere. A file that cannot be read, of another version or wrong: none too,
+/// and the log says it in the words of `unread` (the events log says why).
+fn read_kept<T>(
     path: &std::path::Path,
-    editor: &mut crate::session::Editor,
+    (read, what, unread): KeptReading<T>,
     (log, language): (&mut Log, Language),
     events: &mut EventsLog,
-) {
+) -> Option<T> {
     let read = match std::fs::read_to_string(path) {
-        Ok(text) => crate::layout::read(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Ok(text) => read(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => Err(error.to_string()),
     };
     match read {
-        Ok((layout, open, readout)) => {
-            editor.layout = layout;
-            editor.panels = open;
-            editor.readout = readout;
-            events.fact(format_args!("the layout read from {}", path.display()));
+        Ok(kept) => {
+            events.fact(format_args!("{what} read from {}", path.display()));
+            Some(kept)
         }
         Err(why) => {
-            events.fact(format_args!(
-                "the layout of {} unread: {why}",
-                path.display()
-            ));
+            events.fact(format_args!("{what} of {} unread: {why}", path.display()));
             let shown = path.display().to_string();
             log.noted(
-                [Label::LayoutUnread.text(language), &why, &shown],
+                [unread.text(language), &why, &shown],
                 (command::LogLevel::Warning, command::LogTopic::Shell),
             );
+            None
         }
+    }
+}
+
+/// Reads the layout kept at `path` into `editor`. No file, or one that cannot be read, of another
+/// version or wrong: the layout of the opening ([`read_kept`]).
+fn restore_layout(
+    path: &std::path::Path,
+    editor: &mut crate::session::Editor,
+    log: (&mut Log, Language),
+    events: &mut EventsLog,
+) {
+    let read = (
+        crate::layout::read as fn(&str) -> _,
+        "the layout",
+        Label::LayoutUnread,
+    );
+    if let Some((layout, open, readout)) = read_kept(path, read, log, events) {
+        editor.layout = layout;
+        editor.panels = open;
+        editor.readout = readout;
+    }
+}
+
+/// Reads the shortcuts kept at `path` into `shortcuts`. No file, or one that cannot be read, of
+/// another version or wrong: the keys by default ([`read_kept`]).
+fn restore_shortcuts(
+    path: &std::path::Path,
+    shortcuts: &mut command::Shortcuts,
+    log: (&mut Log, Language),
+    events: &mut EventsLog,
+) {
+    let read = (
+        command::Shortcuts::read as fn(&str) -> _,
+        "the shortcuts",
+        Label::ShortcutsUnread,
+    );
+    if let Some(kept) = read_kept(path, read, log, events) {
+        *shortcuts = kept;
     }
 }
 
@@ -9714,6 +9767,43 @@ mod tests {
             (&mut log, Language::French),
             &mut events,
         );
+        assert_eq!(log.version, quiet + 1);
+    }
+
+    /// The shortcuts kept at the close are taken back at the next opening; a file that cannot
+    /// be read leaves the keys by default and the log says so; no file says nothing.
+    #[test]
+    fn the_shortcuts_kept_are_taken_back_and_unreadable_ones_leave_the_defaults_and_say_so() {
+        let folder =
+            std::env::temp_dir().join(format!("p2-apercu-shortcuts-{}", std::process::id()));
+        let path = folder.join(command::SHORTCUTS_FILE);
+        let mut events = EventsLog::default();
+        let mut given = command::Shortcuts::new();
+        let undo_u = (
+            widgets::Key::Letter('u'),
+            widgets::Mods::NONE.with_command(true),
+        );
+        assert!(given.set(Action::Undo, 0, command::Held::Given(Some(undo_u))));
+        keep_file(&path, &given.written(), "the shortcuts", &mut events);
+        let mut log = Log::new(command::LOG_ROOM);
+        let mut shortcuts = command::Shortcuts::new();
+        let french = Language::French;
+        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
+        assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
+        let quiet = log.version;
+        // Unreadable: the keys by default, and a line of the log.
+        let written = std::fs::write(&path, "trillion3d-editor-shortcuts 9\n");
+        assert!(written.is_ok(), "{written:?}");
+        let mut shortcuts = command::Shortcuts::new();
+        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
+        assert_eq!(
+            shortcuts.combinations(Action::Undo),
+            command::defaults(Action::Undo)
+        );
+        assert_eq!(log.version, quiet + 1, "the log says it");
+        // No file: the defaults, said nowhere.
+        let _ = std::fs::remove_dir_all(&folder);
+        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
         assert_eq!(log.version, quiet + 1);
     }
 

@@ -2129,6 +2129,14 @@ pub(crate) enum Held {
     Given(Option<Combination>),
 }
 
+/// The first line of the file of the shortcuts: what it is and the version of its writing. A file
+/// of another version is not read.
+const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 1";
+
+/// The name of the file of the shortcuts, beside that of the layout, in the folder of the
+/// person's preferences of the program: they follow the person in every project.
+pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
+
 /// The shortcuts of the session: what each place of each action a key plays holds, the keys
 /// read in that order, and the words a menu writes for each, written again only when a place
 /// changes (`preview.shortcut.set`).
@@ -2208,6 +2216,63 @@ impl Shortcuts {
             self.version += 1;
         }
         changed
+    }
+
+    /// The words of the file of the shortcuts: its head, then a line a place not at its keys by
+    /// default: the number of its action ([`BOUND`]), the place, and its keys as the page writes
+    /// them (none: emptied). Its keys by default write nothing: they follow the defaults of a later
+    /// version.
+    pub(crate) fn written(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "{SHORTCUTS_HEAD}");
+        for (rank, places) in self.held.iter().enumerate() {
+            for (slot, held) in places.iter().enumerate() {
+                if let Held::Given(combination) = held {
+                    let words = combination.map(combination_words).unwrap_or_default();
+                    let _ = writeln!(out, "place {rank} {slot} {words}");
+                }
+            }
+        }
+        out
+    }
+
+    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]), each place as it
+    /// was, two places holding one combination too; or what is wrong with it: a head of another
+    /// version, an action or a place unknown, keys no press makes. Nothing is half read.
+    pub(crate) fn read(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        if lines.next() != Some(SHORTCUTS_HEAD) {
+            return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
+        }
+        let mut shortcuts = Self::new();
+        for line in lines {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("place") {
+                return Err(format!("« {line} » is no place"));
+            }
+            let mut number = |most: usize| {
+                words
+                    .next()
+                    .and_then(|word| word.parse::<usize>().ok())
+                    .filter(|number| *number < most)
+                    .ok_or_else(|| format!("« {line} » names no place"))
+            };
+            let (rank, slot) = (number(BOUND_COUNT)?, number(SLOTS)?);
+            let combination = match words.next() {
+                None => None,
+                Some(keys) => Some(
+                    read_combination(keys)
+                        .filter(|read| pressable(*read))
+                        .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
+                ),
+            };
+            shortcuts.held[rank][slot] = Held::Given(combination);
+        }
+        for rank in 0..BOUND_COUNT {
+            shortcuts.write_words(rank);
+        }
+        Ok(shortcuts)
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -4207,8 +4272,8 @@ mod tests {
 #[cfg(test)]
 mod capture_tests {
     use super::{
-        Action, BOUND, Held, KEYS, Shortcuts, bound_rank, combination_words, control_key, defaults,
-        mods_of, read_combination,
+        Action, BOUND, BOUND_COUNT, Held, KEYS, SLOTS, Shortcuts, bound_rank, combination_words,
+        control_key, defaults, mods_of, read_combination,
     };
     use crate::widgets::{Key, Mods};
     use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
@@ -4373,6 +4438,46 @@ mod capture_tests {
         assert_eq!(shortcuts.words(Action::ChooseNone), Some("Esc"));
         assert!(bound_rank(Action::ClearLog).is_none());
         assert_eq!(shortcuts.words(Action::ClearLog), None);
+    }
+
+    /// The shortcuts written in their file read back the same, place by place: given, emptied,
+    /// two places holding one combination; their keys by default write nothing. A file of
+    /// another version, an action or a place unknown, keys no press makes: nothing is read.
+    #[test]
+    fn the_shortcuts_written_in_their_file_read_back_the_same() {
+        let mut shortcuts = Shortcuts::new();
+        assert_eq!(shortcuts.written().lines().count(), 1, "the head alone");
+        let command = Mods::NONE.with_command(true);
+        let ss = (Key::Letter('ß'), command.with_shift(true));
+        assert!(shortcuts.set(Action::Undo, 0, Held::Given(Some(ss))));
+        assert!(shortcuts.set(
+            Action::Undo,
+            1,
+            Held::Given(Some((Key::Backspace, Mods::NONE)))
+        ));
+        assert!(
+            shortcuts.set(Action::Remove, 0, Held::Default),
+            "a conflict kept"
+        );
+        assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
+        let words = shortcuts.written();
+        let read = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        for action in BOUND {
+            assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
+            assert_eq!(read.words(action), shortcuts.words(action), "{action:?}");
+        }
+        for wrong in [
+            words.replacen("shortcuts 1", "shortcuts 9", 1),
+            format!("{words}place {BOUND_COUNT} 0 P\n"),
+            format!("{words}place 0 {SLOTS} P\n"),
+            format!("{words}place 0 0 ⌥P\n"),
+            format!("{words}nothing\n"),
+        ] {
+            assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
+        }
     }
 
     /// A combination given by the command is taken from the place that held it, as the page
