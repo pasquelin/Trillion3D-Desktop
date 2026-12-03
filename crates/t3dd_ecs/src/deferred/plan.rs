@@ -8,8 +8,15 @@
 //! the same reason). The node "entities and log" then writes the structure log and calls the
 //! observers.
 //!
-//! Without a hook plugged the plan reads one boolean (the mode of authority) and two options
-//! (the check of the records, the sinks) per application; a lane writes nothing shared.
+//! A point where nothing waits reads one mark (`DeferredCells::waiting`), counts itself (which
+//! closes the rounds left empty) and hands on the moves an immediate change left: no cell of
+//! the stores is borrowed, no writer walked, nothing allocated. A point where something waits
+//! begins a change of the stores, borrows the layouts, the table of the entities and the index
+//! of the identities, and walks every writer in the order of the systems and, for each whose
+//! round is open, every block of its round; its end borrows the log of each lane of the
+//! writers applied and empties the queues those lanes filled, none other. The hooks add to
+//! it, unplugged, one boolean (the mode of authority) and two options (the check of the
+//! records, the sinks) per application; a lane writes nothing shared.
 
 use core::any::Any;
 use core::sync::atomic::Ordering;
