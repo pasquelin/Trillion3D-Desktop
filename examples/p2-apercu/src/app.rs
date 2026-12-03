@@ -1367,7 +1367,7 @@ impl Running {
             PickerOwner::Settings(index) => (
                 self.config
                     .as_ref()
-                    .and_then(|config| config.control_rect(index, (&self.text, &look))),
+                    .and_then(|config| config.control_of(index, &self.text, &look)),
                 self.settings_pane
                     .as_ref()
                     .map_or(&self.window, |pane| &pane.window),

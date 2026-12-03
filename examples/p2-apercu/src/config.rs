@@ -276,17 +276,16 @@ struct Row {
 }
 
 impl Row {
-    /// Whether it has a button that puts the default back: a value the window sets (not a
-    /// button that acts, nor what is only shown).
-    fn resettable(&self) -> bool {
-        self.source != Source::Shown
-            && self.settable
-            && !matches!(self.control, Control::Action(..))
-    }
-
-    /// Whether its value, waiting for Apply or written, is not its default.
-    fn off_default(&self) -> bool {
-        self.differs || self.staged.is_some()
+    /// Whether its button that puts the default back plays, if it has one: a value the window
+    /// sets, not at its default (waiting for Apply or written); a shortcut, either place not at its
+    /// default. None for a button that acts and for what is only shown.
+    fn reset_differs(&self) -> Option<bool> {
+        match &self.control {
+            Control::Capture(shortcut) => Some(shortcut.changed()),
+            Control::Action(..) => None,
+            _ if self.source == Source::Shown || !self.settable => None,
+            _ => Some(self.differs || self.staged.is_some()),
+        }
     }
 }
 
@@ -1361,9 +1360,9 @@ impl Config {
         }
     }
 
-    /// The rectangle of the control of the line `index`, if the view shows the line whole
-    /// (after [`Self::place`]).
-    fn control_of(&self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
+    /// The rectangle of the control of the line `index`, if the view shows the line whole (after
+    /// [`Self::place`]): what the window of the picker of its colour opens beside.
+    pub(crate) fn control_of(&self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
         let view = self.layout.view;
         self.visible
             .iter()
@@ -1422,12 +1421,9 @@ impl Config {
             return Cursor::Default;
         };
         if line.reset.contains(point) {
-            let differs = match &row.control {
-                Control::Capture(shortcut) => shortcut.changed(),
-                _ if !row.resettable() => return Cursor::Default,
-                _ => row.off_default(),
-            };
-            return Cursor::hand(!differs);
+            return row
+                .reset_differs()
+                .map_or(Cursor::Default, |differs| Cursor::hand(!differs));
         }
         let control = own_rect(row.width, line.control);
         if !control.contains(point) {
@@ -1452,10 +1448,10 @@ impl Config {
     /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
     /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
-        self.rows.iter().position(|row| match &row.control {
-            Control::Choice(select, ..) => select.is_open(),
-            Control::Capture(shortcut) => shortcut.waiting().is_some(),
-            _ => false,
+        self.open_surface().or_else(|| {
+            self.rows.iter().position(
+                |row| matches!(&row.control, Control::Capture(shortcut) if shortcut.waiting().is_some()),
+            )
         })
     }
 
@@ -1619,29 +1615,6 @@ impl Config {
             }
             None => self.show(text, look),
         }
-    }
-
-    /// The button that puts the defaults back of the shortcut of the line `index`, at `rect`:
-    /// whether it was pressed.
-    fn shortcut_reset_event(
-        &mut self,
-        index: usize,
-        event: Event<'_>,
-        rect: Rect,
-        (text, look): (&Text, &Look),
-    ) -> bool {
-        let Some(row) = self.rows.get_mut(index) else {
-            return false;
-        };
-        let Control::Capture(shortcut) = &row.control else {
-            return false;
-        };
-        let differs = shortcut.changed();
-        if row.reset.event(event, rect, differs) != Intent::Pressed {
-            return false;
-        }
-        self.reset_shortcut(index, (text, look));
-        true
     }
 
     /// Which places of the shortcut of the line `index` hold a combination another command of a
@@ -1879,11 +1852,8 @@ impl Config {
                 }
                 Item::Row(index) => {
                     let line = SettingLine::at(text, look, rect);
-                    if self.shortcut_reset_event(index, event, line.reset, (text, look)) {
-                        return ConfigIntent::None;
-                    }
-                    if let Some(call) = self.reset_event(index, event, line.reset) {
-                        return ConfigIntent::Calls(vec![call], false);
+                    if let Some(asked) = self.reset_event(index, event, line.reset, (text, look)) {
+                        return asked;
                     }
                     let control = self.own_control(index, (text, look), rect);
                     self.row_event(index, event, control, (text, look));
@@ -2098,20 +2068,23 @@ impl Config {
         self.show(text, look);
     }
 
-    /// The button that puts the default back, at `rect` of the line `index`: the call that does it.
+    /// The button that puts the default back, at `rect` of the line `index`: what its press asks,
+    /// if it was pressed. A value gets its default by the call that writes it; a shortcut, here.
     fn reset_event(
         &mut self,
         index: usize,
         event: Event<'_>,
         rect: Rect,
-    ) -> Option<(String, Option<String>)> {
+        (text, look): (&Text, &Look),
+    ) -> Option<ConfigIntent> {
         let row = self.rows.get_mut(index)?;
-        if !row.resettable() {
-            return None;
-        }
-        let differs = row.off_default();
+        let differs = row.reset_differs()?;
         if row.reset.event(event, rect, differs) != Intent::Pressed {
             return None;
+        }
+        if matches!(row.control, Control::Capture(_)) {
+            self.reset_shortcut(index, (text, look));
+            return Some(ConfigIntent::None);
         }
         row.staged = None;
         let call = (row.name.to_string(), None);
@@ -2120,7 +2093,7 @@ impl Config {
         {
             show_value(&mut row.control, &sample.default.value());
         }
-        Some(call)
+        Some(ConfigIntent::Calls(vec![call], false))
     }
 
     /// `event` to the control of the line `index` at `rect`: a value changed waits for Apply.
@@ -2432,12 +2405,6 @@ impl Config {
         }
     }
 
-    /// Where the control of the line `index` lies in the window, if the view shows the line whole
-    /// (after the last layout): what the window of its picker opens beside.
-    pub(crate) fn control_rect(&self, index: usize, (text, look): (&Text, &Look)) -> Option<Rect> {
-        self.control_of(index, text, look)
-    }
-
     /// What the picker of the colour of the line `index` meant: the colour waits for Apply as it
     /// changes, and when it is kept; given up, the line waits again for what it waited for before.
     pub(crate) fn picked(&mut self, index: usize, intent: ColorIntent) {
@@ -2711,9 +2678,6 @@ impl Config {
                         look.danger,
                     );
                 }
-                // Its button puts both places back to their defaults, once one differs.
-                row.reset
-                    .draw_in_window(canvas, (text, look), line.reset, shortcut.changed());
             }
             Control::Keys(keys) => {
                 let mut pieces = [""; 4];
@@ -2725,8 +2689,8 @@ impl Config {
             }
             Control::None => {}
         }
-        if row.resettable() {
-            let differs = row.off_default();
+        // Its button that puts the default back, playing once the line is not at its default.
+        if let Some(differs) = row.reset_differs() {
             row.reset
                 .draw_in_window(canvas, (text, look), line.reset, differs);
         }
@@ -4077,6 +4041,42 @@ mod tests {
         assert!(answer.is_none());
         let _ = host.boundary(&mut session);
         assert!(config.follow(&session), "a write refused");
+    }
+
+    #[test]
+    fn the_button_of_the_default_plays_by_one_rule_for_every_line() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let differs = |config: &Config, pick: &dyn Fn(&Row) -> bool| {
+            config
+                .rows
+                .iter()
+                .find(|row| pick(row))
+                .map(Row::reset_differs)
+        };
+        // A button that acts, what is only shown: none.
+        let action = |row: &Row| matches!(row.control, Control::Action(..));
+        let shown = |row: &Row| matches!(row.control, Control::None);
+        assert_eq!(differs(&config, &action), Some(None));
+        assert_eq!(differs(&config, &shown), Some(None));
+        // A value at its default, then waiting: it plays once it waits.
+        let value = |row: &Row| row.name == "debug.stats";
+        assert_eq!(differs(&config, &value), Some(Some(false)));
+        let stats = row_named(&config, "debug.stats");
+        config.rows[stats].staged = Some(Value::Bool(true));
+        assert_eq!(differs(&config, &value), Some(Some(true)));
+        // A shortcut at its defaults, then given another key.
+        let Some(undo) = config.shortcut_row(Action::Undo) else {
+            panic!("the line of the undo");
+        };
+        let shortcut = |row: &Row| matches!(&row.control, Control::Capture(shortcut) if shortcut.action == Action::Undo);
+        assert_eq!(differs(&config, &shortcut), Some(Some(false)));
+        assert!(config.press_shortcut((Action::Undo, 1), setup, &session));
+        let _ = config.event(Event::Text("k"), setup, &session);
+        assert_eq!(config.rows[undo].reset_differs(), Some(true));
     }
 
     #[test]
