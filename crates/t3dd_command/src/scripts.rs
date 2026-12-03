@@ -40,11 +40,6 @@ pub(crate) struct ScriptInboxes {
     marks: Mutex<Vec<OwedMark>>,
 }
 
-/// `len`, as a count of marks.
-fn count(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
-
 /// The mark of the end of a replay that a track is owed (§3.16): deposited once node 1 is
 /// done with every game action of the replay on that track, as soon as its queue has room.
 struct OwedMark {
@@ -119,6 +114,12 @@ impl ScriptInboxes {
     #[cfg(test)]
     pub(crate) fn open_count(&self) -> u32 {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// Publishes how many marks are owed, `marks` held under its lock.
+    fn set_owed(&self, marks: &[OwedMark]) {
+        let owed = u32::try_from(marks.len()).unwrap_or(u32::MAX);
+        self.owed.store(owed, Ordering::Release);
     }
 
     /// The marks of end owed.
@@ -238,9 +239,7 @@ impl Registry {
             track,
             in_flight,
         });
-        self.scripts
-            .owed
-            .store(count(marks.len()), Ordering::Release);
+        self.scripts.set_owed(&marks);
     }
 
     /// A game action of the replay `run` on `track` answered after the end of that replay: the
@@ -262,9 +261,7 @@ impl Registry {
         marks[at].in_flight -= 1;
         if marks[at].in_flight == 0 && self.deposit_mark(run, track) {
             marks.swap_remove(at);
-            self.scripts
-                .owed
-                .store(count(marks.len()), Ordering::Release);
+            self.scripts.set_owed(&marks);
         }
     }
 
@@ -285,9 +282,7 @@ impl Registry {
             }
             !self.deposit_mark(mark.run, mark.track)
         });
-        self.scripts
-            .owed
-            .store(count(marks.len()), Ordering::Release);
+        self.scripts.set_owed(&marks);
     }
 
     /// Deposits the mark of the end of the replay `run` on `track`: whether it is done with.

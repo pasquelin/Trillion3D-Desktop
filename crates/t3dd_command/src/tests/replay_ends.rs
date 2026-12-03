@@ -81,7 +81,19 @@ fn replay(
     track: &mut Track,
     script: &str,
 ) -> Result<ScriptReport, Box<dyn std::error::Error>> {
-    let pending = start(registry, script, serde_json::json!({"timing": "asap"}))?;
+    let asap = serde_json::json!({"timing": "asap"});
+    replay_with(registry, runner, track, script, asap)
+}
+
+/// Replays `script` with `script.run` and `args` besides, until its report comes back.
+fn replay_with(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    track: &mut Track,
+    script: &str,
+    args: serde_json::Value,
+) -> Result<ScriptReport, Box<dyn std::error::Error>> {
+    let pending = start(registry, script, args)?;
     let (report, _) = run_until_answered(registry, runner, track, pending.invocation, 16);
     let report = report.ok_or("a report")?;
     Ok(report
@@ -136,15 +148,8 @@ fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
     let refused = "{\"call\":\"play.binding.set\",\"args\":{\"player\":40},\"track\":0}";
     let script = script_of(&[MOVE, refused]);
     for round in 1..=places(&track) + 1 {
-        let pending = start(
-            &registry,
-            &script,
-            serde_json::json!({"stop_on_error": true}),
-        )?;
-        let (report, _) =
-            run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
-        let report = report.ok_or("a report")?;
-        let report = report.result_as::<ScriptReport>().ok_or("the report")?;
+        let stop = serde_json::json!({"stop_on_error": true});
+        let report = replay_with(&registry, &runner, &mut track, &script, stop)?;
         assert_eq!(report.status, "stopped", "replay {round}: {report:?}");
         assert_eq!(
             report.stopped,
