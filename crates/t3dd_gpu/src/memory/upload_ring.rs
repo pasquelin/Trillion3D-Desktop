@@ -67,10 +67,6 @@ const GIVEN: u8 = 5;
 /// Fixed (format): the bits of the state in the word of a region, its low byte; the number of
 /// its last lease takes the 56 bits above.
 const STATE_BITS: u32 = u8::BITS;
-/// Fixed (structure): the sizes a growth under the budget measures at most, below the size
-/// wanted: the room shared by the regions, then once again less what the realization added to
-/// the bytes of that buffer.
-const GROWTH_TRIES: u32 = 2;
 
 /// The word of a region in `state` under the lease `number`; 0 for a region never leased.
 fn region_word(state: u8, number: u64) -> u64 {
@@ -863,10 +859,12 @@ impl GpuDevice {
 
     /// The size of region the ring grows to from `current` towards `wanted` under `room`, the
     /// bytes left under the critical threshold, with the footprint of its buffer: `wanted` when
-    /// its buffer holds there, else the largest that holds on steps of `step` — the room shared
-    /// by the regions, then, when the realization adds to the bytes of that buffer (a page, a
-    /// header), once more less what it added. When none above `current` holds, held: a size not
-    /// above it, the largest the room lets a region take, the size the journal says permitted.
+    /// its buffer holds there, else the largest that holds on steps of `step`, always under
+    /// `wanted`: the room shared by the regions; when the realization rounds that buffer up (to
+    /// the `Footprint::align` it gives, a page) or adds to it (a header, its fixed part), the
+    /// room rounded down to that alignment, less that fixed part, shared again. When none above
+    /// `current` holds, held: a size not above it, the largest the room lets a region take, the
+    /// size the journal says permitted.
     ///
     /// # Errors
     ///
@@ -883,35 +881,51 @@ impl GpuDevice {
         let footprint = |bytes: u64| {
             self.backend_ref()
                 .footprint(ResourceDesc::Buffer(&ring.buffer_desc(bytes)))
-                .map(|footprint| footprint.bytes)
                 .map_err(|error| (bytes, error))
         };
-        let taken = footprint(wanted)?;
+        let taken = footprint(wanted)?.bytes;
         if taken < room {
             return Ok(Growth::To {
                 bytes: wanted,
                 footprint: taken,
             });
         }
-        // The largest size whose buffer, `added` bytes past its own, stays under the room.
-        let most =
-            |added: u64| room.saturating_sub(1).saturating_sub(added) / regions / step * step;
-        let mut size = most(0);
-        for _ in 0..GROWTH_TRIES {
-            if size <= current {
-                break;
-            }
-            let taken = footprint(size)?;
-            if taken < room {
-                return Ok(Growth::To {
-                    bytes: size,
-                    footprint: taken,
-                });
-            }
-            size = most(taken.saturating_sub(size.saturating_mul(regions)));
+        // The largest size on steps, under the size wanted, whose buffer of `total` bytes at
+        // most the regions share.
+        let below = wanted.saturating_sub(step);
+        let most = |total: u64| (total / regions / step * step).min(below);
+        let shared = most(room.saturating_sub(1));
+        if shared <= current {
+            return Ok(Growth::Held { permitted: shared });
         }
-        Ok(Growth::Held {
-            permitted: size.min(current),
+        let first = footprint(shared)?;
+        if first.bytes < room {
+            return Ok(Growth::To {
+                bytes: shared,
+                footprint: first.bytes,
+            });
+        }
+        // What the realization does to the bytes of a buffer, read on that footprint: rounded up
+        // to its alignment, plus a fixed part.
+        let align = first.align.max(1);
+        let rounded = shared
+            .saturating_mul(regions)
+            .checked_next_multiple_of(align)
+            .unwrap_or(u64::MAX);
+        let fixed = first.bytes.saturating_sub(rounded);
+        let pages = room.saturating_sub(1).saturating_sub(fixed) / align * align;
+        let paged = most(pages);
+        if paged <= current {
+            return Ok(Growth::Held { permitted: paged });
+        }
+        let second = footprint(paged)?.bytes;
+        Ok(if second < room {
+            Growth::To {
+                bytes: paged,
+                footprint: second,
+            }
+        } else {
+            Growth::Held { permitted: current }
         })
     }
 
@@ -1447,21 +1461,26 @@ mod tests {
         /// Fixed (test): the page the footprints of the device are rounded up to.
         const PAGE: u64 = 1 << 16;
         static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
-        let device = device_with_budget_in_pages(&BUDGET, PAGE);
-        device.serve_objects();
-        device.serve_upload_ring(false);
-        let ring = device.upload_ring();
-        let set = ring.region_bytes();
-        let regions = ring.region_count();
-        // Room for regions about twice as large, a quarter of a page past whole pages: the room
-        // shared by the regions makes a buffer one page too large once rounded up; less what
-        // the rounding added, it holds.
-        wants_four_times(&device);
-        leave_room(&device, &BUDGET, regions * set * 2 + PAGE / 4);
-        device.serve_upload_ring(false);
-        let grown = ring.region_bytes();
-        assert!(grown > set && grown < set * 2, "{set} grew to {grown}");
-        assert_eq!(ring.growth_held(), 0);
+        // Room for regions twice as large and a part of a page: the room shared by the regions
+        // makes a buffer one page too large once rounded up; the room rounded down to the page,
+        // regions twice as large hold, whatever part of a page is left, and nothing larger.
+        for past_pages in [PAGE / 4, 3 * PAGE / 4] {
+            BUDGET.store(u64::MAX >> 8, Ordering::SeqCst);
+            let device = device_with_budget_in_pages(&BUDGET, PAGE);
+            device.serve_objects();
+            device.serve_upload_ring(false);
+            let ring = device.upload_ring();
+            let set = ring.region_bytes();
+            let regions = ring.region_count();
+            wants_four_times(&device);
+            leave_room(&device, &BUDGET, regions * set * 2 + past_pages);
+            device.serve_upload_ring(false);
+            assert_eq!(
+                (ring.region_bytes(), ring.growth_held()),
+                (set * 2, 0),
+                "{past_pages} past whole pages"
+            );
+        }
     }
 
     #[test]
