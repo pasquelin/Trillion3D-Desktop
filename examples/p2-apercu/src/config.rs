@@ -972,9 +972,10 @@ impl Config {
                     }
                 }
             }
-            if self.items.is_empty() {
-                self.items.push(Item::Empty);
-            }
+        }
+        // A page with nothing yet, or a search that finds nothing, says so.
+        if self.items.is_empty() {
+            self.items.push(Item::Empty);
         }
         // The warning of a combination another command holds, under the line of its capture.
         if let Some(conflict) = &self.conflict
@@ -3768,6 +3769,19 @@ mod tests {
         assert!(config.nav_intent(NavIntent::Fold(rendering, false), &text, &look));
         assert_eq!(config.page, rendering);
         assert_ne!(config.nav_chosen(), usize::MAX, "a line of the list chosen");
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_says_so() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let search = middle_of(config.layout(&text, &look).search);
+        let _ = click(&mut config, search, setup, &session);
+        let _ = config.event(Event::Text("zzzz"), setup, &session);
+        assert_eq!(config.items, vec![Item::Empty]);
     }
 
     #[test]
