@@ -856,6 +856,29 @@ const SUBMENU_DELAY: u64 = 100;
 /// button and the menu, as the web editor waits: the pointer crosses from the button to the menu,
 /// a window of its own, in a few milliseconds; a menu left behind closes almost at once.
 const MENU_GRACE: u64 = 50;
+/// Default (setting): the milliseconds of one turn of a spinner.
+const SPINNER_PERIOD: u64 = 900;
+/// Default (setting): the milliseconds a drag rests on a folded folder before it opens.
+const DROP_OPEN_DELAY: u64 = 600;
+/// Default (setting): the steps a key moves a slider without a step across its whole length.
+const SLIDER_KEYBOARD_STEPS: f64 = 100.0;
+/// Default (setting): the most steps a bounded number of a form shows a slider for; beyond, it is
+/// typed only.
+const SLIDER_MOST_STEPS: f64 = 1000.0;
+/// Default (setting): the share of a line of a setting its name takes, in thousandths (40 %).
+const SETTING_SHARE: i64 = 400;
+/// Default (setting): the side of a box to check, and the height of a switch, in points.
+const TICK: f64 = 16.0;
+/// Default (setting): the size of a flyout of the status bar, in points: its width, and the
+/// tallest it, or a list of models, grows before it scrolls.
+const FLYOUT: f64 = 320.0;
+/// Default (setting): the opacity of the glyph of an empty panel, 40 %.
+const EMPTY_GLYPH_OPACITY: u8 = 102;
+/// Default (setting): the accent written as text, a link: lighter than the accent, to be read on
+/// the panel.
+const ACCENT_INK: Pixel = rgb(0x61, 0x93, 0xf3);
+/// Default (setting): a warning, a document not saved.
+const WARNING: Pixel = rgb(0xe0, 0xa3, 0x50);
 
 impl Look {
     /// The values of the chart (comfortable density, dark theme) at `scale` pixels to the point.
@@ -889,8 +912,8 @@ impl Look {
             card: (px(theme::CARD.0), px(theme::CARD.1), px(theme::CARD.2)),
             panel_head_gap: px(theme::PANEL_HEAD_GAP),
             panel_head_rule: (px(theme::PANEL_HEAD_RULE.0), px(theme::PANEL_HEAD_RULE.1)),
-            tick: px(16.0),
-            toggle: (px(theme::TOGGLE_WIDTH), px(16.0)),
+            tick: px(TICK),
+            toggle: (px(theme::TOGGLE_WIDTH), px(TICK)),
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),
             radius_large: px(theme::RADIUS_LARGE),
@@ -919,7 +942,7 @@ impl Look {
             menu_most: px(theme::MENU_MOST),
             menu_shortcut_style: Style::Caption,
             menu_shortcut_gap: px(theme::MENU_SHORTCUT_GAP),
-            flyout_height: px(320.0),
+            flyout_height: px(FLYOUT),
             glyph_bar: px(theme::ICON_BAR),
             glyph_row: px(theme::ICON_SMALL),
             glyph_small: px(theme::ICON_TINY),
@@ -927,8 +950,8 @@ impl Look {
             letter_slot: (px(theme::GAP), px(theme::GAP)),
             slider_rail: px(4.0),
             slider_thumb: px(14.0),
-            slider_keyboard_steps: 100.0,
-            slider_most_steps: 1000.0,
+            slider_keyboard_steps: SLIDER_KEYBOARD_STEPS,
+            slider_most_steps: SLIDER_MOST_STEPS,
             scroll_thumb: (
                 px(theme::SCROLL_THUMB.0),
                 px(theme::SCROLL_THUMB.1),
@@ -959,9 +982,9 @@ impl Look {
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
-            accent_ink: rgb(0x61, 0x93, 0xf3),
+            accent_ink: ACCENT_INK,
             danger: theme::DANGER,
-            warning: rgb(0xe0, 0xa3, 0x50),
+            warning: WARNING,
             success: theme::SUCCESS,
             axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
             furniture_shadow: (FURNITURE_SHADOW, px(2.0), px(1.0)),
@@ -988,18 +1011,18 @@ impl Look {
             picker: (px(224.0), px(140.0), px(12.0)),
             progress: (px(4.0), px(160.0)),
             status_progress: px(48.0),
-            flyout_width: px(320.0),
-            empty_glyph: (px(theme::ICON_EMPTY), 102),
+            flyout_width: px(FLYOUT),
+            empty_glyph: (px(theme::ICON_EMPTY), EMPTY_GLYPH_OPACITY),
             empty_width: px(224.0),
             sash_step: px(theme::SASH_STEP),
-            spinner_period: 900,
+            spinner_period: SPINNER_PERIOD,
             title_bar: px(theme::TITLE_BAR),
             window_title_room: px(theme::WINDOW_TITLE_ROOM),
             window_bar: 0,
             nav: (px(theme::NAV.0), px(theme::NAV.1), px(theme::NAV.2)),
             nav_rule: theme::ELEVATED,
             setting_padding: px(12.0),
-            setting_share: 400,
+            setting_share: SETTING_SHARE,
             setting_controls: SettingControls {
                 most: px(theme::SETTING_CONTROL_MOST),
                 field: px(theme::SETTING_FIELD),
@@ -1052,7 +1075,7 @@ impl Look {
             labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
             drop_edge: (px(theme::EDGE), px(2.0)),
-            drop_open_delay: 600,
+            drop_open_delay: DROP_OPEN_DELAY,
             category_width: px(theme::CATEGORY_WIDTH),
             axis_mark: AxisMarkLook {
                 arm: (theme::AXIS_MARK_ARM * scale) as f32,
