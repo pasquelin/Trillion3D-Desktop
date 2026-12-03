@@ -1231,15 +1231,16 @@ mod apple {
         /// buttons, the window and they still, more than [`TOLERANCE`] from `placed_before`, their
         /// place read before the entry, or one of them out of our window.
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
-            let mut faults: Vec<String> = check(self.in_transition.is_empty(), || {
-                format!(
-                    "(f) called in the transition (turn, call): {:?}",
-                    self.in_transition
-                )
-            })
-            .err()
-            .into_iter()
-            .collect();
+            let mut faults = Vec::new();
+            faults.extend(
+                check(self.in_transition.is_empty(), || {
+                    format!(
+                        "(f) called in the transition (turn, call): {:?}",
+                        self.in_transition
+                    )
+                })
+                .err(),
+            );
             faults.extend(self.out_after_the_mask());
             faults.extend(match self.buttons.last() {
                 None => Some("(g) the buttons never read after F35".to_owned()),
@@ -2957,10 +2958,10 @@ mod apple {
     /// in every exit, if the mask still said full screen at the « out » of winit, or if that
     /// « out » came at the turn the mask lost the full screen (the stop of 16.17 (h) (5)). Every
     /// case runs, and every judgment of a case after its exit, so that (g) is judged on the posed
-    /// fault (f) shares with it; their faults are given together. Notes: what the giving back answered, each
-    /// `Unheld` of the exit, the turns of winit and of the mask, and their times; the place of the
-    /// buttons of AppKit, the one F35 gave before the entry, and each change of it from F35 to the
-    /// stillness, with its turn and its time since the « out ».
+    /// fault (f) shares with it; their faults are given together. Notes: what the giving back
+    /// answered, each `Unheld` of the exit, the turns of winit and of the mask, and their times;
+    /// the place of the buttons of AppKit, the one F35 gave before the entry, and each change of
+    /// it from F35 to the stillness, with its turn and its time since the « out ».
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
