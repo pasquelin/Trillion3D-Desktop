@@ -53,17 +53,31 @@ fn matching_follows_the_new_archetypes() -> Outcome {
     let mut world = world(4096)?;
     let mut still = QueryState::<&Position, Without<Velocity>>::new(world.types())?;
     let mut frozen = QueryState::<(&Position, &Velocity), With<Frozen>>::new(world.types())?;
-    world.create_now(&mut Bundle::at(1.0))?;
+    let lone = world.create_now(&mut Bundle::at(1.0))?;
     assert_eq!(still.plan_world(&world)?.blocks, 1);
     assert_eq!(frozen.plan_world(&world)?.blocks, 0);
-    // Archetypes made after the first plan are matched at the next.
-    world.create_now(&mut Bundle::at(2.0).velocity(1.0).frozen())?;
+    // Archetypes made after the first plan are matched at the next, with their own numbers,
+    // in their order of creation: one of each query (the first made since is one of them),
+    // and those of neither between them.
+    let celled = world.create_now(&mut Bundle::at(4.0).cell(1))?;
+    let held = world.create_now(&mut Bundle::at(2.0).velocity(1.0).frozen())?;
     world.create_now(&mut Bundle::at(3.0).velocity(1.0))?;
-    assert_eq!(still.plan_world(&world)?.blocks, 1);
+    assert_eq!(still.plan_world(&world)?.blocks, 2);
     let plan = frozen.plan_world(&world)?;
     assert_eq!(plan.blocks, 1);
     assert_eq!(plan.rows, Some(1));
-    assert_eq!(frozen.matched_archetypes().count(), 1);
+    let archetype_of = |entity| world.place(entity).map(|place| place.archetype);
+    assert_eq!(
+        still.matched_archetypes().collect::<Vec<_>>(),
+        [archetype_of(lone)?, archetype_of(celled)?]
+    );
+    assert_eq!(
+        frozen.matched_archetypes().collect::<Vec<_>>(),
+        [archetype_of(held)?]
+    );
+    // A plan with no archetype made since keeps them as they are.
+    assert_eq!(still.plan_world(&world)?.blocks, 2);
+    assert_eq!(still.matched_archetypes().count(), 2);
     Ok(())
 }
 
