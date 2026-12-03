@@ -175,7 +175,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 36] = [
+    const TESTS: [Test<Body>; 37] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -315,6 +315,11 @@ mod apple {
             name: "full_screen_bar_window_left_on_screen_is_put_away",
             allocation: false,
             body: Body::WithSession(full_screen_bar_window_left_on_screen_is_put_away),
+        },
+        Test {
+            name: "full_screen_head_dropped_after_the_exit_puts_nothing_away",
+            allocation: false,
+            body: Body::WithSession(full_screen_head_dropped_after_the_exit_puts_nothing_away),
         },
         Test {
             name: "window_closed_by_the_loop_destroyed_and_freed",
@@ -527,14 +532,18 @@ mod apple {
     }
 
     /// The plan of the giving back the tests drive the bridge with: the real one, of `t3dd_platform`,
-    /// its fields copied from one type to the other, nothing computed (presentation.md 16.17 (d)).
+    /// its fields copied from one type to the other, nothing computed (presentation.md 16.17 (d));
+    /// it keeps what the bridge read, for a test that judges the read itself.
     struct RealGiveBack {
         /// Whether the caller takes the exit from the full screen as finished.
         exit_finished: bool,
+        /// What the bridge read, once asked.
+        read: Option<GiveBackRead>,
     }
 
     impl GiveBackPlan for RealGiveBack {
         fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
+            self.read = Some(*read);
             let reading = GiveBackReading {
                 our_window: read.our_window,
                 full_screen: read.full_screen,
@@ -810,7 +819,14 @@ mod apple {
         /// The head given back, by the function, with the real plan, the exit said finished or not
         /// as the caller knows it: it takes no window and cannot fail.
         fn release(&self, head: FullScreenHead, exit_finished: bool) -> HeadGivenBack {
-            release_full_screen_head(self.main, head, &mut RealGiveBack { exit_finished })
+            release_full_screen_head(
+                self.main,
+                head,
+                &mut RealGiveBack {
+                    exit_finished,
+                    read: None,
+                },
+            )
         }
 
         /// The window taken to full screen, `before` read there, its head held, `inside` run with
@@ -885,12 +901,17 @@ mod apple {
         }
 
         /// A window of the tests of the exit, from `start`: the options of the editor's window, of
-        /// [`SIZE`], maximized by winit at its making for [`Start::Maximized`]; laid out (its
-        /// maximizing done). Nothing touches its size or its place after (presentation.md 16.17
-        /// (c), rule (3)).
+        /// [`SIZE`], maximized by winit at its making for [`Start::Maximized`]; laid out, and, when
+        /// maximized, its frame still for [`FULL_SCREEN_STILL_TURNS`] turns, the end fact of an
+        /// animation of the system (presentation.md 16.17 (f), start (B)). Nothing touches its
+        /// size or its place after (16.17 (c), rule (3)).
         fn started(&mut self, start: Start) -> Result<Made, String> {
             let maximized = matches!(start, Start::Maximized);
-            self.open(editor_attributes(SIZE).with_maximized(maximized))
+            let made = self.open(editor_attributes(SIZE).with_maximized(maximized))?;
+            if maximized {
+                self.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
+            }
+            Ok(made)
         }
 
         /// The click of a person on `button` of `made`, played (presentation.md 16.17 (f) 2): the
@@ -912,9 +933,8 @@ mod apple {
                 rect.origin.y + rect.size.height / 2.0,
             );
             let time = NSProcessInfo::processInfo().systemUptime();
-            let application = NSApplication::sharedApplication(self.main);
-            for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-                let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            let event = |kind| {
+                NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                     kind,
                     at,
                     NSEventModifierFlags::empty(),
@@ -925,8 +945,17 @@ mod apple {
                     CLICK_COUNT,
                     CLICK_PRESSURE,
                 )
-                .ok_or("AppKit made no event of the mouse")?;
-                application.postEvent_atStart(&event, false);
+                .ok_or("AppKit made no event of the mouse")
+            };
+            // Both made before either is posted: a press posted alone would leave AppKit tracking
+            // the button for a release that never comes.
+            let events = [
+                event(NSEventType::LeftMouseDown)?,
+                event(NSEventType::LeftMouseUp)?,
+            ];
+            let application = NSApplication::sharedApplication(self.main);
+            for event in &events {
+                application.postEvent_atStart(event, false);
             }
             Ok(())
         }
@@ -2693,15 +2722,16 @@ mod apple {
     /// frame read once the window is laid out; the entry by `toggleFullScreen`; the head held
     /// (`Held { bar: Hidden }`); the signs shown; the exit, the head followed as the service will
     /// ([`Session::leave`]). Red if (a) more than one button acts as close or as the green, or one
-    /// of them is out of our window; (b) another window of the application is seen over the
-    /// buttons; (c) the frame, the exit finished, differs from the one read before the entry by
-    /// more than [`TOLERANCE`]; (d) the frame moved between its reading and the asking of the
-    /// entry; (e) the full screen was not left by the way asked; (f) the head was given back, or the
-    /// F35 that follows called, at a turn where the mask still said full screen; and, in an exit of
-    /// AppKit, if the mask lost the full screen before winit said the window out, or had not lost
-    /// it at the first turn winit did (the stop of 16.17 (h) (5)). Every case runs; their faults
-    /// are given together. Notes: what the giving back answered, each `Unheld` of the exit, the
-    /// turns of winit and of the mask, and their times.
+    /// of them is out of our window, or a button made is left in the content view; (b) another
+    /// window of the application is seen over the buttons; (c) the frame, the exit finished,
+    /// differs from the one read before the entry by more than [`TOLERANCE`]; (d) the frame moved
+    /// between its reading and the asking of the entry, read again after the loop has run until the
+    /// frame stood still; (e) the full screen was not left by the way asked; (f) the head was given
+    /// back, or the F35 that follows called, at a turn where the mask still said full screen; and,
+    /// in an exit of AppKit, if the mask lost the full screen before winit said the window out, or
+    /// had not lost it at the first turn winit did (the stop of 16.17 (h) (5)). Every case runs;
+    /// their faults are given together. Notes: what the giving back answered, each `Unheld` of the
+    /// exit, the turns of winit and of the mask, and their times.
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2729,11 +2759,12 @@ mod apple {
                 zoom.action().ok_or("the window's zoom has no action")?,
             ]
         };
-        check(same_frame(made.appkit.frame(), before), || {
-            format!(
-                "the frame moved before the entry: {:?} where {before:?} was read",
-                made.appkit.frame()
-            )
+        // Turns of the loop between the reading and the entry, until the frame stands still: a
+        // change the system animates shows only there.
+        session.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
+        let at_entry = made.appkit.frame();
+        check(same_frame(at_entry, before), || {
+            format!("the frame moved before the entry: {at_entry:?} where {before:?} was read")
         })?;
         session.full_screen(&made, true)?;
         let bar = detached_bar(&made.appkit)
@@ -2801,6 +2832,10 @@ mod apple {
                 )
             },
         )?;
+        let left_made = buttons_in_content(&made.appkit)?.len();
+        check(left_made == 0, || {
+            format!("{left_made} buttons made left in the content view after the exit")
+        })?;
         let known = bar.map_or_else(Vec::new, |(window, content)| {
             vec![
                 ("the window of the bar held", window.load()),
@@ -2922,7 +2957,9 @@ mod apple {
 
     /// presentation.md 16.17 (f) 4: in full screen, the head held then given back, as when
     /// `hold_head` turns false: the plan takes nothing off the screen, and the bar gets its values.
-    /// Red if the window of the bar was put away, or if its content view stays hidden.
+    /// Red if the window of the bar was put away, or if its content view stays hidden; red too if
+    /// the bridge did not read our window, in full screen (its mask), for the plan: the plan
+    /// refuses on that mask whatever the caller says of the exit, and only the bridge reads it.
     fn full_screen_head_released_in_full_screen_puts_nothing_away(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2934,8 +2971,25 @@ mod apple {
             let mut head = None;
             let _ = held(session.hold(&made, &mut head)?)?;
             let head = head.ok_or("no head held")?;
-            let given = session.release(head, false);
-            println!("    note: given back in full screen: {given:?}");
+            let mut plan = RealGiveBack {
+                exit_finished: false,
+                read: None,
+            };
+            let given = release_full_screen_head(session.main, head, &mut plan);
+            println!(
+                "    note: given back in full screen: {given:?}; read {:?}",
+                plan.read
+            );
+            check(
+                plan.read
+                    .is_some_and(|read| read.our_window && read.full_screen),
+                || {
+                    format!(
+                        "the bridge did not read our window in full screen: {:?}",
+                        plan.read
+                    )
+                },
+            )?;
             check(!given.bar_window_put_away, || {
                 "the window of the bar was put away in full screen".to_owned()
             })?;
@@ -2990,6 +3044,49 @@ mod apple {
         })?;
         check(closes.len() == 1, || {
             format!("more than one button that closes seen: {closes:?}")
+        })?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.17 (d), (f) 6, on the real AppKit: a head dropped, without a plan, takes
+    /// no window off the screen. Entry, the head held; exit by `toggleFullScreen`, the head still
+    /// held; the exit finished, the test puts the window of the bar held back on the screen
+    /// (`orderFront`), then drops the head. Red if that window is no longer on the screen. The test
+    /// then takes it off the screen itself (`orderOut`), so that no test after it sees its buttons.
+    /// Skipped if AppKit does not put that window back on the screen.
+    fn full_screen_head_dropped_after_the_exit_puts_nothing_away(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.started(Start::Smaller)?;
+        session.full_screen(&made, true)?;
+        let bar = bar_window_held(&made);
+        let mut head = None;
+        let holding = session.hold(&made, &mut head).and_then(held);
+        let out = session.full_screen(&made, false);
+        let bar = bar?;
+        let _ = holding?;
+        out?;
+        let head = head.ok_or("no head held")?;
+        let (left_there, put_back) = bar.load().map_or((false, false), |window| {
+            let left_there = window.isVisible();
+            window.orderFront(None);
+            (left_there, window.isVisible())
+        });
+        drop(head);
+        let still_shown = bar.load().is_some_and(|window| window.isVisible());
+        if let Some(window) = bar.load() {
+            window.orderOut(None);
+        }
+        println!(
+            "    note: the window of the bar left on the screen by AppKit {left_there}, on the screen \
+             before the drop {put_back}, after it {still_shown}"
+        );
+        if !put_back {
+            return Ok(Outcome::Skipped(NO_WINDOW_TO_PUT_AWAY));
+        }
+        check(still_shown, || {
+            "the drop of the head took the window of the bar off the screen".to_owned()
         })?;
         Ok(Outcome::Passed)
     }
