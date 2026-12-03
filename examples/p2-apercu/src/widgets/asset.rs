@@ -296,10 +296,14 @@ impl AssetField {
         }
     }
 
-    /// Whether `event` is typed into the search (text, or a key that does not move in the list).
+    /// Whether `event` is typed into the search (text, or a key that does not move in the list:
+    /// the arrows up and down and the page keys walk the list, Home and End the text).
     fn typed(event: Event<'_>) -> bool {
         matches!(event, Event::Text(_))
-            || matches!(event, Event::Key(key, _) if !matches!(key, Key::Up | Key::Down | Key::Enter | Key::Escape | Key::Tab))
+            || matches!(event, Event::Key(key, _) if !matches!(
+                key,
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter | Key::Escape | Key::Tab
+            ))
     }
 
     /// Takes `event` of the window the field at `rect` (showing `spec`) is in, its list of

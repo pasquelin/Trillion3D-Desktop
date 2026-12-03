@@ -1630,6 +1630,24 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
 }
 
 #[test]
+fn the_page_keys_walk_the_open_list_of_a_field_of_a_file_not_its_search() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(10, 10, 300, look.control);
+    let mut field = AssetField::new();
+    let mut play = |event| field.event_field(event, (&text, &look), (rect, &ASSET), &ASSETS);
+    let [down, up] = click((60.0, 20.0));
+    play(down);
+    assert_eq!(play(up), AssetIntent::Opened);
+    play(Event::Key(Key::PageDown, NONE));
+    play(Event::Key(Key::PageUp, NONE));
+    assert_eq!(
+        play(Event::Key(Key::Enter, NONE)),
+        AssetIntent::Chosen(0),
+        "a page down then up: the first file"
+    );
+}
+
+#[test]
 fn a_file_gone_with_a_long_name_still_says_it_is_gone() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(0, 0, 300, look.control);
