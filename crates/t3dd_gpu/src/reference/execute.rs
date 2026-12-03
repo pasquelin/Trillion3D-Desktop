@@ -254,8 +254,8 @@ fn takes_reserve(batch: &NativeBatch) -> bool {
 
 /// The background reservoir of the main queue of the reference: a reserve is taken by a
 /// background batch opened, and given back when its batch is thrown away or once the value of
-/// its submission is reached. Its places, the background cases of the queue, and the reserves
-/// each surface brings while it lives.
+/// its submission is reached. Its places, `gpu.pools.background` × `gpu.pools.max_growth_factor`,
+/// and the reserves each surface brings while it lives.
 #[derive(Debug)]
 struct ReserveBook {
     capacity: u32,
@@ -736,14 +736,15 @@ static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
 impl ReferenceExecution {
     /// The execution of a device of `queues` native queues, of `ranks` native objects (the
     /// capacity of its table of native objects, rank for rank), of `max_per_queue` cases per
-    /// kind of batch and per each of `images_in_flight` images in flight, and of `kept_tapes`
-    /// cases of kept forms: every shape, content and case reserved now, off the frame, no
-    /// content allocated.
+    /// kind of batch and per each of `images_in_flight` images in flight, of a background
+    /// reservoir of `background_reserves` on its main queue, and of `kept_tapes` cases of kept
+    /// forms: every shape, content and case reserved now, off the frame, no content allocated.
     pub(super) fn new(
         queues: u32,
         ranks: u32,
         images_in_flight: u32,
         max_per_queue: NonZeroU32,
+        background_reserves: NonZeroU32,
         kept_tapes: u32,
     ) -> Self {
         let queues = queues.max(1);
@@ -795,9 +796,9 @@ impl ReferenceExecution {
                 })
                 .collect(),
             book: Arc::new(Mutex::new(ReserveBook {
-                capacity: background_cases,
+                capacity: background_reserves.get(),
                 opened: 0,
-                in_flight: VecDeque::with_capacity(widen(background_cases)),
+                in_flight: VecDeque::with_capacity(widen(background_reserves.get())),
             })),
             free,
             per_queue,

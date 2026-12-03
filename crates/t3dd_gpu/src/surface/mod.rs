@@ -551,6 +551,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
     use crate::backend::surface::{PresentedKind, SurfaceColorSpace, SurfaceWindow, TargetTime};
     use crate::commands::read::tests::texture_sent;
     use crate::memory::kinds::{TextureFormat, TextureUsage};
@@ -810,16 +811,44 @@ pub(crate) mod tests {
         assert_eq!(others.len() + 1, widen(surface.case_bound()));
     }
 
+    /// A background batch opened on the main queue of `device`, never submitted: it holds a
+    /// reserve of the background reservoir of the queue.
+    fn background_opened(device: &GpuDevice) -> Result<NativeBatch, GpuError> {
+        let main = device.queues().native(QueueRole::Main);
+        let mut batch = NativeBatch::empty(BatchKind::Background, main);
+        let report = reference(device).encode(&[], &device.handles(), 0, &mut batch);
+        report.refused.map_or(Ok(batch), Err)
+    }
+
     #[test]
     fn surfaces_in_steady_state_never_exhaust_the_background_pool() {
         let mut options = DeviceOptions::default();
-        options.tapes.pools.max_per_queue = 2;
         options.surfaces.surface.max = 2;
         let device = device(&options);
         let base = reference(&device).background_reserves();
-        assert_eq!(base, 2, "a device without a surface has no reserve more");
+        let pools = &options.tapes.pools;
+        assert_eq!(
+            base,
+            pools.background * pools.max_growth_factor,
+            "a device without a surface has the background reservoir of its family alone"
+        );
         let main = device.queues().native(QueueRole::Main);
         let target = output(&device, 7);
+        // Every reserve of the base held by a background batch opened: the presents take only
+        // the reserves their surfaces brought.
+        let mut held = BatchList::with_capacity(widen(base));
+        for _ in 0..base {
+            let batch = background_opened(&device)
+                .unwrap_or_else(|error| panic!("a reserve of the base: {error}"));
+            assert!(held.push(batch).is_ok());
+        }
+        assert_eq!(
+            background_opened(&device)
+                .map(drop)
+                .map_err(|error| error.code()),
+            Err(codes::POOL_EXHAUSTED),
+            "the base is full"
+        );
         let mut surfaces = [surface(&device), surface(&device)];
         let brought = reference(&device).background_reserves();
         let in_flight = options.objects.flight.images_in_flight_capacity;
@@ -844,8 +873,10 @@ pub(crate) mod tests {
             brought,
             "no growth"
         );
+        assert_eq!(reference(&device).discard(&mut held), Ok(()));
         reference(&device).hold_queue(main, false);
         drop(surfaces);
+        service_point(&device);
         assert_eq!(reference(&device).background_reserves(), base);
     }
 

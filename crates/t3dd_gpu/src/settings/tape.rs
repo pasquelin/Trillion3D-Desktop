@@ -921,6 +921,28 @@ impl TapeOptions {
         )
     }
 
+    /// The background reservoir of a family at its largest, `gpu.pools.background` ×
+    /// `gpu.pools.max_growth_factor`, each checked against its range only: what a realization
+    /// that bounds its background reserves without growing them holds, before the reserves its
+    /// surfaces bring.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub(crate) fn background_reserves(&self) -> Result<NonZeroU32, GpuError> {
+        let background = nonzero_within(
+            GpuPoolSettings::BACKGROUND,
+            GpuPoolSettings::BACKGROUND_RANGE,
+            self.pools.background,
+        )?;
+        let growth = nonzero_within(
+            GpuPoolSettings::MAX_GROWTH_FACTOR,
+            GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
+            self.pools.max_growth_factor,
+        )?;
+        Ok(background.saturating_mul(growth))
+    }
+
     /// The tapes kept, `gpu.kept.max_tapes`, checked against its range: the forms a device
     /// holds and puts in retreat, reserved at its opening.
     ///

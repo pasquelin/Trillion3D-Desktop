@@ -2676,13 +2676,19 @@ pub(crate) mod tests {
         let main = main_of(&device);
         let to = buffer(&device, 2);
         let tape = fill_tape(&device, to, 3);
-        let places = DeviceOptions::default().tapes.pools.max_per_queue;
-        // A hundred deposits under the held token, drained by rounds of the cases of ticket.
+        let options = DeviceOptions::default().tapes;
+        let places = options.pools.max_per_queue;
+        // At most the background reservoir deposited at once: each deposit holds a reserve.
+        let round = options
+            .background_reserves()
+            .unwrap_or_else(|error| panic!("the background reservoir: {error}"))
+            .get();
+        // A hundred deposits under the held token, drained by rounds within the reservoir.
         let hundred = || {
             let mut deposited = 0;
             while deposited < 100 {
                 reference(&device).hold_token(main, true);
-                for _ in 0..places.min(100 - deposited) {
+                for _ in 0..round.min(100 - deposited) {
                     let queued = background(&device, &[&tape]);
                     assert!(matches!(queued, BackgroundSubmit::Queued(_)));
                     deposited += 1;
