@@ -1345,6 +1345,28 @@ fn a_page_under_the_pointer_takes_the_ground_of_a_panel_and_a_page_under_another
 }
 
 #[test]
+fn the_page_chosen_is_on_the_soft_accent_across_its_whole_line_of_28() {
+    // `10-reglages-et-clic-droit.md`: a line of a page 28 high, corners of 4; chosen, its ground
+    // the accent at 55 %, from its top to its bottom.
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, 224, 120);
+    let pages = [NavPage {
+        answer: (None, "Apparence"),
+        depth: 0,
+        fold: None,
+    }];
+    let nav = NavList::default().with_wide_lines();
+    let mut drawn = canvas(224, 120);
+    nav.draw_pages(&mut drawn, &text, &look, rect, (&pages, 0));
+    let line = nav.line_rect(&look, rect, (1, 0));
+    assert_eq!(line.h, 28);
+    let x = line.x + look.radius_small + 1;
+    for y in [line.y, line.bottom() - 1] {
+        assert_eq!(drawn.pixel(x, y), Some(look.accent_soft), "at {y}");
+    }
+}
+
+#[test]
 fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_muted() {
     // `07-panneaux.md`: the tab « Main » ends at 459.1, its cross of 16 at 435.1 (its margin of
     // 4, then the padding of 4 of the tab); the glyph of the kind muted on the tab chosen too.

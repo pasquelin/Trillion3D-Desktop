@@ -528,8 +528,8 @@ pub(crate) enum NavIntent {
 
 /// A list of categories at the start of a window (its navigation): lines the height of a control,
 /// a glyph and a name each, and at its end, if given, how many things it holds (the families of
-/// the library); the chosen one filled with the accent, the others taking the surface
-/// under the pointer; the arrows move the choice when it has the focus (the one engine of
+/// the library); the chosen one on the soft accent across its whole height, the others taking the
+/// ground of a panel under the pointer; the arrows move the choice when it has the focus (the one engine of
 /// [`Choice`]). Its pages may hold pages under them, shown or folded by the chevron before them
 /// (Right and Left too); a list longer than its room scrolls, the page walked to kept in view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -786,14 +786,13 @@ impl NavList {
             let line = Self::line(&rows, look, index);
             let page = pages.page(index);
             let ink = look.text;
-            let ground = if index == chosen {
-                Some(look.accent_soft)
-            } else {
+            if index == chosen {
+                // The one ground of what is chosen, across the whole line: the lines stand apart
+                // by their gap already.
+                paint::chosen(canvas, look, line, look.radius_small);
+            } else if self.choice.hover() == Some(index) {
                 // Under the pointer, the ground of a panel: darker than the window's.
-                (self.choice.hover() == Some(index)).then_some(look.panel)
-            };
-            if let Some(ground) = ground {
-                paint::rounded(canvas, line, look.radius_small, Some(ground), None);
+                paint::rounded(canvas, line, look.radius_small, Some(look.panel), None);
             }
             let chevron = self.chevron(look, line, &page);
             let mut x = chevron.x;
