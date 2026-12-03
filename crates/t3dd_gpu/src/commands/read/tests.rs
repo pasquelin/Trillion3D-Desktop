@@ -228,10 +228,10 @@ fn a_read_waits_for_every_queue() {
         ),
         "the copy of the read waits for the queue of copies"
     );
-    // The queue let go: the bytes written are those read.
-    reference.hold_queue(copy, false);
-    reference.simulate_progress(copy, written.value);
-    assert!(device.reached(written));
+    // The reference runs a submission as it comes and orders no queue after another: it held
+    // only the counter of the queue of copies, and the read had its bytes before that queue was
+    // let go. The order is proved by the waits noted above, not by the bytes, which say only
+    // that the copy read what the write wrote.
     assert_eq!(read.len(), 64);
     assert!(
         read.as_chunks::<4>()
@@ -239,5 +239,22 @@ fn a_read_waits_for_every_queue() {
             .iter()
             .all(|word| *word == 0x0102_0304_u32.to_le_bytes()),
         "the bytes written"
+    );
+    // The queue of copies let go and its value reached: a read after it waits for no queue.
+    reference.hold_queue(copy, false);
+    reference.simulate_progress(copy, written.value);
+    assert!(device.reached(written));
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(
+        reference.last_waits(main, &mut waits),
+        0,
+        "nothing in flight on another queue: the copy waits for none"
     );
 }
