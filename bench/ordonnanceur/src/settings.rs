@@ -277,11 +277,11 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
     let rounds = whole_setting(FIRE_ROUNDS, DEFAULT_ROUNDS, 1)?;
     let period_ns = whole_setting(FIRE_PERIOD_NS, DEFAULT_PERIOD_NS, 1)?;
     let tolerance_ns = whole_setting(FIRE_TOLERANCE_NS, DEFAULT_TOLERANCE_NS, 0)?;
-    // A trial lowers the least counts of a measure to one lot and one launch.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, 1)?;
+    // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
+    let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
     let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
     let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 1)?;
+    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 0)?;
     enough_for_a_tail(lots, executions, trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
@@ -411,21 +411,26 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 /// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
 /// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
 /// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
-/// which decides nothing, is not refused.
+/// which decides nothing, is refused only under one lot or one launch. The one check of both
+/// counts, with its true bound: never a first refusal at a lesser one.
 fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
-    if trial {
-        return Ok(());
-    }
-    if lots < LEAST_LOTS {
+    // A trial lowers both to one lot and one launch: it proves the bench runs.
+    let (least_lots, least_executions) = if trial {
+        (1, 1)
+    } else {
+        (LEAST_LOTS, LEAST_EXECUTIONS)
+    };
+    let what = if trial { "a trial" } else { "a measure" };
+    if lots < least_lots {
         return Err(Stop::Usage(format!(
-            "{LOTS} must be at least {LEAST_LOTS} in a measure, not {lots}: the 99th percentile \
-             of a launch needs a lot past it"
+            "{LOTS} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of \
+             a launch of a measure needs a lot past it"
         )));
     }
-    if executions < LEAST_EXECUTIONS {
+    if executions < least_executions {
         return Err(Stop::Usage(format!(
-            "{EXECUTIONS} must be at least {LEAST_EXECUTIONS} in a measure, not {executions}: the \
-             quartiles of the 99th percentiles of the launches need four of them"
+            "{EXECUTIONS} must be at least {least_executions} in {what}, not {executions}: the \
+             quartiles of the 99th percentiles of the launches of a measure need four of them"
         )));
     }
     Ok(())
@@ -544,6 +549,15 @@ mod tests {
             Err(Stop::Usage(_))
         ));
         assert!(enough_for_a_tail(1, 1, true).is_ok());
+        // Zero is refused once, by the true bound: of a measure, of a trial.
+        let said = |lots, executions, trial| match enough_for_a_tail(lots, executions, trial) {
+            Err(Stop::Usage(message)) => message,
+            _ => String::new(),
+        };
+        assert!(said(0, 4, false).contains("at least 100 in a measure, not 0"));
+        assert!(said(100, 0, false).contains("at least 4 in a measure, not 0"));
+        assert!(said(0, 1, true).contains("at least 1 in a trial, not 0"));
+        assert!(said(1, 0, true).contains("at least 1 in a trial, not 0"));
     }
 
     #[test]

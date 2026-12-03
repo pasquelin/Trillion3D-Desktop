@@ -150,7 +150,9 @@ résultat écrit l'arbre de `crates/t3dd_tasks` de chaque bâti (`t3dd_tasks_tre
 - **Ce qu'il faut pour qu'un p99 se lise** : au moins un lot au-delà du p99 de chaque
   lancement, donc **au moins 100 lots gardés** par lancement ; **au moins 4 lancements** de
   chaque bâti, pour que les quartiles des p99 tombent entre des valeurs distinctes. En dessous,
-  le banc refuse les réglages au départ (sortie 2) ; un essai ne les refuse pas.
+  le banc refuse les réglages au départ (sortie 2), en une fois et par la vraie borne (0 lot
+  est refusé « at least 100 in a measure », jamais d'abord « at least 1 ») ; un essai ne refuse
+  que moins d'un lot ou d'un lancement.
 - **Comparer les deux bâtis** : la règle commune du bruit (règle de mesure 9, DEC-103 :
   `noise_gap` de `bench/shared/src/noise.rs`, deux fois le plus grand des deux écarts
   interquartiles), **avec pour pas de l'horloge le pas lu divisé par N** : la valeur d'un lot
