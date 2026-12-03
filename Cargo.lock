@@ -2051,6 +2051,7 @@ dependencies = [
  "t3dd_frame",
  "t3dd_math",
  "t3dd_metal_bridge",
+ "t3dd_platform",
  "t3dd_project",
  "t3dd_reflect",
  "t3dd_scene",
