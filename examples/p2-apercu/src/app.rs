@@ -1288,7 +1288,7 @@ impl Running {
             }
             PickerOwner::Settings(index) => {
                 if let Some(config) = self.config.as_mut() {
-                    config.picked(index, intent);
+                    config.picked(index, intent, &self.session);
                 }
                 if let Some(pane) = self.settings_pane.as_mut() {
                     pane.stale = true;

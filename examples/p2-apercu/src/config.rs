@@ -1157,7 +1157,8 @@ impl Config {
     }
 
     /// The same window in `language`, at the same place: the values waiting for Apply and the
-    /// shortcuts captured kept and shown, the same page, search, sections, scroll and question;
+    /// shortcuts captured kept and shown, a picker of a colour open kept open, the same page,
+    /// search, sections, scroll and question;
     /// the rest read again from `session`. What the language changed by Apply on its line, or by
     /// a command, leads to. Off the images.
     pub(crate) fn in_language(
@@ -1184,9 +1185,11 @@ impl Config {
                 show_value(&mut row.control, &value);
                 row.staged = Some(value);
             }
-            if let (Control::Capture(now), Control::Capture(then)) = (&mut row.control, was.control)
-            {
-                now.slots = then.slots;
+            match (&mut row.control, was.control) {
+                (Control::Capture(now), Control::Capture(then)) => now.slots = then.slots,
+                // A picker of a colour open stays open, where its drag is: its window stays.
+                (Control::Color(now), Control::Color(then)) if then.is_open() => *now = then,
+                _ => {}
             }
         }
         self.find_clashes();
@@ -1199,6 +1202,9 @@ impl Config {
         self.search.set(before.search.text());
         self.scope = before.scope;
         self.asking = before.asking;
+        // Giving that picker up still puts back what its line waited for before (the lines are in
+        // the same order).
+        self.colour_before = before.colour_before;
         (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
         self.show(text, look);
         if let Some(held) = before.conflict {
@@ -2376,8 +2382,10 @@ impl Config {
     }
 
     /// What the picker of the colour of the line `index` meant: the colour waits for Apply as it
-    /// changes, and when it is kept; given up, the line waits again for what it waited for before.
-    pub(crate) fn picked(&mut self, index: usize, intent: ColorIntent) {
+    /// changes, and when it is kept; given up, or closed on the colour it opened with, the line
+    /// waits again for what it waited for before; then with nothing waiting (what waited applied
+    /// or cancelled meanwhile), it shows its value in `session`.
+    pub(crate) fn picked(&mut self, index: usize, intent: ColorIntent, session: &Session) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -2396,14 +2404,18 @@ impl Config {
                 self.colour_before = None;
                 row.staged = Some(Value::Color(color));
             }
-            ColorIntent::Cancelled(_) => {
+            // Given up, or closed on the colour it opened with.
+            ColorIntent::Cancelled(_) | ColorIntent::Closed => {
                 if let Some((line, before)) = self.colour_before.take()
                     && line == index
                 {
                     row.staged = before;
                 }
+                // The picker shut, its swatch shows again what the session holds.
+                if row.staged.is_none() {
+                    read_row(row, session);
+                }
             }
-            ColorIntent::Closed => self.colour_before = None,
             ColorIntent::None | ColorIntent::Opened => {}
         }
     }
@@ -4171,17 +4183,168 @@ mod tests {
         let (kept, dragged) = (crate::canvas::rgb(1, 2, 3), crate::canvas::rgb(4, 5, 6));
         for ends_by_apply in [false, true] {
             // A colour waits; the picker drags another; then Cancel, or Apply.
-            config.picked(index, ColorIntent::Committed(kept));
-            config.picked(index, ColorIntent::Changed(dragged));
+            config.picked(index, ColorIntent::Committed(kept), &session);
+            config.picked(index, ColorIntent::Changed(dragged), &session);
             if ends_by_apply {
                 let _ = config.take_staged();
             } else {
                 config.cancel(&session);
             }
             // Given up in the picker: nothing waits again.
-            config.picked(index, ColorIntent::Cancelled(kept));
+            config.picked(index, ColorIntent::Cancelled(kept), &session);
             assert_eq!(config.rows[index].staged, None, "by Apply: {ends_by_apply}");
         }
+        // Dragged, then closed on the colour it opened with: nothing waits.
+        config.picked(index, ColorIntent::Changed(dragged), &session);
+        config.picked(index, ColorIntent::Closed, &session);
+        assert_eq!(config.rows[index].staged, None, "closed as it opened");
+    }
+
+    /// The window of the picker of a colour: its size and the words of its buttons.
+    fn picker_window(look: &Look) -> ((i64, i64), (&'static str, &'static str)) {
+        (
+            ColorField::window_size(look),
+            (
+                Label::SetOk.text(Language::French),
+                Label::SetCancel.text(Language::French),
+            ),
+        )
+    }
+
+    /// `event` to the picker of the colour of the line `index`; what it meant, played by the
+    /// window.
+    fn to_picker(
+        config: &mut Config,
+        index: usize,
+        event: Event<'_>,
+        setup: (&Text, &Look),
+        session: &Session,
+    ) {
+        let window = picker_window(setup.1);
+        let Some((field, _)) = config.colour_field(index) else {
+            panic!("a colour");
+        };
+        let intent = field.event_window(event, setup, window);
+        config.picked(index, intent, session);
+    }
+
+    /// A drag in the square of the picker of the line `index`, to the point `share` of its width
+    /// and of its height.
+    fn drag_in_picker(
+        config: &mut Config,
+        index: usize,
+        share: f32,
+        setup: (&Text, &Look),
+        session: &Session,
+    ) {
+        let look = setup.1;
+        let ((width, _), _) = picker_window(look);
+        let (_, square_height, _) = look.picker;
+        let point = (
+            look.gap as f32 + (width - 2 * look.gap) as f32 * share,
+            look.gap as f32 + square_height as f32 * share,
+        );
+        for event in [Event::Down(point, Mods::NONE), Event::Up(point, Mods::NONE)] {
+            to_picker(config, index, event, setup, session);
+        }
+    }
+
+    /// The colour of the line `index` in `session`.
+    fn colour_held(config: &Config, index: usize, session: &Session) -> Option<Pixel> {
+        let Source::Sample(rank) = config.rows[index].source else {
+            return None;
+        };
+        match session.samples.value(rank) {
+            Some(Value::Color(color)) => Some(*color),
+            _ => None,
+        }
+    }
+
+    /// The colour the swatch of the line `index` shows.
+    fn colour_shown(config: &Config, index: usize) -> Option<Pixel> {
+        match &config.rows[index].control {
+            Control::Color(field) => Some(field.color()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_colour_given_up_in_its_picker_after_apply_or_cancel_shows_what_the_session_holds() {
+        let (mut host, mut session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Appearance);
+        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
+        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        let escape = Event::Key(Key::Escape, Mods::NONE);
+        for ends_by_apply in [false, true] {
+            // A colour waits, kept from the picker, when it opens again.
+            let _ = click(&mut config, Rect::middle(swatch), setup, &session);
+            drag_in_picker(&mut config, index, 0.2, setup, &session);
+            to_picker(
+                &mut config,
+                index,
+                Event::Key(Key::Enter, Mods::NONE),
+                setup,
+                &session,
+            );
+            assert!(config.pending());
+            let _ = click(&mut config, Rect::middle(swatch), setup, &session);
+            assert!(config.colours_open().any(|open| open == index), "open");
+            // A drag; then Apply or Cancel in the window; a drag again, given up in the picker.
+            drag_in_picker(&mut config, index, 0.5, setup, &session);
+            if ends_by_apply {
+                let calls = config.take_staged();
+                play(&mut host, &mut session, calls);
+                assert!(config.follow(&session));
+            } else {
+                config.cancel(&session);
+            }
+            drag_in_picker(&mut config, index, 0.8, setup, &session);
+            to_picker(&mut config, index, escape, setup, &session);
+            // Nothing waits, and the swatch shows the colour the session holds.
+            assert_eq!(config.rows[index].staged, None, "by Apply: {ends_by_apply}");
+            assert_eq!(
+                colour_shown(&config, index),
+                colour_held(&config, index, &session),
+                "by Apply: {ends_by_apply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_colour_picker_open_stays_open_in_another_language_and_its_give_up_puts_back_what_waited() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Appearance);
+        let is_colour = |row: &Row| matches!(row.control, Control::Color(_));
+        let (index, swatch) = shown_line(&mut config, PageId::Appearance, &is_colour, setup);
+        // The picker opened from nothing waiting, a colour dragged; then the language changes.
+        let _ = click(&mut config, Rect::middle(swatch), setup, &session);
+        drag_in_picker(&mut config, index, 0.5, setup, &session);
+        assert!(config.pending());
+        let bounds = config.room;
+        let mut config = config.in_language(&session, (Language::English, &look, &text), bounds);
+        assert!(
+            config.colours_open().any(|open| open == index),
+            "open still"
+        );
+        // Given up in the picker: nothing waits, the swatch shows what the session holds.
+        to_picker(
+            &mut config,
+            index,
+            Event::Key(Key::Escape, Mods::NONE),
+            setup,
+            &session,
+        );
+        assert_eq!(config.rows[index].staged, None);
+        assert_eq!(
+            colour_shown(&config, index),
+            colour_held(&config, index, &session)
+        );
     }
 
     #[test]
