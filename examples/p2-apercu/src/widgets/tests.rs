@@ -986,6 +986,26 @@ fn a_search_validated_then_emptied_by_escape_never_brings_an_old_search_back() {
 }
 
 #[test]
+fn a_search_emptied_by_its_cross_shows_the_bar_of_text_where_the_cross_was() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let mut field = TextField::new(FieldKind::Search, "foo", 64);
+    let rect = Rect::new(0, 0, 200, look.control);
+    let cross = (
+        (rect.right() - look.field_padding / 2 - look.glyph_row / 2) as f32,
+        (look.control / 2) as f32,
+    );
+    assert!(field.over_clear_at(rect, &look, cross));
+    field.event(Event::Move(cross, NONE), rect, &look, &text);
+    assert_eq!(field.cursor(), Cursor::Pointer);
+    assert_eq!(
+        field.event(Event::Down(cross, NONE), rect, &look, &text),
+        Intent::Edited
+    );
+    assert_eq!(field.text(), "");
+    assert_eq!(field.cursor(), Cursor::Text, "no cross any more");
+}
+
+#[test]
 fn copy_with_nothing_selected_keeps_the_clipboard() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let mut field = TextField::new(FieldKind::Text, "Main", 64);

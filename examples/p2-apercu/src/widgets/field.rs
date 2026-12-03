@@ -277,6 +277,8 @@ impl TextField {
                 }
                 if clear.is_some_and(|button| button.contains(point)) {
                     self.edit.set("");
+                    // Emptied, the field has no × any more: the pointer is over its text.
+                    self.over_clear = false;
                     return Intent::Edited;
                 }
                 if !self.editing {
