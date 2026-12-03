@@ -14,7 +14,7 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
-use crate::deferred::lanes::{Op, Writer, WriterTable, round};
+use crate::deferred::lanes::{Op, WriterTable, round};
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
@@ -141,8 +141,7 @@ impl World {
     ) -> Result<bool, EcsError> {
         // The table is shared with the nodes bound to the world, so `&mut self` does not reach
         // it without a borrow. A shared borrow reads the marks first: a step without a command
-        // sent ends there, without the second handle of the cells below and its count. When a
-        // system sent one, a second borrow, for writing, follows.
+        // sent ends there, without the second handle of the cells below and its count.
         match self.cells.deferred.writers.try_borrow() {
             Ok(table) if !any_sent(&table) => return Ok(false),
             Ok(_) => {}
@@ -169,26 +168,21 @@ impl World {
         table: &mut WriterTable,
         sink: &mut dyn SentCommandSink,
     ) -> Result<(), EcsError> {
-        let WriterTable { writers, order, .. } = table;
-        for &id in order.iter() {
-            let Some(writer) = writers.get_mut(usize::try_from(id).unwrap_or(usize::MAX)) else {
+        for &id in &table.order {
+            let Some(writer) = table
+                .writers
+                .get_mut(usize::try_from(id).unwrap_or(usize::MAX))
+            else {
                 continue;
             };
-            let Writer {
-                lanes,
-                cases,
-                round: number,
-                sent,
-                ..
-            } = writer;
-            if !*sent.get_mut() {
+            if !*writer.sent.get_mut() {
                 continue;
             }
-            let current = *number.get_mut();
-            // The output reads each case through a borrow of its own: none is held by a batch
-            // while the drain holds the table, so a case without a value is a fault of
-            // construction, refused.
-            for case in cases.get_mut().read_in_order() {
+            let current = *writer.round.get_mut();
+            // `read_in_order` still borrows each case on its own and gives no value for a case
+            // lent; none can be while the drain holds the table, so a case without a value is a
+            // fault of construction, refused.
+            for case in writer.cases.get_mut().read_in_order() {
                 if !case.written {
                     continue;
                 }
@@ -198,7 +192,8 @@ impl World {
                 if span.round != current {
                     continue;
                 }
-                let log = lanes
+                let log = writer
+                    .lanes
                     .get_mut(usize::try_from(span.participant).unwrap_or(usize::MAX))
                     .ok_or(EcsError::NoSuchRow)?
                     .log
