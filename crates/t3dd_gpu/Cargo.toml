@@ -69,9 +69,9 @@ atomic_refcell = { workspace = true }
 # public signature.
 png = { workspace = true }
 
-# For the tests only: the count of the allocations of one thread, for the test that proves the module switched off costs nothing; the allocator
-# that counts every allocation of the process, for the test that proves the objects allocate
-# nothing in their steady state.
+# For the tests only: the count of the allocations of one thread, for the test that proves the
+# module switched off costs nothing; the allocator that counts every allocation of the process,
+# for the test that proves the objects allocate nothing in their steady state.
 [dev-dependencies]
 allocation-counter = { workspace = true }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }

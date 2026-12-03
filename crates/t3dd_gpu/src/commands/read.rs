@@ -28,7 +28,7 @@ use crate::queue::timeline::TimelinePoint;
 use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::submit::{BackgroundState, BackgroundSubmit};
 use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
-use crate::tape::recorder::{PassHeader, PassRegion};
+use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
 
 /// Fixed (structure): the name of the pass of copy of a read, in the reports of a skipped
 /// command: the commands record no other pass.
@@ -51,10 +51,12 @@ static GPU_REFUSAL: MessageTemplate =
 
 /// `error` as the answer of a command, its code kept.
 fn gpu_refusal(error: &GpuError) -> CommandError {
-    CommandError::new(
-        error.code(),
-        ErrorMessage::built(&GPU_REFUSAL, error.to_string(), Vec::new()),
-    )
+    refusal_said(error.code(), error.to_string())
+}
+
+/// A refusal of code `code`, said by `text`.
+fn refusal_said(code: ErrorCode, text: String) -> CommandError {
+    CommandError::new(code, ErrorMessage::built(&GPU_REFUSAL, text, Vec::new()))
 }
 
 /// What the preparation of a read hands to its job: the device of the module, weakly, which
@@ -447,22 +449,15 @@ fn lost() -> CommandError {
 /// point, the tape never encoded twice.
 fn submitted(
     device: &GpuDevice,
-    tape: &crate::tape::recorder::CommandTape,
+    tape: &CommandTape,
     until: Instant,
 ) -> Result<TimelinePoint, CommandError> {
-    let nothing = TimelinePoint {
-        role: QueueRole::Main,
-        value: 0,
-    };
     let ticket = loop {
         match device.submit_background(QueueRole::Main, &[tape], &[], None) {
             Ok(BackgroundSubmit::Submitted(point)) => return Ok(point),
             Ok(BackgroundSubmit::Queued(ticket)) => break ticket,
             Err(GpuError::PoolExhausted { .. } | GpuError::QueueBusy) => {
-                let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
-                device
-                    .wait_service_point(left)
-                    .map_err(|error| gpu_refusal(&error))?;
+                next_service_point(device, until)?;
             }
             Err(error) => return Err(gpu_refusal(&error)),
         }
@@ -473,16 +468,24 @@ fn submitted(
             .map_err(|error| gpu_refusal(&error))?
         {
             BackgroundState::Submitted(point) => return Ok(point),
-            BackgroundState::Pending => {
-                let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
-                device
-                    .wait_service_point(left)
-                    .map_err(|error| gpu_refusal(&error))?;
-            }
+            BackgroundState::Pending => next_service_point(device, until)?,
             BackgroundState::Refused(code) => return Err(refused_at_queue(code)),
             BackgroundState::Lost => return Err(lost()),
         }
     }
+}
+
+/// Waits for the end of the next service point of `device`, at most until `until`.
+fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(), CommandError> {
+    let nothing = TimelinePoint {
+        role: QueueRole::Main,
+        value: 0,
+    };
+    let left = left_before(until, nothing).map_err(|error| gpu_refusal(&error))?;
+    device
+        .wait_service_point(left)
+        .map_err(|error| gpu_refusal(&error))?;
+    Ok(())
 }
 
 /// A submission refused at its queue, with the code its case says.
@@ -500,14 +503,23 @@ fn refused_at_queue(code: ErrorCode) -> CommandError {
 ///
 /// `gpu.invalid_description` for a format a PNG file of eight bits does not hold.
 fn rgba_of(format: TextureFormat, mut tight: Vec<u8>) -> Result<Vec<u8>, GpuError> {
-    match format {
-        TextureFormat::Rgba8Unorm => Ok(tight),
-        TextureFormat::Bgra8Unorm => {
-            for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
-                texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
-            }
-            Ok(tight)
+    png_holds(format)?;
+    if format == TextureFormat::Bgra8Unorm {
+        for texel in tight.as_chunks_mut::<PNG_TEXEL_BYTES>().0 {
+            texel.swap(SWAPPED_CHANNELS.0, SWAPPED_CHANNELS.1);
         }
+    }
+    Ok(tight)
+}
+
+/// Whether a PNG file of eight bits holds the texels of `format`.
+///
+/// # Errors
+///
+/// `gpu.invalid_description` for a format other than `rgba8_unorm` and `bgra8_unorm`.
+fn png_holds(format: TextureFormat) -> Result<(), GpuError> {
+    match format {
+        TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm => Ok(()),
         TextureFormat::Rgba16Float
         | TextureFormat::Rgba32Float
         | TextureFormat::R32Float
@@ -544,15 +556,11 @@ pub(crate) fn texture_png(
         }));
     };
     // Refused before the ring is made.
-    rgba_of(format, Vec::new()).map_err(|error| gpu_refusal(&error))?;
+    png_holds(format).map_err(|error| gpu_refusal(&error))?;
     let tight = read_tight(device, what, until)?;
     let rgba = rgba_of(format, tight).map_err(|error| gpu_refusal(&error))?;
-    let png = png_file(extent, &rgba).map_err(|error| {
-        CommandError::new(
-            t3dd_command::codes::INTERNAL,
-            ErrorMessage::built(&GPU_REFUSAL, error.to_string(), Vec::new()),
-        )
-    })?;
+    let png = png_file(extent, &rgba)
+        .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))?;
     Ok((png, extent))
 }
 
@@ -614,8 +622,8 @@ mod set {
     };
 
     use super::{
-        NANOS_PER_MS, ReadPart, deadline_of, device_of_job, gpu_refusal, hand_the_device, named,
-        read_of, read_tight, role_named, texture_png,
+        DeviceObject, NANOS_PER_MS, ReadPart, deadline_of, device_of_job, gpu_refusal,
+        hand_the_device, named, read_of, read_tight, role_named, texture_png,
     };
     use crate::model::error::GpuError;
     use crate::queue::timeline::TimelinePoint;
@@ -895,7 +903,7 @@ mod set {
     ) -> Result<JobStep, CommandError> {
         let path = export_path(&args.path)?;
         let device = device_of_job(ctx)?;
-        let crate::memory::kinds::DeviceObject::Texture(texture) = named(&args.handle)? else {
+        let DeviceObject::Texture(texture) = named(&args.handle)? else {
             return Err(gpu_refusal(&GpuError::UsageMismatch {
                 what: "an export of a resource that is not a texture",
             }));
