@@ -409,7 +409,7 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
 /// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
 /// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
 /// which decides nothing, is not refused.
-pub fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
+fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
     if trial {
         return Ok(());
     }
@@ -445,10 +445,9 @@ fn read_control(named: Option<&str>, by_variable: &Value) -> Result<Control, Sto
         .map_err(|e| Stop::Usage(e.to_string()))?
         .join(named);
     let read = std::fs::read_to_string(&file)
-        .map_err(|e| format!("{}: {e}", file.display()))
-        .and_then(|text| {
-            serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", file.display()))
-        });
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", file.display()));
     let envelope = match read {
         Ok(envelope) => envelope,
         Err(why) => {
