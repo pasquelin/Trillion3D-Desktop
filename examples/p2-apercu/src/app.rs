@@ -58,7 +58,7 @@ use crate::text::Text;
 use crate::theme;
 use crate::ui::{Edge, Hit, Inputs, Look, Paint, Rect, Ui};
 use crate::view_tools::{self, ToolAsk, ViewTools};
-use crate::widgets::{self, Intent};
+use crate::widgets::{self, Intent, middle_of};
 
 /// The title of the window: the mark alone; the figures are in the header.
 const TITLE: Label = Label::Brand;
@@ -8469,13 +8469,6 @@ fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Curso
         .status
         .contains(middle.0, middle.1)
         .then(widgets::StatusFlyout::cursor)
-}
-
-/// The middle of `rect` ([`widgets::Rect::middle`]), in the pixels of the window the pointer moves
-/// in.
-fn middle_of(rect: widgets::Rect) -> (f64, f64) {
-    let (x, y) = rect.middle();
-    (f64::from(x), f64::from(y))
 }
 
 /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it

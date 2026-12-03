@@ -5335,8 +5335,7 @@ mod tests {
             let Some(button) = self.ui.rect_of(hit) else {
                 panic!("{panel:?} shows {hit:?}");
             };
-            let (x, y) = button.control().middle();
-            let middle = (f64::from(x), f64::from(y));
+            let middle = crate::widgets::middle_of(button.control());
             self.ui.hovered = self.ui.at(middle);
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
@@ -5822,10 +5821,7 @@ mod tests {
     #[test]
     fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
-        let middle = |rect: crate::widgets::Rect| {
-            let (x, y) = rect.middle();
-            (f64::from(x), f64::from(y))
-        };
+        let middle = crate::widgets::middle_of;
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {

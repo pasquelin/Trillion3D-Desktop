@@ -1257,10 +1257,13 @@ impl Config {
                 if !rect.contains(point) {
                     return None;
                 }
-                // The mark of a combination two commands hold says so.
-                let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
-                if mark.contains(point) && self.clashing(index).contains(&true) {
-                    return Some((TIP_CLASH + index as u64, mark));
+                // The mark of a combination two commands hold says so: placed only on a line that
+                // has one.
+                if self.clashing(index).contains(&true) {
+                    let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
+                    if mark.contains(point) {
+                        return Some((TIP_CLASH + index as u64, mark));
+                    }
                 }
                 self.rows
                     .get(index)

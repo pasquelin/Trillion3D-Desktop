@@ -273,6 +273,12 @@ impl Rect {
     }
 }
 
+/// The middle of `rect` ([`Rect::middle`]), in the pixels of the window the pointer moves in.
+pub(crate) fn middle_of(rect: Rect) -> (f64, f64) {
+    let (x, y) = rect.middle();
+    (f64::from(x), f64::from(y))
+}
+
 /// The keys of modification held, and what a press carries besides its point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mods {
