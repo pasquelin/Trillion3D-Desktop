@@ -20,6 +20,19 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use crate::labels::{Label, Language};
 use crate::session::{PanelId, PanelZone, WindowKind};
 
+/// The bounds of the numbers the arguments carry, read from the lists they name: the last panel,
+/// the last search, the last window of the editor.
+const LAST_PANEL: u64 = crate::session::PANEL_COUNT as u64 - 1;
+const LAST_SEARCH: u64 = crate::session::SEARCH_COUNT as u64 - 1;
+const LAST_WINDOW: u64 = crate::session::WINDOW_KINDS as u64 - 1;
+
+/// The number of a zone past the zones: a window of its own.
+const DETACHED: u64 = crate::session::ZONE_COUNT as u64;
+
+/// Every level and every subject of the log, a bit each.
+const EVERY_LEVEL: u32 = (1 << LogLevel::ALL.len()) - 1;
+const EVERY_TOPIC: u32 = (1 << LogTopic::ALL.len()) - 1;
+
 /// An entity named in the arguments of a command: its index and its generation.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.entity_args", default)]
@@ -28,7 +41,7 @@ pub struct EntityArgs {
     /// The index of the entity.
     pub index: u32,
     /// Its generation.
-    #[reflect(range(1..=4_294_967_295))]
+    #[reflect(range(1..=u32::MAX))]
     pub generation: u32,
 }
 
@@ -91,7 +104,7 @@ pub struct CameraArgs {
 #[reflect(name = "preview.window_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowArgs {
-    #[reflect(range(0..=2))]
+    #[reflect(range(0..=LAST_WINDOW))]
     pub window: u32,
     pub open: bool,
 }
@@ -130,7 +143,7 @@ pub struct BranchArgs {
 #[reflect(name = "preview.panel_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelArgs {
-    #[reflect(range(0..=10))]
+    #[reflect(range(0..=LAST_PANEL))]
     pub panel: u32,
     pub open: bool,
 }
@@ -143,9 +156,9 @@ pub struct PanelArgs {
 #[reflect(name = "preview.panel_move_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelMoveArgs {
-    #[reflect(range(0..=10))]
+    #[reflect(range(0..=LAST_PANEL))]
     pub panel: u32,
-    #[reflect(range(0..=6))]
+    #[reflect(range(0..=DETACHED))]
     pub zone: u32,
     pub rank: u32,
     pub x: f32,
@@ -184,11 +197,11 @@ pub struct SwitchArgs {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColourArgs {
     pub entity: EntityArgs,
-    #[reflect(range(0..=255))]
+    #[reflect(range(0..=u8::MAX))]
     pub red: u32,
-    #[reflect(range(0..=255))]
+    #[reflect(range(0..=u8::MAX))]
     pub green: u32,
-    #[reflect(range(0..=255))]
+    #[reflect(range(0..=u8::MAX))]
     pub blue: u32,
 }
 
@@ -197,7 +210,7 @@ pub struct ColourArgs {
 #[reflect(name = "preview.filter_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterArgs {
-    #[reflect(range(0..=5))]
+    #[reflect(range(0..=LAST_SEARCH))]
     pub panel: u32,
     pub words: String,
 }
@@ -208,9 +221,9 @@ pub struct FilterArgs {
 #[reflect(name = "preview.log_filter_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogFilterArgs {
-    #[reflect(range(0..=7))]
+    #[reflect(range(0..=EVERY_LEVEL))]
     pub levels: u32,
-    #[reflect(range(0..=255))]
+    #[reflect(range(0..=EVERY_TOPIC))]
     pub topics: u32,
 }
 
@@ -974,8 +987,9 @@ pub mod preview {
     /// Move a panel to a zone, at a rank among the icons of that zone on its rail.
     ///
     /// Open, it opens there. Past the zones, the panel moves to a window of its own, open, at
-    /// the place and the size given; its icon stays where it comes back.
-    #[command(name = "preview.panel.move", effect = control,
+    /// the place and the size given (finite, the size above zero); its icon stays where it comes
+    /// back.
+    #[command(name = "preview.panel.move", effect = control, errors(codes::BAD_FRAME),
               example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
     fn panel_move(
         args: &PanelMoveArgs,
@@ -985,17 +999,22 @@ pub mod preview {
         let Some(panel) = PanelId::of(args.panel) else {
             return Ok(NoResult::default());
         };
-        let size = (f64::from(args.width), f64::from(args.height));
-        if usize::try_from(args.zone).is_ok_and(|zone| zone == crate::session::ZONE_COUNT)
-            && size.0 > 0.0
-            && size.1 > 0.0
-        {
+        if u64::from(args.zone) == super::DETACHED {
             let frame = crate::layout::Frame {
                 x: f64::from(args.x),
                 y: f64::from(args.y),
-                width: size.0,
-                height: size.1,
+                width: f64::from(args.width),
+                height: f64::from(args.height),
             };
+            let finite = [frame.x, frame.y, frame.width, frame.height]
+                .iter()
+                .all(|value| value.is_finite());
+            if !finite || frame.width <= 0.0 || frame.height <= 0.0 {
+                return Err(refuse(
+                    &codes::BAD_FRAME,
+                    t3dd_base::message!("a window of its own needs a place and a size"),
+                ));
+            }
             // Out of its zone first: the panel open there in turn, if it was, closes.
             if editor.layout.window(panel).is_none() {
                 editor.set_open(panel, false);
@@ -1290,9 +1309,10 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Open a window of the editor (0 the modules, 1 a new document, 2 the licences), or close it.
+    /// Open a window of the editor, or close it.
     ///
-    /// Asked again while open, the window comes to the front: never a second one.
+    /// By its number: 0 the modules, 1 a new document, 2 the licences, 3 about the editor. Asked
+    /// again while open, the window comes to the front: never a second one.
     #[command(name = "preview.window.set", effect = control,
               example(args = r#"{"window": 0, "open": true}"#))]
     fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1683,7 +1703,7 @@ impl Action {
                 "preview.panel.move",
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
-                    zone: number(crate::session::ZONE_COUNT),
+                    zone: u32::try_from(DETACHED).unwrap_or(u32::MAX),
                     rank: 0,
                     x: frame.x as f32,
                     y: frame.y as f32,
@@ -2597,6 +2617,98 @@ mod tests {
             Some(decl) => decl,
             None => panic!("{name} is a command of the set"),
         }
+    }
+
+    /// The last value each bounded argument admits is taken as a terminal sends it, and the one
+    /// past it is refused at once: the bounds follow the lists the numbers name (the panels, the
+    /// zones and the window of its own past them, the windows, the searches, the levels and the
+    /// subjects of the log, a channel of a colour).
+    #[test]
+    fn the_last_number_of_each_list_is_taken_from_a_terminal_and_the_next_is_refused_at_once() {
+        use crate::session::{PANEL_COUNT, SEARCH_COUNT, WINDOW_KINDS, ZONE_COUNT};
+        let (mut host, mut session) = opened();
+        let levels = (1 << LogLevel::ALL.len()) - 1;
+        let topics = (1 << LogTopic::ALL.len()) - 1;
+        let channel = u32::from(u8::MAX);
+        let colour = |red: u32| {
+            format!(
+                r#"{{"entity": {{"index": 1, "generation": 1}}, "red": {red}, "green": 0, "blue": 0}}"#
+            )
+        };
+        // Each: a command, its arguments at their last values, then past them.
+        let cases = [
+            (
+                "preview.panel.set",
+                format!(r#"{{"panel": {}, "open": true}}"#, PANEL_COUNT - 1),
+                format!(r#"{{"panel": {PANEL_COUNT}, "open": true}}"#),
+            ),
+            (
+                "preview.panel.move",
+                format!(r#"{{"panel": 0, "zone": {}, "rank": 0}}"#, ZONE_COUNT - 1),
+                format!(r#"{{"panel": {PANEL_COUNT}, "zone": 0, "rank": 0}}"#),
+            ),
+            (
+                "preview.panel.move",
+                format!(
+                    r#"{{"panel": 1, "zone": {ZONE_COUNT}, "x": 10, "y": 20, "width": 300, "height": 400}}"#
+                ),
+                format!(r#"{{"panel": 1, "zone": {}, "rank": 0}}"#, ZONE_COUNT + 1),
+            ),
+            (
+                "preview.window.set",
+                format!(r#"{{"window": {}, "open": true}}"#, WINDOW_KINDS - 1),
+                format!(r#"{{"window": {WINDOW_KINDS}, "open": true}}"#),
+            ),
+            (
+                "preview.filter.set",
+                format!(r#"{{"panel": {}, "words": "light"}}"#, SEARCH_COUNT - 1),
+                format!(r#"{{"panel": {SEARCH_COUNT}, "words": "light"}}"#),
+            ),
+            (
+                "preview.log_filter.set",
+                format!(r#"{{"levels": {levels}, "topics": {topics}}}"#),
+                format!(r#"{{"levels": {}, "topics": 0}}"#, levels + 1),
+            ),
+            (
+                "preview.log_filter.set",
+                format!(r#"{{"levels": 0, "topics": {topics}}}"#),
+                format!(r#"{{"levels": 0, "topics": {}}}"#, topics + 1),
+            ),
+            (
+                "preview.colour_shown.set",
+                colour(channel),
+                colour(channel + 1),
+            ),
+        ];
+        for (name, last, past) in &cases {
+            assert!(
+                host.call_json(name, past).is_some(),
+                "{name} {past}: refused at once"
+            );
+            assert!(host.call_json(name, last).is_none(), "{name} {last}: taken");
+            assert_eq!(host.boundary(&mut session), 1, "{name} {last}: applied");
+            while host.answer().is_some() {}
+        }
+        let editor = &session.editor;
+        assert_eq!(
+            editor.layout.zone(PanelId::Palette),
+            PanelZone::ALL[ZONE_COUNT - 1]
+        );
+        let frame = crate::layout::Frame {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 400.0,
+        };
+        assert_eq!(editor.layout.window(PanelId::SceneTree), Some(frame));
+        assert!(editor.windows[WINDOW_KINDS - 1], "the last window opens");
+        // Past the zones without a size: no window, said.
+        let bare = format!(r#"{{"panel": 2, "zone": {ZONE_COUNT}}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.panel.move", &bare),
+            Some(codes::BAD_FRAME)
+        );
+        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
     }
 
     /// Each refusal answers with the code that says why, one its command declares (the catalogue
