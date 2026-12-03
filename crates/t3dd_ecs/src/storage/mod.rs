@@ -214,9 +214,11 @@ pub(crate) struct Stores {
     /// hierarchy, which makes the room of the plan of the propagation again only when it moved
     /// (docs/design/ecs.md amendment 29 point 8, amendment 31 point 7).
     chunks_made: AtomicU64,
-    /// The changes of structure begun, counted while each holds the layouts in exclusive mode:
-    /// what a plan of a query read of the layouts still holds while the count has not moved,
-    /// read in one load by each walk of the query.
+    /// The changes of structure that took a layout to write, counted once each at their end,
+    /// while they still hold the layouts in exclusive mode (a change that wrote nothing, such
+    /// as a point of application with nothing waiting, does not count): what a plan of a query
+    /// read of the layouts still holds while the count has not moved, read in one load by each
+    /// walk of the query.
     layout_changes: AtomicU64,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
@@ -307,9 +309,7 @@ impl Stores {
         let flag = ChangeGuard(&self.changing.0);
         // The flag is seen by any share before the stores are found free.
         fence(Ordering::SeqCst);
-        let layouts = self.layouts.exclusive()?;
-        // Counted while the layouts are held: a share that borrows them after sees the count.
-        self.layout_changes.fetch_add(1, Ordering::Relaxed);
+        let layouts = HeldLayouts::new(self.layouts.exclusive()?);
         // The room of the guards of the last change, kept: a change allocates nothing.
         let room = self
             .room
@@ -414,7 +414,7 @@ impl Stores {
         self.chunks_made.load(Ordering::Relaxed)
     }
 
-    /// The changes of structure begun, ever. Read while the layouts are borrowed (`read_layouts`),
+    /// The changes of structure that wrote the layouts, ever. Read while the layouts are borrowed (`read_layouts`),
     /// which orders it after the last change: the weakest order suffices.
     pub(crate) fn layout_changes(&self) -> u64 {
         self.layout_changes.load(Ordering::Relaxed)
@@ -660,7 +660,7 @@ fn recycle<'a, 'b>(held: Vec<Held<'a>>) -> Vec<Held<'b>> {
 /// in exclusive mode until it ends. Every operation of the change works on what it holds.
 pub(crate) struct Change<'s> {
     stores: &'s Stores,
-    layouts: AtomicRefMut<'s, Vec<ArchetypeLayout>>,
+    layouts: HeldLayouts<'s>,
     held: Vec<Held<'s>>,
     /// The version the change is made at: the rows it pushes or assigns are marked at it.
     version: u64,
@@ -1122,6 +1122,10 @@ impl Change<'_> {
         rows: u32,
         group: u128,
     ) -> Result<(), EcsError> {
+        // No row to make room for: the layout is not taken to write, nothing is counted.
+        if rows == 0 {
+            return Ok(());
+        }
         self.hold(columns)?;
         let Self {
             stores,
@@ -1163,6 +1167,15 @@ impl Change<'_> {
         let mut given_back = 0_u64;
         for (archetype, described) in archetypes.iter() {
             let columns = described.columns();
+            // Read first: a layout is taken to write only when it has something to give back,
+            // so that a trim that gives nothing does not count as a change of the layouts.
+            let worth = *limit > 0
+                && layouts
+                    .get(archetype.index())
+                    .is_some_and(|layout| layout.has_spare(keep_per_column));
+            if !worth {
+                continue;
+            }
             let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
@@ -1208,6 +1221,11 @@ impl Drop for Change<'_> {
     /// What it took and gave goes into the sums, once; the guards go back, their room kept for
     /// the next change; the flag falls last.
     fn drop(&mut self) {
+        // Counted while the layouts are still held (they go back with the fields, after this
+        // body): a share that borrows them after sees the count with the writes.
+        if self.layouts.wrote() {
+            self.stores.layout_changes.fetch_add(1, Ordering::Relaxed);
+        }
         self.stores.tails.0.add(&self.tails);
         let room = recycle(mem::take(&mut self.held));
         if let Ok(mut kept) = self.stores.room.try_borrow_mut() {
@@ -1215,6 +1233,69 @@ impl Drop for Change<'_> {
         }
     }
 }
+
+/// The layouts a change holds in exclusive mode, in a module of their own: a change reaches a
+/// layout to write only through `get_mut`, `push` or `split_at_mut`, and each of them notes
+/// that the change wrote, so that no write passes without being counted (`layout_changes`).
+mod held_layouts {
+    use atomic_refcell::AtomicRefMut;
+
+    use super::layout::ArchetypeLayout;
+
+    /// The layouts held, and whether the change took one of them to write.
+    pub(super) struct HeldLayouts<'s> {
+        layouts: AtomicRefMut<'s, Vec<ArchetypeLayout>>,
+        wrote: bool,
+    }
+
+    impl<'s> HeldLayouts<'s> {
+        /// The layouts held, nothing written yet.
+        pub(super) fn new(layouts: AtomicRefMut<'s, Vec<ArchetypeLayout>>) -> Self {
+            Self {
+                layouts,
+                wrote: false,
+            }
+        }
+
+        /// Whether the change took a layout to write.
+        pub(super) fn wrote(&self) -> bool {
+            self.wrote
+        }
+
+        /// The count of layouts.
+        pub(super) fn len(&self) -> usize {
+            self.layouts.len()
+        }
+
+        /// The layout of rank `at`, to read.
+        pub(super) fn get(&self, at: usize) -> Option<&ArchetypeLayout> {
+            self.layouts.get(at)
+        }
+
+        /// The layout of rank `at`, to write: the write is noted.
+        pub(super) fn get_mut(&mut self, at: usize) -> Option<&mut ArchetypeLayout> {
+            self.wrote = true;
+            self.layouts.get_mut(at)
+        }
+
+        /// Adds the layout of a new archetype: the write is noted.
+        pub(super) fn push(&mut self, layout: ArchetypeLayout) {
+            self.wrote = true;
+            self.layouts.push(layout);
+        }
+
+        /// The layouts before `mid` and from it, to write: the write is noted.
+        pub(super) fn split_at_mut(
+            &mut self,
+            mid: usize,
+        ) -> (&mut [ArchetypeLayout], &mut [ArchetypeLayout]) {
+            self.wrote = true;
+            self.layouts.split_at_mut(mid)
+        }
+    }
+}
+
+use held_layouts::HeldLayouts;
 
 /// The flag of a change of structure: it falls when the change ends.
 struct ChangeGuard<'s>(&'s AtomicBool);
@@ -1607,6 +1688,141 @@ mod tests {
         assert_eq!(stores.begin_change(0).err(), Some(EcsError::Busy));
         drop(change);
         drop(stores.borrow_store(key)?);
+        Ok(())
+    }
+
+    /// The count of changes that wrote the layouts that `f`, run in one change, adds.
+    fn counted(
+        stores: &Stores,
+        f: impl FnOnce(&mut Change<'_>) -> Result<(), EcsError>,
+    ) -> Result<u64, EcsError> {
+        let before = stores.layout_changes();
+        let mut change = stores.begin_change(0)?;
+        f(&mut change)?;
+        drop(change);
+        Ok(stores.layout_changes() - before)
+    }
+
+    #[test]
+    fn each_change_that_writes_the_layouts_is_counted_once() -> Result<(), EcsError> {
+        let types = TypeRegistry::new().freeze()?;
+        let account = t3dd_alloc::declare_account("test.ecs.layout_changes")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
+        let stores = Stores::new(&types, account)?;
+        let rules =
+            crate::registry::rules::EcsRules::with_rules(crate::registry::rules::EcsFacts {
+                l1d_bytes: Some(128 * 1024),
+                page_bytes: 4 * 1024,
+                allowed_bytes: 16 << 30,
+                returns_to_system: true,
+                memory_budget_bytes: 8 << 30,
+                max_backlog_ticks: 16,
+                step_nanos: 8_333_333,
+            });
+        let graph = ArchetypeGraph::new(&types, &rules)?;
+        let (one, two) = (ArchetypeId(0), ArchetypeId(1));
+        let entity = EntityHandle::DANGLING;
+        // A change that writes nothing: not counted.
+        assert_eq!(counted(&stores, |_| Ok(()))?, 0);
+        // Each operation of a change that writes the layouts, in a change of its own.
+        assert_eq!(
+            counted(&stores, |change| change.create_archetype(one, &[], 4, 0))?,
+            1,
+            "create_archetype"
+        );
+        assert_eq!(
+            counted(&stores, |change| change.create_archetype(two, &[], 4, 0))?,
+            1
+        );
+        let mut rows = Vec::new();
+        assert_eq!(
+            counted(&stores, |change| {
+                rows.push(change.allocate_row(one, &[], 0, entity)?);
+                rows.push(change.allocate_held_row(one, &[], 0, entity)?);
+                Ok(())
+            })?,
+            1,
+            "allocate_row, allocate_held_row"
+        );
+        assert_eq!(
+            counted(&stores, |change| {
+                rows.push(change.place_row(one, 0, entity)?.0);
+                Ok(())
+            })?,
+            1,
+            "place_row"
+        );
+        assert_eq!(
+            counted(&stores, |change| {
+                let row = *rows.last().ok_or(EcsError::NoSuchRow)?;
+                let last = change.last_of(one, row)?;
+                change.free_row(one, row, last).map(drop)
+            })?,
+            1,
+            "free_row"
+        );
+        assert_eq!(
+            counted(&stores, |change| {
+                let row = *rows.first().ok_or(EcsError::NoSuchRow)?;
+                change.swap_remove(one, &[], row, None).map(drop)
+            })?,
+            1,
+            "swap_remove"
+        );
+        assert_eq!(
+            counted(&stores, |change| {
+                let to = change.allocate_row(two, &[], 0, entity)?;
+                let row = *rows.first().ok_or(EcsError::NoSuchRow)?;
+                let from = RowAt {
+                    archetype: one,
+                    columns: &[],
+                    row,
+                };
+                let to = RowAt {
+                    archetype: two,
+                    columns: &[],
+                    row: to,
+                };
+                change.move_held_row(from, to, None).map(drop)
+            })?,
+            1,
+            "move_held_row"
+        );
+        assert_eq!(
+            counted(&stores, |change| change.swap_layouts(one, two))?,
+            1,
+            "swap_layouts"
+        );
+        assert_eq!(
+            counted(&stores, |change| change.clear_layout(one))?,
+            1,
+            "clear_layout"
+        );
+        // The chunks the cleared layout kept, given back; a second trim has nothing to give.
+        let trim = |change: &mut Change<'_>| {
+            let mut limit = u64::MAX;
+            change.trim(&graph, 0, &mut limit).map(drop)
+        };
+        assert_eq!(counted(&stores, trim)?, 1, "trim");
+        assert_eq!(counted(&stores, trim)?, 0, "trim with nothing to give");
+        assert_eq!(
+            counted(&stores, |change| change.reserve(one, &[], 8, 0))?,
+            1,
+            "reserve"
+        );
+        assert_eq!(
+            counted(&stores, |change| change.reserve(one, &[], 0, 0))?,
+            0,
+            "reserve of no row"
+        );
+        // The operations that only read: not counted.
+        assert_eq!(
+            counted(&stores, |change| {
+                change.rows_of(two)?;
+                change.rows_in_order(two, &mut |_, _| {})
+            })?,
+            0
+        );
         Ok(())
     }
 }

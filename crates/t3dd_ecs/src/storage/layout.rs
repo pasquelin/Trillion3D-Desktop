@@ -185,6 +185,12 @@ impl ArchetypeLayout {
             .skip(keep)
     }
 
+    /// Whether a trim keeping a reserve of `keep` has anything to give back: a free slot that
+    /// holds memory past the reserve, or room kept for the lists of groups that emptied.
+    pub(super) fn has_spare(&self, keep: u32) -> bool {
+        self.spare_lists.capacity() > 0 || self.spare_past(keep).next().is_some()
+    }
+
     /// The group of `key`, by its rank among the groups.
     fn group_rank(&self, key: u128) -> Result<usize, usize> {
         self.groups.binary_search_by_key(&key, |group| group.key)

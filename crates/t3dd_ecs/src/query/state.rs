@@ -688,6 +688,45 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_kept_past_a_point_of_application_that_moves_no_row() -> Result<(), EcsError> {
+        let types = types()?;
+        let mut world = World::new(&types, &rules())?;
+        let gauge = <Gauge0 as crate::Component>::DECL;
+        world.create_now(&mut crate::ReflectedValues(&[(gauge, &Gauge0(1))]))?;
+        let mut state = QueryState::<&Gauge0>::new(&types)?;
+        state.plan_world(&world)?;
+        // Sums no walk of this world gives, kept as those of the last plan.
+        let kept = WorkPlan {
+            blocks: 77,
+            rows: Some(5),
+        };
+        state.planned_work = kept;
+        // A point of application with nothing waiting: the layouts not written, the sums kept.
+        world.write_queued_now()?;
+        assert_eq!(state.plan_world(&world)?, kept);
+        // A writer that wrote nothing in its round: the same.
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |_| {})?;
+        world.write_queued_now()?;
+        assert_eq!(state.plan_world(&world)?, kept);
+        // A point that makes a row: the sums of the world, counted again.
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.create(&mut crate::ReflectedValues(&[(gauge, &Gauge0(2))]));
+        })?;
+        assert_eq!(world.write_queued_now()?.created, 1);
+        assert_eq!(
+            state.plan_world(&world)?,
+            WorkPlan {
+                blocks: 1,
+                rows: Some(2),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_walk_starts_at_the_archetype_of_its_first_chunk() -> Result<(), EcsError> {
         let mut state = QueryState::<&Gauge0>::new(&types()?)?;
         // Archetypes of 0, 3, 0, 2, 0, 0, 4 and 0 chunks: empty ones first, between, last.

@@ -848,8 +848,11 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
         world.written_in(nodes(base), &ran);
         Ok(seen)
     };
+    // Frames each followed by a point of application, as in the loop of a game: the room of
+    // the first application is taken there.
     for _ in 0..40 {
         frame(&mut world, base)?;
+        world.write_queued_now()?;
         base += STRIDE;
     }
     // An archetype none of the queries matches, made between two frames: the plans of the
@@ -860,14 +863,16 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
         allocation_counter::measure(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))))
             .count_total;
     assert_eq!(witness, 1);
-    // The frame after it, whose plans sum the chunks again, then the next, whose plans give the
-    // sums they kept.
-    let (mut outcome, mut next) = (Ok(0), Ok(0));
+    // The frame after it, whose plans sum the chunks again, then a point of application with
+    // nothing waiting, then the next frame, whose plans give the sums they kept.
+    let (mut outcome, mut applied, mut next) = (Ok(0), Ok(()), Ok(0));
     let allocations = allocation_counter::measure(|| {
         outcome = frame(&mut world, base);
+        applied = world.write_queued_now().map(drop);
         next = frame(&mut world, base + STRIDE);
     })
     .count_total;
+    applied?;
     // The rows changed, three times (by the filter, by their marks, by the walk of changes),
     // the rows read by handle, the rows of the groups, then those of the cell 1.
     assert_eq!(outcome?, 3 * rows + 100 + 300 + 100);
