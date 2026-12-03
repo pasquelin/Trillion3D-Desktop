@@ -2369,7 +2369,8 @@ impl Planner<'_> {
         // The three walks below, one turn per store each walk lists.
         #[cfg(test)]
         {
-            let turns = 2 * live_links.len() + live_keyed.len();
+            // The pairs of the entity as a source, then as a target, then its keyed values.
+            let turns = live_links.len() + live_links.len() + live_keyed.len();
             *store_turns += u64::try_from(turns).unwrap_or(u64::MAX);
         }
         // First every pair the entity is the source of, type by type in the order of the names.
