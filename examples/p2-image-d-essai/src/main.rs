@@ -32,8 +32,8 @@ use t3dd_alloc::{
     CACHE_ALIGNMENT_BYTES, MachineMemoryFacts, declare_account, read_machine_memory_facts,
 };
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration,
-    SessionSeed, TickIndex,
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NS_PER_MS,
+    NanoDuration, SessionSeed, TickIndex,
 };
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket,
@@ -54,7 +54,7 @@ use t3dd_module::{
 };
 use t3dd_settings::fact_names::HOST_PROFILE;
 use t3dd_settings::{FactSet, FactValue};
-use t3dd_tasks::{Scheduler, SchedulerConfig};
+use t3dd_tasks::{Scheduler, SchedulerConfig, TaskSettings};
 use t3dd_topology::read_topology;
 
 /// What the example gives back: a failure is said by its message.
@@ -79,12 +79,16 @@ const DEFAULT_PROJECT: &str = "p2-image-d-essai";
 /// Fixed (structure): the default bound of each wait, in milliseconds, under the default of
 /// `gpu.wait.max_ms`.
 const DEFAULT_WAIT_MS: u64 = 5_000;
-/// Fixed (structure): how many times a lease refused because every background region is busy
-/// is asked again, a service point served between two.
-const LEASE_ATTEMPTS: u32 = 8;
-/// Fixed (structure): the sleep between two looks of a wait of the example, a tool that nothing
-/// wakes on an answer or on the end of a closing: a millisecond, never a spin of a core.
-const LOOK_PAUSE: Duration = Duration::from_millis(1);
+/// The default of `--lease-attempts`: how many times a lease refused because every background
+/// region is busy is asked again, a service point served between two.
+const DEFAULT_LEASE_ATTEMPTS: u32 = 8;
+/// The default of `--look-pause-ms`: the sleep between two looks of a wait of the example, a
+/// tool that nothing wakes on an answer or on the end of a closing: a millisecond, never a spin
+/// of a core.
+const DEFAULT_LOOK_PAUSE_MS: u64 = 1;
+/// The default of `--prepare-warn-ms`: past this, a preparation is said slow in the journal, a
+/// tenth of a second, as the tests of the module say it.
+const DEFAULT_PREPARE_WARN_MS: u64 = 100;
 
 /// The directory of the example: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -107,12 +111,6 @@ const HISTORY_RECORDS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 /// Fixed (structure): the share of a service lot the installation and the stop take; the
 /// example has no image, so the whole lot.
 const INSTALL_BUDGET_FRACTION: f64 = 1.0;
-/// Fixed (structure): past this, a preparation is said slow in the journal: a tenth of a second,
-/// as the tests of the module say it.
-const PREPARE_WARN_NS: u64 = 100_000_000;
-/// Fixed (structure): the dedicated threads the host of the example watches: the watcher of the
-/// device, with room to spare.
-const MAX_DEDICATED_THREADS: usize = 8;
 
 /// Fixed (structure): the module `gpu`, as the generated list of a tool names it, never reloaded.
 static GPU: PresentModule = PresentModule {
@@ -146,6 +144,12 @@ struct Options {
     size: [u32; 2],
     /// The bound of each wait, in milliseconds.
     wait_ms: u64,
+    /// How many times a lease refused because every background region is busy is asked again.
+    lease_attempts: u32,
+    /// The sleep between two looks of a wait, in milliseconds.
+    look_pause_ms: u64,
+    /// Past this, in milliseconds, a preparation is said slow in the journal.
+    prepare_warn_ms: u64,
 }
 
 /// Fixed (format): what `--help` says.
@@ -155,7 +159,17 @@ options:\n  --project <dir>   the folder of the project (default: p2-image-d-ess
 folder of the system)\n  \
 --file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: 256x256)\n  \
---wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)";
+--wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: 5000)\n  \
+--lease-attempts <n>     how many times a background region all busy is asked again (default: 8)\n  \
+--look-pause-ms <ms>     the sleep between two looks of a wait (default: 1)\n  \
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)";
+
+/// `value`, the number `option` takes, read.
+fn number_of<T: core::str::FromStr>(option: &str, value: &str) -> Result<T, String> {
+    value
+        .parse()
+        .map_err(|_| format!("{option} takes a number, not {value}"))
+}
 
 impl Options {
     /// The options `arguments` give; `None` for `--help`.
@@ -165,6 +179,9 @@ impl Options {
             file: DEFAULT_FILE.to_owned(),
             size: DEFAULT_SIZE,
             wait_ms: DEFAULT_WAIT_MS,
+            lease_attempts: DEFAULT_LEASE_ATTEMPTS,
+            look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
+            prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
         };
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
@@ -178,11 +195,10 @@ impl Options {
                 "--project" => options.project = PathBuf::from(value),
                 "--file" => options.file = value,
                 "--size" => options.size = size_of(&value)?,
-                "--wait-ms" => {
-                    options.wait_ms = value
-                        .parse()
-                        .map_err(|_| format!("--wait-ms takes milliseconds, not {value}"))?;
-                }
+                "--wait-ms" => options.wait_ms = number_of(&option, &value)?,
+                "--lease-attempts" => options.lease_attempts = number_of(&option, &value)?,
+                "--look-pause-ms" => options.look_pause_ms = number_of(&option, &value)?,
+                "--prepare-warn-ms" => options.prepare_warn_ms = number_of(&option, &value)?,
                 _ => return Err(format!("unknown option {option}")),
             }
         }
@@ -203,6 +219,11 @@ impl Options {
     /// The bound of each wait.
     fn wait(&self) -> Duration {
         Duration::from_millis(self.wait_ms)
+    }
+
+    /// The sleep between two looks of a wait.
+    fn look_pause(&self) -> Duration {
+        Duration::from_millis(self.look_pause_ms)
     }
 }
 
@@ -335,6 +356,11 @@ struct Session {
     /// job of a command of its ran: one, the module's, when the example lets its own go first.
     most_owners: usize,
     scheduler: Scheduler,
+    /// The sleep between two looks of a wait of the example (`--look-pause-ms`).
+    look_pause: Duration,
+    /// How many times a lease refused because every background region is busy is asked again
+    /// (`--lease-attempts`).
+    lease_attempts: u32,
 }
 
 /// The scheduler of the example on the topology of this machine, `memory` read of it, told that
@@ -357,7 +383,8 @@ impl Session {
     /// reference backend and installed in a world, the registry of its commands storing its files
     /// in `project`, a file being written made aside in `backup`, and the background regions of
     /// the upload ring opened.
-    fn start(project: PathBuf, backup: PathBuf) -> Outcome<Self> {
+    fn start(options: &Options, backup: PathBuf) -> Outcome<Self> {
+        let project = options.project.clone();
         let memory = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         let scheduler = start_scheduler(&memory)?;
         let clock = MonotonicClock::start();
@@ -365,8 +392,11 @@ impl Session {
         let values = ModuleHostValues {
             history_records: HISTORY_RECORDS,
             install_budget_fraction: INSTALL_BUDGET_FRACTION,
-            prepare_warn: NanoDuration(PREPARE_WARN_NS),
-            max_dedicated_threads: MAX_DEDICATED_THREADS,
+            prepare_warn: NanoDuration(options.prepare_warn_ms.saturating_mul(NS_PER_MS)),
+            // The default of `task.max_dedicated_threads`, which the scheduler of the example
+            // runs with.
+            max_dedicated_threads: usize::try_from(TaskSettings::MAX_DEDICATED_THREADS_DEFAULT)
+                .unwrap_or(usize::MAX),
             switch_requests_per_module: declared.switch_requests_per_module,
             switch_outcomes_kept: NonZeroUsize::new(
                 usize::try_from(declared.switch_outcomes_kept).unwrap_or(usize::MAX),
@@ -465,6 +495,8 @@ impl Session {
             device: Weak::new(),
             most_owners: 0,
             scheduler,
+            look_pause: options.look_pause(),
+            lease_attempts: options.lease_attempts,
         };
         // The first service point installs the module; the next opens the background regions.
         session.serve();
@@ -521,7 +553,7 @@ impl Session {
         };
         size_fits(size, side, region)?;
         let pattern = test_pattern(size);
-        for _ in 0..LEASE_ATTEMPTS {
+        for _ in 0..self.lease_attempts {
             // The device held for the step alone, let go before the point.
             let drawn = draw_step(&*self.device()?, &pattern, size, wait)?;
             self.serve();
@@ -588,7 +620,7 @@ impl Session {
                 return Err(format!("{name} did not answer within {wait:?}").into());
             }
             self.serve_beside_a_job();
-            std::thread::sleep(LOOK_PAUSE);
+            std::thread::sleep(self.look_pause);
         }
     }
 
@@ -607,6 +639,7 @@ impl Session {
             mut world,
             device,
             scheduler,
+            look_pause,
             ..
         } = self;
         let mut ctx = ServiceContext {
@@ -619,7 +652,7 @@ impl Session {
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
         let deadline = Instant::now() + wait;
         while device.strong_count() > 0 && Instant::now() < deadline {
-            std::thread::sleep(LOOK_PAUSE);
+            std::thread::sleep(look_pause);
         }
         let closed = device.upgrade().is_none();
         scheduler.stop();
@@ -788,7 +821,7 @@ fn json_text(text: &str) -> String {
 
 /// Runs the example with `options`, a file being written made aside in `backup`.
 fn run_in(options: &Options, backup: PathBuf) -> Outcome<Report> {
-    let mut session = Session::start(options.project.clone(), backup)?;
+    let mut session = Session::start(options, backup)?;
     let image = session.draw(options.size, options.wait())?;
     let raw = image.raw();
     let args = format!(

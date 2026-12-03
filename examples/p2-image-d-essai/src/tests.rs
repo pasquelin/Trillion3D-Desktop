@@ -40,6 +40,9 @@ fn the_example_writes_its_test_pattern() -> Outcome {
         file: DEFAULT_FILE.to_owned(),
         size: SIZE,
         wait_ms: TEST_WAIT_MS,
+        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
+        look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
+        prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
     };
     let report = run(&options);
     let file = std::fs::read(project.join(DEFAULT_FILE));
@@ -123,4 +126,26 @@ fn the_options_are_read_and_refused_by_name() {
     );
     assert!(parsed(&["--wait-ms", &past]).is_err());
     assert!(parsed(&["--colour", "red"]).is_err());
+    // The values of the behaviour of the example, each an option with its default.
+    assert_eq!(
+        parsed(&[
+            "--lease-attempts",
+            "3",
+            "--look-pause-ms",
+            "2",
+            "--prepare-warn-ms",
+            "250"
+        ])
+        .map(|options| options.map(|o| (
+            o.lease_attempts,
+            o.look_pause_ms,
+            o.prepare_warn_ms
+        ))),
+        Ok(Some((3, 2, 250)))
+    );
+    assert_eq!(
+        parsed(&[]).map(|options| options.map(|o| (o.lease_attempts, o.look_pause_ms))),
+        Ok(Some((DEFAULT_LEASE_ATTEMPTS, DEFAULT_LOOK_PAUSE_MS)))
+    );
+    assert!(parsed(&["--lease-attempts", "many"]).is_err());
 }
