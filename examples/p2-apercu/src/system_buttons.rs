@@ -51,7 +51,7 @@ use crate::theme;
 /// tolerance is passed beside it, [`theme::SYSTEM_BUTTONS_TOLERANCE`].
 pub(crate) fn row(scale: f64, left: Option<f64>) -> SystemButtonsRow {
     let (air, line) = theme::header_line(scale);
-    let top_pt = air as f64 / scale;
+    let top_pt = air as f64 / scale + theme::SYSTEM_BUTTONS_INSET;
     SystemButtonsRow {
         top_pt,
         height_pt: line as f64 / scale,

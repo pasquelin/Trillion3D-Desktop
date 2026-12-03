@@ -240,6 +240,10 @@ pub(crate) const RAIL_ICON: f64 = 22.0;
 /// how far a place read may be from its target and still be at it, half a point, under a pixel at
 /// one pixel a point (`docs/design/presentation.md` 15.7).
 pub(crate) const SYSTEM_BUTTONS_TOLERANCE: f64 = 0.5;
+/// How much further the three buttons of the system sit from the top and from the starting side
+/// than the line of the header, in points: the maintainer's choice of 2026-12-03, « 3 px de plus
+/// en top et left ».
+pub(crate) const SYSTEM_BUTTONS_INSET: f64 = 3.0;
 /// The band of the menu bar kept free at the top in the full screen of the system, painted black:
 /// as the band the system leaves on a screen with a housing of a camera
 /// (`docs/design/presentation.md` 16.7).

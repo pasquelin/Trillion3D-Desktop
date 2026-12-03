@@ -1382,7 +1382,9 @@ mod tests {
         for scale in [1.0, 2.0] {
             let (zones, readout, settings, _) = painted_header(scale);
             let row = crate::system_buttons::row(scale, None);
-            let middle = (row.top_pt + row.height_pt / 2.0) * scale;
+            // Lowered by the inset the maintainer chose (`theme::SYSTEM_BUTTONS_INSET`).
+            let middle =
+                (row.top_pt - crate::theme::SYSTEM_BUTTONS_INSET + row.height_pt / 2.0) * scale;
             let content = (settings.y + settings.bottom()) as f64 / 2.0;
             assert_eq!(middle, content, "the middle of the row at {scale}");
             assert_eq!(
