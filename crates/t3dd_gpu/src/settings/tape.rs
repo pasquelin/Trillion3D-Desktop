@@ -10,11 +10,13 @@ use core::sync::atomic::Ordering;
 
 use t3dd_base::{BuildSetting, NS_PER_US, build_setting};
 use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{FactView, SettingRef, SettingSetValue, SettingValue, Settings};
+use t3dd_settings::{FactSet, FactView, SettingRef, SettingSetValue, SettingValue, Settings};
 
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
+use crate::module::GPU_CHANNEL;
 use crate::settings::memory::{GpuFlightSettings, PERMILLE, setting_key, within};
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
@@ -131,6 +133,28 @@ const POOL_SPARE: &str = "gpu.pools.spare";
 const POOL_BACKGROUND: &str = "gpu.pools.background";
 /// The most times a reservoir of reserves grows.
 const POOL_GROWTH: &str = "gpu.pools.max_growth_factor";
+/// The share of the memory allowed the reservoir of chunks takes at most.
+const RESERVOIR_PERMILLE: &str = "gpu.tape.reservoir_memory_permille";
+/// The ceiling of the reservoir of chunks.
+const RESERVOIR_MAX: &str = "gpu.tape.reservoir_max_bytes";
+/// The most times the reservoir of chunks grows.
+const GROWTH: &str = "gpu.tape.max_growth_factor";
+/// The memory allowed to the process: the smaller of the physical memory and of the limit set
+/// on the process.
+const MEMORY_ALLOWED: &str = "memory.allowed_bytes";
+
+/// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` a thousandth of the memory
+/// allowed.
+pub(crate) const RESERVOIR_PERMILLE_LOWEST: u32 = 1;
+/// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` the whole memory allowed.
+pub(crate) const RESERVOIR_PERMILLE_HIGHEST: u32 = 1_000;
+/// Setting bound (gpu.tape.reservoir_max_bytes): `reasoning:` 16 chunks of 4 KiB, the smallest
+/// reservoir the lower bounds give.
+pub(crate) const RESERVOIR_BYTES_LOWEST: u64 = 64 << 10;
+/// Setting bound (gpu.tape.reservoir_max_bytes): `reasoning:` the product of the upper bounds of
+/// `gpu.tape.chunks`, `gpu.tape.chunk_bytes` and `gpu.tape.max_growth_factor`, which bounds
+/// nothing more.
+pub(crate) const RESERVOIR_BYTES_HIGHEST: u64 = 1 << 48;
 
 /// The value of the unsigned setting `name` the view reads.
 fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
@@ -168,6 +192,11 @@ fn cache_ceiling(view: &FactView<'_>) -> Option<u64> {
         CHUNK_PERMILLE,
         GpuTapeSettings::CHUNK_L2_PERMILLE_DEFAULT,
     );
+    ceiling_of(view, permille)
+}
+
+/// The ceiling of a chunk on the facts `view` reads, at `permille` of the cache of a core.
+fn ceiling_of(view: &FactView<'_>, permille: u32) -> Option<u64> {
     let level = view
         .levels(LEVELS)
         .iter()
@@ -238,11 +267,40 @@ pub(crate) fn chunks_rule(worst: WorstImage, chunk_bytes: u32, kept_tapes: u32) 
     count_within(chunks, CHUNKS_LOWEST..=CHUNKS_HIGHEST)
 }
 
-/// `gpu.tape.chunks` as a default derived from the settings it reads; the size of a chunk is
-/// the one set, else the one of its own rule.
-fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let chunk_bytes = setting_u32(view, CHUNK_BYTES).unwrap_or_else(|| chunk_bytes_rule(view));
-    let worst = WorstImage {
+/// The rule of `gpu.tape.chunks` brought under the ceiling `max_bytes`: at most
+/// ⌊`max_bytes` ÷ `chunk_bytes`⌋ chunks, within the bounds.
+pub(crate) fn chunks_under(chunks: u32, chunk_bytes: u32, max_bytes: u64) -> u32 {
+    let most = max_bytes / u64::from(chunk_bytes.max(1));
+    count_within(u64::from(chunks).min(most), CHUNKS_LOWEST..=CHUNKS_HIGHEST)
+}
+
+/// R, the bytes of the reservoir the rules give at the chunk of the rule `chunk_rule`: the
+/// worst image and the tapes kept, whatever `gpu.tape.chunk_bytes` is set to.
+pub(crate) fn reservoir_rule_bytes(worst: WorstImage, chunk_rule: u32, kept_tapes: u32) -> u64 {
+    u64::from(chunks_rule(worst, chunk_rule, kept_tapes)).saturating_mul(u64::from(chunk_rule))
+}
+
+/// `gpu.tape.reservoir_max_bytes`: the larger of the share `permille` of `allowed`, the memory
+/// allowed to the process, and R × `growth`, so that the worst image and its growth always fit;
+/// without the fact, its upper bound; within the bounds.
+pub(crate) fn reservoir_max_of(
+    allowed: Option<u64>,
+    permille: u32,
+    rule_bytes: u64,
+    growth: u32,
+) -> u64 {
+    let share = allowed.map_or(RESERVOIR_BYTES_HIGHEST, |allowed| {
+        let share = u128::from(allowed) * u128::from(permille) / u128::from(PERMILLE);
+        u64::try_from(share).unwrap_or(u64::MAX)
+    });
+    share
+        .max(rule_bytes.saturating_mul(u64::from(growth)))
+        .clamp(RESERVOIR_BYTES_LOWEST, RESERVOIR_BYTES_HIGHEST)
+}
+
+/// The worst image the view reads.
+fn worst_of(view: &FactView<'_>) -> WorstImage {
+    WorstImage {
         commands: setting_or(view, COMMANDS, GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT),
         tapes: setting_or(view, TAPES, GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT),
         images: setting_or(
@@ -250,12 +308,99 @@ fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
             IMAGES,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
-    };
-    SettingValue::Unsigned(u64::from(chunks_rule(
-        worst,
+    }
+}
+
+/// `gpu.tape.reservoir_max_bytes` on the facts and the settings the view reads.
+fn reservoir_max_rule(view: &FactView<'_>) -> u64 {
+    let rule_bytes = reservoir_rule_bytes(
+        worst_of(view),
+        chunk_bytes_rule(view),
+        setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
+    );
+    reservoir_max_of(
+        view.unsigned(MEMORY_ALLOWED),
+        setting_or(
+            view,
+            RESERVOIR_PERMILLE,
+            GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_DEFAULT,
+        ),
+        rule_bytes,
+        setting_or(view, GROWTH, GpuTapeSettings::MAX_GROWTH_FACTOR_DEFAULT),
+    )
+}
+
+/// `gpu.tape.reservoir_max_bytes` as a default derived from the facts and the settings.
+fn reservoir_max_setting_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(reservoir_max_rule(view))
+}
+
+/// `gpu.tape.chunks` as a default derived from the settings it reads; the size of a chunk is
+/// the one set, else the one of its own rule; brought under `gpu.tape.reservoir_max_bytes`,
+/// the one set, else the one of its rule.
+fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
+    let chunk_bytes = setting_u32(view, CHUNK_BYTES).unwrap_or_else(|| chunk_bytes_rule(view));
+    let max_bytes =
+        setting_unsigned(view, RESERVOIR_MAX).unwrap_or_else(|| reservoir_max_rule(view));
+    let chunks = chunks_rule(
+        worst_of(view),
         chunk_bytes,
         setting_or(view, KEPT_TAPES, GpuKeptSettings::MAX_TAPES_DEFAULT),
-    )))
+    );
+    SettingValue::Unsigned(u64::from(chunks_under(chunks, chunk_bytes, max_bytes)))
+}
+
+/// What the preparation checks of the reservoir on `facts` and the values set, before anything
+/// is made: R past the memory allowed is refused; `gpu.tape.chunks` brought under the ceiling
+/// at a chunk set by hand above its rule is said in the journal, once. `images` is
+/// `gpu.images_in_flight_capacity`.
+///
+/// # Errors
+///
+/// `gpu.setting_out_of_range` naming `gpu.tape.commands_per_image` when the worst image does
+/// not fit the memory allowed to the process.
+pub(crate) fn check_reservoir(
+    facts: &FactSet,
+    options: &TapeOptions,
+    images: u32,
+) -> Result<(), GpuError> {
+    let tape = &options.tape;
+    let view = FactView::of_facts(facts, &[LEVELS, PAGE, MEMORY_ALLOWED]);
+    let worst = WorstImage {
+        commands: tape.commands_per_image,
+        tapes: tape.tapes_per_image,
+        images,
+    };
+    let kept = options.kept.max_tapes;
+    let chunk_rule = chunk_bytes_of(
+        ceiling_of(&view, tape.chunk_l2_permille),
+        tape.commands_per_image,
+        tape.tapes_per_image,
+    );
+    let rule_bytes = reservoir_rule_bytes(worst, chunk_rule, kept);
+    if let Some(allowed) = view.unsigned(MEMORY_ALLOWED)
+        && rule_bytes > allowed
+    {
+        return Err(GpuError::WorstImagePastMemory {
+            bytes: rule_bytes,
+            allowed,
+        });
+    }
+    let wanted = chunks_rule(worst, tape.chunk_bytes, kept);
+    let kept_to = chunks_under(wanted, tape.chunk_bytes, tape.reservoir_max_bytes);
+    if tape.chunk_bytes > chunk_rule && kept_to < wanted {
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "gpu.tape.chunks lowered from {} to {} chunks: gpu.tape.chunk_bytes is set to {} by hand, above its rule ({}), and the reservoir stays under gpu.tape.reservoir_max_bytes ({} bytes); the worst image may be refused (gpu.tape_full): lower gpu.tape.chunk_bytes or raise gpu.tape.reservoir_memory_permille",
+            wanted,
+            kept_to,
+            tape.chunk_bytes,
+            chunk_rule,
+            tape.reservoir_max_bytes
+        );
+    }
+    Ok(())
 }
 
 /// The settings `gpu.tape.*`: the chunks the tapes are written in.
@@ -290,14 +435,18 @@ pub struct GpuTapeSettings {
     /// The chunks of the reservoir: per image in flight, the worst image of
     /// `gpu.tape.commands_per_image` commands cut in chunks, plus one chunk per tape of
     /// `gpu.tape.tapes_per_image` (the end each leaves partly empty); then one chunk per tape
-    /// kept. Empty of a chunk, a recorder refuses its whole pass (`gpu.tape_full`), and the
+    /// kept; brought at most to ⌊`gpu.tape.reservoir_max_bytes` ÷ `gpu.tape.chunk_bytes`⌋, a
+    /// value above refused at the preparation. Empty of a chunk, a recorder refuses its whole pass (`gpu.tape_full`), and the
     /// reservoir grows at the next service point, up to `gpu.tape.max_growth_factor` times.
     #[reflect(range(CHUNKS_LOWEST..=CHUNKS_HIGHEST), unit = "count(chunks)")]
     #[setting(default = derived(chunks_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "gpu.tape.chunk_l2_permille",
                                          "gpu.tape.chunk_bytes", "gpu.tape.commands_per_image",
                                          "gpu.tape.tapes_per_image",
-                                         "gpu.images_in_flight_capacity", "gpu.kept.max_tapes"]),
+                                         "gpu.images_in_flight_capacity", "gpu.kept.max_tapes",
+                                         "gpu.tape.reservoir_max_bytes", "memory.allowed_bytes",
+                                         "gpu.tape.reservoir_memory_permille",
+                                         "gpu.tape.max_growth_factor"]),
               origin = "reasoning: the worst image the reservoir holds without a refusal, cut in chunks, plus the end of each of its tapes, plus the tapes kept",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
@@ -326,12 +475,42 @@ pub struct GpuTapeSettings {
     /// segments of `gpu.tape.chunks` chunks set once: a reservoir that had to grow fourfold no
     /// longer answers a peak, the rule of `gpu.tape.commands_per_image` or of
     /// `gpu.tape.tapes_per_image` is to raise; past it, the refusal stays said. 1: no growth.
+    /// The growth stops too under `gpu.tape.reservoir_max_bytes`, which never goes under the
+    /// reservoir of the rules times this factor.
     #[reflect(range(GROWTH_LOWEST..=GROWTH_HIGHEST), unit = "count(times)")]
     #[setting(default = 4, machine = none,
               origin = "to_measure: P3, bench/rendu-1m-instances; a reservoir that had to grow fourfold no longer answers a peak",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the queue of the free chunks and the places of the segments are reserved at the opening"))]
     pub max_growth_factor: u32,
+
+    /// The share of the memory allowed to the process the reservoir of chunks takes at most, in
+    /// thousandths: the tapes never take the place of the world on a small machine, when a
+    /// chunk or a count of chunks set by hand would ask it. The ceiling never goes under the
+    /// reservoir of the rules and its growth, so this eighth never bites with the defaults.
+    #[reflect(range(RESERVOIR_PERMILLE_LOWEST..=RESERVOIR_PERMILLE_HIGHEST), unit = "count(permille)")]
+    #[setting(default = 125, machine = none,
+              origin = "to_measure: P3, bench/rendu-1m-instances; an eighth, the share the history takes already",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
+    pub reservoir_memory_permille: u32,
+
+    /// The ceiling of the reservoir of chunks, its growth included: the larger of
+    /// `memory.allowed_bytes` × `gpu.tape.reservoir_memory_permille` ÷ 1 000 and of the
+    /// reservoir of the rules (at the chunk of its rule) × `gpu.tape.max_growth_factor`. The
+    /// rule of `gpu.tape.chunks` is brought under it; a reservoir set above it is refused at the
+    /// preparation; the growth stops under it.
+    #[reflect(range(RESERVOIR_BYTES_LOWEST..=RESERVOIR_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = derived(reservoir_max_setting_rule,
+                                reads = ["memory.allowed_bytes", "gpu.tape.reservoir_memory_permille",
+                                         "gpu.tape.max_growth_factor", "cpu.levels", "memory.page_bytes",
+                                         "gpu.tape.chunk_l2_permille", "gpu.tape.commands_per_image",
+                                         "gpu.tape.tapes_per_image", "gpu.images_in_flight_capacity",
+                                         "gpu.kept.max_tapes"]),
+              origin = "fact: memory.allowed_bytes; never under the reservoir of the rules and its growth",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the reservoir of chunks is reserved at the opening"))]
+    pub reservoir_max_bytes: u64,
 }
 
 /// The setting `gpu.encode.min_block_words`.
@@ -635,12 +814,17 @@ pub struct TapeSizes {
 }
 
 impl TapeOptions {
-    /// The sizes these options give, each value checked against its range.
+    /// The sizes these options give, each value checked against its range, then the reservoir
+    /// against its ceiling, before anything is allocated: the growth stops at the earlier of
+    /// `gpu.tape.max_growth_factor` segments and of the most segments under
+    /// `gpu.tape.reservoir_max_bytes`, at least one.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside the range of its declaration: only a
-    /// code that fills these options by hand, without the registry, can give one.
+    /// code that fills these options by hand, without the registry, can give one; and naming
+    /// `gpu.tape.chunks` when `gpu.tape.chunks` × `gpu.tape.chunk_bytes` passes
+    /// `gpu.tape.reservoir_max_bytes`.
     pub fn sizes(&self) -> Result<TapeSizes, GpuError> {
         let chunk_bytes = within(
             GpuTapeSettings::CHUNK_BYTES,
@@ -657,10 +841,23 @@ impl TapeOptions {
             GpuTapeSettings::MAX_GROWTH_FACTOR_RANGE,
             self.tape.max_growth_factor,
         )?;
+        let ceiling = within(
+            GpuTapeSettings::RESERVOIR_MAX_BYTES,
+            GpuTapeSettings::RESERVOIR_MAX_BYTES_RANGE,
+            self.tape.reservoir_max_bytes,
+        )?;
+        let segment = u64::from(chunks) * u64::from(chunk_bytes);
+        if segment > ceiling {
+            return Err(GpuError::ReservoirPastItsCeiling {
+                bytes: segment,
+                ceiling,
+            });
+        }
+        let under = u32::try_from(ceiling / segment.max(1)).unwrap_or(u32::MAX);
         Ok(TapeSizes {
             chunk_words: chunk_bytes / WORD_BYTES,
             chunks,
-            growth_factor,
+            growth_factor: growth_factor.min(under.max(1)),
             push_words: PUSH_DATA_BYTES.div_ceil(WORD_BYTES),
         })
     }
@@ -861,6 +1058,102 @@ mod tests {
             images: 1,
         };
         assert_eq!(chunks_rule(least, CHUNK_BYTES_HIGHEST, 0), CHUNKS_LOWEST);
+    }
+
+    /// The machine of measure with `allowed` bytes of memory allowed to the process.
+    fn allowed_on_the_machine(allowed: u64) -> FactSet {
+        let mut machine = facts(16 << 20, 4, 128 << 10);
+        machine.set(MEMORY_ALLOWED, FactValue::Unsigned(allowed));
+        machine
+    }
+
+    /// The worst image of the defaults.
+    fn worst_of_the_defaults() -> WorstImage {
+        WorstImage {
+            commands: GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
+            tapes: GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
+            images: GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+        }
+    }
+
+    /// The ceiling of the reservoir and the chunk of the rule on `facts`, with the defaults.
+    fn ceiling_on(facts: &FactSet) -> (u64, u32) {
+        let view = FactView::of_facts(facts, &[LEVELS, MEMORY_ALLOWED]);
+        let chunk = chunk_bytes_rule(&view);
+        (reservoir_max_rule(&view), chunk)
+    }
+
+    #[test]
+    fn the_reservoir_rule_stays_under_its_share_of_memory() {
+        const GIB: u64 = 1 << 30;
+        let kept = GpuKeptSettings::MAX_TAPES_DEFAULT;
+        let worst = worst_of_the_defaults();
+        // 16 GiB allowed: a ceiling of an eighth, 2 GiB; a chunk of 4 MiB set by hand wants
+        // 2 051 chunks, brought to 512.
+        let (ceiling, chunk) = ceiling_on(&allowed_on_the_machine(16 * GIB));
+        assert_eq!(ceiling, 2 * GIB);
+        let large = CHUNK_BYTES_HIGHEST;
+        assert_eq!(chunks_rule(worst, large, kept), 2_051);
+        assert_eq!(
+            chunks_under(chunks_rule(worst, large, kept), large, ceiling),
+            512
+        );
+        // The defaults never bite: 4 928 chunks.
+        assert_eq!(
+            chunks_under(chunks_rule(worst, chunk, kept), chunk, ceiling),
+            4_928
+        );
+        // 512 MiB allowed: the eighth (64 MiB) is under R × 4 (77 MiB), the ceiling is the
+        // latter, and the reservoir still grows four segments.
+        let (ceiling, chunk) = ceiling_on(&allowed_on_the_machine(GIB / 2));
+        let rule = reservoir_rule_bytes(worst, chunk, kept);
+        assert_eq!(rule, 4_928 * 4_096);
+        assert_eq!(ceiling, rule * 4);
+        assert_eq!(
+            chunks_under(chunks_rule(worst, chunk, kept), chunk, ceiling),
+            4_928
+        );
+        let mut options = TapeOptions::default();
+        options.tape.chunk_bytes = chunk;
+        options.tape.chunks = 4_928;
+        options.tape.reservoir_max_bytes = ceiling;
+        let sizes = options
+            .sizes()
+            .unwrap_or_else(|error| panic!("the defaults fit: {error}"));
+        assert_eq!(sizes.growth_factor, 4);
+    }
+
+    #[test]
+    fn the_reservoir_rule_says_why_it_is_lowered() {
+        use crate::module::tests::journal_lines_after;
+
+        let said = "gpu.tape.chunks lowered from";
+        let machine = allowed_on_the_machine(16 << 30);
+        let images = GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT;
+        // The defaults: nothing said.
+        let (ceiling, chunk) = ceiling_on(&machine);
+        let mut options = TapeOptions::default();
+        options.tape.chunk_bytes = chunk;
+        options.tape.reservoir_max_bytes = ceiling;
+        let before = t3dd_journal::newest_sequence();
+        assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
+        let lines = journal_lines_after(before, GPU_CHANNEL, said)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"));
+        assert_eq!(lines, 0);
+        // A chunk of 4 MiB set by hand: said once, with its values.
+        options.tape.chunk_bytes = CHUNK_BYTES_HIGHEST;
+        let before = t3dd_journal::newest_sequence();
+        assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
+        let full = "gpu.tape.chunks lowered from 2051 to 512 chunks";
+        let lines = journal_lines_after(before, GPU_CHANNEL, full)
+            .unwrap_or_else(|error| panic!("the journal read: {error}"));
+        assert_eq!(lines, 1);
+        // The worst image past the memory allowed: refused, naming its setting.
+        let small = allowed_on_the_machine(1 << 20);
+        assert!(matches!(
+            check_reservoir(&small, &options, images),
+            Err(GpuError::WorstImagePastMemory { .. })
+        ));
     }
 
     #[test]

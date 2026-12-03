@@ -399,6 +399,22 @@ pub enum GpuError {
         /// The highest value of its range.
         highest: u64,
     },
+    /// `gpu.setting_out_of_range`, naming `gpu.tape.chunks`: the reservoir of chunks set passes
+    /// its ceiling, `gpu.tape.reservoir_max_bytes`; refused before it is made.
+    ReservoirPastItsCeiling {
+        /// `gpu.tape.chunks` × `gpu.tape.chunk_bytes`.
+        bytes: u64,
+        /// `gpu.tape.reservoir_max_bytes`.
+        ceiling: u64,
+    },
+    /// `gpu.setting_out_of_range`, naming `gpu.tape.commands_per_image`: the reservoir the rules
+    /// give for the worst image passes the memory allowed to the process.
+    WorstImagePastMemory {
+        /// The bytes of the reservoir of the rules.
+        bytes: u64,
+        /// `memory.allowed_bytes`.
+        allowed: u64,
+    },
     /// `gpu.tape_full`: the reservoir of chunks was empty while a pass recorded; the pass is
     /// refused whole.
     TapeFull {
@@ -495,7 +511,9 @@ impl HasErrorCode for GpuError {
             Self::BackendAbsent { .. } => codes::BACKEND_ABSENT,
             Self::NameRefused { .. } => codes::NAME_REFUSED,
             Self::AccountRefused { .. } => codes::ACCOUNT_REFUSED,
-            Self::SettingOutOfRange { .. } => codes::SETTING_OUT_OF_RANGE,
+            Self::SettingOutOfRange { .. }
+            | Self::ReservoirPastItsCeiling { .. }
+            | Self::WorstImagePastMemory { .. } => codes::SETTING_OUT_OF_RANGE,
             Self::TapeFull { .. } => codes::TAPE_FULL,
             Self::QueueBusy => codes::QUEUE_BUSY,
             Self::WrongDevice { .. } => codes::WRONG_DEVICE,
@@ -608,6 +626,14 @@ impl fmt::Display for GpuError {
             } => write!(
                 f,
                 "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
+            ),
+            Self::ReservoirPastItsCeiling { bytes, ceiling } => write!(
+                f,
+                "{code}: gpu.tape.chunks × gpu.tape.chunk_bytes is {bytes} bytes, above gpu.tape.reservoir_max_bytes ({ceiling} bytes); read it with setting.get, lower gpu.tape.chunks"
+            ),
+            Self::WorstImagePastMemory { bytes, allowed } => write!(
+                f,
+                "{code}: gpu.tape.commands_per_image gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it"
             ),
             Self::TapeFull { dropped, chunks } => write!(
                 f,

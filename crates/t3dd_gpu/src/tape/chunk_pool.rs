@@ -325,6 +325,57 @@ mod tests {
         assert_eq!(pool.refused(), 3);
     }
 
+    /// Options of a reservoir of `chunks` chunks of the smallest size, growing at most `factor`
+    /// times, under a ceiling of `ceiling` bytes set by hand.
+    fn ceiled(chunks: u32, factor: u32, ceiling: u64) -> TapeOptions {
+        let mut options = TapeOptions::default();
+        options.tape.chunk_bytes = crate::settings::tape::CHUNK_BYTES_LOWEST;
+        options.tape.chunks = chunks;
+        options.tape.max_growth_factor = factor;
+        options.tape.reservoir_max_bytes = ceiling;
+        options
+    }
+
+    #[test]
+    fn the_reservoir_grows_no_further_than_its_share() {
+        // Segments of 16 chunks of 4 KiB, 64 KiB; a ceiling of two segments, a factor of four.
+        let segment = 16 * u64::from(crate::settings::tape::CHUNK_BYTES_LOWEST);
+        let tapes = Tapes::new(&ceiled(16, 4, 2 * segment), 1)
+            .unwrap_or_else(|error| panic!("the reservoir is made: {error}"));
+        let pool = &tapes.pool;
+        let empty = || {
+            let held: Vec<_> = (0..pool.free_chunks()).map(|_| pool.take()).collect();
+            assert_eq!(pool.take(), None);
+            held
+        };
+        let _first = empty();
+        assert!(pool.grow(), "a growth under the ceiling");
+        let _second = empty();
+        // The ceiling reached before the factor: refused again, no segment more.
+        assert!(!pool.grow());
+        assert_eq!((pool.chunks(), pool.grown()), (32, 1));
+    }
+
+    #[test]
+    fn a_reservoir_over_its_share_is_refused_before_it_is_made() {
+        // The chunks of the defaults under a ceiling of 64 KiB set by hand.
+        let options = ceiled(
+            TapeOptions::default().tape.chunks,
+            1,
+            crate::settings::tape::RESERVOIR_BYTES_LOWEST,
+        );
+        let counted = allocation_counter::measure(|| {
+            assert!(matches!(
+                Tapes::new(&options, 1),
+                Err(GpuError::ReservoirPastItsCeiling { .. })
+            ));
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "refused before any chunk is reserved"
+        );
+    }
+
     #[test]
     fn a_value_out_of_range_is_refused_before_the_reservoir_is_made() {
         let mut options = TapeOptions::default();

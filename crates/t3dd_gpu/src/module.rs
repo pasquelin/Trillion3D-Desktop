@@ -43,7 +43,7 @@ use crate::settings::memory::{
 };
 use crate::settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
-    TapeOptions, carry_tape_setting,
+    TapeOptions, carry_tape_setting, check_reservoir,
 };
 use crate::settings::watch::{
     GpuDeviceSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings, GpuWatchSettings,
@@ -583,6 +583,14 @@ impl ModuleDefinition for GpuModule {
                 state: GpuState::without_device(os_version),
             }));
         }
+        // Before anything is made: the worst image past the memory allowed is refused, and a
+        // reservoir brought under its ceiling is said.
+        check_reservoir(
+            context.facts(),
+            &values.tapes,
+            values.objects.flight.images_in_flight_capacity,
+        )
+        .map_err(|error| refusal(&error))?;
         let kept = context
             .take_kept()
             .and_then(|kept| kept.downcast::<Kept>().ok())
