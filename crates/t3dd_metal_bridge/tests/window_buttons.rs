@@ -2665,11 +2665,7 @@ mod apple {
     /// itself): an exception of AppKit would then cross a test unseen, and one raised again by a
     /// destructor on the way out would leave only "panic in a destructor during cleanup".
     fn exceptions_of_the_system_traced() -> Ran {
-        let unset: Vec<&str> = TRACE_EXCEPTIONS
-            .iter()
-            .filter(|(name, _)| std::env::var_os(name).is_none())
-            .map(|(name, _)| *name)
-            .collect();
+        let unset = untraced();
         check(unset.is_empty(), || {
             format!("the runtime of Objective-C runs the tests without {unset:?}")
         })?;
@@ -2753,6 +2749,14 @@ mod apple {
         ("OBJC_PRINT_EXCEPTION_THROW", "YES"),
     ];
 
+    /// The variables of [`TRACE_EXCEPTIONS`] this process runs without, with their value.
+    fn untraced() -> Vec<(&'static str, &'static str)> {
+        TRACE_EXCEPTIONS
+            .into_iter()
+            .filter(|(name, _)| std::env::var_os(name).is_none())
+            .collect()
+    }
+
     /// Runs the tests with the exceptions of Objective-C traced; the code of the process. An
     /// exception of AppKit unwinds through a test without the hook of Rust, so nothing says it:
     /// the runner cannot catch it (Rust aborts), and a destructor that calls AppKit on the way out
@@ -2762,10 +2766,7 @@ mod apple {
     /// with the same arguments and those set (a value given by the person running it is kept),
     /// and takes the child's code; a child ended by a signal gives a failure, which it names.
     pub(crate) fn traced() -> i32 {
-        let unset: Vec<(&str, &str)> = TRACE_EXCEPTIONS
-            .into_iter()
-            .filter(|(name, _)| std::env::var_os(name).is_none())
-            .collect();
+        let unset = untraced();
         if unset.is_empty() {
             return run();
         }
