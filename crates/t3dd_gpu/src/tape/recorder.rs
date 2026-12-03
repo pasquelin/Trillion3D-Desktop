@@ -364,8 +364,9 @@ impl<'d> PassRecorder<'d> {
     }
 
     /// Writes one command of `opcode` and `words` words, those `write` gives, at the end of
-    /// the tape; a refused tape counts it instead. A command longer than a chunk is refused
-    /// too: a recorder never writes one.
+    /// the tape; a refused tape counts it instead. A command longer than a chunk refuses the
+    /// tape too, as a reservoir empty does, without asking it to grow: a recorder never writes
+    /// one, and a pass is never submitted without one of its commands.
     #[inline]
     pub(crate) fn command(
         &mut self,
@@ -375,11 +376,15 @@ impl<'d> PassRecorder<'d> {
     ) {
         let pool: &'d ChunkPool = self.pool;
         let room = pool.chunk_words() - LINK_WORDS;
-        let fits = words < room && words <= MAX_COMMAND_WORDS;
-        let Some(writing) = self.writing.as_mut().filter(|_| fits) else {
+        let Some(writing) = self.writing.as_mut() else {
             self.dropped = self.dropped.saturating_add(1);
             return;
         };
+        if words >= room || words > MAX_COMMAND_WORDS {
+            let first = writing.first;
+            self.end_refused(first);
+            return;
+        }
         if !writing.make_room(pool, words) {
             let first = writing.first;
             self.refuse(first);
@@ -398,15 +403,22 @@ impl<'d> PassRecorder<'d> {
         self.commands += 1;
     }
 
-    /// The tape that starts at `first` is refused: the command that found no chunk is counted,
-    /// the chunks already written are kept to give back at the end.
+    /// The tape that starts at `first` is refused for the reservoir empty: refused as
+    /// `end_refused` says, and the reservoir asked to grow.
     #[cold]
     fn refuse(&mut self, first: u32) {
+        self.end_refused(first);
+        // The reservoir grows at the next service point: it is asked.
+        self.device.objects.ask_service();
+    }
+
+    /// The tape that starts at `first` is refused: the command refused counted, the chunks
+    /// already written kept to give back at the end.
+    #[cold]
+    fn end_refused(&mut self, first: u32) {
         self.writing = None;
         self.refused_first = Some(first);
         self.dropped = self.dropped.saturating_add(1);
-        // The reservoir grows at the next service point: it is asked.
-        self.device.objects.ask_service();
     }
 
     /// Opens the render pass `pass`: its attachments and their actions.
@@ -832,8 +844,9 @@ impl<'d> PassRecorder<'d> {
         self.command(Opcode::EndTiming, 0, |_| {});
     }
 
-    /// Ends the pass: its tape, or, when the reservoir was empty on the way, `gpu.tape_full`
-    /// with the commands lost and its chunks given back: a pass is never half submitted.
+    /// Ends the pass: its tape, or, when the reservoir was empty on the way or a command was
+    /// longer than a chunk, `gpu.tape_full` with the commands lost and its chunks given back: a
+    /// pass is never half submitted.
     ///
     /// # Errors
     ///
@@ -1774,6 +1787,57 @@ mod tests {
             device.begin_render(&pass, &HEADER),
             Err(GpuError::InvalidDescription { .. })
         ));
+    }
+
+    #[test]
+    fn a_command_longer_than_a_chunk_refuses_its_tape() {
+        use crate::memory::kinds::{TextureDesc, TextureUsage};
+        use crate::retire::tests::texture_desc;
+        use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
+        let device = device_of(CHUNKS_LOWEST);
+        let desc = TextureDesc {
+            usage: TextureUsage::RENDER_TARGET,
+            ..texture_desc(16)
+        };
+        let target = device
+            .create_texture(&desc, None)
+            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let color = ColorAttachment {
+            target: TextureRegion {
+                texture: target,
+                mip: 0,
+                layer: 0,
+                x: 0,
+                y: 0,
+            },
+            load: LoadAction::DontCare,
+            store: StoreAction::Store,
+        };
+        let free = device.tape_chunks().free;
+        let recorded = |count: u32| {
+            let colors = vec![color; widen(count)];
+            let pass = RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            };
+            device
+                .begin_render(&pass, &HEADER)
+                .and_then(PassRecorder::finish)
+        };
+        let limit = (CHUNK_BYTES_LOWEST / WORD_BYTES - LINK_WORDS - 1).min(MAX_COMMAND_WORDS);
+        let most = (limit - BEGIN_RENDER_WORDS) / ATTACHMENT_WORDS;
+        // As many attachments as a command holds: the pass opened whole.
+        let tape = recorded(most).unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert_eq!(tape.commands(), 1);
+        drop(tape);
+        // One more: its opening never dropped alone, the tape refused, its chunk given back.
+        assert!(matches!(
+            recorded(most + 1),
+            Err(GpuError::TapeFull { dropped: 1, .. })
+        ));
+        assert_eq!(device.tape_chunks().free, free, "its chunk given back");
     }
 
     /// The copies between buffers of `tape`: of each, the offset in its target and its bytes.
