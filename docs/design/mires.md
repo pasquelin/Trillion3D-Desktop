@@ -852,7 +852,10 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 Sans objet dans ce design : l'éditeur n'existe pas avant P3b. **Demande à `editeur.md`** (§15) : un panneau
 des mires (la liste, « regarder », « juger », le dernier verdict et ses chiffres, les images fautives
 d'une partie rouge) qui n'appelle que les commandes du §9, et la mire `editor-cadence` jouée dans l'hôte de
-l'éditeur, en plein écran.
+l'éditeur, en plein écran. **Amendement 1 (2026-12-03, en brouillon, à valider par le mainteneur)** : ce
+panneau prend la forme du **calibreur de mires** (§15, amendement 1) : un sous-menu `Outils › Débogage`, un
+onglet où plusieurs mires jouent côte à côte, chacune dans son programme, et qui suivent en direct les réglages
+changés dans la fenêtre Réglages ; ses premiers temps vivent dans l'aperçu.
 
 ---
 
@@ -1104,7 +1107,267 @@ tout lot qui touche le rythme, la présentation ou la soumission après `present
 
 ## 15. Amendements
 
-Aucun.
+### Amendement 1 — Le calibreur de mires dans l'éditeur (2026-12-03)
+
+> **Écrit par l'architecte en brouillon, à valider par le mainteneur : capacité neuve.** Aucun bloc
+> « Validation » n'est touché. Cet amendement se valide à part du reste de ce design : le mainteneur
+> peut valider les mires sans le calibreur, ou le calibreur avec elles ; ses points à trancher sont en
+> A1.13.
+
+**La demande.** Le mainteneur, le 2026-12-03, dans ses mots : « je veux voir les mire dans un menu debug
+de l'editeur pour les jouer une sorte de qualibrateur. en gros pouvoir ouvrir une ou plusieur mires dans
+l'editeur et comme on peut tout parametrer sans exceptions on pourra faire des ajustement en temps réel ».
+Deux précisions transmises le même jour par l'agent qui conduit, sur sa parole : (1) « tout paramétrer »
+est la règle n°4 déjà tenue : **le calibreur n'écrit aucun réglage neuf** ; il ouvre des mires et les relie
+aux vrais réglages du moteur ; (2) les réglages se changent **dans la fenêtre Réglages qui existe déjà**
+(aperçu : `examples/p2-apercu/src/config.rs` et `src/engine_settings.rs`, qui lisent le vrai registre
+`t3dd_settings` et écrivent par `preview.setting.set` et `preview.setting.clear`) : **le calibreur ne crée
+ni réglages ni panneau de réglages**.
+
+**Pourquoi dans ce design.** Aucun design ne gouverne encore l'éditeur : `editeur.md` s'écrit en P3b, et
+l'aperçu n'a pas de design (DEC-259, il vit sur sa branche). Ce design possède les mires, leur mode
+« regarder » (`test_scenes.show`, §3.8) et la demande d'un panneau des mires à l'éditeur (§9 « Dans
+l'éditeur », §15) : le calibreur en est la forme ; `presentation.md` ne possède que la fenêtre et sa
+présentation, pas ce qu'on y montre.
+
+#### A1.1 En mots de tous les jours
+
+- Dans la barre de menus du système, le menu **Outils** gagne un sous-menu **Débogage**. Il liste chaque mire
+  du moteur, rangée par famille, puis l'image d'essai de la carte graphique. Une mire que le moteur ne sait
+  pas encore jouer y est grisée, et dit ce qu'elle attend.
+- Un clic ouvre la mire dans un onglet **Calibreur** au centre de l'éditeur. Un second clic ouvre une
+  seconde mire **à côté** de la première ; jusqu'à quatre côte à côte ; chacune peut aussi partir dans sa
+  propre fenêtre. La même mire peut s'ouvrir deux fois.
+- Chaque mire tourne **dans son propre petit programme du moteur**, lancé par l'éditeur : si elle plante,
+  l'éditeur reste ouvert et le volet le dit.
+- Vous changez un réglage dans la **fenêtre Réglages** (celle qui existe) : chaque mire ouverte le reçoit
+  aussitôt et vous voyez l'effet. Même un réglage qui ne se prend qu'au démarrage se voit : la mire se
+  relance seule. **Annuler** rend aux mires ce qu'elles avaient avant.
+- Chaque volet a un bouton **Réglages de cette mire** : il ouvre la fenêtre Réglages à la page des réglages
+  qui la concernent. C'est tout le lien : aucune liste de réglages n'est écrite à la main.
+- Le panneau **Détails** montre la mire choisie : ce qu'elle montre, à quoi ressemble une bonne image, ce
+  qu'elle mesure, ses défauts volontaires.
+- Fermé, le calibreur ne coûte rien : aucun programme, aucun fil, aucune image.
+- **Ce qui marche quand, sans rien promettre de plus** : tout de suite, le menu et l'onglet, mais **rien ne
+  joue encore** (les lignes sont grisées) ; après la fusion de `gpu-L3`, l'image d'essai du moteur se voit
+  dans un volet ; après `metal-L1`, la même rendue par la carte, à côté de la première ; les premières vraies
+  mires (des comptes, pas d'image) viennent avec les lots `mires-L1a` et `mires-L3` ; les mires de la fenêtre
+  après la première fenêtre ; les mires d'image avec le rendu (P3) et le vrai éditeur (P3b). Le détail est en
+  A1.3.
+
+#### A1.2 Les décisions, et pourquoi
+
+| # | Décision | Pourquoi |
+|---|----------|----------|
+| A | **Le menu : un sous-menu `Outils › Débogage`**, commande `preview.calibrator.menu` (aperçu ; `editeur.md` nommera la sienne). Ses lignes, dans l'ordre : « Calibreur de mires » (ouvre l'onglet vide) ; une règle ; un titre par famille du §3.2 (`optimisation`, `motion`, `ghosting`…), sous lui une ligne par mire du catalogue (`test_scenes.list`) ; un titre « Images d'essai », sous lui « Image d'essai — référence » et « Image d'essai — Metal » (et une ligne par backend que le binaire tient) ; une règle ; « Fermer toutes les mires ». Un seul niveau de sous-menu, comme les menus de l'éditeur web (`trillion3d-interface.md` §7.1). Les titres de famille sont des lignes inertes, comme ceux du menu Acteur de l'aperçu | **DEC-277** : l'éditeur étudié range ses outils de débogage et d'essai dans un sous-menu « Débogage » de son menu Outils, en deux groupes (débogage, essais) ; lu dans son source le 2026-12-03, reporté en mots propres dans `docs/specs/editeur.md` §17.11. Les mots du mainteneur (« un menu debug ») s'y lisent. La barre de menus garde l'ordre du web, sans menu de plus (le guide d'Apple range un menu propre à l'application entre Présentation et Fenêtre ; notre barre suit déjà le web). L'autre voie, un menu « Débogage » en tête de barre comme Godot ou Xcode, est la question 1 de A1.13 |
+| B | **Une ligne grisée dit pourquoi** : une mire que le moteur ne sait pas encore jouer, ou que cet hôte n'a pas (module `test_scenes` non pris, backend absent), reste dans la liste, grisée, et sa raison se lit dans la bulle de la ligne là où le menu du système en montre une, et toujours dans l'onglet Calibreur (la liste de son état vide) | la règle de l'éditeur web : « une ligne sans effet sur cet onglet est grisée en disant pourquoi » (`trillion3d-interface.md` §7.1) ; le guide d'Apple : une ligne qui ne peut pas agir se grise plutôt que de disparaître |
+| C | **Où la mire s'ouvre : un onglet de document « Calibreur »**, au centre, parmi les documents. Il se partage en volets : un, deux côte à côte, deux l'un sur l'autre, trois, quatre (la liste des dispositions de la vue de scène du web, « jusqu'à quatre volets », `trillion3d-interface.md` §7.3) ; un clic sur une mire l'ajoute dans le volet libre suivant et passe à la disposition qui le loge. Au-delà de quatre, ou à la demande (« Détacher dans une fenêtre »), une mire part dans **une fenêtre du système** à elle, avec l'en-tête de l'éditeur, et revient par « Rattacher » (le mécanisme des panneaux détachés de l'aperçu, `src/panel_menu.rs`). **Les mires qui chronomètrent** (`cadence-under-load`, `latency`, et la part chronométrée d'`idle-host`) ne s'ouvrent jamais dans un volet : toujours dans leur fenêtre, en plein écran sans bord, à la définition et à la cadence lues de l'écran (R5, §3.6), le volet disant « jouée dans sa fenêtre » avec un bouton qui l'amène devant | un document au centre est la place d'un sujet qu'on regarde (DEC-081, la disposition du web) ; plusieurs volets d'un même onglet, c'est « côte à côte » sans glisser d'onglets ; la fenêtre du système à part est la logique d'une application de bureau (DEC-275). R5 interdit de chronométrer dans une petite fenêtre partagée |
+| D | **Chaque mire ouverte tourne dans son propre programme du moteur**, enfant de l'éditeur : l'hôte `t3dd-test-scenes` en mode regarder (`--show <mire>`, A1.5) pour une mire ; l'exemple `p2-image-d-essai` pour l'image d'essai. L'éditeur le lance, le pilote par le lien du moteur (`t3dd_link`) et l'arrête à la fermeture du volet. Son image revient à l'éditeur par la surface partagée entre processus que T-EDI-1 impose déjà au mode Jouer (P3b) ; avant elle, seule l'image d'essai s'affiche, par le fichier PNG qu'écrit l'exemple (A1.3) | **D11** : un plantage ne coûte qu'une mire, jamais l'éditeur (la même règle que `test_scenes.batch.run`, §3.8, et que T-EDI-1 pour le jeu) ; **chaque mire a son propre registre de réglages** : rien ne l'oblige à suivre les valeurs de l'éditeur à la lettre, ce qui laisse la porte ouverte à deux valeurs comparées côte à côte (A1.10) ; l'aperçu n'a pas à porter la façade du moteur pour jouer une mire, il n'en est que le client |
+| E | **Une mire ouverte suit les réglages de l'éditeur, en direct.** À l'ouverture, l'éditeur lance l'enfant avec ses entrées de session (`--set nom=valeur`, une par entrée, `reglages.md` §3.12) ; les fichiers du projet et de l'utilisateur, l'enfant les lit lui-même. Ensuite, chaque changement fait dans la fenêtre Réglages part à chaque enfant vivant par `setting.set` (ou `setting.clear`), source session. Selon la prise d'effet que le réglage déclare : `immédiat` ou `next_boundary`, l'enfant le prend à sa prochaine frontière, sans rien de plus ; `reload(…)`, ou un réglage lu au démarrage, l'éditeur **relance l'enfant** avec les nouvelles valeurs (une mire est courte à construire), et le volet le dit pendant la relance ; un **réglage de build** ne se change pas en marche : le volet le dit. Un réglage que l'enfant ne connaît pas (son module n'y est pas) lui est refusé par `setting.unknown` : rien ne casse, le volet ne dit rien de plus, puisque ce réglage ne le touche pas | la demande : « on pourra faire des ajustements en temps réel » ; un réglage n'a qu'une source de vérité, le registre, et un seul chemin d'écriture, ses commandes (DEC-072) ; aucun réglage neuf (précision du mainteneur) |
+| F | **La fenêtre Réglages, quand au moins une mire est ouverte, applique chaque changement aussitôt** : la valeur part dans la session de l'éditeur et de chaque mire dès qu'elle change (un curseur tiré se voit pendant qu'on le tire) ; **Annuler** rend à l'éditeur et aux mires les valeurs d'avant l'ouverture de la fenêtre ; **OK** garde ; le pied de la fenêtre le dit en une ligne. Sans mire ouverte, la fenêtre garde sa règle d'aujourd'hui (rien n'est écrit avant Appliquer ou OK). C'est le seul changement que le calibreur apporte à la fenêtre ; il ne lui ajoute aucune ligne ni aucun contrôle | « en temps réel » ne tient pas si chaque essai demande Appliquer ; l'éditeur étudié n'a pas de bouton Appliquer dans sa fenêtre de réglages : une valeur s'y enregistre dès qu'elle change, et un réglage qui demande un redémarrage le dit (lu dans son source le 2026-12-03 ; ici, la mire se relance seule, E) ; Annuler garde la sûreté de la règle du web. C'est la question 2 de A1.13 |
+| G | **Le lien entre une mire et ses réglages : le champ `concerns` du contrat** (A1.5), la liste des **domaines** de réglages des systèmes que la mire juge (le premier mot du nom d'un réglage : `task`, `frame`, `ecs`, `gpu`, `present`, `window`, puis ceux du rendu). C'est la colonne « Se code contre elle » des tableaux §3.5 et §3.7, écrite en données. Le bouton « Réglages de cette mire » ouvre la fenêtre Réglages à la page qui range le premier de ces domaines (la table des pages de la fenêtre, `config.rs`, range déjà les sections par domaine), et Détails donne un lien par domaine. Les réglages eux-mêmes viennent du registre, jamais d'une liste | « sans liste écrite à la main » ; un domaine nommé que le registre ne déclare pas est refusé par un essai (A1.12) |
+| H | **Ce que montre un volet** : l'image de la mire (quand elle en a une) ou ses **comptes en direct** (une mire de la famille de l'optimisation n'a pas d'image : `idle-core` et `scale-core` montrent les pas joués et endormis, les réveils, les tâches lancées, les lignes reçues, les allocations, en chiffres et en courbe sur la durée du volet) ; ses deux phrases au pied ; une barre : Pause, Reprendre, Un pas (`frame.pause`, `frame.resume`, `frame.step` de l'enfant), Recommencer (relance), **Montrer le défaut** (la mire jouée avec un de ses mutants, pour voir la mauvaise image à côté de la bonne), **Juger** (l'enfant joue `test_scenes.run` avec ses réglages du moment ; le verdict et ses chiffres s'affichent dans le volet), Réglages de cette mire, Détacher, Fermer | les comptes sont lus, jamais jugés, en mode regarder : **R1 tient** (une lecture n'est pas un verdict ; seul Juger rend un verdict, par la commande qui le fait déjà) ; voir le défaut volontaire à côté de la bonne image est le sens même d'un calibreur |
+| I | **Rien ne se défait par l'historique d'édition** : `setting.set` est de classe `control` (`commandes.md` §3.4 : aucun pas ; « une autre commande le défait »). Les voies de retour sont celles qui existent : Annuler de la fenêtre (F), le bouton qui rend sa valeur à une ligne (`preview.setting.clear`), et `setting.clear` au terminal ; Commande-Z dans la fenêtre Réglages ne change pas de sens | une règle écrite (`commandes.md`) passe avant une habitude ; mêler des réglages de session à l'historique d'un document ferait défaire un changement de scène par un réglage, et l'inverse |
+| J | **Combien à la fois** : au plus `test_scenes.batch.max` mires jouées ensemble (réglage existant, défaut 5 ; sa description s'élargit : « mires jouées en même temps, en série comme dans le calibreur ») ; au-delà, refus nommé `test_scenes.too_many_shown`, qui dit le réglage à changer | aucun réglage neuf ; c'est le même sens (combien de programmes de mire la machine porte à la fois) |
+
+#### A1.3 Ce qui se voit, et quand
+
+| Temps | Ce que la personne voit | Où | Ce qu'il attend |
+|-------|-------------------------|----|-----------------|
+| **0, maintenant** | le sous-menu `Outils › Débogage` avec toutes les mires du catalogue, **toutes grisées**, chacune avec ce qu'elle attend ; l'onglet Calibreur, ses dispositions de volets, ses volets vides qui disent ce que la mire montrera ; Détails qui décrit la mire d'une ligne choisie. **Rien ne joue** : le catalogue n'existe pas encore en code (ce design n'est pas validé) ; l'aperçu le lit dans une table d'exemple tirée des §3.5 et §3.7 (DEC-266 : un onglet peut être placé avec des données d'exemple) | l'aperçu | aucun lot du moteur ; une suite de l'agent de l'éditeur, quand une place le permet (DEC-266) |
+| **1** | **l'image d'essai du moteur**, rendue par le backend de référence, dans un volet ; les réglages de la carte graphique (`gpu.*`) et des entrées (`input.*`) entrent dans la fenêtre Réglages (A1.4) ; un changement d'un réglage qui touche l'image relance l'exemple et montre la nouvelle image. **Honnêtement** : cette image est fixe (envoyée, effacée, copiée : `gpu.md` §12 « Exemple »), peu de réglages en changent le dessin ; ce temps montre surtout que le chemin marche, du menu à l'image du moteur | l'aperçu, qui lance `p2-image-d-essai` et lit le PNG qu'il écrit | la fusion de `gpu-L3` (sa R10 écrit l'exemple) ; que l'exemple accepte `--set` et un chemin de sortie (à vérifier à cette fusion ; sinon le volet montre l'image par défaut et dit « ne suit pas encore les réglages ») ; l'aperçu qui reprend `develop` |
+| **2** | la même image **rendue par la carte (Metal)**, dans un volet à côté de la référence : deux backends comparés d'un regard | l'aperçu | la fusion de `metal-L1` |
+| **3** | **les premières vraies mires** : `idle-core` et `scale-core`, leurs comptes en direct ; elles suivent les réglages `task.*`, `frame.*`, `ecs.*`, déjà dans la fenêtre (changer le nombre de workers, la cadence de la simulation, et voir que le repos reste à zéro) ; Juger rend leur verdict | l'aperçu **s'il existe encore** (il est retiré à la fusion d'`exemple-L1`, `P2-lots.md`, « L'aperçu » ; `exemple-L1` viendra sans doute avant ce temps) ; sinon, **au terminal** (`t3dd-test-scenes --show idle-core`, lectures par `test_scenes.readings`) jusqu'au vrai éditeur | la validation de ce design ; `mires-L1a`, puis `mires-L3` (qui attend `core-L7b`) ; le second temps de `commandes-L3` (le lien que l'éditeur emploie pour piloter l'enfant) |
+| **4** | les mires de la fenêtre : `idle-host` (en volet, ses comptes), `cadence-under-load` et `latency` (dans leur fenêtre, en plein écran) ; les réglages `present.*` et `window.*` entrent dans la fenêtre Réglages | l'hôte `t3dd-test-scenes` dans sa fenêtre ; dans l'éditeur à partir de P3b | `exemple-L1`, `mires-L5` ; `presentation-L3` et `mires-L6` ; `bancs-L1` et `mires-L7` |
+| **5** | les mires d'image (§3.7) dans des volets, leur image renvoyée par la surface partagée ; les réglages du rendu dans la fenêtre | le vrai éditeur | P3 (le rendu et les lots de mire que ses designs nomment, R7) ; P3b (`editeur.md` : l'éditeur, la surface partagée de T-EDI-1) |
+
+#### A1.4 Les ensembles de réglages qui manquent à la fenêtre Réglages, et quand ils y entrent
+
+La fenêtre de l'aperçu (`engine_settings.rs`, branche `apercu/relecture`, `f3bd71eb`) inscrit aujourd'hui : le
+registre lui-même (`setting.*`), l'ordonnanceur (`task.*`), la façade (mémoire, fondations, build,
+commandes), le monde (`ecs.*`), le conducteur (ses ensembles `CONDUCTOR_SETS`), le projet et la scène.
+Ce qui lui manque :
+
+| Domaine | Déclaré par | Dans `develop` ? | Entre dans la fenêtre |
+|---------|-------------|:---:|------------------------|
+| `gpu.*` (dix-huit ensembles : appareil, adaptateur, Metal, Vulkan, files, tuiles, maillages, rayons, indirect, chemins, images en vol, tables, tas, envoi, retrait, liaison, mémoire, poignées) | le module `gpu` (`crates/t3dd_gpu/src/module.rs`), par sa déclaration | **oui** (`gpu-L1`, `gpu-L2`) | dès que l'aperçu reprend `develop` et inscrit les ensembles que la déclaration du module donne (`EngineModule::declare`, puis `ModuleDeclarations::setting_sets`), comme le moteur les inscrit ; les ensembles que `gpu-L3` ajoute (bandes, lectures, bandes gardées), à sa fusion ; ils vont à la page « Rendu », qui n'a aujourd'hui aucun domaine du moteur |
+| `input.*` (six ensembles : base, appareils, tactile, horodatage, perte du focus, injection) | le module `input` (`crates/t3dd_input/src/module.rs`) | **oui** (`entrees-L1`) | même voie ; page « Entrées » ; ceux d'`entrees-L2` et suivants à leurs fusions |
+| `frame.*` hors du conducteur (publication, historique) | `t3dd_frame` (`PUBLISH_SETS`, `settings/history.rs`) | oui | à relire à la reprise de `develop` : la fenêtre doit inscrire tout ce que la crate déclare, pas seulement les ensembles du conducteur |
+| `link.*` | `t3dd_link` | non | à la fusion du second temps de `commandes-L3` |
+| `window.*`, `present.*` | `t3dd_platform`, `t3dd_present` | non | à `fenetre-L1`, puis `presentation-L1` et suivants |
+| `test_scenes.*` | `t3dd_test_scenes` | non | déclarés par `mires-L1a`, inscrits par `mires-L3` ; dans la fenêtre quand l'éditeur prend le module |
+| les domaines du rendu (`render`, `upscale`, `shadow`, …) | les designs de P3 | non | à leurs lots (P3, P3c, P10) |
+
+Un réglage absent de la fenêtre ne se change pas depuis le calibreur : il se change au terminal, sur
+l'enfant (`setting.set` par le lien), en attendant.
+
+#### A1.5 Ce que l'amendement ajoute au reste de ce design
+
+Rien de neuf dans les lots déjà écrits, sauf ces lignes, chacune dans les fichiers que son lot possède déjà :
+
+1. **Le contrat (§3.2)** gagne le champ `concerns: &'static [&'static str]`, les domaines de réglages des
+   systèmes que la mire juge ; écrit par `mires-L1a` (`src/contract.rs`) ; rendu par `test_scenes.describe`
+   et `test_scenes.list` (`mires-L3`).
+2. **`test_scenes.show`** (§9) gagne l'argument `mutant?` : la mire jouée avec son défaut volontaire, pour le
+   voir ; jamais de verdict (R1) ; `mires-L3`.
+3. **La requête `test_scenes.readings`** (`observe`) : les comptes de la mire chargée depuis le début du mode
+   regarder (ceux de §3.5 que l'hôte tient déjà), sans seuil ni couleur de verdict ; rien n'est compté de plus
+   quand personne ne lit ; `mires-L3`.
+4. **L'hôte `t3dd-test-scenes` accepte `--show <mire>`** (et `--mutant <nom>`) : il ouvre la mire en mode
+   regarder au démarrage, sans fenêtre (`mires-L3`) ou dans sa fenêtre (`mires-L5`) ; et, à partir de P3b, il
+   remet son image à l'éditeur par la surface partagée de T-EDI-1 (demande à `editeur.md`, ci-dessous).
+5. **`test_scenes.batch.max`** : sa description s'élargit (A1.2, J) ; son nom, son défaut et ses bornes ne
+   changent pas.
+
+Esquisse (aucun générique entre crates) :
+
+```rust
+pub struct TestScene {
+    // … the fields of §3.2 …
+    pub concerns: &'static [&'static str], // setting domains of the judged systems, e.g. ["task", "frame", "ecs"]
+}
+pub struct Readings { pub since_show: SimDuration, pub values: Vec<ReadValue> } // read, never judged (R1)
+```
+
+#### A1.6 Surface de commande
+
+Toutes les actions du calibreur sont des commandes ; rien n'est accessible par l'interface seule.
+
+| Commande | Arguments | Effet | Où |
+|----------|-----------|-------|----|
+| `test_scenes.list`, `test_scenes.describe` | (§9) | les lignes du menu et la description de Détails ; `concerns` en plus | moteur, `mires-L3` |
+| `test_scenes.show` | (§9) plus `mutant?` | `control` ; la mire en mode regarder dans l'hôte qui la reçoit | moteur, `mires-L3` |
+| `test_scenes.readings` | — | `observe` ; les comptes lus | moteur, `mires-L3` |
+| `test_scenes.run`, `test_scenes.stop`, `test_scenes.status` | (§9) | Juger, arrêter, l'état | moteur |
+| `frame.pause`, `frame.resume`, `frame.step` | (`frame.md`) | Pause, Reprendre, Un pas, envoyés à l'enfant | moteur |
+| `setting.set`, `setting.clear` | (`reglages.md` §9) | ce que l'éditeur envoie à chaque enfant ; source session | moteur |
+| `preview.calibrator.menu` | — | `observe` ; les lignes du sous-menu et la raison de chaque ligne grisée | aperçu |
+| `preview.test_scene.open` | `name`, `backend?` (image d'essai), `mutant?`, `place?` (`pane`, `window`) | `control` ; lance l'enfant, ouvre le volet ; rend `view` | aperçu |
+| `preview.test_scene.close` | `view` ou `all` | `control` ; arrête l'enfant, ferme le volet, retire son fichier d'image | aperçu |
+| `preview.test_scene.restart` | `view` | `control` ; relance l'enfant avec les valeurs du moment | aperçu |
+| `preview.test_scene.detach`, `.attach` | `view` | `control` ; le volet part dans sa fenêtre du système, ou revient | aperçu |
+| `preview.test_scene.settings` | `view` | `control` ; ouvre la fenêtre Réglages à la page du premier domaine de `concerns` | aperçu |
+| `preview.calibrator.layout.set` | `layout` (`one`, `two_across`, `two_down`, `three`, `four`) | `control` | aperçu |
+| `preview.calibrator.status` | — | `observe` ; les volets, leur mire, leur enfant, son état, ce qu'il attend | aperçu |
+| `preview.setting.set`, `preview.setting.clear` | (aperçu, existantes) | inchangées, plus : avec une mire ouverte, la valeur part aussi aux enfants (A1.2, E et F) | aperçu |
+
+Le vrai éditeur (P3b) nomme ses commandes dans `editeur.md`, sur cette liste. **Terminal, MCP, UTCP** : les
+commandes du moteur s'y jouent dès que l'hôte ouvre son lien (`commandes-L3`) et ses serveurs (lots de
+`commandes.md`) ; celles de l'aperçu restent dans son registre, que l'aperçu n'ouvre pas encore au-dehors
+(son `README.md`) : c'est dit, pas promis.
+
+#### A1.7 Coûts
+
+- **Fermé** : aucun enfant, aucun fil, aucune allocation, aucune image ; le sous-menu est une table fixe.
+- **Ouvert** : chaque mire coûte ce qu'elle coûte jouée seule (son programme, son monde, sa carte), plus
+  l'éditeur : une lecture des comptes par image de l'éditeur tant que le volet est visible et que la mire joue
+  (aucune en pause ni au repos), et une copie de l'image reçue dans le volet (temps 1 et 2 : un fichier décodé
+  hors de la boucle, une fois par image neuve ; temps 5 : la surface partagée, sans copie par le processeur).
+  La cadence de l'éditeur baisse pendant que des mires jouent : son compteur le montre, c'est voulu.
+- **Mémoire** : bornée par `test_scenes.batch.max` programmes ; chaque mire réserve la sienne (§6).
+- **Fichiers** : l'image d'essai s'écrit à un chemin fixe par volet sous `test_scenes.output_dir`, remplacée à
+  chaque image, retirée à la fermeture du volet (DEC-131).
+
+#### A1.8 Défauts évités
+
+| # | S'applique ? | Réponse | Vérification |
+|---|:---:|---------|--------------|
+| D1 | oui | l'éditeur ne tient que des numéros de volets et d'enfants, aucun objet partagé avec le monde d'une mire | relecture |
+| D2 | oui | chaque mire tourne dans son programme, sur ses workers ; l'éditeur ne l'attend jamais | `a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on` |
+| D3 | oui | aucune attente de l'éditeur sur un enfant : les lectures et les images arrivent hors de sa boucle | relecture ; compteur de l'éditeur pendant qu'une mire se relance |
+| D4 | oui | lire les comptes et dessiner un volet n'alloue rien ; ouvrir et fermer allouent | essai d'allocation de l'aperçu sur une image avec mires ouvertes |
+| D5 | non | sans objet : aucune réflexion à l'exécution dans le calibreur | — |
+| D6 | oui | une relance d'enfant ne compile rien dans l'éditeur ; dans l'enfant, C-3 reste jugé par Juger (§3.4.5) | §3.4.5 |
+| D7 | non | sans objet : le calibreur ne rend rien lui-même | — |
+| D8 | oui | aucune ressource de la carte partagée à la main avant la surface de T-EDI-1 | relecture |
+| D9 | oui | aucun script : tout est commande | `every_row_of_the_debug_menu_plays_a_command` |
+| D10 | oui | changer un réglage ne recompile rien ; la mire se relance sans relancer l'éditeur | A1.2 E |
+| D11 | oui | un programme par mire : un plantage ne coûte qu'une mire | `a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on` |
+| D12 | oui | les mires gardent leur partie loin de l'origine ; le calibreur n'ajoute aucune coordonnée | §3.4.5 |
+| D13 | oui | aucun fichier lu sur la boucle de l'éditeur : l'image d'essai se décode sur un fil à part | relecture |
+| D14 | oui | le calibreur ne dépend que des commandes de `test_scenes` et du lien, jamais des crates d'une mire | carte des crates |
+| D15 | oui | les mires qui chronomètrent ne se jouent jamais dans un volet (R5) | `a_timed_test_scene_never_opens_in_a_pane` |
+| D16 | oui | fermé, rien ne tourne ; une mire en pause ne demande aucune image à l'éditeur | `the_calibrator_closed_leaves_nothing_running` |
+
+#### A1.9 Techniques et état de l'art
+
+T-EDI-1 (un programme à part, image par surface partagée), T-EDI-3 (toute action est une commande), T-PIL-1
+(un registre, trois surfaces), T-REG-1 (un registre de réglages, lu sans coût) : appliquées. Ce qu'on a regardé
+le 2026-12-03 :
+
+| Où | Ce qui s'y fait | Ce qu'on en prend |
+|----|-----------------|-------------------|
+| l'éditeur étudié (son source, lu le 2026-12-03) | un sous-menu « Débogage » dans Outils, groupes débogage et essais ; un seul jeu de variables de réglage par processus | la place du menu (DEC-277) ; on fait mieux sur le second point : un programme par mire (A1.10) |
+| Unity, « Rendering Debugger » ([docs.unity3d.com](https://docs.unity3d.com/Packages/com.unity.render-pipelines.core@17.0/manual/Rendering-Debugger.html)) | une fenêtre (Window › Analysis) de réglages de débogage du rendu, réservée aux builds de développement, qui agit quand une valeur change | une valeur se voit quand elle change ; l'outil n'entre pas dans un jeu livré (DEC-101, R8) |
+| Godot, menu « Debug » en tête de barre ([docs.godotengine.org](https://docs.godotengine.org/en/4.0/tutorials/scripting/debug/overview_of_debugging_tools.html)) | des cases de débogage qui valent pour le jeu lancé depuis l'éditeur | l'autre place possible du menu (question 1) |
+| le guide d'Apple sur la barre de menus ([developer.apple.com](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar)) | un menu propre à l'application se range entre Présentation et Fenêtre ; une ligne qui ne peut pas agir se grise plutôt que de disparaître | la ligne grisée (B) |
+
+#### A1.10 Mieux que l'éditeur étudié, et C-10, C-11
+
+| Ce qui est mieux | Mesure qui le montre |
+|------------------|----------------------|
+| **Plusieurs mires côte à côte, chacune dans son programme** : un plantage ne coûte qu'une mire ; et, parce que chacune a son registre, deux valeurs d'un même réglage pourront se comparer côte à côte, même un réglage de tout le processus (le nombre de workers, l'appareil), ce que l'éditeur étudié ne peut pas dans un même processus (un seul jeu de variables) | `a_second_test_scene_opens_beside_the_first`, `a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on` |
+| **Chaque geste est une commande** que le terminal, MCP et UTCP jouent aussi ; les menus de l'éditeur étudié n'ont aucun appel par nom depuis l'extérieur (`docs/specs/editeur.md` §16) | parité des surfaces (T-PIL-3) sur les commandes du moteur d'A1.6 |
+| **Même un réglage lu au démarrage se voit en marche** : la mire se relance seule | `a_setting_changed_with_a_scene_open_reaches_it_once` (un réglage `reload`) |
+| **Le défaut volontaire se montre à côté de la bonne image** | `show_with_a_mutant_shows_the_defect_and_never_judges` |
+
+**C-10 et C-11** : le calibreur ne rend rien et ne change aucun temps d'image du moteur ; il rend visibles, en
+direct, l'effet d'un réglage sur la cadence (les comptes, puis la cadence chronométrée en plein écran) et sur
+l'image (les mires de §3.7), donc aide à trouver les valeurs qui servent les deux. C-10 et C-11 restent
+mesurés aux bancs `cmp-*`.
+
+#### A1.11 Alternatives rejetées
+
+| Alternative | Pourquoi non |
+|-------------|--------------|
+| un panneau de réglages propre au calibreur, avec la liste des réglages de chaque mire | rejeté par le mainteneur : la fenêtre Réglages existe ; une seconde écriture des mêmes lignes est un doublon (DEC-265) ; une liste à la main vieillit à chaque réglage neuf |
+| les mires dans le processus de l'éditeur, chacune sur sa piste | moins de mémoire et pas de surface partagée ; mais un plantage d'une mire ferme l'éditeur (D11), et toutes partagent le même registre : jamais deux valeurs d'un réglage global côte à côte ; et l'aperçu devrait porter la façade du moteur |
+| un menu « Débogage » en tête de barre | possible (Godot, Xcode) ; contraire à DEC-277 ; laissé au mainteneur (question 1) |
+| garder Appliquer dans la fenêtre Réglages même avec une mire ouverte | chaque essai coûte un clic de plus et un curseur tiré ne se voit pas ; c'est l'option (b) de la question 2 |
+| des pas d'annulation pour les réglages | contraire à la classe `control` (`commandes.md` §3.4) ; Annuler de la fenêtre et le retour par ligne suffisent |
+| écrire des mires propres à l'aperçu (sa vue dessinée par le processeur) pour avoir tout de suite quelque chose qui joue | ce serait faux : la mire jugerait l'aperçu, pas le moteur ; §3.11 l'écarte déjà |
+| montrer, dès maintenant, l'image d'essai rendue dans le processus de l'aperçu (lier `t3dd_gpu`) | une seconde façon de jouer une mire, qui disparaîtrait ; l'exemple que `gpu-L3` écrit sait déjà la produire, lancé à part |
+
+#### A1.12 Les lots
+
+**Ordre et place dans le plan.** Rien ne part avant l'accord du mainteneur sur cet amendement. Aucun de ces
+travaux ne prend la place d'un lot du chemin de la première fenêtre (DEC-258) ; les trois temps de l'aperçu
+sont des suites de l'agent de l'éditeur, sur sa branche, après ses suites en cours (DEC-266), jamais en même
+temps l'une que l'autre (ils touchent les mêmes fichiers de l'aperçu, l'un après l'autre) ; les lignes du
+moteur entrent dans les lots de mires déjà écrits.
+
+| Lot | Contenu | Fichiers | Attend | Essais nommés, et la faute que chacun voit |
+|-----|---------|----------|--------|---------------------------------------------|
+| `calibreur-apercu-1` (temps 0) | le sous-menu, l'onglet Calibreur et ses dispositions, les volets vides, Détails d'une mire ; une table d'exemple tirée des §3.5 et §3.7 ; les mots en quinze langues | `examples/p2-apercu/src/{shell.rs,calibrator.rs (neuf),sample_data.rs,labels.rs,command.rs,documents.rs,panels.rs}` | l'accord du mainteneur ; une place (DEC-266) | `the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family` (une mire absente, ou sous une autre famille) ; `a_test_scene_not_yet_playable_is_greyed_and_says_what_it_waits_for` (ligne active, ou sans raison) ; `a_second_test_scene_opens_beside_the_first` (la seconde remplace la première) ; `a_fifth_test_scene_opens_in_a_window_of_its_own` (un cinquième volet, ou un refus) ; `a_timed_test_scene_never_opens_in_a_pane` (`cadence-under-load` mise dans un volet) ; `the_settings_link_of_a_test_scene_opens_the_window_on_its_domains` (page fausse) ; `every_row_of_the_debug_menu_plays_a_command` (une ligne qui agit hors du registre) ; `the_calibrator_closed_leaves_nothing_running` (un minuteur, un fil ou une image demandée au repos) ; et l'essai existant `no_file_outside_the_components_draws_anything_itself` (DEC-265) |
+| `calibreur-apercu-2` (temps 1) | l'enfant `p2-image-d-essai` lancé, piloté, arrêté ; son PNG décodé hors de la boucle et montré ; les ensembles `gpu.*` et `input.*` inscrits par la déclaration de leurs modules ; la fenêtre Réglages qui applique aussitôt avec une mire ouverte, Annuler qui rend aux enfants | `examples/p2-apercu/src/{child.rs (neuf),calibrator.rs,engine_settings.rs,config.rs}`, `examples/p2-apercu/Cargo.toml` | `calibreur-apercu-1` ; la fusion de `gpu-L3` ; l'aperçu qui reprend `develop` | `the_test_image_shown_is_the_file_the_example_wrote` (une ligne décalée, une couleur permutée) ; `a_setting_changed_with_a_scene_open_reaches_it_once` (la mire ne le reçoit pas, ou est relancée deux fois) ; `cancel_in_the_settings_window_puts_back_what_the_open_scenes_ran_with` (Annuler ne rend qu'à l'éditeur) ; `the_settings_window_shows_every_set_its_modules_declare` (un ensemble de `gpu` ou d'`input` oublié) ; `closing_the_test_image_removes_its_file` (fichier laissé) ; `a_child_that_fails_says_why_in_its_pane_and_the_editor_goes_on` (l'éditeur s'arrête, ou le volet reste muet) |
+| `calibreur-apercu-3` (temps 2) | une ligne par backend que le binaire tient ; la référence et Metal côte à côte | `examples/p2-apercu/src/{calibrator.rs,child.rs,sample_data.rs}` | `calibreur-apercu-2` ; `metal-L1` | `the_reference_and_metal_test_images_open_side_by_side` (deux fois le même backend) ; `a_backend_absent_greys_its_row_with_the_reason` (ligne active sans backend) |
+| ajouts à `mires-L1a` | le champ `concerns` ; la description élargie de `test_scenes.batch.max` | `crates/t3dd_test_scenes/src/{contract.rs,settings.rs}` (déjà à lui) | ce design validé | `every_scene_names_what_it_concerns` (une mire sans domaine) |
+| ajouts à `mires-L3` | `mutant?` de `show`, `test_scenes.readings`, `--show` et `--mutant` de l'hôte | `crates/t3dd_test_scenes/src/{commands/**,bin/t3dd-test-scenes.rs}`, `tests/module.rs` (déjà à lui) | comme `mires-L3` | `every_concerned_domain_is_one_the_registry_declares` (un domaine que le registre ignore) ; `show_with_a_mutant_shows_the_defect_and_never_judges` (verdict en mode regarder, ou mutant ignoré) ; `readings_cost_nothing_when_nobody_reads` (un compte tenu ou une allocation sans lecteur) ; `a_setting_set_on_a_showing_host_reaches_the_scene_at_its_boundary` (monde construit sur une copie figée) ; `show_from_the_command_line_opens_the_named_scene` (`--show` ignoré) |
+| le calibreur du vrai éditeur (temps 3 à 5) | demandé à `editeur.md` (P3b), ci-dessous | nommés par `editeur.md` | P3b | nommés par `editeur.md` |
+
+#### A1.13 Points à trancher par le mainteneur (pour son questionnaire)
+
+1. **La place du menu.** (a) *Recommandé* : `Outils › Débogage`, comme l'éditeur étudié (DEC-277) ; (b) un
+   menu « Débogage » en tête de barre, entre Construire et Aide, comme Godot ou Xcode.
+2. **La fenêtre Réglages avec une mire ouverte.** (a) *Recommandé* : chaque changement s'applique aussitôt,
+   Annuler rend tout ; (b) on garde Appliquer, comme aujourd'hui ; (c) aussitôt, toujours, même sans mire
+   ouverte (comme les réglages de l'éditeur étudié).
+3. **Le temps 0 tout de suite**, sachant que rien n'y joue : (a) *Recommandé* : oui, après les suites en cours
+   de l'agent de l'éditeur, pour voir la place et le menu ; (b) attendre le temps 1 (l'image d'essai), pour
+   ne placer le menu qu'avec quelque chose qui joue.
+4. **Plus tard, deux valeurs côte à côte** : la fenêtre Réglages pourrait viser une seule mire (« pour : toutes
+   / cette mire »), puisque chaque mire a son registre. Pas dans cet amendement ; à demander si vous le voulez.
+
+#### A1.14 Ce qui n'est pas vérifié
+
+- que `p2-image-d-essai` accepte `--set` et un chemin de sortie : l'exemple n'est pas encore écrit (R10 de
+  `gpu-L3`) ; à relire à sa fusion ;
+- que l'aperçu peut inscrire les ensembles d'un module par sa seule déclaration, sans faire tourner le module ;
+- que la bibliothèque des menus de l'aperçu (`muda`) montre une bulle sur une ligne de la barre de menus du
+  système ; sinon la raison se lit dans l'onglet seulement ;
+- la date de retrait de l'aperçu : si `exemple-L1` le retire avant le temps 3, les mires de comptes se jouent
+  au terminal jusqu'à P3b ;
+- le coût en mémoire d'un enfant `t3dd-test-scenes` : à mesurer à `mires-L3`.
 
 ### Demandes aux autres designs
 
@@ -1123,7 +1386,8 @@ Ce design ne modifie aucun autre design. Ce qu'il leur demande, à trancher par 
 | `eclairage.md` (P3) | le banc de calibration de T-RND-28 prend FLIP dans `t3dd_test_scenes::measure` (un seul endroit) ; nommer `direct-light` et son lot |
 | `niveaux-de-rendu.md` (P3) | les niveaux nommés listables par commande ; aucune mire ne se joue en `auto` |
 | `interface-de-jeu.md` (P3b) | écrire deux courtes lignes de texte sur l'image d'un hôte de développement qui n'est pas l'éditeur, pour les deux phrases d'une mire en mode regarder |
-| `editeur.md` (P3b) | le panneau des mires (§9, « Dans l'éditeur ») ; `editor-cadence` en plein écran et son lot ; que `bench/editeur-au-repos` et `bench/editeur-vue-3d` jouent le monde d'`editor-cadence` |
+| `editeur.md` (P3b) | le panneau des mires (§9, « Dans l'éditeur ») : **le calibreur de l'amendement 1** (en brouillon, à valider par le mainteneur) : le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, un programme par mire, son image renvoyée par la surface partagée de T-EDI-1, les réglages de la fenêtre Réglages envoyés aux mires ouvertes, ses commandes et ses lots ; `editor-cadence` en plein écran et son lot ; que `bench/editeur-au-repos` et `bench/editeur-vue-3d` jouent le monde d'`editor-cadence` |
+| `gpu.md` (amendement 1) | que l'exemple `p2-image-d-essai` accepte `--set nom=valeur` (`reglages.md` §3.12) et le chemin de son fichier de sortie, pour qu'une image d'essai ouverte dans le calibreur suive les réglages de la carte ; à relire à la fusion de `gpu-L3`, qui écrit l'exemple |
 | `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` (P3c) | nommer leurs mires du §3.7 et leurs lots ; `image-finale.md` : sa mesure de stabilité (O-18) se range dans `measure` |
 | `peau-et-yeux.md`, `cheveux-et-tissu.md` (P3d) | nommer les mires des personnages (peau, yeux, cheveux, tissu) et leurs lots, sur ce contrat |
 | `assets.md`, `io-et-streaming.md` (P4), `monde.md` (P6) | nommer `object-detail` (fabrication des niveaux) et `world-detail` ; compter les cellules voulues non arrivées ; pour la bascule, la recommandation d'une seule règle d'erreur projetée (Q-3 de l'étude), que la mire départage ; EX-13 de l'étude (construction de chaque niveau à partir des objets d'origine, clé par contenu) |
