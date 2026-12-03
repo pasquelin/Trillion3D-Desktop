@@ -175,7 +175,7 @@ impl Documents {
         band: widgets::Rect,
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
-        let before = self.strip;
+        let before = (self.strip, self.chosen);
         match self
             .strip
             .event(event, setup, band, (&tabs[..count], self.chosen))
@@ -185,7 +185,7 @@ impl Documents {
             // The menu of a tab is the system's, which the editor has not yet.
             _ => {}
         }
-        if self.strip == before && self.open.len() == count {
+        if (self.strip, self.chosen) == before && self.open.len() == count {
             DocumentAsk::None
         } else {
             DocumentAsk::Changed
@@ -522,6 +522,32 @@ mod tests {
                 ("Logo", (Icon::Picture, theme::TINT_IMAGE), "Image"),
             ]
         );
+    }
+
+    /// A tab chosen is drawn again even when the band itself did not change: pressed again while
+    /// a first press on it was never released on the band (the pointer let go out of the window),
+    /// after the menu of the overflow chose another tab.
+    #[test]
+    fn a_tab_chosen_is_drawn_again_even_when_its_band_did_not_change() {
+        let text = crate::widgets::test_kit::text(2.0);
+        let look = Look::chart(2.0);
+        let setup = (&text, &look);
+        let band = widgets::Rect::new(0, 0, 2000, look.control);
+        let mut documents = Documents::new();
+        documents.open_document(2);
+        let (tabs, count) = documents.tabs();
+        let Some((tab, _)) = TabStrip::tab_rect(setup, band, (&tabs[..count], 1), 0) else {
+            panic!("the tab of the scene laid");
+        };
+        let middle = ((tab.x + tab.w / 2) as f32, (tab.y + tab.h / 2) as f32);
+        let down = Event::Down(middle, widgets::Mods::default());
+        let press = |documents: &mut Documents| documents.event_band(down, setup, band);
+        assert_eq!(press(&mut documents), DocumentAsk::Changed);
+        assert!(documents.scene_shown());
+        // The menu of the overflow chooses the other tab, as `event_surface` does.
+        documents.chosen = 1;
+        assert_eq!(press(&mut documents), DocumentAsk::Changed);
+        assert!(documents.scene_shown());
     }
 
     #[test]
