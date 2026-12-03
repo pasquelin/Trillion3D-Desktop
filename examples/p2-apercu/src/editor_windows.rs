@@ -767,6 +767,30 @@ fn scene_rounds(linked: &str, language: Language) -> [Round<'_>; 2] {
     ]
 }
 
+/// The tiles of the templates of the page `kind`, in its tint, then « See more » in the muted ink
+/// `muted` when the library holds more, in `language`; and their count.
+fn template_tiles(
+    kind: usize,
+    language: Language,
+    muted: Pixel,
+) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
+    let page = page_of(kind);
+    let mut tiles = [TileSpec {
+        kind: (Icon::More, muted),
+        title: Label::DocMore.text(language),
+        sentence: "",
+    }; NEW_TILES_MOST];
+    let shown = page.templates.len().min(NEW_TILES_MOST - 1);
+    for (tile, label) in tiles.iter_mut().zip(&page.templates[..shown]) {
+        *tile = TileSpec {
+            kind: (page.icon, page.tint),
+            title: label.text(language),
+            sentence: "",
+        };
+    }
+    (tiles, shown + usize::from(page.more))
+}
+
 /// The name a new document of `kind` is offered, in `language`: the name of its kind and the first
 /// number free in its folder (the folder of example holds none of them yet).
 fn offered_name(kind: usize, language: Language) -> String {
@@ -1098,25 +1122,6 @@ impl EditorWindow {
         })
     }
 
-    /// The tiles of the templates of the page `kind`, in its tint, then « See more » in the muted
-    /// ink when the library holds more; and their count.
-    fn templates(&self, kind: usize, muted: Pixel) -> ([TileSpec<'static>; NEW_TILES_MOST], usize) {
-        let page = page_of(kind);
-        let mut tiles = [TileSpec {
-            kind: (Icon::More, muted),
-            title: Label::DocMore.text(self.language),
-            sentence: "",
-        }; NEW_TILES_MOST];
-        let shown = page.templates.len().min(NEW_TILES_MOST - 1);
-        for (tile, label) in tiles.iter_mut().zip(&page.templates[..shown]) {
-            *tile = TileSpec {
-                kind: (page.icon, page.tint),
-                title: label.text(self.language),
-                sentence: "",
-            };
-        }
-        (tiles, shown + usize::from(page.more))
-    }
 
     /// Takes `event`, in the pixels of its window, the modules on as `modules` says: the action
     /// it asks, if any. It draws again only when what it shows may have changed.
@@ -1149,10 +1154,6 @@ impl EditorWindow {
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
-        let tile_count = match &self.content {
-            Content::NewDocument { kind, .. } => self.templates(*kind, look.muted).1,
-            _ => 0,
-        };
         match &mut self.content {
             Content::Modules {
                 search,
@@ -1268,7 +1269,7 @@ impl EditorWindow {
                     places.choose(column, index);
                 }
                 let lay = TileLay::Cards(tile_side);
-                let count = tile_count;
+                let count = template_tiles(*kind, language, look.muted).1;
                 if let TileIntent::Choose(index, _) | TileIntent::Open(index) =
                     templates.event(event, (text, look), (layout.list, 0), (lay, count))
                     && index < page_of(*kind).templates.len()
@@ -1433,7 +1434,7 @@ impl EditorWindow {
                 }
                 if !page.templates.is_empty() && layout.list.contains(point) {
                     let side = theme::px(theme::TEMPLATE_TILE, look.scale);
-                    let count = self.templates(*kind, look.muted).1;
+                    let count = template_tiles(*kind, self.language, look.muted).1;
                     let lay = (TileLay::Cards(side), count);
                     return templates.cursor_at((text, look), (layout.list, 0), lay, point);
                 }
@@ -1497,10 +1498,6 @@ impl EditorWindow {
         let language = self.language;
         let kinds = self.kinds();
         let columns = self.columns(look);
-        let (specs, tile_count) = match &self.content {
-            Content::NewDocument { kind, .. } => self.templates(*kind, look.muted),
-            _ => self.templates(0, look.muted),
-        };
         let page = page_of_window(&self.content);
         let canvas = &mut self.pane.canvas;
         widgets::Ground::window(canvas, look, bounds);
@@ -1616,6 +1613,7 @@ impl EditorWindow {
                 );
                 if !page.templates.is_empty() {
                     caption(canvas, templates_top, Label::DocTemplateField);
+                    let (specs, tile_count) = template_tiles(*kind, language, look.muted);
                     templates.draw(
                         canvas,
                         (text, look),
