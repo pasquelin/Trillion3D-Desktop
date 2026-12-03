@@ -125,6 +125,7 @@ Ce que `application-native.md` doit établir :
   (règle n°4) ;
 - ce qu'un jeu livré expose comme commandes (règle n°3), et comment cet accès se ferme ;
 - le démarrage : du lancement à la première image, sans compilation de pipeline (C-3).
+- Les langues d'un jeu livré (`presentation.md` amendement 17, 17.14 D4) : la table des langues est une donnée du projet (codes, identifiants pour le système sous les formes Apple, Windows et gettext, noms, langue de repli), lue au lancement et donnée à l'hôte par `HostLaunch.host_offers` ; le paquet la déclare au système (`CFBundleLocalizations` et sa langue de développement ; `localeConfig` sous Android), sous Apple par la fonction de l'éditeur qui écrit la liste de propriétés (`src/app_facts.rs`), qui reçoit les identifiants et le repli en arguments et y passe telle quelle, sans copie, retirée de l'éditeur au même lot, que l'éditeur et son script de construction prennent ensuite de `t3dd_bundle` (le script par un `#[path]`, sans dépendance de construction, sa ligne `cargo::rerun-if-changed` suivant le fichier à son nouveau chemin) ; la langue de repli n'a qu'une source, le champ de la table, qu'aucun réglage ne double, pris au build pour le paquet et au lancement pour les mots ; un projet neuf part de l'anglais.
 
 ## Dans l'éditeur (DEC-063)
 

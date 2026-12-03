@@ -1,0 +1,758 @@
+//! The conformance suite (§3.23): the same tapes, played on a realization and on the reference
+//! backend, whose results compare by footprint. Every realization plays it in its tests: copies,
+//! fills and clears, cuts, the values of the queues, indirect batches, retirement, readings
+//! back to the processor and the residency of a resource of its own allocation.
+//!
+//! A case makes its objects on the device it is given, records its tapes, encodes them into one
+//! native batch outside any image, submits it, and reads what the card wrote through a ring of
+//! reading back. It waits for the card only through the values its queues reached
+//! (`completed`) and the readings of its cases (`read_slot`, `NotYet` read again), never through
+//! the watcher, and never past the patience it is given. Its result is the footprint of the
+//! bytes it read, rows taken tight, so that two realizations that pad their rows differently
+//! agree. A case checks what it knows of its result too: the reference backend, played alone,
+//! is held by the same checks.
+//!
+//! The sizes, words, colours and counts of the cases are fixed by the format of the suite
+//! (`Fixed (format)`): its tapes are the same on every realization, so that their footprints
+//! compare; none is a value of behaviour of the engine.
+//!
+//! Off the frame: a case allocates, makes and destroys its objects. The suite is compiled only
+//! under the option `conformance`, which the tests of the realizations alone turn on.
+
+mod copies;
+mod cuts;
+mod indirect;
+mod readback;
+mod residency;
+mod retire;
+mod timelines;
+
+use core::time::Duration;
+use std::time::Instant;
+
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_collections::{NameId, intern};
+use t3dd_reflect::shape::Fnv;
+
+use crate::backend::BackendOptions;
+use crate::backend::DeviceOptions;
+use crate::backend::objects::{NativeQueue, NativeWait};
+use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch, SkipReason};
+use crate::conformance::cuts::AFTER_COPY;
+use crate::device::GpuDevice;
+use crate::memory::kinds::{
+    BufferDesc, BufferUsage, DeviceObject, MemoryKind, TextureDesc, TextureFormat, TextureUsage,
+};
+use crate::model::error::GpuError;
+use crate::model::handles::{BufferId, TextureId};
+use crate::queue::QueueRole;
+use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceDevice};
+use crate::system::GpuSystem;
+use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, RenderPassDesc};
+use crate::tape::recorder::{CommandTape, PassHeader, PassRecorder, PassRegion};
+
+/// A case of the suite.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ConformanceCase {
+    /// Bytes uploaded, copied into a buffer filled before, then from it into another: the
+    /// second holds the fill and the bytes, at their offset.
+    BufferCopy,
+    /// Texels uploaded into a texture, copied into another texture, then read back row by row.
+    TextureCopy,
+    /// A buffer filled whole, then a range of it with another word.
+    BufferFill,
+    /// A colour attachment cleared by its render pass, then read back.
+    TextureClear,
+    /// Uploads of several sizes, each slice marked with its own byte, each copied into its own
+    /// place: no slice overlaps another.
+    UploadSlices,
+    /// A write, a cut, then a copy that reads what was written, in one batch; a texture whose
+    /// layout a cut changes between its copies.
+    CutBetweenWriteAndRead,
+    /// Two submissions on each native queue: their values grow, and each queue reaches them.
+    QueueValues,
+    /// A fill on the main queue, then a copy of it on the copy queue after a wait for its value.
+    WaitAcrossQueues,
+    /// The count of an indirect batch written by the card before the batch: the batch reads it,
+    /// never past its most; a batch whose records do not hold its most is skipped and counted.
+    IndirectCount,
+    /// A buffer destroyed while submissions naming it on two queues may still run: it is never
+    /// given back before each queue reached its submission, and always after.
+    RetiredOutlivesItsQueue,
+    /// A tape naming a buffer destroyed: the command is skipped and counted, its target left.
+    UseAfterDestroy,
+    /// A kept form naming a buffer destroyed since its encoding: refused at its verification.
+    KeptFormAfterDestroy,
+    /// A list holding the entry of a kept form given back since, whose place a new form took,
+    /// discarded: the new form is still received and runs.
+    DiscardedKeptEntry,
+    /// A case of reading back is never lent before its writer is done, then once.
+    ReadOnceWritten,
+    /// A resource of an allocation of its own, named in the batch of its creation: executed,
+    /// or skipped and counted as not resident yet; the case says which.
+    OwnAllocationInItsCreationImage,
+}
+
+impl ConformanceCase {
+    /// Fixed (structure): every case, in the order the suite plays them.
+    pub const ALL: [Self; 15] = [
+        Self::BufferCopy,
+        Self::TextureCopy,
+        Self::BufferFill,
+        Self::TextureClear,
+        Self::UploadSlices,
+        Self::CutBetweenWriteAndRead,
+        Self::QueueValues,
+        Self::WaitAcrossQueues,
+        Self::IndirectCount,
+        Self::RetiredOutlivesItsQueue,
+        Self::UseAfterDestroy,
+        Self::KeptFormAfterDestroy,
+        Self::DiscardedKeptEntry,
+        Self::ReadOnceWritten,
+        Self::OwnAllocationInItsCreationImage,
+    ];
+
+    /// Its name, as a report of the suite says it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::BufferCopy => "a_buffer_copy_arrives_whole",
+            Self::TextureCopy => "a_texture_copy_keeps_its_texels",
+            Self::BufferFill => "a_fill_writes_every_word",
+            Self::TextureClear => "a_clear_writes_its_colour",
+            Self::UploadSlices => "upload_slices_never_overlap_on_every_backend",
+            Self::CutBetweenWriteAndRead => "a_cut_orders_a_write_before_its_read",
+            Self::QueueValues => "queue_values_follow_their_submissions",
+            Self::WaitAcrossQueues => "a_wait_orders_two_queues",
+            Self::IndirectCount => "indirect_batch_count_from_gpu",
+            Self::RetiredOutlivesItsQueue => "retired_resource_outlives_every_queue",
+            Self::UseAfterDestroy => "use_after_destroy_is_skipped",
+            Self::KeptFormAfterDestroy => "kept_tape_after_destroy_is_not_resubmitted",
+            Self::DiscardedKeptEntry => "a_discarded_kept_entry_touches_only_its_token",
+            Self::ReadOnceWritten => "a_slot_is_read_once_its_writer_is_done",
+            Self::OwnAllocationInItsCreationImage => "own_allocation_named_in_its_creation_image",
+        }
+    }
+
+    /// Whether a realization may skip its commands for `reason` and count them, where the
+    /// reference executes them: an allocation of its own is not resident before the service
+    /// point that follows its creation on some APIs (§3.8); a realization that does not carry
+    /// kept forms refuses them (`gpu.path_blocked`, the contract of `encode_kept`).
+    const fn may_be_skipped(self, reason: SkipReason) -> bool {
+        matches!(
+            (self, reason),
+            (
+                Self::OwnAllocationInItsCreationImage,
+                SkipReason::NotResidentYet
+            ) | (
+                Self::KeptFormAfterDestroy | Self::DiscardedKeptEntry,
+                SkipReason::PathBlocked
+            )
+        )
+    }
+
+    /// Plays it on `stage`.
+    fn play(self, stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+        match self {
+            Self::BufferCopy => copies::buffer_copy(stage),
+            Self::TextureCopy => copies::texture_copy(stage),
+            Self::BufferFill => copies::buffer_fill(stage),
+            Self::TextureClear => copies::texture_clear(stage),
+            Self::UploadSlices => copies::upload_slices(stage),
+            Self::CutBetweenWriteAndRead => cuts::write_cut_read(stage),
+            Self::QueueValues => timelines::queue_values(stage),
+            Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
+            Self::IndirectCount => indirect::indirect_count(stage),
+            Self::RetiredOutlivesItsQueue => retire::retired_outlives_its_queue(stage),
+            Self::UseAfterDestroy => retire::use_after_destroy(stage),
+            Self::KeptFormAfterDestroy => retire::kept_form_after_destroy(stage),
+            Self::DiscardedKeptEntry => retire::discarded_kept_entry(stage),
+            Self::ReadOnceWritten => readback::read_once_written(stage),
+            Self::OwnAllocationInItsCreationImage => residency::own_allocation(stage),
+        }
+    }
+}
+
+/// Why a case failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CaseFailure {
+    /// What did not hold.
+    pub what: &'static str,
+    /// The refusal of the layer or of the realization behind it, if one was.
+    pub refusal: Option<GpuError>,
+}
+
+impl CaseFailure {
+    /// `what` did not hold, without a refusal.
+    const fn because(what: &'static str) -> Self {
+        Self {
+            what,
+            refusal: None,
+        }
+    }
+
+    /// `what` was refused by `refusal`.
+    const fn refused(what: &'static str, refusal: GpuError) -> Self {
+        Self {
+            what,
+            refusal: Some(refusal),
+        }
+    }
+}
+
+/// What a case gave on a device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaseOutcome {
+    /// Played and checked: the footprint of what it read.
+    Played {
+        /// The footprint of the bytes read, rows taken tight.
+        footprint: u64,
+    },
+    /// Its commands skipped and counted for `reason`, as the design lets this realization do.
+    SkippedAndCounted {
+        /// Why they were skipped.
+        reason: SkipReason,
+    },
+    /// Failed.
+    Failed(CaseFailure),
+}
+
+/// A case played on a realization and on the reference backend.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CaseComparison {
+    /// The case.
+    pub case: ConformanceCase,
+    /// What the realization gave.
+    pub played: CaseOutcome,
+    /// What the reference backend gave.
+    pub reference: CaseOutcome,
+}
+
+impl CaseComparison {
+    /// Whether the realization conforms on this case: both played to the same footprint, or
+    /// the realization skipped and counted where the case lets it, the reference having played.
+    pub fn agrees(&self) -> bool {
+        match (self.played, self.reference) {
+            (
+                CaseOutcome::Played { footprint },
+                CaseOutcome::Played {
+                    footprint: reference,
+                },
+            ) => footprint == reference,
+            (CaseOutcome::SkippedAndCounted { reason }, CaseOutcome::Played { .. }) => {
+                self.case.may_be_skipped(reason)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Plays `case` on `device`, waiting for the card at most `patience`. The device is the
+/// caller's alone for the time of the call: no image runs on it.
+pub fn play(device: &GpuDevice, case: ConformanceCase, patience: Duration) -> CaseOutcome {
+    let played = Stage::open(device, patience).and_then(|mut stage| case.play(&mut stage));
+    played.unwrap_or_else(CaseOutcome::Failed)
+}
+
+/// Plays every case on `device`, then on a device of the reference backend opened with the
+/// default options, each waiting for the card at most `patience`: the two outcomes of each
+/// case, in the order of `ConformanceCase::ALL`.
+///
+/// # Errors
+///
+/// What the reference backend refused when its device opened.
+pub fn play_against_reference(
+    device: &GpuDevice,
+    patience: Duration,
+) -> Result<Vec<CaseComparison>, GpuError> {
+    let reference = open_reference()?;
+    Ok(ConformanceCase::ALL
+        .iter()
+        .map(|case| CaseComparison {
+            case: *case,
+            played: play(device, *case, patience),
+            reference: play(&reference, *case, patience),
+        })
+        .collect())
+}
+
+/// A device of the reference backend, on the one adapter of its realization, with the default
+/// options.
+fn open_reference() -> Result<GpuDevice, GpuError> {
+    let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())?;
+    GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, &DeviceOptions::default())
+}
+
+/// The footprint of `bytes`: the one FNV-1a of the engine.
+fn footprint(bytes: &[u8]) -> u64 {
+    Fnv::start().bytes(bytes).value()
+}
+
+/// Fixed (structure): the pass every tape of the suite names.
+const PASS: u32 = 1;
+/// Fixed (structure): the region of the upload ring the tapes of the suite upload into.
+const UPLOAD_REGION: u32 = 0;
+/// Fixed (structure): the cases of the ring of reading back of a case of the suite, the most
+/// readings a case keeps in flight.
+const READ_SLOTS: u32 = 4;
+/// Fixed (structure): the bytes of a case of that ring, what the largest reading of the suite
+/// takes with its rows padded on any alignment of the slices of the upload ring an API asks.
+const READ_SLOT_BYTES: u64 = 16_384;
+/// Fixed (format): the name of the memory account of the objects of the suite.
+const ACCOUNT: &str = "gpu.conformance";
+/// Fixed (format): the name of the objects of the suite.
+const OBJECT_NAME: &str = "conformance";
+
+/// What a case plays on: its device, its deadline, its ring of reading back and the objects it
+/// made, destroyed when it ends.
+struct Stage<'d> {
+    device: &'d GpuDevice,
+    deadline: Instant,
+    ring: ReadbackRing,
+    made: Vec<DeviceObject>,
+    account: MemoryAccount,
+    name: NameId,
+}
+
+impl<'d> Stage<'d> {
+    /// The stage of a case on `device`, whose waits end `patience` from now.
+    fn open(device: &'d GpuDevice, patience: Duration) -> Result<Self, CaseFailure> {
+        let account = declare_account(ACCOUNT)
+            .map_err(|_| CaseFailure::because("the account of the suite is declared"))?;
+        let name = intern(OBJECT_NAME)
+            .map_err(|_| CaseFailure::because("the name of the suite is interned"))?;
+        let ring = device
+            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
+            .map_err(|error| CaseFailure::refused("a ring of reading back is made", error))?;
+        Ok(Self {
+            device,
+            deadline: Instant::now() + patience,
+            ring,
+            made: Vec::new(),
+            account,
+            name,
+        })
+    }
+
+    /// The native queue under `role`.
+    fn native(&self, role: QueueRole) -> NativeQueue {
+        self.device.queues().native(role)
+    }
+
+    /// The device of the reference backend under the stage; `None` on any other realization.
+    fn reference(&self) -> Option<&'d ReferenceDevice> {
+        self.device.realization().downcast_ref()
+    }
+
+    /// A buffer of `bytes` bytes of `usage`, destroyed when the case ends.
+    fn buffer(&mut self, bytes: u64, usage: BufferUsage) -> Result<BufferId, CaseFailure> {
+        let desc = BufferDesc {
+            bytes,
+            kind: MemoryKind::Device,
+            usage,
+            account: self.account,
+            name: self.name,
+        };
+        let buffer = self
+            .device
+            .create_buffer(&desc, None)
+            .map_err(|error| CaseFailure::refused("a buffer is made", error))?;
+        self.made.push(DeviceObject::Buffer(buffer));
+        Ok(buffer)
+    }
+
+    /// A buffer of `bytes` bytes that copies, fills and reads back take as source and target.
+    fn copy_buffer(&mut self, bytes: u64) -> Result<BufferId, CaseFailure> {
+        self.buffer(
+            bytes,
+            BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION),
+        )
+    }
+
+    /// A texture of `width` × `height` texels of `format` and `usage`, destroyed when the case
+    /// ends.
+    fn texture(
+        &mut self,
+        [width, height]: [u32; EXTENT_AXES],
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> Result<TextureId, CaseFailure> {
+        let desc = TextureDesc {
+            width,
+            height,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+            format,
+            usage,
+            kind: MemoryKind::Device,
+            account: self.account,
+            name: self.name,
+        };
+        let texture = self
+            .device
+            .create_texture(&desc, None)
+            .map_err(|error| CaseFailure::refused("a texture is made", error))?;
+        self.made.push(DeviceObject::Texture(texture));
+        Ok(texture)
+    }
+
+    /// Opens the region of the upload ring the tapes of the suite upload into.
+    fn open_uploads(&self) -> Result<(), CaseFailure> {
+        match self.device.begin_upload_region(UPLOAD_REGION) {
+            Ok(crate::backend::objects::RegionOutcome::Opened) => Ok(()),
+            Ok(_) => Err(CaseFailure::because("the region of the upload ring opens")),
+            Err(error) => Err(CaseFailure::refused(
+                "the region of the upload ring opens",
+                error,
+            )),
+        }
+    }
+
+    /// The header of a pass of the suite on `role`.
+    const fn header(role: QueueRole) -> PassHeader<'static> {
+        PassHeader {
+            pass: PASS,
+            queue: role,
+            region: PassRegion::image(UPLOAD_REGION),
+            accesses: &[],
+        }
+    }
+
+    /// The tape of a pass of copies on `role`, what `record` writes.
+    fn copies(
+        &self,
+        role: QueueRole,
+        record: impl FnOnce(&mut PassRecorder<'_>) -> Result<(), CaseFailure>,
+    ) -> Result<CommandTape, CaseFailure> {
+        self.pass_of_copies(role, record).map(|(tape, ())| tape)
+    }
+
+    /// The tape of a pass of copies on `role`, what `record` writes, then the reading of
+    /// `source` into a case of the ring of the stage: the tape and the ticket of the reading.
+    fn copies_read(
+        &self,
+        role: QueueRole,
+        source: ReadSource,
+        record: impl FnOnce(&mut PassRecorder<'_>) -> Result<(), CaseFailure>,
+    ) -> Result<(CommandTape, ReadTicket), CaseFailure> {
+        self.pass_of_copies(role, |pass| {
+            record(pass)?;
+            pass.read_back(&self.ring, source)
+                .map_err(|error| CaseFailure::refused("a reading is recorded", error))
+        })
+    }
+
+    /// The tape of a pass of copies on `role`, what `record` writes, and what it gives.
+    fn pass_of_copies<R>(
+        &self,
+        role: QueueRole,
+        record: impl FnOnce(&mut PassRecorder<'_>) -> Result<R, CaseFailure>,
+    ) -> Result<(CommandTape, R), CaseFailure> {
+        let mut recorder = self
+            .device
+            .begin_copy(&Self::header(role))
+            .map_err(|error| CaseFailure::refused("a pass of copies begins", error))?;
+        let recorded = record(&mut recorder)?;
+        let tape = recorder
+            .finish()
+            .map_err(|error| CaseFailure::refused("a pass ends", error))?;
+        Ok((tape, recorded))
+    }
+
+    /// The bytes of `range`, read back on the main queue by a pass of its own, after a cut
+    /// behind the copies before it, once the card reached it.
+    fn read_buffer(&self, range: BufferRange) -> Result<Vec<u8>, CaseFailure> {
+        let source = ReadSource::Buffer(range);
+        let (tape, ticket) = self.copies_read(QueueRole::Main, source, |pass| {
+            pass.cuts(&[AFTER_COPY]);
+            Ok(())
+        })?;
+        let value = self.run(QueueRole::Main, &[&tape])?;
+        self.reach(QueueRole::Main, value)?;
+        self.read(ticket, range.bytes)
+    }
+
+    /// The tape of the render pass `pass` on the main queue, what `record` writes.
+    fn render(
+        &self,
+        pass: &RenderPassDesc<'_>,
+        record: impl FnOnce(&mut PassRecorder<'_>),
+    ) -> Result<CommandTape, CaseFailure> {
+        let mut recorder = self
+            .device
+            .begin_render(pass, &Self::header(QueueRole::Main))
+            .map_err(|error| CaseFailure::refused("a render pass begins", error))?;
+        record(&mut recorder);
+        recorder
+            .finish()
+            .map_err(|error| CaseFailure::refused("a pass ends", error))
+    }
+
+    /// Encodes `tapes`, in their order, into one native batch outside any image, for `role`:
+    /// the batch and the report of the encoding.
+    fn encode(
+        &self,
+        role: QueueRole,
+        tapes: &[&CommandTape],
+    ) -> Result<(NativeBatch, EncodeReport), CaseFailure> {
+        let mut batch = NativeBatch::empty(BatchKind::Background, self.native(role));
+        let report = self
+            .device
+            .backend_ref()
+            .encode(tapes, &self.device.handles(), 0, &mut batch);
+        if let Some(refused) = report.refused {
+            return Err(CaseFailure::refused("a batch is encoded", refused));
+        }
+        Ok((batch, report))
+    }
+
+    /// Submits `batch` alone on `role`, after `waits`: the value it signals.
+    fn submit(
+        &self,
+        role: QueueRole,
+        batch: NativeBatch,
+        waits: &[NativeWait],
+    ) -> Result<u64, CaseFailure> {
+        let mut list = BatchList::with_places(1, 0);
+        if list.push(batch).is_err() {
+            return Err(CaseFailure::because("a list of one batch holds it"));
+        }
+        self.device
+            .backend_ref()
+            .submit(self.native(role), &mut list, waits)
+            .map_err(|error| CaseFailure::refused("a batch is submitted", error))
+    }
+
+    /// Ends `batch` without submitting it, and fails as `failure` says.
+    fn discard(&self, batch: NativeBatch, failure: CaseFailure) -> CaseFailure {
+        let mut list = BatchList::with_places(1, 0);
+        if list.push(batch).is_ok() {
+            // A batch of this device, of its live generation: never refused.
+            let _ = self.device.backend_ref().discard(&mut list);
+        }
+        failure
+    }
+
+    /// Encodes `tapes` on `role`, every command encoded: the batch, or the batch discarded and
+    /// the first refusal.
+    fn encode_whole(
+        &self,
+        role: QueueRole,
+        tapes: &[&CommandTape],
+    ) -> Result<NativeBatch, CaseFailure> {
+        let (batch, report) = self.encode(role, tapes)?;
+        match report.first_skip {
+            Some(skipped) => Err(self.discard(
+                batch,
+                CaseFailure::refused("every command is encoded", skipped),
+            )),
+            None => Ok(batch),
+        }
+    }
+
+    /// Encodes and submits `tapes` on `role`, every command encoded: the value it signals.
+    fn run(&self, role: QueueRole, tapes: &[&CommandTape]) -> Result<u64, CaseFailure> {
+        let batch = self.encode_whole(role, tapes)?;
+        self.submit(role, batch, &[])
+    }
+
+    /// Whether the deadline of the case passed.
+    fn late(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Returns once `role` reached `value`, reading its value again, never past the deadline.
+    fn reach(&self, role: QueueRole, value: u64) -> Result<(), CaseFailure> {
+        while self.device.completed(role) < value {
+            if self.late() {
+                return Err(CaseFailure::because("the card reaches the value submitted"));
+            }
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
+    /// The bytes of `ticket`, once its writer is done, read again on `NotYet`, never past the
+    /// deadline: its rows taken tight, `row` bytes each (all of them for a buffer).
+    fn read(&self, mut ticket: ReadTicket, row: u64) -> Result<Vec<u8>, CaseFailure> {
+        let row_bytes = ticket.row_bytes();
+        loop {
+            let mut read = Vec::new();
+            let outcome = self
+                .ring
+                .try_take(self.device, ticket, &mut |bytes| {
+                    read = tight_rows(bytes, row_bytes, row);
+                })
+                .map_err(|refused| CaseFailure::refused("a reading is taken", refused.error))?;
+            match outcome {
+                ReadOutcome::Ready => return Ok(read),
+                ReadOutcome::NotYet(again) => ticket = again,
+                ReadOutcome::Unwritten => {
+                    return Err(CaseFailure::because("a reading asked is written"));
+                }
+                ReadOutcome::Lost => return Err(CaseFailure::because("the device is not lost")),
+            }
+            if self.late() {
+                return Err(CaseFailure::because(
+                    "a reading is written before the deadline",
+                ));
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Holds `role` when the device is one of the reference backend, which reaches the value of
+    /// a submission at its end: its submissions execute and reach their values only once the
+    /// hold is let go, so that the window a card leaves between a submission and its end is
+    /// there too. `None` on any other realization, whose card leaves it by itself.
+    fn hold(&self, role: QueueRole) -> Option<HeldQueue<'d>> {
+        let reference = self.reference()?;
+        let queue = self.native(role);
+        reference.hold_queue(queue, true);
+        Some(HeldQueue { reference, queue })
+    }
+
+    /// Takes the objects it made back: destroyed, then served once, so that what every queue
+    /// passed already is given back.
+    fn destroy_made(&mut self) {
+        for object in self.made.drain(..) {
+            // An object a case destroyed itself is refused here, and that is what it asked.
+            let _ = self.device.destroy(object);
+        }
+        self.device.serve_objects();
+    }
+}
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        self.destroy_made();
+        // Every reading of a case is read before it ends: the ring is free and given back. A
+        // case that failed with a reading in flight leaves its ring to a service point, which
+        // gives it back once the copy ends. The ring is of this device and given back once,
+        // here: no other refusal comes.
+        let _ = self.device.release_readback_ring(&self.ring);
+    }
+}
+
+/// A native queue of the reference backend held by a case.
+struct HeldQueue<'d> {
+    reference: &'d ReferenceDevice,
+    queue: NativeQueue,
+}
+
+impl Drop for HeldQueue<'_> {
+    /// Lets the queue go: it reaches every value submitted on it.
+    fn drop(&mut self) {
+        self.reference.hold_queue(self.queue, false);
+        self.reference.simulate_progress(self.queue, u64::MAX);
+    }
+}
+
+/// `bytes`, rows of `row_bytes` each, every row cut to its first `row` bytes.
+fn tight_rows(bytes: &[u8], row_bytes: u64, row: u64) -> Vec<u8> {
+    let (Ok(row_bytes), Ok(row)) = (usize::try_from(row_bytes), usize::try_from(row)) else {
+        return Vec::new();
+    };
+    if row_bytes == 0 {
+        return Vec::new();
+    }
+    bytes
+        .chunks(row_bytes)
+        .flat_map(|each| each.get(..row).unwrap_or(each))
+        .copied()
+        .collect()
+}
+
+/// The whole of `buffer`, `bytes` long.
+const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
+    BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset: 0,
+        bytes,
+    }
+}
+
+/// Whether every word of `bytes` is `word`, and there is one at least.
+fn every_word_is(bytes: &[u8], word: u32) -> bool {
+    let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
+    rest.is_empty() && !words.is_empty() && words.iter().all(|each| *each == word.to_le_bytes())
+}
+
+/// Plays `check`: `Ok` when it holds, the failure `what` otherwise.
+fn holds(check: bool, what: &'static str) -> Result<(), CaseFailure> {
+    if check {
+        Ok(())
+    } else {
+        Err(CaseFailure::because(what))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fixed (test): the patience of a case on the reference backend, which reaches every
+    /// value at the end of its submission; a wait lost fails the case instead of holding it.
+    pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Plays `case` on a device of the reference backend: it is played.
+    pub(crate) fn played_on_the_reference(case: ConformanceCase) {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let outcome = play(&device, case, PATIENCE);
+        assert!(
+            matches!(outcome, CaseOutcome::Played { .. }),
+            "{}: {outcome:?}",
+            case.name()
+        );
+    }
+
+    #[test]
+    fn every_case_agrees_with_the_reference() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let comparisons = play_against_reference(&device, PATIENCE)
+            .unwrap_or_else(|error| panic!("the reference opens: {error}"));
+        assert_eq!(comparisons.len(), ConformanceCase::ALL.len());
+        for comparison in comparisons {
+            // The reference plays every case: none is skipped on it.
+            assert!(
+                matches!(comparison.reference, CaseOutcome::Played { .. }),
+                "{}: {:?}",
+                comparison.case.name(),
+                comparison.reference
+            );
+            assert!(
+                comparison.agrees(),
+                "{}: {comparison:?}",
+                comparison.case.name()
+            );
+        }
+    }
+
+    #[test]
+    fn a_footprint_apart_disagrees() {
+        let played = |footprint| CaseComparison {
+            case: ConformanceCase::BufferCopy,
+            played: CaseOutcome::Played { footprint },
+            reference: CaseOutcome::Played { footprint: 1 },
+        };
+        assert!(played(1).agrees());
+        assert!(!played(2).agrees());
+        let skipped = |case| CaseComparison {
+            case,
+            played: CaseOutcome::SkippedAndCounted {
+                reason: SkipReason::NotResidentYet,
+            },
+            reference: CaseOutcome::Played { footprint: 1 },
+        };
+        assert!(skipped(ConformanceCase::OwnAllocationInItsCreationImage).agrees());
+        assert!(!skipped(ConformanceCase::BufferCopy).agrees());
+    }
+
+    #[test]
+    fn rows_are_taken_tight() {
+        assert_eq!(tight_rows(&[1, 2, 0, 0, 3, 4, 0, 0], 4, 2), [1, 2, 3, 4]);
+        assert_eq!(tight_rows(&[1, 2, 3], 4, 4), [1, 2, 3]);
+    }
+}

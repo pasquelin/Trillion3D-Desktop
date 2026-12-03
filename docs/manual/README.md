@@ -25,6 +25,7 @@ Each work package adds the pages for what it ships.
 | [The entry point of a host](link.md) | the module `link`: switch it on and off, what it costs, where it listens and who may connect, why it may refuse to start |
 | [Following the engine from an AI agent](mcp.md) | the topics of events as MCP resources: list, read, subscribe at both revisions, be told when they change, the settings `mcp.*` of the subscriptions |
 | [The settings host](settings-host.md) | serve every setting of the engine to an MCP client from a program without a window: launch it, read and write a setting, what takes effect when |
+| [Reading the graphics card back](gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file, the refusals and the settings that bound them |
 | [The engine's allocator](allocator.md) | choose the global allocator per target, the one line that installs it, read back which one runs, its version and statistics, and where these are unavailable |
 
 ## What belongs here

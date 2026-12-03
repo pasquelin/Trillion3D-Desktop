@@ -15,23 +15,25 @@
 //! its window is open.
 
 use core::any::Any;
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::reference::{
     ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
 };
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, BufferDesc, BufferUsage, CreateRequest, DeviceBackend,
-    DeviceObject, DeviceOptions, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend,
-    GpuCapabilities, GpuDevice, GpuError, GpuSystem, HeapDesc, MemoryKind, MemoryPressure,
-    MemoryReading, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement,
-    QueueRole, RangeBuffer, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
-    TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport, ViewDesc, ViewResource,
+    AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
+    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, EncodeReport, FloorVerdict,
+    Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice, GpuError, GpuSystem,
+    HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure, MemoryReading,
+    NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement, QueueRole,
+    RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
+    SlotRead, SubmitBackend, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport,
+    UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -78,6 +80,73 @@ struct WrappedDevice(Box<dyn DeviceBackend>);
 impl DeviceBackend for WrappedDevice {
     fn as_any(&self) -> &dyn Any {
         self.0.as_any()
+    }
+}
+
+impl SubmitBackend for WrappedDevice {
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        part: u32,
+        out: &mut NativeBatch,
+    ) -> EncodeReport {
+        self.0.encode(block, handles, part, out)
+    }
+
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError> {
+        self.0.encode_kept(tape, handles, queue)
+    }
+
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        self.0.submit(queue, batches, waits)
+    }
+
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
+        self.0.discard(batches)
+    }
+
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
+        self.0.verify_kept(queue, kept)
+    }
+
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
+        self.0.wait_any(armed, timeout)
+    }
+
+    fn cut_wait(&self) {
+        self.0.cut_wait();
+    }
+
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.0.create_readback_ring(slots, slot_bytes)
+    }
+
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.0.release_readback_ring(ring)
+    }
+
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        self.0.read_slot(ring, slot, read)
+    }
+
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.0.abandon_slot(ring, slot)
     }
 }
 
@@ -136,9 +205,17 @@ impl ObjectBackend for WrappedDevice {
         &self,
         region: u32,
         bytes: u64,
-        write: &mut dyn FnMut(&mut [MaybeUninit<u8>]),
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
         self.0.upload_write(region, bytes, write)
+    }
+
+    fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
+        self.0.upload_taken(region)
+    }
+
+    fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
+        self.0.switch_upload_ring(ring)
     }
 }
 
@@ -294,7 +371,8 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
     let byte = u8::try_from(round % u32::from(u8::MAX)).unwrap_or(0);
     let chunk = device
         .take_upload_chunk(region, 256, &mut |slice| {
-            slice.fill(MaybeUninit::new(byte));
+            let length = slice.len();
+            assert!(slice.fill(0, length, byte).is_ok());
         })
         .unwrap_or_else(|error| panic!("a chunk: {error}"));
     ring.check_rewrite(region, chunk.offset, 256)
