@@ -18,7 +18,7 @@ use crate::ids::{
 use crate::jobs::JobState;
 use crate::persist::{MemoryStorage, StoragePath};
 
-fn runner_of(registry: &Registry) -> Arc<RecordingRunner> {
+pub(super) fn runner_of(registry: &Registry) -> Arc<RecordingRunner> {
     let runner = Arc::new(RecordingRunner::default());
     registry.set_runner(Box::new(SharedRunner(Arc::clone(&runner))));
     runner
@@ -59,7 +59,7 @@ fn reader() -> CallSource {
 
 /// Runs jobs and steps, at most `rounds` times, until the envelope of `invocation` comes
 /// back over; gives it back with the turns of jobs taken.
-fn run_until_answered(
+pub(super) fn run_until_answered(
     registry: &Registry,
     runner: &RecordingRunner,
     track: &mut Track,

@@ -3,10 +3,11 @@
 //! come back to the job, not to the endpoint, and wake it. `session.export_script` gives the
 //! calls of its source as a script, or writes it to a logical path through a job.
 
+use core::any::Any;
 use core::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::codes;
@@ -26,12 +27,31 @@ use crate::settings::LiveSettings;
 /// their numbers: below it, those a host draws itself.
 const SCRIPT_RUN_BASE: u32 = 1 << 31;
 
-/// The replays of `script.run` running, and the answers of their calls not yet read.
+/// The replays of `script.run` running, and the answers of their calls not yet read; the
+/// marks of end the replays ended still owe their tracks.
 #[derive(Default)]
 pub(crate) struct ScriptInboxes {
     /// How many run: zero, and an envelope goes out without a lock.
     active: core::sync::atomic::AtomicU32,
     inboxes: Mutex<Vec<ScriptInbox>>,
+    /// How many marks are owed: zero, and nothing more is looked at.
+    owed: core::sync::atomic::AtomicU32,
+    /// Taken after `inboxes` when both are held.
+    marks: Mutex<Vec<OwedMark>>,
+}
+
+/// `len`, as a count of marks.
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// The mark of the end of a replay that a track is owed (§3.16): deposited once node 1 is
+/// done with every game action of the replay on that track, as soon as its queue has room.
+struct OwedMark {
+    run: u32,
+    track: TrackId,
+    /// The game actions of the replay on the track still to answer.
+    in_flight: u32,
 }
 
 struct ScriptInbox {
@@ -60,17 +80,24 @@ impl ScriptInboxes {
         }
     }
 
-    /// Closes the inbox of the job `job`, at its end, whatever the end: the number of its
-    /// replay, when it had one open.
-    fn close_job(&self, job: JobId) -> Option<u32> {
+    /// Closes the inbox of the job `job`, at its end, whatever the end, when it had one open:
+    /// `closed` gets the answers it held, still under the lock, so that an answer taken out
+    /// meanwhile finds either the inbox or what `closed` left.
+    fn close_job(&self, job: JobId, closed: impl FnOnce(&[Box<Envelope>])) {
         if self.active.load(Ordering::Acquire) == 0 {
-            return None;
+            return;
         }
-        let mut inboxes = self.inboxes.lock().ok()?;
-        let at = inboxes.iter().position(|inbox| inbox.job == job)?;
-        let run = inboxes.swap_remove(at).run;
+        let Ok(mut inboxes) = self.inboxes.lock() else {
+            return;
+        };
+        let Some(at) = inboxes.iter().position(|inbox| inbox.job == job) else {
+            return;
+        };
+        let inbox = inboxes.swap_remove(at);
+        // Before the count goes down: an answer that finds no inbox open without the lock
+        // sees what `closed` did.
+        closed(&inbox.answers);
         self.active.fetch_sub(1, Ordering::AcqRel);
-        Some(run)
     }
 
     /// What `read` gives of the open inbox of the replay `run`: `None`, without the lock, for a
@@ -92,6 +119,12 @@ impl ScriptInboxes {
     #[cfg(test)]
     pub(crate) fn open_count(&self) -> u32 {
         self.active.load(Ordering::Acquire)
+    }
+
+    /// The marks of end owed.
+    #[cfg(test)]
+    pub(crate) fn owed_count(&self) -> u32 {
+        self.owed.load(Ordering::Acquire)
     }
 
     #[expect(
@@ -136,7 +169,13 @@ impl Registry {
                 self.keep_job_outcome(&envelope);
             }
             let run = envelope.invocation.source.run;
+            // The answer to a game action of a replay ended may be the last its track waited
+            // for before the mark of that end.
+            let plays = run != 0 && envelope.stamp.is_some();
             if run < SCRIPT_RUN_BASE || self.scripts.active.load(Ordering::Acquire) == 0 {
+                if plays {
+                    self.answered_after_end(run, envelope.track);
+                }
                 return Some(envelope);
             }
             let job = {
@@ -144,6 +183,10 @@ impl Registry {
                     return Some(envelope);
                 };
                 let Some(inbox) = inboxes.iter_mut().find(|inbox| inbox.run == run) else {
+                    // Under the lock of the inboxes: the end of its replay counted it already.
+                    if plays {
+                        self.answered_after_end(run, envelope.track);
+                    }
                     return Some(envelope);
                 };
                 inbox.answers.push(envelope);
@@ -162,13 +205,94 @@ impl Registry {
         }
     }
 
-    /// The end of the job `job`, whatever the end: its inbox closed, then, out of the lock of
-    /// the inboxes, what the table of confirmations keeps of its replay taken out. Nothing but
-    /// one atomic read for a job that is no replay of `script.run`.
-    pub(crate) fn close_script_job(&self, job: JobId) {
-        if let Some(run) = self.scripts.close_job(job) {
-            self.withdraw_replay(SourceId::replay(run, REPLAYED_SOURCE));
+    /// The end of the job `job`, whatever the end, given what it keeps between its steps:
+    /// for a replay of `script.run`, `close_replay`. Nothing for any other job.
+    pub(crate) fn close_script_job(&self, job: JobId, state: Option<&mut (dyn Any + Send)>) {
+        if let Some(state) = state.and_then(|state| state.downcast_mut::<ScriptJob>()) {
+            self.close_replay(job, &mut state.run);
         }
+    }
+
+    /// The end of the replay `run` of the job `job`: its inbox closed and, under the same lock,
+    /// the marks of its end handed over, the answers the inbox held no longer awaited; then,
+    /// out of that lock, the end of the replay (`ScriptRun::end`). Twice, nothing the second
+    /// time but a look.
+    fn close_replay(&self, job: JobId, run: &mut ScriptRun) {
+        self.scripts.close_job(job, |answers| {
+            for envelope in answers {
+                run.forget_answer(envelope.invocation);
+            }
+            run.hand_over_marks(self);
+        });
+        run.end(self);
+    }
+
+    /// The track `track` owes the mark of the end of the replay `run`, once its `in_flight`
+    /// game actions there are answered.
+    pub(crate) fn owe_mark(&self, run: u32, track: TrackId, in_flight: u32) {
+        let Ok(mut marks) = self.scripts.marks.lock() else {
+            return;
+        };
+        marks.push(OwedMark {
+            run,
+            track,
+            in_flight,
+        });
+        self.scripts
+            .owed
+            .store(count(marks.len()), Ordering::Release);
+    }
+
+    /// A game action of the replay `run` on `track` answered after the end of that replay: the
+    /// mark it owes goes once none is left to answer. Nothing but one atomic read when no mark
+    /// is owed.
+    fn answered_after_end(&self, run: u32, track: TrackId) {
+        if self.scripts.owed.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let Ok(mut marks) = self.scripts.marks.lock() else {
+            return;
+        };
+        let Some(at) = marks
+            .iter()
+            .position(|mark| mark.run == run && mark.track == track && mark.in_flight > 0)
+        else {
+            return;
+        };
+        marks[at].in_flight -= 1;
+        if marks[at].in_flight == 0 && self.deposit_mark(run, track) {
+            marks.swap_remove(at);
+            self.scripts
+                .owed
+                .store(count(marks.len()), Ordering::Release);
+        }
+    }
+
+    /// Deposits the marks owed whose game actions are all answered; one whose queue is full
+    /// stays, deposited again at a later pass of the service (`service_storage`). A mark owed
+    /// to a track closed goes: the actions it waited for went with the track. Nothing but one
+    /// atomic read when no mark is owed.
+    pub(crate) fn deposit_owed_marks(&self) {
+        if self.scripts.owed.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let Ok(mut marks) = self.scripts.marks.lock() else {
+            return;
+        };
+        marks.retain(|mark| {
+            if mark.in_flight > 0 {
+                return self.track(mark.track).is_some();
+            }
+            !self.deposit_mark(mark.run, mark.track)
+        });
+        self.scripts
+            .owed
+            .store(count(marks.len()), Ordering::Release);
+    }
+
+    /// Deposits the mark of the end of the replay `run` on `track`: whether it is done with.
+    fn deposit_mark(&self, run: u32, track: TrackId) -> bool {
+        crate::boundary::source_ended(self, SourceId::replay(run, REPLAYED_SOURCE), track)
     }
 
     /// Takes the calls of the replay `source` out of the table of confirmations: a request
@@ -658,7 +782,7 @@ pub(crate) fn script_run(
         }
         return Ok(JobStep::Continue);
     }
-    registry.close_script_job(job);
+    registry.close_replay(job, &mut state.run);
     let report = ScriptReport {
         status: if state.run.stopped().is_some() {
             "stopped"

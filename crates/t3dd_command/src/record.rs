@@ -678,9 +678,12 @@ pub struct ScriptRun {
     script: Script,
     next: usize,
     start: Option<u64>,
-    /// The calls given and not answered, with the rank of their line in `script.lines`; the
-    /// line that waits for a person among them.
-    waiting: Vec<(InvocationId, usize)>,
+    /// The calls given and not answered, with the rank of their line in `script.lines` and,
+    /// for a game action, its track; the line that waits for a person among them.
+    waiting: Vec<(InvocationId, usize, Option<TrackId>)>,
+    /// The tracks it gave a game action to, each once: those its end marks (§3.16). Empty,
+    /// and never allocated, for a replay without one.
+    played_on: Vec<TrackId>,
     /// The line that waits for a person, if one does.
     person: Option<PersonWait>,
     /// The step a pause that ended began at: the start moves by its length at the next
@@ -709,6 +712,7 @@ impl ScriptRun {
             next: 0,
             start: None,
             waiting: Vec::new(),
+            played_on: Vec::new(),
             person: None,
             pause_ended: None,
             results: Vec::new(),
@@ -803,19 +807,25 @@ impl ScriptRun {
                         return None;
                     }
                     self.next += 1;
-                    let mut request =
-                        CallRequest::json(&call.name, &call.args).on(TrackId::from_raw(call.track));
+                    let track = TrackId::from_raw(call.track);
+                    let plays = gives_game_action(registry, call).then_some(track);
+                    let mut request = CallRequest::json(&call.name, &call.args).on(track);
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
                         ..stamp
                     });
                     match registry.call(&mut self.source, request) {
-                        CallTicket::Queued(invocation) => self.waiting.push((invocation, rank)),
+                        CallTicket::Queued(invocation) => {
+                            self.waiting.push((invocation, rank, plays));
+                            note_played(&mut self.played_on, plays);
+                        }
                         CallTicket::Ready(envelope) => {
                             // Waiting for a person is not the result of the line: the replay
                             // pauses on it, nothing after it is given.
                             if let Some(token) = token_asked(&envelope) {
-                                self.waiting.push((envelope.invocation, rank));
+                                self.waiting.push((envelope.invocation, rank, plays));
+                                // Approved, it goes to its track: a place it may take.
+                                note_played(&mut self.played_on, plays);
                                 self.person = Some(PersonWait {
                                     token,
                                     invocation: envelope.invocation,
@@ -878,11 +888,11 @@ impl ScriptRun {
         let Some(rank) = self
             .waiting
             .iter()
-            .position(|(invocation, _)| *invocation == envelope.invocation)
+            .position(|(invocation, _, _)| *invocation == envelope.invocation)
         else {
             return false;
         };
-        let (_, line) = self.waiting.swap_remove(rank);
+        let (_, line, _) = self.waiting.swap_remove(rank);
         // The line that waited for a person answered (refused, past its time, or played):
         // the pause ends.
         if self
@@ -913,12 +923,43 @@ impl ScriptRun {
         }
     }
 
-    /// Takes the calls of the replay out of the table of confirmations, at its end, whatever
-    /// the end: no one takes them again. A request a person still had before them is said
-    /// withdrawn (`confirmation.resolved`).
+    /// The end of the replay, whatever the end. Its calls are taken out of the table of
+    /// confirmations: no one takes them again, and a request a person still had before them is
+    /// said withdrawn (`confirmation.resolved`). Each track it gave a game action to owes a mark
+    /// of its end (§3.16), deposited once node 1 is done with every game action of the replay
+    /// on that track: a mark read before one of them would free a place that action takes
+    /// again, for ever. The host collects the answers it took out before it calls this.
     pub fn end(&mut self, registry: &Registry) {
+        self.hand_over_marks(registry);
         self.person = None;
         registry.withdraw_replay(self.source.id());
+        registry.deposit_owed_marks();
+    }
+
+    /// Hands the marks of its end to the registry, each track once, with the game actions
+    /// still to answer there: the call that waits for a person is not among them, as nothing
+    /// takes it again after the end. Nothing for a replay without a game action; nothing the
+    /// second time.
+    pub(crate) fn hand_over_marks(&mut self, registry: &Registry) {
+        if self.played_on.is_empty() {
+            return;
+        }
+        let parked = self.person.as_ref().map(|wait| wait.invocation);
+        let run = self.source.id().run;
+        for track in core::mem::take(&mut self.played_on) {
+            let in_flight = self
+                .waiting
+                .iter()
+                .filter(|(invocation, _, on)| *on == Some(track) && Some(*invocation) != parked)
+                .count();
+            registry.owe_mark(run, track, u32::try_from(in_flight).unwrap_or(u32::MAX));
+        }
+    }
+
+    /// The answer to `invocation` came where the replay will not read it: the call is no
+    /// longer awaited.
+    pub(crate) fn forget_answer(&mut self, invocation: InvocationId) {
+        self.waiting.retain(|(waited, _, _)| *waited != invocation);
     }
 
     /// The line that waits for a person, if one does: the token of its request and the line,
@@ -993,6 +1034,36 @@ impl ScriptRun {
     }
 }
 
+/// Notes `track` among those a replay gave a game action to, once; nothing for another call.
+fn note_played(played_on: &mut Vec<TrackId>, track: Option<TrackId>) {
+    if let Some(track) = track
+        && !played_on.contains(&track)
+    {
+        played_on.push(track);
+    }
+}
+
+/// Whether the line `call` gives a game action: its command, or the one its `command.call`
+/// names, is one.
+fn gives_game_action(registry: &Registry, call: &ScriptCall) -> bool {
+    let decl = |name: &str| registry.find(name).and_then(|id| registry.decl(id));
+    let Some(named) = decl(&call.name) else {
+        return false;
+    };
+    let played = if named.name == crate::batch::CALL_BY_NAME {
+        crate::gate::read_args(named, &call.args)
+            .ok()
+            .and_then(|read| {
+                crate::batch::named_call(read.as_ref())
+                    .ok()
+                    .and_then(|inner| decl(&inner.name))
+            })
+    } else {
+        Some(named)
+    };
+    played.is_some_and(|decl| decl.play == crate::decl::PlayKind::Input)
+}
+
 /// The token of the request of `envelope`, when it answers that its call waits for a person:
 /// the detail `token` of `command.needs_confirmation`, hexadecimal.
 fn token_asked(envelope: &Envelope) -> Option<u64> {
@@ -1038,6 +1109,29 @@ mod tests {
         let mut words = [0; CallRecordEntry::WORDS];
         record.to_words(&mut words);
         assert_eq!(CallRecordEntry::from_words(&words), record);
+    }
+
+    #[test]
+    fn a_replay_without_a_game_action_owes_no_mark() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = crate::tests::registry()?;
+        let mut track = crate::tests::Track::open(&registry, crate::tests::MAIN)?;
+        let text = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+                    {\"call\":\"demo.set\",\"args\":{\"value\":3},\"track\":0}\n";
+        let mut run = ScriptRun::new(Script::parse(text)?, 7, Grants::interface(), true);
+        run.submit_due(&registry, TickIndex(0));
+        track.step(&registry);
+        for envelope in crate::tests::drain(&registry) {
+            run.collect(&registry, &envelope);
+        }
+        assert!(run.is_done());
+        assert_eq!(track.world.value, 3);
+        // Nothing kept while it ran; at its end, nothing owed, nothing in the queue of the track.
+        assert_eq!(run.played_on.capacity(), 0);
+        run.end(&registry);
+        assert_eq!(registry.scripts.owed_count(), 0);
+        let inbound = registry.track(crate::tests::MAIN).ok_or("the track")?;
+        assert!(inbound.inbound.is_empty());
+        Ok(())
     }
 
     #[test]
