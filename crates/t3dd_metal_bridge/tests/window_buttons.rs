@@ -26,8 +26,8 @@
 //! **The windows are hidden by default**: never shown, made by an application of the background
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
 //! nothing on the screen of the person working on the machine. The place of the buttons, their
-//! frames, the hit test, a resizing and the answer of the head out of full screen are read on a
-//! hidden window. The tests that need a window on the screen (the focus, a sheet, full screen, so
+//! frames, the hit test, a resizing, the answer of the head out of full screen and what the search
+//! of AppKit for a button by its kind gives are read on a hidden window. The tests that need a window on the screen (the focus, a sheet, full screen, so
 //! every test of the head held) say "skipped" then; `--shown` shows the windows and
 //! runs them, a pass to make when the person at the machine expects it. Each window lives only for
 //! its test; every wait has its bound, and the bound is a failure.
@@ -166,7 +166,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 30] = [
+    const TESTS: [Test<Body>; 31] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -246,6 +246,11 @@ mod apple {
             name: "full_screen_head_answers_out_of_full_screen",
             allocation: false,
             body: Body::WithSession(full_screen_head_answers_out_of_full_screen),
+        },
+        Test {
+            name: "system_button_lookup_gives_a_made_button",
+            allocation: false,
+            body: Body::WithSession(system_button_lookup_gives_a_made_button),
         },
         Test {
             name: "menu_band_read",
@@ -1817,6 +1822,63 @@ mod apple {
             both_or_neither(before.as_ref(), after.as_ref(), Seen::same),
             || "a frame of a window without decorations moved".to_owned(),
         )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.16 (a), the original buttons kept by the head: what the search of
+    /// AppKit for a button by its kind (`standardWindowButton`) gives, three states read one after
+    /// the other, out of full screen. Case A: the window's own close in its place, a close made by
+    /// the factory in the content view: the window's own. Case B: the window's own taken out of its
+    /// view, none made in the window: the window's own still, against the letter of its page, which
+    /// says none (the call that makes the head's buttons at the ordinary entry depends on it: the
+    /// window's own are then in the detached bar). Case C: the window's own out of its view, a close
+    /// made in the content view: the one made. It tests AppKit, not our code: red one day, AppKit
+    /// changed the fact, and the head goes back to its design (16.16 (a), (2) and (4)). In its own
+    /// window, closed at the end: the window's own close taken out of its view is not put back.
+    /// Runs in hidden windows.
+    fn system_button_lookup_gives_a_made_button(session: &mut Session) -> Ran {
+        let made = session.editor_window(SIZE)?;
+        let kind = NSWindowButton::CloseButton;
+        let original = made
+            .appkit
+            .standardWindowButton(kind)
+            .ok_or("no close button")?;
+        let ours = NSWindow::standardWindowButton_forStyleMask(
+            kind,
+            made.appkit.styleMask(),
+            session.main,
+        )
+        .ok_or("the factory made no close button")?;
+        let content = made.appkit.contentView().ok_or("no content view")?;
+        let lookup = || {
+            made.appkit
+                .standardWindowButton(kind)
+                .map(|found| Retained::as_ptr(&found))
+        };
+        content.addSubview(&ours);
+        let case_a = lookup();
+        ours.removeFromSuperview();
+        original.removeFromSuperview();
+        let case_b = lookup();
+        content.addSubview(&ours);
+        let case_c = lookup();
+        ours.removeFromSuperview();
+        drop(made);
+        let (original, ours) = (Retained::as_ptr(&original), Retained::as_ptr(&ours));
+        println!(
+            "    note: {}: the window's own {original:?}, the one made {ours:?}; case A {case_a:?}, \
+             case B {case_b:?}, case C {case_c:?}",
+            session.windows_seen()
+        );
+        check(case_a == Some(original), || {
+            format!("case A gives {case_a:?}, not the window's own")
+        })?;
+        check(case_b == Some(original), || {
+            format!("case B gives {case_b:?}, not the window's own out of its view")
+        })?;
+        check(case_c == Some(ours), || {
+            format!("case C gives {case_c:?}, not the one made")
+        })?;
         Ok(Outcome::Passed)
     }
 
