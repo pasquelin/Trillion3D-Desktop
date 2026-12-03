@@ -345,18 +345,6 @@ impl<'d> Stage<'d> {
         self.device.realization().downcast_ref()
     }
 
-    /// The alignment of the slices of the upload ring the profile asks, 1 at least.
-    fn upload_align(&self) -> u64 {
-        u64::from(
-            self.device
-                .capabilities()
-                .profile()
-                .limits
-                .upload_align_bytes,
-        )
-        .max(1)
-    }
-
     /// A buffer of `bytes` bytes of `usage`, destroyed when the case ends.
     fn buffer(&mut self, bytes: u64, usage: BufferUsage) -> Result<BufferId, CaseFailure> {
         let desc = BufferDesc {

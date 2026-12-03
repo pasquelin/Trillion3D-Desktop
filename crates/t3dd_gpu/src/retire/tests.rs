@@ -1880,15 +1880,10 @@ fn rewrite_before_submit_refused_after_submission() {
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
 }
 
-/// The alignment of the slices of the upload ring of `device`, read on its profile.
-fn upload_align(device: &GpuDevice) -> u64 {
-    u64::from(device.capabilities().profile().limits.upload_align_bytes)
-}
-
 #[test]
 fn small_uploads_take_their_exact_bytes() {
     let device = device(&DeviceOptions::default());
-    let align = upload_align(&device);
+    let align = device.upload_align();
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
     let first = device
         .take_upload_chunk(0, 5, &mut no_write)
@@ -1938,7 +1933,7 @@ fn no_write(_: &mut UploadBytes<'_>) {}
 fn a_full_region_refuses_and_keeps_its_position() {
     let device = device(&DeviceOptions::default());
     let ring = device.upload_ring();
-    let align = upload_align(&device);
+    let align = device.upload_align();
     device
         .begin_upload_region(1)
         .unwrap_or_else(|error| panic!("opened: {error}"));
@@ -2076,7 +2071,7 @@ fn upload_slices_never_overlap_on_every_backend() {
     let ring = device.upload_ring();
     // Slices of a multiple of the alignment; the last one takes what is left, so that they
     // tile the region exactly whatever its size.
-    let chunk = upload_align(&device) * 4_096;
+    let chunk = device.upload_align() * 4_096;
     let whole = ring.region_bytes();
     let main = device.queues().native(QueueRole::Main);
     assert_eq!(device.begin_upload_region(1), Ok(RegionOutcome::Opened));

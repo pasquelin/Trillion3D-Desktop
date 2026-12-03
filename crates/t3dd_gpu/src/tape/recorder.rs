@@ -574,7 +574,7 @@ impl<'d> PassRecorder<'d> {
                 what: "a range send in a render pass",
             });
         }
-        let step = self.upload_step();
+        let step = self.device.upload_align();
         let target = ranges.buffer();
         let region = self.header.region;
         let mut ring_refused = false;
@@ -586,19 +586,6 @@ impl<'d> PassRecorder<'d> {
                 .add_refused_upload_bytes(region.index, ranges.pending_bytes());
         }
         outcome
-    }
-
-    /// The copy step of the upload ring and of the rows of a read back on this device,
-    /// `GpuLimits::upload_align_bytes`, one at least.
-    fn upload_step(&self) -> u64 {
-        u64::from(
-            self.device
-                .capabilities()
-                .profile()
-                .limits
-                .upload_align_bytes,
-        )
-        .max(1)
     }
 
     /// Sends one span of a buffer of ranges, `bytes` at `offset` of `target`: what
@@ -831,7 +818,7 @@ impl<'d> PassRecorder<'d> {
                 let texel = format.texel_bytes();
                 let row = u64::from(extent[0])
                     .checked_mul(texel)
-                    .and_then(|row| row.checked_next_multiple_of(self.upload_step()))
+                    .and_then(|row| row.checked_next_multiple_of(self.device.upload_align()))
                     .ok_or(past)?;
                 let bytes = u64::from(extent[1]).checked_mul(row).ok_or(past)?;
                 (bytes, row, READ_TEXTURE_WORDS)
@@ -2015,7 +2002,7 @@ mod tests {
     #[test]
     fn the_range_sender_takes_what_the_region_holds() {
         let device = device_of(CHUNKS_LOWEST);
-        let step = u64::from(device.capabilities().profile().limits.upload_align_bytes).max(1);
+        let step = device.upload_align();
         let region = device.upload_ring().region_bytes();
         // Room enough that the sub-allocator finds both ranges in its classes.
         let mut ranges = ranges_of(&device, 64 * step, 4);

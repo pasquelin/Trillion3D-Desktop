@@ -139,6 +139,12 @@ impl GpuDevice {
         &self.capabilities
     }
 
+    /// The step a slice of its upload ring and a row of a read back are aligned on,
+    /// `GpuLimits::upload_align_bytes` of its profile, one at least: the one reading of it.
+    pub(crate) fn upload_align(&self) -> u64 {
+        u64::from(self.capabilities.profile().limits.upload_align_bytes).max(1)
+    }
+
     /// The realization's device, cold, never on the path of an image: only the realization
     /// names its type, so only it can find it again by `downcast_ref`.
     pub fn realization(&self) -> &dyn Any {

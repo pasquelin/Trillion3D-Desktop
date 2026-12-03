@@ -280,7 +280,7 @@ mod tests {
         let device = device(&DeviceOptions::default());
         let ring = device.upload_ring();
         let main = device.queues().native(QueueRole::Main);
-        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        let align = device.upload_align();
         // One image takes three steps of the region, the next one only one.
         let turn = |bytes: u64| {
             assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));

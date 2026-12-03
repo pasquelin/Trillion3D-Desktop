@@ -100,7 +100,7 @@ fn a_texture_export_writes_its_rows_tight() {
     // copy, so that a case holds them apart.
     let pattern: Vec<u8> = (1..=24).collect();
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
-    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+    let align = device.upload_align();
     assert!(align > 12, "the rows of the case are apart: {align}");
     let (file, extent) = texture_png(&device, texture, (0, 0), later())
         .unwrap_or_else(|error| panic!("an export: {error:?}"));

@@ -311,7 +311,7 @@ pub(crate) fn read_of(
             });
         }
     };
-    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+    let align = device.upload_align();
     if what.case_bytes(align) > limit {
         return Err(GpuError::OutOfBounds {
             what: "a read past gpu.read.max_bytes or its limit_bytes",
@@ -376,7 +376,7 @@ pub(crate) fn read_tight(
     what: ReadWhat,
     until: Instant,
 ) -> Result<Vec<u8>, CommandError> {
-    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+    let align = device.upload_align();
     let ring = device
         .create_readback_ring(1, what.case_bytes(align))
         .map_err(|error| gpu_refusal(&error))?;

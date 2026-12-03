@@ -659,7 +659,7 @@ impl GpuDevice {
             // Open for this image already: its position and its slices stay.
             OPEN => return Ok(RegionOutcome::Opened),
             SEALED => {
-                let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+                let align = self.upload_align();
                 objects.upload.note_turn(backend, region, align)?;
                 // An image region is sealed on the main queue only.
                 Some(held.seal_wait(objects.queues.native(QueueRole::Main)))
@@ -776,7 +776,7 @@ impl GpuDevice {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
         let none_leaving = self.give_back_left_buffer();
-        let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
+        let align = self.upload_align();
         ring.open_background(backend, self.objects.queues.native(QueueRole::Main), align);
         let current = ring.region_bytes();
         let shrinking = shrink && current > ring.set_bytes;
@@ -822,7 +822,7 @@ impl GpuDevice {
     fn grow_upload_ring(&self, wanted: u64, current: u64, align: u64) {
         let ring = &self.objects.upload;
         let room = self.objects.budget.room_under_critical();
-        let size = self.growth_under(wanted, current, room, align.max(1));
+        let size = self.growth_under(wanted, current, room, align);
         if !matches!(size, Ok(size) if size <= current) {
             // A point the budget did not hold ends the run of the held ones.
             ring.growth_held_said.store(false, Ordering::Relaxed);
@@ -1457,7 +1457,7 @@ mod tests {
         let ring = device.upload_ring();
         let set = ring.region_bytes();
         let regions = u64::from(ring.regions() + ring.background_regions());
-        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        let align = device.upload_align();
         // A size of this test alone, then room for regions of half their size: held.
         let past = set * 5;
         let Ok(lease) = device.begin_background_region() else {
@@ -1519,7 +1519,7 @@ mod tests {
         device.serve_upload_ring(false);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
-        let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+        let align = device.upload_align();
         // A region refused `bytes`, then the budget leaves no room: the growth held.
         let refused = |bytes: u64| {
             let Ok(lease) = device.begin_background_region() else {

@@ -947,7 +947,7 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
     let from = origin(texture);
-    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes).max(1);
+    let align = device.upload_align();
     let row = 12_u64.next_multiple_of(align);
     // A case holds the rows of the wider format too: the read declared wrong is recorded.
     let ring = device
@@ -1552,7 +1552,7 @@ fn full_upload_grows_at_the_service_point() {
     let region = ring.region_bytes();
     let half = region / 2;
     let opening = ring.native();
-    let align = u64::from(device.capabilities().profile().limits.upload_align_bytes);
+    let align = device.upload_align();
     let asked = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
     // An image takes half a region, then an upload of a whole region is refused.
     assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));

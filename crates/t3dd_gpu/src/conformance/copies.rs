@@ -126,7 +126,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
     let [width, height] = TEXTURE_EXTENT;
     let row = u64::from(width) * format.texel_bytes();
     // The rows uploaded, each on the alignment of the slices the profile asks.
-    let pitch = row.next_multiple_of(stage.upload_align());
+    let pitch = row.next_multiple_of(stage.device.upload_align());
     let texels = pattern(row * u64::from(height));
     let mut sent = vec![0; usize::try_from(pitch * u64::from(height)).unwrap_or(0)];
     for (place, each) in sent
@@ -273,7 +273,7 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
 /// another before the copies ran.
 pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let align = stage.upload_align();
+    let align = stage.device.upload_align();
     let sizes = SLICE_STEPS.map(|steps| steps * align);
     let total = sizes.iter().sum();
     let target = stage.copy_buffer(total)?;
