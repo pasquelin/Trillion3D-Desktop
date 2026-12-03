@@ -683,13 +683,17 @@ impl GpuDevice {
     }
 
     /// Makes the form of the part `index` from the shape of its tape, through a tape that owns
-    /// nothing, then ends the hold of the request.
+    /// nothing, then ends the hold of the request. A tape thrown away since its request gets
+    /// no form: nothing is encoded, and the request ends.
     fn make_form(&self, index: u32) {
         let pool = &self.tapes.pool;
         let Some(part) = pool.kept.part(index) else {
             return;
         };
-        let shape = part.shape.try_borrow().ok().and_then(|shape| *shape);
+        let held = part.holders.load(Ordering::Acquire) & HELD_BY_TAPE != 0;
+        let shape = held
+            .then(|| part.shape.try_borrow().ok().and_then(|shape| *shape))
+            .flatten();
         if let Some(shape) = shape {
             let asked = FormState::unpack(part.state.load(Ordering::Acquire));
             let tape = CommandTape::unowned(Arc::clone(pool), shape);
@@ -1014,7 +1018,7 @@ pub(crate) mod tests {
             parts - 1,
             "the request holds the part"
         );
-        // The form made from its own words, then let go with the part.
+        // Its tape gone, no form is made: the request lets the part go.
         device.serve_kept_forms();
         assert_eq!(
             device.tape_chunks().free,
@@ -1022,10 +1026,10 @@ pub(crate) mod tests {
             "its chunks come back once"
         );
         assert_eq!(device.free_kept_parts(), parts, "the part is free");
-        assert_eq!(device.tapes.retreat.forms.len(), 1, "the form in retreat");
-        // Never submitted: the next service point gives it back.
-        device.serve_kept_forms();
-        assert!(device.tapes.retreat.forms.is_empty());
+        assert!(
+            device.tapes.retreat.forms.is_empty(),
+            "no form made for a tape gone: none in retreat"
+        );
     }
 
     #[test]
