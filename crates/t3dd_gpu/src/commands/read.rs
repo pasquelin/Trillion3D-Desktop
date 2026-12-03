@@ -624,7 +624,34 @@ mod set {
         read_of, read_tight, role_named, texture_png,
     };
     use crate::model::error::GpuError;
+    use crate::queue::QueueRole;
     use crate::queue::timeline::TimelinePoint;
+
+    /// Fixed (format): the longest name of a logical queue (`QueueRole::as_str`), in bytes, read
+    /// off the queues at compile time: the bound of a queue named in an argument. The assertion
+    /// makes the cast exact.
+    const QUEUE_NAME_MAX_BYTES: u32 = {
+        let mut longest = 0;
+        let mut rank = 0;
+        while rank < QueueRole::ALL.len() {
+            let bytes = QueueRole::ALL[rank].as_str().len();
+            if bytes > longest {
+                longest = bytes;
+            }
+            rank += 1;
+        }
+        assert!(longest <= u32::MAX as usize);
+        longest as u32
+    };
+
+    /// Fixed (format): the longest handle of a resource named in an argument, in bytes:
+    /// `<kind>:<index>v<generation>`, its kind a word and its two numbers of 32 bits, holds
+    /// under it.
+    const HANDLE_ARG_MAX_BYTES: u32 = 64;
+
+    /// Fixed (format): the longest path of a file named in an argument, in bytes, the bound the
+    /// commands of the base give their paths.
+    const PATH_ARG_MAX_BYTES: u32 = 4096;
 
     /// The arguments of `gpu.queue.wait`.
     #[t3dd_command::command_args]
@@ -632,7 +659,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct QueueWaitArgs {
         /// The logical queue, as `gpu.queue.list` names it.
-        #[reflect(length(1..=16))]
+        #[reflect(length(1..=QUEUE_NAME_MAX_BYTES))]
         pub(crate) queue: String,
         /// The value waited for; the last submitted on its native queue when absent.
         pub(crate) value: Option<u64>,
@@ -732,7 +759,7 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct ResourceReadArgs {
         /// The buffer or the texture, as `gpu.resource.list` writes its handle.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
         pub(crate) handle: String,
         /// A range of a buffer; the whole buffer when absent.
         pub(crate) range: Option<ReadRange>,
@@ -831,10 +858,10 @@ mod set {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TextureExportArgs {
         /// The texture, as `gpu.resource.list` writes its handle.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
         pub(crate) handle: String,
         /// Where the file is written: `<root>:<path>`, or a path in the project.
-        #[reflect(length(1..=4096))]
+        #[reflect(length(1..=PATH_ARG_MAX_BYTES))]
         pub(crate) path: String,
         /// The format of the file.
         pub(crate) format: ExportFormat,
