@@ -297,7 +297,8 @@ impl ReferenceRing {
 
     /// Takes the slices from `ring` from now on, when no slice of any region is alive: every
     /// region passes to reopening (all back as they were when one has a live slice), the bytes
-    /// are replaced under their lock by new ones set to zero, then each region is published
+    /// are exchanged under their lock for new ones set to zero, made before it and the old ones
+    /// given back after it, then each region is published
     /// closed, one generation more.
     fn switch(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         let marked = *self.marked.lock().unwrap_or_else(PoisonError::into_inner);
@@ -333,8 +334,14 @@ impl ReferenceRing {
             }
         }
         let regions = u64::try_from(self.words.len()).unwrap_or(u64::MAX).max(1);
-        *self.bytes.lock().unwrap_or_else(PoisonError::into_inner) =
-            vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice();
+        // Made before the lock and given back after it: a write or a copy of the ring waits
+        // for the exchange alone, never for an allocation.
+        let fresh = vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice();
+        let left = core::mem::replace(
+            &mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner),
+            fresh,
+        );
+        drop(left);
         // Relaxed: published by the release store of each word below.
         self.region_bytes.store(bytes / regions, Ordering::Relaxed);
         for (word, position) in self.words.iter().zip(&*self.positions) {
