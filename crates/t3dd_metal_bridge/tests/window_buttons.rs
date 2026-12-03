@@ -541,6 +541,16 @@ mod apple {
         read: Option<GiveBackRead>,
     }
 
+    impl RealGiveBack {
+        /// The plan for an exit said finished or not, nothing read yet.
+        fn new(exit_finished: bool) -> Self {
+            RealGiveBack {
+                exit_finished,
+                read: None,
+            }
+        }
+    }
+
     impl GiveBackPlan for RealGiveBack {
         fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
             self.read = Some(*read);
@@ -709,6 +719,15 @@ mod apple {
 
         /// The window `attributes` describe, shown and laid out.
         fn open(&mut self, attributes: WindowAttributes) -> Result<Made, String> {
+            self.open_still_for(attributes, STILL_TURNS)
+        }
+
+        /// The window `attributes` describe, shown, its frame still for `turns` turns.
+        fn open_still_for(
+            &mut self,
+            attributes: WindowAttributes,
+            turns: u32,
+        ) -> Result<Made, String> {
             self.windows.asked = Some(attributes.with_visible(self.shown));
             self.until("the window made", |windows| windows.made.is_some())?;
             let window = self
@@ -717,7 +736,7 @@ mod apple {
                 .take()
                 .ok_or("the window made was taken")??;
             let appkit = appkit_window(self.main, &window)?;
-            self.still(&appkit)?;
+            self.still_for(&appkit, turns)?;
             Ok(Made { window, appkit })
         }
 
@@ -819,14 +838,7 @@ mod apple {
         /// The head given back, by the function, with the real plan, the exit said finished or not
         /// as the caller knows it: it takes no window and cannot fail.
         fn release(&self, head: FullScreenHead, exit_finished: bool) -> HeadGivenBack {
-            release_full_screen_head(
-                self.main,
-                head,
-                &mut RealGiveBack {
-                    exit_finished,
-                    read: None,
-                },
-            )
+            release_full_screen_head(self.main, head, &mut RealGiveBack::new(exit_finished))
         }
 
         /// The window taken to full screen, `before` read there, its head held, `inside` run with
@@ -906,12 +918,11 @@ mod apple {
         /// animation of the system (presentation.md 16.17 (f), start (B)). Nothing touches its
         /// size or its place after (16.17 (c), rule (3)).
         fn started(&mut self, start: Start) -> Result<Made, String> {
-            let maximized = matches!(start, Start::Maximized);
-            let made = self.open(editor_attributes(SIZE).with_maximized(maximized))?;
-            if maximized {
-                self.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS)?;
-            }
-            Ok(made)
+            let (maximized, turns) = match start {
+                Start::Smaller => (false, STILL_TURNS),
+                Start::Maximized => (true, FULL_SCREEN_STILL_TURNS),
+            };
+            self.open_still_for(editor_attributes(SIZE).with_maximized(maximized), turns)
         }
 
         /// The click of a person on `button` of `made`, played (presentation.md 16.17 (f) 2): the
@@ -2971,10 +2982,7 @@ mod apple {
             let mut head = None;
             let _ = held(session.hold(&made, &mut head)?)?;
             let head = head.ok_or("no head held")?;
-            let mut plan = RealGiveBack {
-                exit_finished: false,
-                read: None,
-            };
+            let mut plan = RealGiveBack::new(false);
             let given = release_full_screen_head(session.main, head, &mut plan);
             println!(
                 "    note: given back in full screen: {given:?}; read {:?}",
@@ -3074,10 +3082,11 @@ mod apple {
             (left_there, window.isVisible())
         });
         drop(head);
-        let still_shown = bar.load().is_some_and(|window| window.isVisible());
-        if let Some(window) = bar.load() {
+        let still_shown = bar.load().is_some_and(|window| {
+            let shown = window.isVisible();
             window.orderOut(None);
-        }
+            shown
+        });
         println!(
             "    note: the window of the bar left on the screen by AppKit {left_there}, on the screen \
              before the drop {put_back}, after it {still_shown}"
