@@ -6989,8 +6989,13 @@ impl App {
                     running.window_left(index, mods);
                 }
             }
-            // No longer the active window: nothing stays pressed nor lit.
-            WindowEvent::Focused(false) => running.give_window(index, widgets::Event::FocusLost),
+            // No longer the active window: nothing stays pressed nor lit; not while the self-test
+            // plays, as the main window, which another application in front must not disturb.
+            WindowEvent::Focused(false) => {
+                if self.self_test.is_none() {
+                    running.give_window(index, widgets::Event::FocusLost);
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
