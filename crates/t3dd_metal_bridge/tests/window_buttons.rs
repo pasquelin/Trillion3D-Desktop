@@ -973,14 +973,14 @@ mod apple {
 
         /// The full screen of `made` left by `exit`, and its head followed as the service will
         /// (presentation.md 16.6 and 16.17 (d)): at each turn of the loop, the state of winit and
-        /// the mask read; while the exit goes on (winit says out of the full screen, the mask
-        /// still says it), the head held again at each event of 15.4, on the mask, never given
-        /// back; at the first turn the exit is finished (winit out, the mask without the full
-        /// screen), `before_giving_back` run, the head given back with the plan, then the buttons
-        /// placed (F35); then the loop runs until the frame has stood still for
-        /// [`FULL_SCREEN_STILL_TURNS`] turns. Red if that is not reached within
-        /// [`FULL_SCREEN_SETTLE_LIMIT`] ("never settled", "never: the exit by …" if the full
-        /// screen was never left).
+        /// the mask read; while the mask still says full screen, the head held again at each event
+        /// of 15.4, on the mask; in the transition (winit says full screen, the mask no longer
+        /// does) nothing called; at the « out » of winit (the first turn `fullscreen()` gives
+        /// `None`), `before_giving_back` run, the head given back with the plan, the exit said
+        /// finished, then the buttons placed (F35); then the loop runs until the frame has stood
+        /// still for [`FULL_SCREEN_STILL_TURNS`] turns. Each call made in the transition is noted
+        /// with its turn. Red if that is not reached within [`FULL_SCREEN_SETTLE_LIMIT`] ("never
+        /// settled", "never: the exit by …" if winit never said the window out).
         fn leave(
             &mut self,
             made: &Made,
@@ -1001,32 +1001,34 @@ mod apple {
             let mut events = self.windows.layout_events;
             let mut last_frame = made.appkit.frame();
             let mut still = 0;
+            let mut turn = 0;
             while still < FULL_SCREEN_STILL_TURNS {
                 if start.elapsed() > FULL_SCREEN_SETTLE_LIMIT {
-                    return Err(if exit_seen.mask_lost.is_none() {
+                    return Err(if exit_seen.winit_out.is_none() {
                         format!("never: the exit by {exit:?}")
                     } else {
                         format!("never settled: the exit by {exit:?}")
                     });
                 }
                 self.turn()?;
+                turn += 1;
                 let now = start.elapsed();
                 let winit_full = made.window.fullscreen().is_some();
                 let mask_full = in_full_screen(&made.appkit);
-                exit_seen.note_turn(now, winit_full, mask_full);
+                exit_seen.note_turn(turn, now, winit_full, mask_full);
+                let in_transition = winit_full && !mask_full;
                 if head.is_some() {
-                    if !winit_full && !mask_full {
+                    if !winit_full {
                         before_giving_back();
                         let given = head.take().map(|head| self.release(head, true));
                         exit_seen.given = given;
-                        exit_seen.given_in_full_screen = in_full_screen(&made.appkit);
                         let _ = self.place(made, &ROW)?;
-                        exit_seen.placed_in_full_screen = in_full_screen(&made.appkit);
-                    } else if mask_full
-                        && self.windows.layout_events != events
-                        && let HeadAnswer::Unheld { why } = self.hold(made, head)?
-                    {
-                        exit_seen.unheld.push(why);
+                        exit_seen.called(turn, in_transition, "the giving back, then F35");
+                    } else if mask_full && self.windows.layout_events != events {
+                        exit_seen.called(turn, in_transition, "hold");
+                        if let HeadAnswer::Unheld { why } = self.hold(made, head)? {
+                            exit_seen.unheld.push(why);
+                        }
                     }
                 }
                 events = self.windows.layout_events;
@@ -1084,27 +1086,26 @@ mod apple {
     struct ExitSeen {
         /// What the giving back answered.
         given: Option<HeadGivenBack>,
-        /// The mask still said full screen at the turn the head was given back.
-        given_in_full_screen: bool,
-        /// The mask still said full screen at the turn of the F35 that followed.
-        placed_in_full_screen: bool,
+        /// Each call made at a turn of the transition (winit says full screen, the mask no longer
+        /// does), with its turn: none is due.
+        in_transition: Vec<(u32, &'static str)>,
         /// Each change of (winit says full screen, the mask says it), with its time.
         turns: Vec<(Duration, bool, bool)>,
         /// Each `Unheld` answered during the exit.
         unheld: Vec<UnheldWhy>,
-        /// The time winit first said the window out of the full screen, and whether the mask had
-        /// lost it by then.
-        winit_out: Option<(Duration, bool)>,
-        /// The time the mask first lost the full screen.
-        mask_lost: Option<Duration>,
+        /// The « out » of winit: the turn and the time winit first said the window out of the
+        /// full screen, and whether the mask had lost it by then.
+        winit_out: Option<(u32, Duration, bool)>,
+        /// The turn and the time the mask first lost the full screen.
+        mask_lost: Option<(u32, Duration)>,
         /// The time the frame was taken as still.
         still: Option<Duration>,
     }
 
     impl ExitSeen {
-        /// A turn at `now`: winit says the window in full screen (`winit_full`), the mask says
-        /// it (`mask_full`).
-        fn note_turn(&mut self, now: Duration, winit_full: bool, mask_full: bool) {
+        /// The turn `turn` at `now`: winit says the window in full screen (`winit_full`), the
+        /// mask says it (`mask_full`).
+        fn note_turn(&mut self, turn: u32, now: Duration, winit_full: bool, mask_full: bool) {
             if self
                 .turns
                 .last()
@@ -1113,11 +1114,38 @@ mod apple {
                 self.turns.push((now, winit_full, mask_full));
             }
             if !winit_full && self.winit_out.is_none() {
-                self.winit_out = Some((now, !mask_full));
+                self.winit_out = Some((turn, now, !mask_full));
             }
             if !mask_full && self.mask_lost.is_none() {
-                self.mask_lost = Some(now);
+                self.mask_lost = Some((turn, now));
             }
+        }
+
+        /// `call` made at the turn `turn`, noted if that turn is in the transition.
+        fn called(&mut self, turn: u32, in_transition: bool, call: &'static str) {
+            if in_transition {
+                self.in_transition.push((turn, call));
+            }
+        }
+
+        /// The stop of presentation.md 16.17 (h) (5): red if winit never said the window out, if
+        /// the mask still said full screen at that « out », or if the « out » came at the turn the
+        /// mask lost the full screen (the « out » would no longer be the end).
+        fn out_after_the_mask(&self) -> Result<(), String> {
+            let (out_turn, _, lost_by_then) = self.winit_out.ok_or("winit never said the exit")?;
+            check(lost_by_then, || {
+                "stop (h) (5): the mask still said full screen at the « out » of winit".to_owned()
+            })?;
+            check(
+                self.mask_lost
+                    .is_some_and(|(lost_turn, _)| lost_turn != out_turn),
+                || {
+                    format!(
+                        "stop (h) (5): the « out » of winit came at the turn the mask lost the full \
+                         screen (turn {out_turn})"
+                    )
+                },
+            )
         }
     }
 
@@ -2738,11 +2766,12 @@ mod apple {
     /// differs from the one read before the entry by more than [`TOLERANCE`]; (d) the frame moved
     /// between its reading and the asking of the entry, read again after the loop has run until the
     /// frame stood still; (e) the full screen was not left by the way asked; (f) the head was given
-    /// back, or the F35 that follows called, at a turn where the mask still said full screen; and,
-    /// in an exit of AppKit, if the mask lost the full screen before winit said the window out, or
-    /// had not lost it at the first turn winit did (the stop of 16.17 (h) (5)). Every case runs;
-    /// their faults are given together. Notes: what the giving back answered, each `Unheld` of the
-    /// exit, the turns of winit and of the mask, and their times.
+    /// back, F35 called or `hold` called at a turn of the transition (winit still saying the window
+    /// in full screen, the mask no longer); and, in an exit of AppKit, if the mask still said full
+    /// screen at the « out » of winit, or if that « out » came at the turn the mask lost the full
+    /// screen (the stop of 16.17 (h) (5)). Every case runs; their faults are given together.
+    /// Notes: what the giving back answered, each `Unheld` of the exit, the turns of winit and of
+    /// the mask, and their times.
     fn full_screen_exit_leaves_one_set_of_buttons_and_the_frame(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
@@ -2800,38 +2829,23 @@ mod apple {
         out?;
         println!(
             "    note: {start:?}, by {exit:?}: given back {:?}; unheld during the exit {:?}; \
-             (time, winit says full screen, the mask says it) {:?}; winit out at {:?} (the mask \
-             lost by then: {:?}), the mask lost at {:?}, still at {:?}",
+             (time, winit says full screen, the mask says it) {:?}; the « out » of winit (turn, \
+             time, the mask lost by then) {:?}, the mask lost (turn, time) {:?}, still at {:?}",
             exit_seen.given,
             exit_seen.unheld,
             exit_seen.turns,
-            exit_seen.winit_out.map(|(at, _)| at),
-            exit_seen.winit_out.map(|(_, lost)| lost),
+            exit_seen.winit_out,
             exit_seen.mask_lost,
             exit_seen.still,
         );
-        check(
-            !exit_seen.given_in_full_screen && !exit_seen.placed_in_full_screen,
-            || {
-                "the head given back, or the buttons placed, while the mask said full screen"
-                    .to_owned()
-            },
-        )?;
+        check(exit_seen.in_transition.is_empty(), || {
+            format!(
+                "called in the transition (turn, call): {:?}",
+                exit_seen.in_transition
+            )
+        })?;
         if exit != Exit::Winit {
-            let (winit_out, lost_by_then) =
-                exit_seen.winit_out.ok_or("winit never said the exit")?;
-            check(lost_by_then, || {
-                "stop (h) (5): the mask still said full screen at the first turn winit said the \
-                 window out"
-                    .to_owned()
-            })?;
-            check(
-                exit_seen.mask_lost.is_none_or(|lost| lost >= winit_out),
-                || {
-                    "stop (h) (5): the mask lost the full screen before winit said the exit finished"
-                    .to_owned()
-                },
-            )?;
+            exit_seen.out_after_the_mask()?;
         }
         let seen = actions.map(|action| seen_acting_as(main, action, &made.appkit));
         check(
