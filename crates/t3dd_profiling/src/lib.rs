@@ -580,6 +580,29 @@ mod tests {
         .map_err(|refusal| refusal.fault())
     }
 
+    /// The value a build given `given` by the variable of `setting` must have, worked out apart
+    /// from what the setting resolved: the text the test reads itself, with the default and
+    /// the bounds the crate declares, resolved by the one reading of a build setting (the
+    /// default when nothing is given, a bound for its word, else the number).
+    #[cfg(feature = "instrumentation")]
+    fn expected(
+        setting: t3dd_base::BuildSetting,
+        given: Option<&str>,
+        default: u64,
+        bounds: (u64, u64),
+    ) -> u64 {
+        match t3dd_base::BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            given,
+            default,
+            bounds,
+        ) {
+            Ok(declared) => declared.value(),
+            Err(refusal) => panic!("{}", refusal.message().as_str()),
+        }
+    }
+
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
     /// the value the setting reads from the variable of the build, a number or a bound, else
     /// its default.
@@ -597,17 +620,21 @@ mod tests {
                 super::ZONE_TEXT_MAX_BYTES_MOST
             )
         );
-        assert_eq!(
-            u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(),
-            Some(setting.value())
+        let value = expected(
+            setting,
+            option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES"),
+            super::ZONE_TEXT_MAX_BYTES_DEFAULT,
+            (
+                super::ZONE_TEXT_MAX_BYTES_LEAST,
+                super::ZONE_TEXT_MAX_BYTES_MOST,
+            ),
         );
+        assert_eq!(setting.value(), value);
+        assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), Some(value));
         assert_eq!(
             super::ZONE_TEXT_MAX_BYTES_BUILT,
             Some(super::ZONE_TEXT_MAX_BYTES)
         );
-        if option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").is_none() {
-            assert_eq!(setting.value(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
-        }
     }
 
     /// Without the profiler, the build setting is not read: no value is compiled, whatever
@@ -662,14 +689,21 @@ mod tests {
                 super::ZONE_CALL_STACK_DEPTH_MOST
             )
         );
-        assert_eq!(u64::from(super::ZONE_CALL_STACK_DEPTH), setting.value());
+        let value = expected(
+            setting,
+            option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH"),
+            super::ZONE_CALL_STACK_DEPTH_DEFAULT,
+            (
+                super::ZONE_CALL_STACK_DEPTH_LEAST,
+                super::ZONE_CALL_STACK_DEPTH_MOST,
+            ),
+        );
+        assert_eq!(setting.value(), value);
+        assert_eq!(u64::from(super::ZONE_CALL_STACK_DEPTH), value);
         assert_eq!(
             super::ZONE_CALL_STACK_DEPTH_BUILT,
             Some(super::ZONE_CALL_STACK_DEPTH)
         );
-        if option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH").is_none() {
-            assert_eq!(setting.value(), super::ZONE_CALL_STACK_DEPTH_DEFAULT);
-        }
     }
 
     /// Without the profiler, the build setting is not read: no depth is compiled, whatever
