@@ -161,3 +161,80 @@ fn a_read_past_its_bound_is_refused_before_any_ring() {
         Err(GpuError::OutOfBounds { .. })
     ));
 }
+
+#[test]
+fn a_read_waits_for_every_queue() {
+    let device = device(&DeviceOptions::default());
+    let queues = device.queues();
+    let (main, copy) = (
+        queues.native(QueueRole::Main),
+        queues.native(QueueRole::Copy),
+    );
+    assert_ne!(main, copy, "the reference has a queue of copies of its own");
+    // A buffer written by a submission of the queue of copies, still in flight: the card holds
+    // that queue.
+    let buffer = crate::retire::tests::buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+    let reference = crate::retire::tests::reference(&device);
+    reference.hold_queue(copy, true);
+    let header = PassHeader {
+        pass: 1,
+        queue: QueueRole::Copy,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+    let mut pass = device
+        .begin_copy(&header)
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.fill_buffer(
+        BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 64,
+        },
+        0x0102_0304,
+    );
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let Ok(BackgroundSubmit::Submitted(written)) =
+        device.submit_background(QueueRole::Copy, &[&tape], &[], None)
+    else {
+        panic!("the write is submitted");
+    };
+    assert!(!device.reached(written), "the queue of copies is held");
+    // The copy of the read waits for the value of the queue of copies.
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let mut waits = [crate::backend::objects::NativeWait {
+        queue: main,
+        value: 0,
+    }; 4];
+    let count = reference.last_waits(main, &mut waits);
+    assert_eq!(
+        waits.get(..count),
+        Some(
+            &[crate::backend::objects::NativeWait {
+                queue: copy,
+                value: written.value,
+            }][..]
+        ),
+        "the copy of the read waits for the queue of copies"
+    );
+    // The queue let go: the bytes written are those read.
+    reference.hold_queue(copy, false);
+    reference.simulate_progress(copy, written.value);
+    assert!(device.reached(written));
+    assert_eq!(read.len(), 64);
+    assert!(
+        read.chunks_exact(4)
+            .all(|word| word == 0x0102_0304_u32.to_le_bytes()),
+        "the bytes written"
+    );
+}

@@ -106,8 +106,10 @@ The read is checked before anything is made on the card, and refused by its code
 | `gpu.out_of_bounds` | the range or the region goes outside the resource, or the read would take more than `limit_bytes` or `gpu.read.max_bytes` |
 | `gpu.stale_handle` | the handle names no resource held now |
 
-The copy is submitted behind everything already submitted on the main queue, so it reads what
-the frames before it wrote.
+The copy is submitted behind everything already submitted on the main queue, and after the last
+value submitted on each other queue that the card has not reached yet: it reads what every queue
+submitted before it; a batch of a frame still waiting behind a submission in progress on another
+queue may not be read.
 
 ## Writing a texture into a file
 

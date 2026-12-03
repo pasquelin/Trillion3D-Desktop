@@ -6,7 +6,8 @@
 //! A read checks the resource before anything is made (its use `copy_source`, its format for a
 //! file, its bytes against `gpu.read.max_bytes`), makes a ring of reading back of one case of
 //! its own, records a pass of copy without a region, submits it off the image on the main queue
-//! (`submit_background`), waits for its value (`wait_until`), takes its bytes in a callback that
+//! (`submit_background`), after the highest value submitted on each other native queue that the
+//! card has not reached, so that it reads what every queue submitted before it, waits for its value (`wait_until`), takes its bytes in a callback that
 //! copies the rows tight, and gives its ring back. Every wait of the job is bounded by
 //! `gpu.wait.max_ms`, counted once from its start.
 
@@ -442,7 +443,40 @@ fn lost() -> CommandError {
     )
 }
 
-/// Submits `tape` off the image on the main queue, and gives the point of its value; queued
+/// Writes into `waits` what the copy of a read waits for: for each native queue other than the
+/// main one, the highest value the layer submitted on it while the card has not reached it, so
+/// that the copy reads what every queue submitted before it (§9). Their count, at most the
+/// native queues less one; none when those queues have nothing in flight.
+fn other_queues_in_flight(
+    device: &GpuDevice,
+    waits: &mut [TimelinePoint; QueueRole::COUNT],
+) -> usize {
+    let queues = device.queues();
+    let main = queues.native(QueueRole::Main);
+    let mut count = 0;
+    for (rank, role) in QueueRole::ALL.into_iter().enumerate() {
+        let native = queues.native(role);
+        // A native queue once, by the first role that names it.
+        let named_before = QueueRole::ALL
+            .iter()
+            .take(rank)
+            .any(|before| queues.native(*before) == native);
+        if native == main || named_before {
+            continue;
+        }
+        let value = device.last_submitted(native);
+        if value > device.backend_ref().completed(native)
+            && let Some(wait) = waits.get_mut(count)
+        {
+            *wait = TimelinePoint { role, value };
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Submits `tape` off the image on the main queue, after the highest value submitted on each
+/// other native queue that the card has not reached, and gives the point of its value; queued
 /// behind a token held, waits for service points until it leaves, at most until `until`. A
 /// background reservoir empty, or no case of ticket free, is tried again after the next service
 /// point, the tape never encoded twice.
@@ -451,8 +485,14 @@ fn submitted(
     tape: &CommandTape,
     until: Instant,
 ) -> Result<TimelinePoint, CommandError> {
+    let mut waits = [TimelinePoint {
+        role: QueueRole::Main,
+        value: 0,
+    }; QueueRole::COUNT];
+    let count = other_queues_in_flight(device, &mut waits);
+    let waits = waits.get(..count).unwrap_or(&[]);
     let ticket = loop {
-        match device.submit_background(QueueRole::Main, &[tape], &[], None) {
+        match device.submit_background(QueueRole::Main, &[tape], waits, None) {
             Ok(BackgroundSubmit::Submitted(point)) => return Ok(point),
             Ok(BackgroundSubmit::Queued(ticket)) => break ticket,
             Err(GpuError::PoolExhausted { .. } | GpuError::QueueBusy) => {
