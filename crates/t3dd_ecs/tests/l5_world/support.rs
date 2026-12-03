@@ -239,6 +239,60 @@ pub static GAME_RESOURCES: ResourceSet = ResourceSet {
     events: &[Ping::DECL],
 };
 
+/// A chirp: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.chirp")]
+pub struct Chirp(pub u32);
+
+impl Event for Chirp {
+    const DECL: &'static EventDecl = &EventDecl::of::<Chirp>();
+}
+
+/// A hum: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.hum")]
+pub struct Hum(pub u32);
+
+impl Event for Hum {
+    const DECL: &'static EventDecl = &EventDecl::of::<Hum>();
+}
+
+/// A knock: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.knock")]
+pub struct Knock(pub u32);
+
+impl Event for Knock {
+    const DECL: &'static EventDecl = &EventDecl::of::<Knock>();
+}
+
+/// A whistle: an event of the module `signal`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "signal.whistle")]
+pub struct Whistle(pub u32);
+
+impl Event for Whistle {
+    const DECL: &'static EventDecl = &EventDecl::of::<Whistle>();
+}
+
+/// The events of the module `signal`: with `Ping`, five types of events, for the tests that
+/// fill more queues of events at once than a list gives places at its first push.
+pub static SIGNAL_EVENTS: ResourceSet = ResourceSet {
+    module: "signal",
+    resources: &[],
+    events: &[Chirp::DECL, Hum::DECL, Knock::DECL, Whistle::DECL],
+};
+
+/// The frozen types of the module `game`, with the events of the module `signal`: the other
+/// tests keep the types of `types`, and their fingerprints.
+pub fn types_with_signals() -> Result<FrozenTypes, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&GAME_TYPES);
+    registry.declare_resources(&GAME_RESOURCES);
+    registry.declare_resources(&SIGNAL_EVENTS);
+    registry.freeze()
+}
+
 /// A type of another module, declared before the module `game` in a second set of modules:
 /// every key of type of that world differs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]

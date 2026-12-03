@@ -622,16 +622,25 @@ fn one_round(
 }
 
 /// The task of a system writes without allocating once each queue of its lane is made: a
-/// block that fills seven queues of values and one of events, made by earlier rounds that
-/// filled at most two at once, names each in its lane, and its records, its items and its
-/// values take the room earlier rounds left. Measured at the first block that names more
-/// queues than any before, and more than the four places a first push gives a list: a list
-/// of the queues filled that grew on demand would grow here, whatever the rounds before.
+/// block that fills seven queues of values and five of events, made by earlier rounds that
+/// filled at most two of each at once, names each in its lane, and its records, its items
+/// and its values take the room earlier rounds left. Measured at the first block that names
+/// more queues than any before, and more than the four places a first push gives a list: a
+/// list of the queues filled, of values or of events, that grew on demand would grow here,
+/// whatever the rounds before.
 #[test]
 fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
-    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    use crate::support::{Chirp, Hum, Knock, Ping, Whistle};
+    let types = crate::support::types_with_signals()?;
+    let (mut world, _, writers) = deferred_world_of(&types, 4096, 1, 1)?;
     let writer = writers[0];
-    let _reader = world.add_event_reader::<crate::support::Ping>("test.reader")?;
+    let _readers = (
+        world.add_event_reader::<Ping>("test.ping")?,
+        world.add_event_reader::<Chirp>("test.chirp")?,
+        world.add_event_reader::<Hum>("test.hum")?,
+        world.add_event_reader::<Knock>("test.knock")?,
+        world.add_event_reader::<Whistle>("test.whistle")?,
+    );
     let mut entities = Vec::with_capacity(16);
     for at in 0..16_u16 {
         entities.push(world.create_now(&mut Bundle::at(f32::from(at)))?);
@@ -662,6 +671,12 @@ fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
     one_round(&mut world, writer, &mut |deferred| {
         deferred.insert(entity, crate::support::Heavy::default());
     })?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Chirp(1)))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Hum(1)))?;
+    one_round(&mut world, writer, &mut |deferred| deferred.emit(Knock(1)))?;
+    one_round(&mut world, writer, &mut |deferred| {
+        deferred.emit(Whistle(1))
+    })?;
     world.begin_writes(writer, 1)?;
     let mut written = Ok(());
     let allocations = allocation_counter::measure(|| {
@@ -672,7 +687,11 @@ fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
             deferred.insert(entity, crate::support::Mood { level: 2.0 });
             deferred.insert(entity, crate::support::Aims { target: entity });
             deferred.insert(entity, crate::support::Heavy::default());
-            deferred.emit(crate::support::Ping { value: 2 });
+            deferred.emit(Ping { value: 2 });
+            deferred.emit(Chirp(2));
+            deferred.emit(Hum(2));
+            deferred.emit(Knock(2));
+            deferred.emit(Whistle(2));
             deferred.create(&mut Bundle::at(2.0));
         });
     })
