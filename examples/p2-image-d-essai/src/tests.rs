@@ -60,6 +60,16 @@ fn the_example_writes_its_test_pattern() -> Outcome {
 }
 
 #[test]
+fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
+    // A pattern of 4 × 4 texels takes 64 bytes.
+    assert_eq!(size_fits([4, 4], 4, 64), Ok(()));
+    assert!(size_fits([5, 1], 4, 64).is_err(), "a side past the texture");
+    assert!(size_fits([4, 4], 4, 63).is_err(), "past the region");
+    // Past what 64 bits count: refused, never wrapped.
+    assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, u64::MAX).is_err());
+}
+
+#[test]
 fn the_service_of_the_example_is_never_left_idle() -> Outcome {
     let scheduler = start_scheduler(&read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES))?;
     let service: Vec<ThreadClass> = scheduler

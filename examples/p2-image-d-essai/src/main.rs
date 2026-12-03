@@ -214,6 +214,26 @@ fn size_of(text: &str) -> Result<[u32; 2], String> {
     Ok([width, height])
 }
 
+/// Whether a test pattern of `[width, height]` fits a texture whose sides are at most `side`
+/// and a background region of `region` bytes, checked before it is made.
+fn size_fits([width, height]: [u32; 2], side: u32, region: u64) -> Result<(), String> {
+    if width > side || height > side {
+        return Err(format!(
+            "--size {width}x{height} passes the largest side of a texture of the device, {side}"
+        ));
+    }
+    let bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|texels| texels.checked_mul(u64::from(TEXEL_BYTES)));
+    if bytes.is_none_or(|bytes| bytes > region) {
+        return Err(format!(
+            "--size {width}x{height} passes what a background region of the upload ring holds, \
+             {region} bytes (gpu.upload.bytes_per_image)"
+        ));
+    }
+    Ok(())
+}
+
 /// The texels of the test pattern of `[width, height]`, `rgba8_unorm`, rows tight: red grows to
 /// the right, green downwards, blue draws a checker, alpha is whole.
 fn test_pattern([width, height]: [u32; 2]) -> Vec<u8> {
@@ -487,6 +507,15 @@ impl Session {
     /// device let go, and a point served, which gives back what was retired and opens the region
     /// again. The texture drawn.
     fn draw(&mut self, size: [u32; 2], wait: Duration) -> Outcome<TextureId> {
+        // Refused before the test pattern is made: a side past what a texture of the device
+        // takes, or a pattern past what a background region of the upload ring holds, would
+        // allocate the pattern, then be refused.
+        let (side, region) = {
+            let device = self.device()?;
+            let side = device.capabilities().profile().limits.max_texture_2d_side;
+            (side, device.upload_ring().region_bytes())
+        };
+        size_fits(size, side, region)?;
         let pattern = test_pattern(size);
         for _ in 0..LEASE_ATTEMPTS {
             // The device held for the step alone, let go before the point.
@@ -663,7 +692,9 @@ fn draw_step(
     sent.copy_texture(&TextureCopy::BufferToTexture {
         from: BufferTexels {
             range,
-            row_bytes: size[0] * TEXEL_BYTES,
+            row_bytes: size[0]
+                .checked_mul(TEXEL_BYTES)
+                .ok_or("a row of the test pattern passes four gigabytes")?,
         },
         to: at(image, [0, 0]),
         extent: size,
