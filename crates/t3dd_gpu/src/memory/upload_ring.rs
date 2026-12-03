@@ -27,9 +27,11 @@
 //! lock on the path of an image.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
+use t3dd_base::HasErrorCode;
 use t3dd_collections::BoundedQueue;
+use t3dd_journal::journal;
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{
@@ -39,6 +41,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
 use crate::memory::upload_bytes::UploadBytes;
 use crate::model::error::GpuError;
+use crate::module::GPU_CHANNEL;
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
@@ -178,6 +181,12 @@ pub struct UploadRing {
     switched: AtomicU64,
     /// The service points where a change waited for a background region leased.
     switch_waiting: AtomicU64,
+    /// The changes the realization refused since the opening: its new buffer not made, or the
+    /// switch to it refused.
+    switch_refused: AtomicU64,
+    /// Whether the journal said a refused change since the last change of the buffer: once per
+    /// run of refusals.
+    switch_refusal_said: AtomicBool,
 }
 
 /// The word of `slot` in the ring: its rank and its generation.
@@ -250,6 +259,8 @@ impl UploadRing {
             wanted: AtomicU64::new(0),
             switched: AtomicU64::new(0),
             switch_waiting: AtomicU64::new(0),
+            switch_refused: AtomicU64::new(0),
+            switch_refusal_said: AtomicBool::new(false),
         })
     }
 
@@ -386,6 +397,30 @@ impl UploadRing {
     /// leased: `upload.switch_waiting` of `gpu.memory.status`.
     pub fn switch_waiting(&self) -> u64 {
         self.switch_waiting.load(Ordering::Relaxed)
+    }
+
+    /// The changes of the buffer the realization refused since the opening, its new buffer not
+    /// made or the switch to it refused: `upload.switch_refused` of `gpu.memory.status`.
+    pub fn switch_refused(&self) -> u64 {
+        self.switch_refused.load(Ordering::Relaxed)
+    }
+
+    /// Counts a change to regions of `bytes` the realization refused with `error`, and says it in
+    /// the journal at the first refusal since the last change. At the service point, by one
+    /// thread; on the path of a refusal only.
+    fn note_switch_refused(&self, bytes: u64, error: &GpuError) {
+        // Relaxed: counts written by the service point alone, read by the commands.
+        self.switch_refused.fetch_add(1, Ordering::Relaxed);
+        if !self.switch_refusal_said.swap(true, Ordering::Relaxed) {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                "the upload ring did not change to regions of {} bytes ({}): it keeps regions of {} bytes, and tries again at the next service point that changes it",
+                bytes,
+                error.code(),
+                self.region_bytes()
+            );
+        }
     }
 
     /// The bytes a trim gives back: those of the current buffer past the size the setting
@@ -683,7 +718,9 @@ impl GpuDevice {
     /// that none is leased under it. The realization switches once no slice of the current
     /// buffer lives; then the old buffer leaves, the regions are never opened in the new one,
     /// their refusals forgotten, and the background regions open there. Not switched, the new
-    /// buffer leaves and the regions are put back. Returns whether the ring changed.
+    /// buffer leaves and the regions are put back; a new buffer the realization did not make, or
+    /// a switch it refused, is counted ([`UploadRing::switch_refused`]) and said in the journal
+    /// once per run of refusals. Returns whether the ring changed.
     fn switch_upload_buffer(&self, bytes: u64) -> bool {
         let objects = &self.objects;
         let ring = &objects.upload;
@@ -725,11 +762,19 @@ impl GpuDevice {
                     })
                     .map(|slot| (slot, footprint.bytes))
             });
-        let Ok((new, footprint)) = made else {
-            put_back(&taken_out[..count]);
-            return false;
+        let (new, footprint) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                ring.note_switch_refused(bytes, &error);
+                put_back(&taken_out[..count]);
+                return false;
+            }
         };
-        if backend.switch_upload_ring(new) != Ok(RegionOutcome::Opened) {
+        let switched = backend.switch_upload_ring(new);
+        if switched != Ok(RegionOutcome::Opened) {
+            if let Err(error) = &switched {
+                ring.note_switch_refused(bytes, error);
+            }
             // Never taken by the budget: nothing to give back with it.
             self.leave_upload_buffer(new, 0);
             put_back(&taken_out[..count]);
@@ -751,6 +796,8 @@ impl GpuDevice {
         // The size wanted is consumed by the change: the refusals of the new buffer raise it.
         ring.wanted.store(0, Ordering::Relaxed);
         ring.switched.fetch_add(1, Ordering::Relaxed);
+        // A refusal after this change is said again.
+        ring.switch_refusal_said.store(false, Ordering::Relaxed);
         let align = u64::from(self.capabilities().profile().limits.upload_align_bytes);
         ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true

@@ -629,6 +629,9 @@ pub(crate) struct UploadResult {
     pub(crate) high_bytes: u64,
     /// The service points where a change of the ring waited for a background region leased.
     pub(crate) switch_waiting: u64,
+    /// The changes of the ring the realization refused since the opening: its new buffer not
+    /// made, or the switch to it refused.
+    pub(crate) switch_refused: u64,
     /// The background regions ready to be leased now.
     pub(crate) background_ready: u32,
     /// The leases refused since the opening because no background region was ready.
@@ -934,6 +937,7 @@ pub(crate) fn memory_status_of(
             refused: u32::try_from(ring.refused()).unwrap_or(u32::MAX),
             high_bytes: ring.high_bytes(),
             switch_waiting: ring.switch_waiting(),
+            switch_refused: ring.switch_refused(),
             background_ready: ring.background_ready(),
             background_refused: ring.background_refused(),
         },

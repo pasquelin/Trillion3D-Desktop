@@ -793,4 +793,4 @@ impl RunningModule for Running {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

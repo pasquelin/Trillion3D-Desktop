@@ -45,7 +45,7 @@ use crate::reference::{
 use crate::settings::base::{HeadlessChoice, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi};
 
 /// What a test gives back: a failure is said by its message.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The facts `gpu.*` the table of the known facts names, each once, given by the module.
 fn gpu_fact_count() -> usize {
@@ -669,7 +669,7 @@ impl t3dd_journal::JournalSink for TextSearch<'_> {
 
 /// The records of the channel `channel` numbered past `after` that hold `text`, once every
 /// record written before this call is in the history. Waits for drains, never for a time.
-fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
+pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outcome<usize> {
     let start = Instant::now();
     let mut drained = 0;
     while drained < DRAINS_BEFORE_SEARCH {
