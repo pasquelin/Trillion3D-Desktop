@@ -110,6 +110,30 @@ fn a_busy_refusal_of_a_host_gone_before_the_bound_is_read() -> Outcome {
     Ok(())
 }
 
+/// Only a bound refused as an input not valid, with a wait that is not zero, is read as a host
+/// gone; a wait of zero, or any other refusal, is an error of the attach.
+#[test]
+fn only_a_bound_refused_on_a_closed_socket_is_read_as_a_host_gone() {
+    use std::io::{Error as IoError, ErrorKind};
+    let wait = Duration::from_millis(1);
+    let not_valid = IoError::from(ErrorKind::InvalidInput);
+    assert!(crate::client::closed_by_its_host(wait, &not_valid));
+    assert!(!crate::client::closed_by_its_host(
+        Duration::ZERO,
+        &not_valid
+    ));
+    for other in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::OutOfMemory,
+        ErrorKind::Other,
+    ] {
+        assert!(!crate::client::closed_by_its_host(
+            wait,
+            &IoError::from(other)
+        ));
+    }
+}
+
 #[test]
 fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
     let played = PlayedHost::new("silent", LinkSettings::default().max_message_bytes)?;

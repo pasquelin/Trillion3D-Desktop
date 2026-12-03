@@ -293,14 +293,13 @@ impl LinkClient {
             resumed: false,
             generation: 0,
         };
-        // A wait of zero is refused before any call to the system; any other refusal is the one
-        // of a socket its host closed already: what the host said before closing is all in the
-        // socket, read without waiting.
+        // A socket its host closed already: what the host said before closing is all in the
+        // socket, read without waiting. Any other refusal of the bound is an error.
         let mut host_gone = false;
         if let Some(wait) = identity.wait
             && let Err(error) = client.bound_attach(Some(wait))
         {
-            if wait.is_zero() {
+            if !closed_by_its_host(wait, &error) {
                 return Err(LinkError::io("bounding the attach")(error));
             }
             client
@@ -516,4 +515,11 @@ fn broken(what: &'static str) -> impl FnOnce(io::Error) -> LinkError {
         | io::ErrorKind::BrokenPipe => LinkError::Interrupted,
         _ => LinkError::Io { what, error },
     }
+}
+
+/// Whether `refusal`, of bounding the attach by `wait`, is the one of a socket its host closed
+/// already, which some systems refuse as an input not valid. A wait of zero is refused the same
+/// way, before any call to the system: that one is an error of the caller.
+pub(crate) fn closed_by_its_host(wait: Duration, refusal: &io::Error) -> bool {
+    !wait.is_zero() && refusal.kind() == io::ErrorKind::InvalidInput
 }
