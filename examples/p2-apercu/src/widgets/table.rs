@@ -285,6 +285,18 @@ impl Table {
         }
     }
 
+    /// The offset of the table at `rect` of `rows`, scrolled down by `offset` then by `down` pixels
+    /// more (the wheel), kept between its first row and its last.
+    pub(crate) fn scrolled(
+        look: &Look,
+        (rect, offset): (Rect, i64),
+        rows: usize,
+        down: i64,
+    ) -> i64 {
+        let (_, lines) = Self::parts(look, (rect, offset.saturating_add(down)), rows);
+        lines.within()
+    }
+
     /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
     /// scrolled down by `offset` pixels.
     pub(crate) fn event<C: Cells + ?Sized>(

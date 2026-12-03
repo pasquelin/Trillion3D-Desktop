@@ -1103,6 +1103,22 @@ impl Cells for OneFile {
     }
 }
 
+/// The wheel scrolls a table from its first row to its last seen at the foot of its view, its head
+/// standing over them: the table says how far, nobody works out its height for it.
+#[test]
+fn a_table_scrolled_by_the_wheel_stops_at_its_first_row_and_at_its_last() {
+    let look = Look::chart(1.0);
+    // A view of the head and four rows, of ten rows.
+    let view = Rect::new(0, 0, 400, 5 * look.control);
+    let last = 10 * look.control - 4 * look.control;
+    assert_eq!(Table::scrolled(&look, (view, 0), 10, 1_000_000), last);
+    assert_eq!(Table::scrolled(&look, (view, last), 10, 1), last);
+    assert_eq!(Table::scrolled(&look, (view, 3), 10, 7), 10);
+    assert_eq!(Table::scrolled(&look, (view, 30), 10, -1_000_000), 0);
+    // Fewer rows than the view holds: nothing to scroll.
+    assert_eq!(Table::scrolled(&look, (view, 0), 2, 50), 0);
+}
+
 #[test]
 fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into_view() {
     let look = Look::chart(1.0);

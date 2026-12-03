@@ -1301,8 +1301,8 @@ impl EditorWindow {
                 if let Event::Wheel(point, down) = event
                     && view.contains(point)
                 {
-                    let content = look.control * (LICENCES.len() as i64 + 1);
-                    *offset = within(*offset + down as i64, content, view.h);
+                    let place = (view, *offset);
+                    *offset = Table::scrolled(look, place, LICENCES.len(), down as i64);
                 }
                 None
             }
