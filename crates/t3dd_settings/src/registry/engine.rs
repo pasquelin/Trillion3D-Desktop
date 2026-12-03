@@ -71,6 +71,9 @@ pub(crate) struct Pass {
     /// Whether the last write posed an entry its source did not hold (a new entry, or a new
     /// value): the file of the player then has something new to write.
     entry_changed: bool,
+    /// Whether a swap of the file of the project lowered the cap of every list in the pass: a
+    /// shape compiled before at the former cap is judged again as it comes in.
+    list_cap_lowered: bool,
 }
 
 /// A value that began to wait for the reload of its target, that changed while it waits, or
@@ -194,6 +197,7 @@ impl SettingsRegistry {
         self.pass.subscribed = subscribed;
         self.pass.number = None;
         self.pass.born.clear();
+        self.pass.list_cap_lowered = false;
         // The profiles posed and not taken by the former pass are not carried over; the waits
         // are, until the service takes them (an end said by a context removed outside a pass).
         self.pass.users_posed.clear();
@@ -2241,6 +2245,11 @@ impl SettingsRegistry {
                 return Err(Refusal::Judged { refused });
             }
         }
+        // The player chose a value: a list of their file refused for the cap is no longer kept
+        // for its next write.
+        if source == Source::User {
+            self.forget_refused_list(key, ctx);
+        }
         let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
             Resolved::new(SettingValue::Empty, Position::Default { derived: false })
         });
@@ -2253,6 +2262,23 @@ impl SettingsRegistry {
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
+    }
+
+    /// The setting `key` of the file of the player of `ctx` (the common one: the file of the
+    /// user) is no longer one whose list was refused for the cap.
+    fn forget_refused_list(&mut self, key: SettingKey, ctx: Ctx) {
+        let refused = match ctx {
+            Ctx::Common => Some(&mut self.user_refused_lists),
+            Ctx::User(_) => self
+                .context_mut(ctx)
+                .map(|context| &mut context.refused_lists),
+            _ => None,
+        };
+        if let Some(refused) = refused
+            && let Some(at) = refused.iter().position(|held| *held == key)
+        {
+            refused.swap_remove(at);
+        }
     }
 
     /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
@@ -2503,14 +2529,17 @@ impl SettingsRegistry {
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
         let read_errors = errors.len();
-        // The file of the project gives the cap of every list: its lists are judged at the cap
-        // it brings, any other source at the cap resolved.
-        let resolved_cap = self.own.max_list_items;
+        // The file of the project gives the cap of every list: from its swap on, the cap it
+        // brings is the registry's for everything the pass judges, its own lists first. Two
+        // integers compared: a cap that does not go down costs nothing more.
+        let mut lowered = false;
         if layer == FileLayer::Project {
-            self.own.max_list_items = self.arriving_list_cap(&mut snapshot);
+            let brought = self.arriving_list_cap(&mut snapshot);
+            lowered = brought < self.own.max_list_items;
+            self.own.max_list_items = brought;
+            self.pass.list_cap_lowered |= lowered;
         }
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
-        self.own.max_list_items = resolved_cap;
         // A selector it poses or changes arrives: refused, its line leaves first and its former
         // entry comes back. An entry of a selector holds a scalar: kept without a heap.
         if self.judging.on && layer_arrives_by_its_changes(layer) {
@@ -2528,6 +2557,8 @@ impl SettingsRegistry {
             }
         }
         let mut posed = 0_u32;
+        let mut session_lists: Vec<SettingKey> = Vec::new();
+        let mut lists_file: Option<Box<str>> = None;
         let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
@@ -2563,6 +2594,8 @@ impl SettingsRegistry {
                 // The origin moves in, the former one out with the snapshot, freed off the
                 // frame: nothing allocated.
                 core::mem::swap(&mut self.user_origin, &mut snapshot.origin);
+                // Its lists refused for the cap are those of this loading.
+                lists_refused_for_cap(&errors, &mut self.user_refused_lists);
                 // The entries the user wrote and did not save go with the former file: they
                 // are resolved again too.
                 // Each entry taken out leaves on its own to be freed off the frame: no list
@@ -2585,6 +2618,20 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
+                // The lists it poses keep its file in the table of the lists of the session, once
+                // the judgment kept them.
+                session_lists = snapshot
+                    .values
+                    .iter()
+                    .filter(|(key, _)| {
+                        self.info(*key)
+                            .is_some_and(|info| info.kind.shape == Shape::List)
+                    })
+                    .map(|(key, _)| *key)
+                    .collect();
+                if !session_lists.is_empty() {
+                    lists_file = snapshot.origin.as_ref().map(|origin| origin.path.clone());
+                }
                 // Its lines that leave name its file: its origin moved out while it is judged,
                 // given back to it after, never copied.
                 if self.judging.on {
@@ -2636,6 +2683,9 @@ impl SettingsRegistry {
                 if let Some(context) = self.context_mut(ctx) {
                     let former = core::mem::replace(&mut context.own, snapshot);
                     out.released_sources.push(former);
+                    if matches!(layer, FileLayer::UserProfile(_)) {
+                        lists_refused_for_cap(&errors, &mut context.refused_lists);
+                    }
                 }
                 ctx
             }
@@ -2644,6 +2694,9 @@ impl SettingsRegistry {
         if shape.is_none() && matches!(layer, FileLayer::Platform(_)) {
             self.apply_platforms(true);
         }
+        // Compiled off the frame at the cap of its preparation: once the cap went down in the
+        // pass, the profiles it brings are judged again too.
+        let rejudged = lowered || (shape.is_some() && self.pass.list_cap_lowered);
         match shape {
             // Compiled off the frame: swapped in, the former one handed back.
             Some(mut compiled) => {
@@ -2673,6 +2726,18 @@ impl SettingsRegistry {
             }
             None => {}
         }
+        // The cap went down: every list the registry holds is judged at it in this swap, before
+        // the pass publishes, as a launch with the same files would. Each list refused falls to
+        // the next source, resolved in this pass; its refusal goes with those of the swap, and
+        // into the notes of the batch.
+        let mut cap_refused = Vec::new();
+        if rejudged {
+            self.refuse_held_lists(self.own.max_list_items, &mut cap_refused, true);
+            for (path, error) in &cap_refused {
+                out.notes
+                    .push(crate::registry::types::line_refusal_note(path, error));
+            }
+        }
         for &key in &prepared.changed {
             self.mark_for(key, ctx);
         }
@@ -2682,6 +2747,18 @@ impl SettingsRegistry {
         self.judging.arriving = self.arriving_of(layer, ctx);
         self.drain(Cause::File, invocation, subscribed, out);
         self.judging.arriving = None;
+        // The lists the session took from its file, still posed once judged: their file.
+        if let Some(file) = lists_file {
+            for key in session_lists {
+                if !self.judging.on || self.judging.arriving_keys.contains(&key) {
+                    crate::registry::build::set_list_file(
+                        &mut self.session_list_files,
+                        key,
+                        file.clone(),
+                    );
+                }
+            }
+        }
         self.release_stash(out);
         // The origin of an import goes back to its file, which leaves to be freed off the frame.
         if let Some(origin) = self.judging.import_origin.take()
@@ -2694,6 +2771,7 @@ impl SettingsRegistry {
         // What the judgment refused: the answer of this swap, each line with its own file, which
         // may be another one, in the order of the files.
         let mut refused = self.take_judged_refusals();
+        refused.append(&mut cap_refused);
         refused.sort_by(|(a, first), (b, second)| {
             (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
         });
@@ -4129,6 +4207,7 @@ impl SettingsRegistry {
             values,
             session: Vec::new(),
             own,
+            refused_lists: Vec::new(),
             imposed: Vec::new(),
             imposed_before: Vec::new(),
             before_kept: false,
@@ -4899,6 +4978,18 @@ fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
             reads.iter().any(|read| read.starts_with(PLATFORM_FACTS))
         }
         _ => false,
+    }
+}
+
+/// The settings whose list a file of the player just loaded had refused for the cap of every
+/// list, its reading's or the registry's, in `errors`: they replace those of its former loading
+/// in `refused`.
+fn lists_refused_for_cap(errors: &[FileError], refused: &mut Vec<SettingKey>) {
+    refused.clear();
+    for error in errors {
+        if let Some(key) = error.key.filter(|_| error.code == codes::LIST_TOO_LONG) {
+            crate::registry::build::remember_refused(refused, key);
+        }
     }
 }
 

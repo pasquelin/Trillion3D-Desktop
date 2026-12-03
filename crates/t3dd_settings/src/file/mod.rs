@@ -61,6 +61,7 @@ pub use command_line::{
 #[cfg(feature = "author-files")]
 pub use merge::{MergeConflict, MergeOutcome, merge3};
 pub use migrate::{DroppedEntry, MigrationReport, RenamedEntry, migrate_player_file};
+pub(crate) use player::parse_player_file_keeping;
 pub use player::{
     KeptEntries, KeptPlayerEntry, KeptReason, PlayerSection, parse_player_file, write_player_file,
 };

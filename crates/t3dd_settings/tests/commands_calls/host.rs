@@ -398,6 +398,11 @@ pub struct PickSettings {
     #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
               sources = "project, user, session", writer = player)]
     pub notes: SettingList<String>,
+
+    /// Marks per world, a list a scene gives: `setting.max_list_items` bounds it alone.
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              scope = track, sources = "project, scene, session", writer = player)]
+    pub marks: SettingList<String>,
 }
 
 /// The file of the project.

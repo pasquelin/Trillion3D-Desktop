@@ -1198,6 +1198,18 @@ fn known_files(
     for file in &mut files {
         if let Some(profile) = file.player_file() {
             file.pending = service.user_generation(profile);
+            // A list of it the registry refused for the cap may hold now: read again, it is
+            // swapped even unchanged, as its next loading.
+            let refused_lists = match profile {
+                None => Some(&registry.user_refused_lists),
+                Some(id) => registry
+                    .context_of(crate::address::Address::User(id))
+                    .and_then(|ctx| registry.context(ctx))
+                    .map(|context| &context.refused_lists),
+            };
+            if refused_lists.is_some_and(|keys| !keys.is_empty()) {
+                file.held = None;
+            }
         }
     }
     files

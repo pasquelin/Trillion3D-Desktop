@@ -289,3 +289,248 @@ fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outco
     assert_eq!(notes.matches("\"n\"").count(), 1_500, "{notes}");
     Ok(())
 }
+
+/// The marks of each world, a list a scene gives.
+#[cfg(feature = "author-files")]
+const MARKS: &str = "pick.marks";
+
+/// The file of the player.
+#[cfg(feature = "author-files")]
+const PLAYER_FILE: &str = "user:player/settings.json";
+
+/// A list of `count` notes, as JSON.
+#[cfg(feature = "author-files")]
+fn notes_list(count: usize) -> String {
+    format!("[{}]", vec!["\"n\""; count].join(","))
+}
+
+/// The file of the project that sets the cap of every list to `cap`, and nothing else.
+#[cfg(feature = "author-files")]
+fn capping_project(cap: u32) -> String {
+    format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = {cap}\n")
+}
+
+/// The file of the player that gives `pick.notes` a list of `count` notes.
+#[cfg(feature = "author-files")]
+fn player_with_notes(count: usize) -> String {
+    format!(
+        "{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"pick.notes\":{}}}}}",
+        notes_list(count)
+    )
+}
+
+/// The file of the project that raises the cap of every list to 2 048.
+#[cfg(feature = "author-files")]
+const PROJECT_AT_2048: &str =
+    "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = 2048\n";
+
+/// A host frozen with the file of the project `project`, its player's file published.
+#[cfg(feature = "author-files")]
+fn capped_host(project: &'static str) -> Host {
+    Host::new(Start {
+        project: Some(project),
+        choices: true,
+        user_place: true,
+        ..Start::default()
+    })
+}
+
+/// Writes the file of the player with a list of `count` notes and reads it again.
+#[cfg(feature = "author-files")]
+fn load_player_notes(host: &mut Host, count: usize) -> Outcome {
+    let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
+    host.put(&path, &player_with_notes(count));
+    let reload = host.run(
+        "setting.file.reload",
+        &json!({ "path": PLAYER_FILE }).to_string(),
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    Ok(())
+}
+
+/// How many notes `name` holds now.
+#[cfg(feature = "author-files")]
+fn count_of(host: &mut Host, name: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(crate::host::value(host, name)?.matches("\"n\"").count())
+}
+
+/// The refusals an answer of a write of files carries, by setting and code, each with its
+/// message.
+#[cfg(feature = "author-files")]
+fn refusals(envelope: &Envelope) -> Vec<(String, String, String)> {
+    envelope
+        .result_as::<t3dd_settings::commands::forms::FileWritten>()
+        .map(|written| {
+            written
+                .refused
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.name.clone(),
+                        entry.code.clone(),
+                        entry.message.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path, queued};
+    use t3dd_settings::{FileLayer, FileOrigin, SourceSnapshot, prepare_source};
+
+    let mut host = capped_host(PROJECT_AT_2048);
+    load_player_notes(&mut host, 800)?;
+    assert_eq!(count_of(&mut host, NOTES)?, 800);
+    // A world born before the reload, its scene holding a list of 800 marks.
+    let scene_path = "project:scenes/main.toml";
+    let scene = format!(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.marks\" = {}\n",
+        notes_list(800)
+    );
+    let registry = host.lent.service().registry_mut();
+    let index = registry.decl_index().clone();
+    let parsed = t3dd_settings::file::parse_settings_file(
+        &scene,
+        FileOrigin {
+            layer: FileLayer::Scene(t3dd_command::MAIN_TRACK),
+            path: Box::from(scene_path),
+            content: t3dd_collections::ContentHash::of(scene.as_bytes()),
+        },
+        &index,
+        &t3dd_settings::RegistrySettings::reading_at_launch(),
+    );
+    let _copies = registry.track_born(
+        t3dd_command::MAIN_TRACK,
+        None,
+        Some(prepare_source(&SourceSnapshot::default(), parsed)),
+    );
+    let world_marks = format!("{MARKS}@0");
+    assert_eq!(count_of(&mut host, &world_marks)?, 800);
+    // The file of the project lowers the cap to 512 and is read again; in the same pass, after
+    // it, the session is given a list of 800.
+    host.put(&project_path(PROJECT_FILE), &capping_project(512));
+    let reload = queued(host.call(
+        "setting.file.reload",
+        &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
+    ));
+    host.lot();
+    host.run_jobs();
+    let after = queued(host.call(
+        "setting.set",
+        &json!({ "name": NOTES, "value": notes_list(800) }).to_string(),
+    ));
+    host.lot();
+    host.settle();
+    let reload = host.answer(reload);
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let refused = refusals(&reload);
+    let said = |name: &str, file: &str| {
+        refused.iter().any(|(held, code, message)| {
+            held == name && code == "setting.list_too_long" && message.contains(file)
+        })
+    };
+    assert!(said(NOTES, PLAYER_FILE), "{refused:?}");
+    assert!(said(MARKS, scene_path), "{refused:?}");
+    // The session's list, after the swap in the same pass, is judged at the cap it brought.
+    let after = host.answer(after);
+    assert_eq!(after.error_code(), Some(codes::LIST_TOO_LONG), "{after:?}");
+    // Each setting falls to its next source, as a launch with the same files would give.
+    assert_eq!(
+        state(&mut host, NOTES)?,
+        (String::from("[]"), String::from("default"))
+    );
+    assert_eq!(count_of(&mut host, &world_marks)?, 0);
+    assert_eq!(
+        crate::host::value(&mut host, "setting.max_list_items")?,
+        "512"
+    );
+    Ok(())
+}
+
+/// Writes the file of the project `text` and reads it again, alone.
+#[cfg(feature = "author-files")]
+fn reload_project(host: &mut Host, text: &str) -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path};
+    host.put(&project_path(PROJECT_FILE), text);
+    let reload = host.run(
+        "setting.file.reload",
+        &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    Ok(())
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_raised_cap_brings_a_refused_list_back_at_its_next_loading() -> Outcome {
+    // At the cap by default, the file of the player gives a list of 1 500: refused.
+    let mut host = capped_host("format = \"t3dd.settings.v1\"\n");
+    load_player_notes(&mut host, 1_500)?;
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    // The project alone raises the cap: a list refused does not come back by itself.
+    reload_project(&mut host, PROJECT_AT_2048)?;
+    assert_eq!(
+        crate::host::value(&mut host, "setting.max_list_items")?,
+        "2048"
+    );
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    // Its file read again, unchanged, is its next loading: the list is kept, as a launch with
+    // the same files would keep it.
+    let reload = host.run(
+        "setting.file.reload",
+        &json!({ "path": PLAYER_FILE }).to_string(),
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(refusals(&reload).is_empty(), "{reload:?}");
+    assert_eq!(count_of(&mut host, NOTES)?, 1_500);
+    Ok(())
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_players_list_refused_for_the_cap_survives_the_next_save() -> Outcome {
+    let mut host = capped_host(PROJECT_AT_2048);
+    load_player_notes(&mut host, 800)?;
+    // The project lowers the cap: the list of the player is refused.
+    reload_project(&mut host, &capping_project(512))?;
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
+    let saved_holds_the_list = |host: &mut Host, count: &str| -> Outcome {
+        let set = host.run(
+            "setting.user.set",
+            &json!({ "name": "calls.count", "value": count }).to_string(),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+        let save = host.run("setting.user.save", "{}");
+        assert_eq!(save.status, Status::Done, "{save:?}");
+        let text = host.file(&path).ok_or("the file of the player")?;
+        assert!(
+            text.contains(&format!("\"calls.count\": {count}")),
+            "{text}"
+        );
+        assert_eq!(text.matches("\"n\"").count(), 800, "{text}");
+        Ok(())
+    };
+    // Another setting written and the file saved: the list is copied back.
+    saved_holds_the_list(&mut host, "3")?;
+    // The cap raised by the project alone: the list would read without a refusal, and is
+    // copied back all the same.
+    reload_project(&mut host, PROJECT_AT_2048)?;
+    assert_eq!(count_of(&mut host, NOTES)?, 0);
+    saved_holds_the_list(&mut host, "4")?;
+    // A list past the cap the registry never read (the file written by hand meanwhile): the
+    // reading of the write, at the cap in force, refuses it and copies it back.
+    let mut host = capped_host(PROJECT_AT_512);
+    host.put(&path, &player_with_notes(800));
+    saved_holds_the_list(&mut host, "5")?;
+    Ok(())
+}
+
+/// The file of the project that lowers the cap of every list to 512.
+#[cfg(feature = "author-files")]
+const PROJECT_AT_512: &str =
+    "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = 512\n";

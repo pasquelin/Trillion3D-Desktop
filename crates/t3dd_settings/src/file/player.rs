@@ -158,6 +158,22 @@ pub fn parse_player_file(
     own: &RegistrySettings,
     limits: &FileLimits,
 ) -> (ParsedSettingsFile, KeptEntries) {
+    parse_player_file_keeping(text, origin, index, own, limits, &[])
+}
+
+/// Reads the file of the player `text` as `parse_player_file` does, and keeps as not applied,
+/// refused under `setting.list_too_long` and as written, every entry of a setting of
+/// `refused_lists`: the lists of this file the registry refused for the cap of every list since
+/// it last loaded it, whatever the cap now. The reading of a write of the file, which copies
+/// them back.
+pub(crate) fn parse_player_file_keeping(
+    text: &str,
+    origin: FileOrigin,
+    index: &DeclIndex,
+    own: &RegistrySettings,
+    limits: &FileLimits,
+    refused_lists: &[SettingKey],
+) -> (ParsedSettingsFile, KeptEntries) {
     let source = source_of(origin.layer);
     let mut parsed = ParsedSettingsFile::new(origin);
     let mut kept = KeptEntries::default();
@@ -324,6 +340,7 @@ pub fn parse_player_file(
             own,
             source,
             section,
+            refused_lists,
         };
         for entry in document.members(key + 1) {
             reading.entry(entry, &mut parsed, &mut kept);
@@ -340,6 +357,8 @@ struct Reading<'r, 'i> {
     own: &'r RegistrySettings,
     source: Source,
     section: PlayerSection,
+    /// The settings whose entry is kept as a list refused for the cap, unread.
+    refused_lists: &'r [SettingKey],
 }
 
 impl Reading<'_, '_> {
@@ -409,6 +428,19 @@ impl Reading<'_, '_> {
                     .entry_error(setting, code, key_token.span, message),
             );
             keep(KeptReason::Refused(code), Some(setting));
+            return;
+        }
+        // A list the registry refused for the cap since it loaded this file stays as written,
+        // whatever the cap now: under a cap that rose since, it would read without a refusal,
+        // and be written no more.
+        if self.refused_lists.contains(&setting) {
+            parsed.errors.push(self.lines.entry_error(
+                setting,
+                codes::LIST_TOO_LONG,
+                value.span,
+                index.name(setting),
+            ));
+            keep(KeptReason::Refused(codes::LIST_TOO_LONG), Some(setting));
             return;
         }
         // A number past what a setting holds refuses its entry alone.
