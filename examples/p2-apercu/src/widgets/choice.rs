@@ -247,6 +247,10 @@ mod tests {
     #[test]
     fn a_list_of_rounds_lays_each_of_its_lines_once_to_find_the_one_under_the_pointer() {
         let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        // The font of dots counts no layout: without the font of the system, nothing to see.
+        if !text.smooth() {
+            return;
+        }
         let rounds: [Round<'_>; 6] = [("Une", "La première"); 6];
         let width = 400;
         // Its height lays each of its lines once: no more for the pointer over the last.

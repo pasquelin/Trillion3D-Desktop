@@ -178,10 +178,11 @@ impl ColorField {
     /// is its default) and over the rest, its swatch; not allowed over all of it when it cannot be
     /// played.
     pub(crate) fn cursor_at(&self, look: &Look, rect: Rect, point: (f32, f32)) -> Cursor {
-        let (_, hex_rect, reset) = self.parts(look, rect);
         if self.disabled {
-            Cursor::hand(true)
-        } else if reset.is_some_and(|reset| reset.contains(point)) {
+            return Cursor::hand(true);
+        }
+        let (_, hex_rect, reset) = self.parts(look, rect);
+        if reset.is_some_and(|reset| reset.contains(point)) {
             Cursor::hand(self.default == Some(self.color))
         } else if hex_rect.contains(point) {
             Cursor::Text
