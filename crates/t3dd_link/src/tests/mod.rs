@@ -702,8 +702,9 @@ fn read_while_turning_watched(
     )
 }
 
-/// Waits on this thread while `still` holds, for what another thread does: an error that says
-/// `never` once the guard of a read is spent.
+/// Waits on this thread while `still` holds — a fact another thread brings, or one `still`
+/// itself moves on, on this thread —: an error that says `never` once the guard of a read is
+/// spent.
 fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
     let give_up = Instant::now() + READ_GUARD;
     while still() {
