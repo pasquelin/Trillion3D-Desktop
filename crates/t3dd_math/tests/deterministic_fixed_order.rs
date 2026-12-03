@@ -125,7 +125,10 @@ fn inverse_rounds_each_product_in_order() {
         if !got.iter().zip(&want).all(|(g, w)| same_bits(*g, *w)) {
             differing += 1;
             first.get_or_insert((m, got, want));
+            continue;
         }
+        // Judged only where the inverse matches the formula: a wrong inverse is reported by
+        // the count below, never under the name of `try_inverse`.
         assert_eq!(
             affine.try_inverse().map(Affine::to_cols_array),
             want.iter().all(|v| v.is_finite()).then_some(got),
@@ -145,5 +148,9 @@ fn inverse_of_a_flat_transform_is_not_finite() {
         Vec3::new(1.0, 2.0, 3.0),
     );
     assert!(!flat.inverse().to_cols_array().iter().all(|v| v.is_finite()));
-    assert_eq!(flat.try_inverse(), None);
+    assert_eq!(
+        flat.try_inverse(),
+        None,
+        "try_inverse says whether the inverse is finite"
+    );
 }
