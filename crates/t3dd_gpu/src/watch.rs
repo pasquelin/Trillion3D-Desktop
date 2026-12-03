@@ -53,6 +53,13 @@ const WATCH_THREAD: &str = "t3dd-gpu-watch";
 /// Fixed (format): the nanoseconds of a millisecond, the unit of `gpu.watch.hang_ms`.
 const NANOS_PER_MS: u64 = 1_000_000;
 
+/// The delay a setting of milliseconds held in `millis` says now.
+fn delay_of(millis: &AtomicU32) -> NanoDuration {
+    // Relaxed: a value of a setting, read once per wait.
+    let millis = u64::from(millis.load(Ordering::Relaxed));
+    NanoDuration(millis.saturating_mul(NANOS_PER_MS))
+}
+
 /// A handle armed by `arm_wake`: woken once its value is reached on its queue.
 struct WakeArm {
     wait: NativeWait,
@@ -97,9 +104,7 @@ struct ToolWaits {
 impl ToolWaits {
     /// The longest delay a wait of a tool may take now, `gpu.wait.max_ms`.
     fn wait_max(&self) -> NanoDuration {
-        // Relaxed: a value of a setting, read once per wait.
-        let max_ms = u64::from(self.max_ms.load(Ordering::Relaxed));
-        NanoDuration(max_ms.saturating_mul(NANOS_PER_MS))
+        delay_of(&self.max_ms)
     }
 
     /// Wakes the thread of a wait for a value the watcher let go, and gives its place back.
@@ -754,9 +759,7 @@ impl WatchShared {
     /// How long one wait of the watcher lasts at most now, `gpu.watch.hang_ms`; and one sleep of
     /// a wait of a tool no watcher serves.
     fn hang(&self) -> NanoDuration {
-        // Relaxed: a value of a setting, read once per wait.
-        let hang = u64::from(self.hang_ms.load(Ordering::Relaxed));
-        NanoDuration(hang.saturating_mul(NANOS_PER_MS))
+        delay_of(&self.hang_ms)
     }
 
     /// The deadline of a wait of `timeout` from now, on the monotonic clock of the standard

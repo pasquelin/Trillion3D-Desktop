@@ -727,13 +727,14 @@ impl ReferenceExecution {
             .compare_exchange(slot.generation(), 0, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok();
         // A content never used since its last release holds nothing: no lock taken.
-        if let Some(cell) = self.contents.get(widen(slot.rank()))
-            && forgotten
-            && cell.used.swap(false, Ordering::Relaxed)
+        if forgotten
+            && let Some(content) = self.contents.get(widen(slot.rank()))
+            && content.used.swap(false, Ordering::Relaxed)
         {
             // Off the image: a release passes through the service point, and freeing is no
             // allocation.
-            cell.content
+            content
+                .content
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .bytes = Vec::new();
@@ -1844,12 +1845,13 @@ impl ReferenceDevice {
                 let _flags = words.word();
                 // Every attachment still live before any is cleared: a pass skipped whole,
                 // never half cleared.
+                let attachments = attachment_count(counts);
                 let mut checked = words;
-                for _ in 0..attachment_count(counts) {
+                for _ in 0..attachments {
                     let ((target, _), ..) = checked.attachment()?;
                     self.live(target)?;
                 }
-                for _ in 0..attachment_count(counts) {
+                for _ in 0..attachments {
                     let ((target, [mip, layer, _, _]), load, _) = words.attachment()?;
                     if let LoadAction::Clear(colour) = load {
                         self.clear(target, mip, layer, colour)?;
