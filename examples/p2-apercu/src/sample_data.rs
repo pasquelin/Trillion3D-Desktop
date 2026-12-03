@@ -5,7 +5,7 @@
 //! values here as they change the engine's settings in its registry.
 
 use crate::canvas::{Pixel, rgb};
-use crate::labels::Label;
+use crate::labels::{Label, Language};
 
 /// The pages of the window of settings, in the order of its list (the editor of the style's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,16 @@ pub(crate) const RENDER_GROUPS: [Label; 9] = [
 pub(crate) enum Choice {
     Word(Label),
     Name(&'static str),
+}
+
+impl Choice {
+    /// Its words in `language`: those of the table, or the name itself.
+    pub(crate) fn text(self, language: Language) -> &'static str {
+        match self {
+            Self::Word(label) => label.text(language),
+            Self::Name(name) => name,
+        }
+    }
 }
 
 /// What a line of example holds, and so the control that sets it.
@@ -1322,6 +1332,17 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_says_its_words_of_the_table_or_its_own_name() {
+        for language in [Language::French, Language::English] {
+            assert_eq!(
+                Choice::Word(Label::ChoiceSystem).text(language),
+                Label::ChoiceSystem.text(language)
+            );
+            assert_eq!(Choice::Name("Deutsch").text(language), "Deutsch");
+        }
+    }
 
     /// A page as the test writes it: name, title, end, folder, tint, templates.
     type WebKind = (

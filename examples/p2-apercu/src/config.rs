@@ -450,13 +450,7 @@ impl std::fmt::Debug for Config {
 
 /// The words of `choices` in `language`.
 fn choice_words(choices: &[Choice], language: Language) -> Vec<&'static str> {
-    choices
-        .iter()
-        .map(|choice| match choice {
-            Choice::Word(label) => label.text(language),
-            Choice::Name(name) => name,
-        })
-        .collect()
+    choices.iter().map(|choice| choice.text(language)).collect()
 }
 
 /// The decimals a slider writes its value with.

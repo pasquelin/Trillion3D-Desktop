@@ -958,7 +958,7 @@ pub(crate) fn list_choices(
     language: Language,
     (samples, chosen): (&crate::sample_data::Samples, &[usize; LISTS]),
 ) -> ([&'static str; LIST_CHOICES_MOST], usize, usize) {
-    use crate::sample_data::{Choice, Kind, ROWS, Value};
+    use crate::sample_data::{Kind, ROWS, Value};
     let mut words = [""; LIST_CHOICES_MOST];
     let Some((rank, _)) = list_setting(place) else {
         return kept_choices(place, language, chosen);
@@ -968,10 +968,7 @@ pub(crate) fn list_choices(
         _ => &[],
     };
     for (slot, option) in words.iter_mut().zip(options) {
-        *slot = match option {
-            Choice::Word(label) => label.text(language),
-            Choice::Name(name) => name,
-        };
+        *slot = option.text(language);
     }
     let chosen = match samples.value(rank) {
         Some(Value::Choice(chosen)) => usize::from(*chosen),
