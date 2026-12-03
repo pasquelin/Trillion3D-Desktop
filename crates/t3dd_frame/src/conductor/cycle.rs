@@ -3603,8 +3603,8 @@ impl FrameConductor {
         home: HomeRead,
         report: &mut CycleReport,
     ) -> StepsLaunch {
-        let main_held = self.main_steps_held && self.main_track == Some(track);
-        let mail_only = match steps_rule(main_held, home) {
+        let is_main = self.main_track == Some(track);
+        let mail_only = match steps_rule(self.main_steps_held && is_main, home) {
             StepsRule::Play => false,
             StepsRule::MailOnly => true,
             StepsRule::Hold => return StepsLaunch::Nothing,
@@ -3612,7 +3612,6 @@ impl FrameConductor {
         let lockstep_phase = self.lockstep;
         let period = self.target_period;
         let markers = self.settings.pacing_markers;
-        let is_main = self.main_track == Some(track);
         let cycle = self.status.cycles;
         let Some(sim) = self.tracks.get_mut(track) else {
             return StepsLaunch::Nothing;
@@ -3638,12 +3637,8 @@ impl FrameConductor {
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
-            _ if mail_only => {
-                if !mail {
-                    return StepsLaunch::Nothing;
-                }
-                false
-            }
+            // Its mailbox holds buffers: `steps_rule` says `MailOnly` for no other.
+            _ if mail_only => false,
             TrackState::Paused { .. } if mail => false,
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
