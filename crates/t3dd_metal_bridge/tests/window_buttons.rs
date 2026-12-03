@@ -2653,7 +2653,10 @@ mod apple {
 
     /// The content view of a detached bar put inside a new view, made the content view of the bar
     /// (its window kept): as AppKit gives the bar another content view during the full screen.
-    /// The content view it had is put back when this is dropped, whatever failed before.
+    /// The content view it had is put back when this is dropped, whatever failed before, its own
+    /// writes included: it is made before the first of them, so that an exception AppKit raises
+    /// while the bar has the new view (its window looks for the window it serves through its
+    /// content view) leaves no bar without its own content view to the windows closed after.
     struct ContentReplaced {
         window: Retained<NSWindow>,
         content: Retained<NSView>,
@@ -2661,13 +2664,14 @@ mod apple {
 
     impl ContentReplaced {
         fn new(window: &Retained<NSWindow>, content: &Retained<NSView>, session: &Session) -> Self {
+            let replaced = ContentReplaced {
+                window: window.clone(),
+                content: content.clone(),
+            };
             let replacement = NSView::initWithFrame(NSView::alloc(session.main), content.frame());
             window.setContentView(Some(&replacement));
             replacement.addSubview(content);
-            ContentReplaced {
-                window: window.clone(),
-                content: content.clone(),
-            }
+            replaced
         }
     }
 
