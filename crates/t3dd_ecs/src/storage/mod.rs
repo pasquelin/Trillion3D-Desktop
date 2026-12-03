@@ -414,9 +414,9 @@ impl Stores {
         self.chunks_made.load(Ordering::Relaxed)
     }
 
-    /// The changes of structure that wrote the layouts, ever. Read while the layouts are
-    /// borrowed (`read_layouts`), which orders it after the last change: the weakest order
-    /// suffices.
+    /// The changes of structure that took a layout to write, ever (even one whose operation
+    /// then failed). Read while the layouts are borrowed (`read_layouts`), which orders it
+    /// after the last change: the weakest order suffices.
     pub(crate) fn layout_changes(&self) -> u64 {
         self.layout_changes.load(Ordering::Relaxed)
     }
