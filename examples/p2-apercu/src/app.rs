@@ -776,6 +776,15 @@ impl Running {
         self.give_window(index, widgets::pointer_gone(mods));
     }
 
+    /// The pointer gone from the window of the picker of a colour: its point forgotten, its field
+    /// told, so that nothing stays lit.
+    fn picker_gone(&mut self, mods: widgets::Mods) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.pane.cursor = None;
+        }
+        self.give_picker(widgets::pointer_gone(mods));
+    }
+
     /// Which window of the editor the window `id` is, if it is one shown.
     fn route(&self, id: WindowId) -> Route {
         if let Some(detached) = self.detached.iter().find(|one| one.pane.id() == id) {
@@ -6984,6 +6993,7 @@ impl App {
             event,
             WindowEvent::KeyboardInput { .. }
                 | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         );
@@ -7022,13 +7032,19 @@ impl App {
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(picker) = running.picker.as_mut() {
-                    picker.pane.cursor = Some(point);
+                    picker.pane.pointer_moved(point);
                 }
                 running.give_picker(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
             }
+            // As the other windows: a drag held goes on out of the window, its last point kept
+            // for the release; the button up, the pointer is gone.
             WindowEvent::CursorLeft { .. } => {
-                if let Some(picker) = running.picker.as_mut() {
-                    picker.pane.cursor = None;
+                let gone = running
+                    .picker
+                    .as_mut()
+                    .is_some_and(|picker| picker.pane.grip.left());
+                if gone {
+                    running.picker_gone(mods);
                 }
             }
             WindowEvent::MouseInput {
@@ -7036,11 +7052,20 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
+                let down = state == ElementState::Pressed;
+                let gone = running
+                    .picker
+                    .as_mut()
+                    .is_some_and(|picker| picker.pane.grip.pressed(down));
                 if let Some(point) = at {
-                    running.give_picker(match state {
-                        ElementState::Pressed => widgets::Event::Down(point, mods),
-                        ElementState::Released => widgets::Event::Up(point, mods),
+                    running.give_picker(if down {
+                        widgets::Event::Down(point, mods)
+                    } else {
+                        widgets::Event::Up(point, mods)
                     });
+                }
+                if gone {
+                    running.picker_gone(mods);
                 }
             }
             WindowEvent::MouseInput {
