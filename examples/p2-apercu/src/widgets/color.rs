@@ -475,7 +475,7 @@ impl ColorField {
             && self.reset.event(event, reset_rect, self.color != default) == Intent::Pressed
         {
             self.take(default);
-            return ColorIntent::Committed(default);
+            return self.settled(default);
         }
         // The swatch sees every press, the one that ends the typing of the value too: its click
         // opens the picker all the same.
@@ -486,7 +486,7 @@ impl ColorField {
                 return match parse_hex(self.hex.text()) {
                     Some(color) => {
                         self.take(color);
-                        ColorIntent::Committed(color)
+                        self.settled(color)
                     }
                     // Validated unreadable: the color of before the typing comes back.
                     None => self.put_back(typed_from),
@@ -523,6 +523,16 @@ impl ColorField {
             return ColorIntent::Opened;
         }
         ColorIntent::None
+    }
+
+    /// `color` set by the field, final: one step of undo, unless the picker is open, whose closing
+    /// gives the one step of all that was done while it was.
+    fn settled(&self, color: Pixel) -> ColorIntent {
+        if self.open {
+            ColorIntent::Changed(color)
+        } else {
+            ColorIntent::Committed(color)
+        }
     }
 
     /// Takes `event` for the picker at `picker` while it is open.
@@ -1010,6 +1020,38 @@ mod tests {
         assert!(field.is_open());
         let channels = field.channels.each_ref().map(NumberField::value);
         assert_eq!(channels, [255.0, 128.0, 0.0]);
+    }
+
+    #[test]
+    fn a_value_validated_or_put_back_while_the_picker_is_open_is_one_step_with_it() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let mut field = ColorField::new(rgb(10, 20, 30), Some(rgb(0, 0, 0)));
+        let (swatch, hex_rect, reset) = field.parts(&look, rect);
+        let Some(reset) = reset else {
+            panic!("a default, a reset");
+        };
+        let mut steps = Vec::new();
+        let mut play = |field: &mut ColorField, event| {
+            let intent = field.event_field(event, rect, &look, &text);
+            if let ColorIntent::Committed(color) = intent {
+                steps.push(color);
+            }
+        };
+        for event in test_kit::click(test_kit::center(swatch)) {
+            play(&mut field, event);
+        }
+        for event in test_kit::click(test_kit::center(hex_rect)) {
+            play(&mut field, event);
+        }
+        play(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        play(&mut field, Event::Text("#ff0000"));
+        play(&mut field, Event::Key(Key::Enter, test_kit::NONE));
+        for event in test_kit::click(test_kit::center(reset)) {
+            play(&mut field, event);
+        }
+        assert!(steps.is_empty(), "no step while open: {steps:?}");
+        assert_eq!(field.close_window(), ColorIntent::Committed(rgb(0, 0, 0)));
     }
 
     #[test]
