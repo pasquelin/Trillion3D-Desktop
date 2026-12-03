@@ -673,12 +673,7 @@ impl NavList {
                     .chevron(look, Self::line(&rows, look, index), &page)
                     .contains(point)
             {
-                self.choice.event_under(
-                    Event::FocusLost,
-                    (count, under),
-                    chosen,
-                    (Key::Down, Key::Up),
-                );
+                self.choice.let_go();
                 return NavIntent::Fold(index, !open);
             }
         }
@@ -690,10 +685,12 @@ impl NavList {
             return NavIntent::Fold(chosen, !open);
         }
         // The lines under the view, scrolled away, take no press.
-        let event = match event {
-            Event::Down(point, _) | Event::Up(point, _) if !seen(point) => Event::FocusLost,
-            other => other,
-        };
+        if let Event::Down(point, _) | Event::Up(point, _) = event
+            && !seen(point)
+        {
+            self.choice.let_go();
+            return NavIntent::None;
+        }
         match self
             .choice
             .event_under(event, (count, under), chosen, (Key::Down, Key::Up))
@@ -855,6 +852,30 @@ mod tests {
                 fold: None,
             }
         }
+    }
+
+    #[test]
+    fn a_click_on_the_chevron_of_a_page_folds_it_and_leaves_it_lit_under_the_pointer() {
+        let look = Look::chart(1.0);
+        let rect = Rect::new(0, 0, 224, 200);
+        let pages = [NavPage {
+            answer: (None, "Rendu"),
+            depth: 0,
+            fold: Some(true),
+        }];
+        let mut nav = NavList::default();
+        let line = nav.line_rect(&look, rect, (1, 0));
+        let chevron = nav.chevron(&look, line, &pages[0]);
+        let at = (
+            (chevron.x + chevron.w / 2) as f32,
+            (chevron.y + chevron.h / 2) as f32,
+        );
+        let mut play = |event| nav.event_pages(event, &look, rect, (&pages, 0));
+        play(Event::Move(at, NONE));
+        play(Event::Down(at, NONE));
+        assert_eq!(play(Event::Up(at, NONE)), NavIntent::Fold(0, false));
+        assert_eq!(nav.choice.pressed(), None, "the press let go");
+        assert_eq!(nav.choice.hover(), Some(0), "still lit under the pointer");
     }
 
     #[test]

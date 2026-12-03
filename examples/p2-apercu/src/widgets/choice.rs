@@ -24,6 +24,12 @@ impl Choice {
         self.down
     }
 
+    /// Lets go of the press, the answer under the pointer still lit: a press another part took
+    /// (the chevron of a page), or one away from the answers.
+    pub(crate) fn let_go(&mut self) {
+        self.down = None;
+    }
+
     /// The answer under the pointer.
     pub(crate) fn hover(&self) -> Option<usize> {
         self.hover
