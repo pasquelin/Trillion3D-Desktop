@@ -781,7 +781,7 @@ impl SelfTest {
             step(key(KeyCode::Escape), Expect::Dialog(true)),
             step(Gesture::DialogButton(0), Expect::Settings(false)),
             // A window of the system: asked twice, the one window comes to the front; its
-            // button of the system closes it as Cancel.
+            // button of the system closes it as Escape does, nothing waiting.
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::Click(Action::Settings(true)),

@@ -1675,10 +1675,18 @@ impl Running {
         }
     }
 
-    /// The system's button closed the window of settings: Cancel, what waits is dropped with the
-    /// window, nothing is asked.
+    /// The system's button asks the window of settings to close: as Escape does, at once when
+    /// nothing waits for Apply, else after the question whether to drop it.
     fn close_settings_by_system(&mut self) {
-        self.call(Action::Settings(false), Source::Button);
+        let intent = match self.config.as_mut() {
+            Some(config) => config.close((&self.text, &self.inputs.look)),
+            None => ConfigIntent::Close,
+        };
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+        }
+        self.woken = true;
+        self.play_settings(intent);
     }
 
     /// The content of the window of settings, in its own pixels.
@@ -3720,6 +3728,12 @@ impl Running {
         {
             picker.pane.stale = true;
         }
+        self.play_settings(intent);
+        true
+    }
+
+    /// Does what the window of settings asked: close, play calls, ask a question.
+    fn play_settings(&mut self, intent: ConfigIntent) {
         match intent {
             ConfigIntent::None => {}
             ConfigIntent::Close => self.call(Action::Settings(false), Source::Button),
@@ -3735,7 +3749,6 @@ impl Running {
                 self.asked = Some((Question::of(words), Asker::Settings));
             }
         }
-        true
     }
 
     /// Shows the question asked, as an alert of the system attached to the window that asked:
@@ -6659,7 +6672,7 @@ impl App {
             .and_then(|pane| pane.cursor)
             .map(|at| (at.0 as f32, at.1 as f32));
         match event {
-            // Closed by the system's button: Cancel, what waits is dropped.
+            // Closed by the system's button: as by Escape, a question first when a value waits.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput {

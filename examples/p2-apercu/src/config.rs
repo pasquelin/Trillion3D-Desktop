@@ -1683,7 +1683,7 @@ impl Config {
         }
         let keys = !event.is_pointer() && !matches!(event, Event::Tick(_));
         if keys && self.focus.is_none() && matches!(event, Event::Key(Key::Escape, _)) {
-            return self.close();
+            return self.close((text, look));
         }
         if keys {
             return self.key_event(event, text, look);
@@ -1832,9 +1832,15 @@ impl Config {
         ConfigIntent::None
     }
 
-    /// The window is asked to close: at once when no value waits; else the question first,
-    /// whether to drop what was not applied (Cancel first, as the editor of the style asks it).
-    fn close(&mut self) -> ConfigIntent {
+    /// The window is asked to close, by Escape or by the button of the system that closes it: an
+    /// edit under way ends as a press away ends it; then at once when no value waits, else the
+    /// question first, whether to drop what was not applied (Cancel first, as the editor of the
+    /// style asks it), asked once.
+    pub(crate) fn close(&mut self, (text, look): (&Text, &Look)) -> ConfigIntent {
+        if self.asking {
+            return ConfigIntent::None;
+        }
+        self.lose_focus(text, look);
         if !self.pending() {
             return ConfigIntent::Close;
         }
@@ -3865,6 +3871,28 @@ mod tests {
         if let Some(section) = folded {
             assert!(!english.sections[section].head.open, "folded still");
         }
+    }
+
+    #[test]
+    fn closing_asks_once_before_dropping_what_waits_and_ends_an_edit_first() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        assert_eq!(config.close(setup), ConfigIntent::Close, "nothing waits");
+        // A text typed, its field edited still: closing (the button of the system) ends the
+        // edit, the text waiting, and asks.
+        let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
+        let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
+        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = config.event(Event::Text("abc"), setup, &session);
+        assert!(matches!(config.close(setup), ConfigIntent::Ask(_)));
+        assert!(!config.row_edited(index), "the edit ended");
+        assert!(config.rows[index].staged.is_some(), "the text waits");
+        // Asked again while the question is open: it is not asked twice.
+        assert_eq!(config.close(setup), ConfigIntent::None);
+        assert_eq!(config.answer(true, &session), ConfigIntent::Close);
     }
 
     #[test]
