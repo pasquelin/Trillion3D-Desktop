@@ -90,6 +90,11 @@ pub struct SurfaceImage {
 }
 
 impl SurfaceImage {
+    /// Its case in the chain of its surface.
+    pub fn case(&self) -> u32 {
+        self.image.case
+    }
+
     /// Whether it is of the surface whose marks are `marks`.
     fn is_of(&self, marks: &Arc<SurfaceMarks>) -> bool {
         Arc::ptr_eq(&self.marks, marks)

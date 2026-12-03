@@ -1,0 +1,297 @@
+//! The cases of the surfaces off screen (§3.20): an image of a surface is not a resource the
+//! layer reads back, so these cases compare outcomes, not bytes: each writes what it saw as a
+//! few bytes, whose footprint the suite compares with the reference's.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
+
+use crate::backend::surface::{
+    FinalPath, PresentMode, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
+};
+use crate::conformance::cuts::layout;
+use crate::conformance::{CaseFailure, CaseOutcome, Stage, footprint};
+use crate::memory::kinds::{TextureFormat, TextureUsage};
+use crate::model::error::GpuError;
+use crate::model::handles::TextureId;
+use crate::queue::QueueRole;
+use crate::surface::{GpuSurface, SurfaceImage};
+use crate::tape::cut::Layout;
+use crate::tape::format::{
+    ColorAttachment, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+};
+
+/// Fixed (format): the side of the surfaces and outputs of the cases, in pixels.
+const SIDE: u32 = 8;
+/// Fixed (format): the format of the surfaces of the cases, which every API announces.
+const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
+/// Fixed (format): the colour the outputs are cleared to.
+const CLEAR_COLOUR: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+/// Fixed (format): the images of a chain a case asks.
+const CHAIN_IMAGES: u32 = 3;
+/// Fixed (format): a delay of acquisition long enough for any layer of an API.
+const ACQUIRE_WAIT: NanoDuration = NanoDuration(1_000_000_000);
+/// Fixed (format): the presents of the case of the times.
+const PRESENTS: u64 = 4;
+/// Fixed (format): what an outcome writes for a step that held.
+const HELD: u8 = 1;
+
+/// The description of a surface of the cases.
+fn desc(stage: &Stage<'_>) -> SurfaceDesc {
+    SurfaceDesc {
+        name: stage.name,
+        extent: [SIDE, SIDE],
+        format: FORMAT,
+        color_space: SurfaceColorSpace::Srgb,
+        extended_range: false,
+        opaque: true,
+        wants: FinalPath::Copy,
+        images: None,
+        present_mode: None,
+    }
+}
+
+/// A surface off screen of the stage.
+fn surface(stage: &Stage<'_>, desc: &SurfaceDesc) -> Result<GpuSurface, CaseFailure> {
+    stage
+        .device
+        .create_surface(SurfaceTarget::Offscreen, desc)
+        .map_err(|error| CaseFailure::refused("a surface off screen is made", error))
+}
+
+/// An output of `extent`, `format` and `usage` cleared, ready to be copied from.
+fn output(
+    stage: &mut Stage<'_>,
+    extent: [u32; 2],
+    format: TextureFormat,
+    usage: TextureUsage,
+) -> Result<TextureId, CaseFailure> {
+    let target = stage.texture(extent, format, usage.with(TextureUsage::RENDER_TARGET))?;
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(target),
+        load: LoadAction::Clear(CLEAR_COLOUR),
+        store: StoreAction::Store,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let prepare = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[layout(target, Layout::Undefined, Layout::ColorTarget)]);
+        Ok(())
+    })?;
+    let clear = stage.render(&pass, |_| {})?;
+    let after = stage.copies(QueueRole::Main, |pass| {
+        pass.cuts(&[layout(target, Layout::ColorTarget, Layout::CopySource)]);
+        Ok(())
+    })?;
+    let value = stage.run(QueueRole::Main, &[&prepare, &clear, &after])?;
+    stage.reach(QueueRole::Main, value)?;
+    Ok(target)
+}
+
+/// An image acquired by `surface`.
+fn acquired(stage: &Stage<'_>, surface: &mut GpuSurface) -> Result<SurfaceImage, CaseFailure> {
+    surface
+        .acquire(stage.device, ACQUIRE_WAIT)
+        .map_err(|error| CaseFailure::refused("an image is acquired", error))?
+        .ok_or(CaseFailure::because("an image is free"))
+}
+
+/// The outcome of the bytes `seen`.
+fn seen(seen: &[u8]) -> CaseOutcome {
+    CaseOutcome::Played {
+        footprint: footprint(seen),
+    }
+}
+
+/// The byte an outcome writes for `refusal`: the first byte of its code's footprint, so that
+/// two codes write two bytes.
+fn code_byte(refusal: Result<(), GpuError>) -> u8 {
+    refusal.err().map_or(0, |error| {
+        footprint(error.code().as_str().as_bytes()).to_le_bytes()[0]
+    })
+}
+
+/// Acquires and presents a cleared output `PRESENTS` times: one time per present, at the number
+/// of its ticket, read at the start of the next turn.
+pub(super) fn presents_with_its_times(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let target = output(stage, [SIDE, SIDE], FORMAT, TextureUsage::COPY_SOURCE)?;
+    let mut surface = surface(stage, &desc(stage))?;
+    let mut outcome = Vec::new();
+    for frame in 1..=PRESENTS {
+        let image = acquired(stage, &mut surface)?;
+        let ticket = surface
+            .present(stage.device, FrameIndex(frame), target, image, None, None)
+            .map_err(|error| CaseFailure::refused("an image is presented", error))?;
+        stage.reach(QueueRole::Main, ticket.point.value)?;
+        let _ = surface.link_update();
+        let last = surface.presented_times().last().map(|time| time.frame);
+        outcome.push(u8::from(
+            ticket.frame == FrameIndex(frame) && last.is_some(),
+        ));
+    }
+    Ok(seen(&outcome))
+}
+
+/// An image let go without a present: the next acquisition gives the same case; the takes
+/// never grow, every case of the chain acquired once each.
+pub(super) fn image_let_go_comes_back(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let mut surface = surface(stage, &desc(stage))?;
+    let image = acquired(stage, &mut surface)?;
+    let first = image.case();
+    drop(image);
+    let again = acquired(stage, &mut surface)?;
+    let mut taken = vec![again];
+    while taken.len() < usize::try_from(surface.case_bound()).unwrap_or(0) {
+        match surface.acquire(stage.device, NanoDuration(0)) {
+            Ok(Some(image)) => taken.push(image),
+            _ => break,
+        }
+    }
+    let same = taken.first().map(SurfaceImage::case) == Some(first);
+    Ok(seen(&[u8::from(same), HELD]))
+}
+
+/// An image of a chain recreated since: refused by its generation, never presented.
+pub(super) fn chain_passed_is_refused(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let target = output(stage, [SIDE, SIDE], FORMAT, TextureUsage::COPY_SOURCE)?;
+    let mut surface = surface(stage, &desc(stage))?;
+    let image = acquired(stage, &mut surface)?;
+    surface
+        .recreate(stage.device, [SIDE, SIDE])
+        .map_err(|error| CaseFailure::refused("the chain is recreated", error))?;
+    let refused = surface
+        .present(stage.device, FrameIndex(1), target, image, None, None)
+        .map(drop);
+    Ok(seen(&[code_byte(refused)]))
+}
+
+/// Outputs without the use of a source of copies, of another format, of another size: each
+/// refused by its code, the image held and taken back at the next acquisition.
+pub(super) fn output_is_checked(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let no_source = output(stage, [SIDE, SIDE], FORMAT, TextureUsage::SHADER_READ)?;
+    let other_format = output(
+        stage,
+        [SIDE, SIDE],
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::COPY_SOURCE,
+    )?;
+    let other_size = output(
+        stage,
+        [SIDE / 2, SIDE / 2],
+        FORMAT,
+        TextureUsage::COPY_SOURCE,
+    )?;
+    let mut surface = surface(stage, &desc(stage))?;
+    let mut outcome = Vec::new();
+    for target in [no_source, other_format, other_size] {
+        let image = acquired(stage, &mut surface)?;
+        let case = image.case();
+        let refused = surface
+            .present(stage.device, FrameIndex(1), target, image, None, None)
+            .map(drop);
+        outcome.push(code_byte(refused));
+        let again = acquired(stage, &mut surface)?;
+        outcome.push(u8::from(again.case() == case));
+    }
+    Ok(seen(&outcome))
+}
+
+/// A number of images and a mode asked at the creation: kept, or refused by their name
+/// (`gpu.path_blocked` naming `surface_images` or `present_mode_at_creation`).
+pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let asked = SurfaceDesc {
+        images: NonZeroU32::new(CHAIN_IMAGES),
+        present_mode: Some(PresentMode::Fifo),
+        ..desc(stage)
+    };
+    let held = match stage
+        .device
+        .create_surface(SurfaceTarget::Offscreen, &asked)
+    {
+        Ok(surface) => surface.case_bound() == CHAIN_IMAGES,
+        Err(GpuError::PathBlocked { capability, .. }) => {
+            capability == "surface_images" || capability == "present_mode_at_creation"
+        }
+        Err(error) => {
+            return Err(CaseFailure::refused(
+                "images and a mode are kept or refused by their name",
+                error,
+            ));
+        }
+    };
+    Ok(seen(&[u8::from(held)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::conformance::{ConformanceCase, play};
+    use crate::model::error::codes;
+    use crate::retire::tests::device;
+
+    /// Fixed (test): the patience of a case on the reference.
+    const PATIENCE: Duration = Duration::from_secs(5);
+
+    /// What `case` sees on the reference: exactly `expected`.
+    fn sees(case: ConformanceCase, expected: &[u8]) {
+        let device = device(&DeviceOptions::default());
+        assert_eq!(
+            play(&device, case, PATIENCE),
+            seen(expected),
+            "{}",
+            case.name()
+        );
+    }
+
+    /// The byte of the refusal `error`.
+    fn byte_of(error: GpuError) -> u8 {
+        code_byte(Err(error))
+    }
+
+    #[test]
+    fn an_offscreen_surface_presents_with_its_times() {
+        sees(ConformanceCase::SurfacePresentsWithItsTimes, &[HELD; 4]);
+    }
+
+    #[test]
+    fn an_image_let_go_comes_back() {
+        sees(ConformanceCase::SurfaceImageLetGoComesBack, &[HELD, HELD]);
+    }
+
+    #[test]
+    fn an_image_of_a_chain_passed_is_refused() {
+        let stale = byte_of(GpuError::StaleHandle { object: "image" });
+        sees(
+            ConformanceCase::SurfaceImageOfAChainPassedIsRefused,
+            &[stale],
+        );
+        assert_ne!(stale, 0);
+    }
+
+    #[test]
+    fn an_output_is_checked_before_its_copy() {
+        let usage = byte_of(GpuError::UsageMismatch { what: "an output" });
+        let bounds = byte_of(GpuError::OutOfBounds { what: "an output" });
+        assert_ne!(usage, bounds);
+        assert_eq!(
+            GpuError::OutOfBounds { what: "" }.code(),
+            codes::OUT_OF_BOUNDS
+        );
+        sees(
+            ConformanceCase::SurfaceOutputIsChecked,
+            &[usage, HELD, usage, HELD, bounds, HELD],
+        );
+    }
+
+    #[test]
+    fn images_and_mode_kept_or_refused_by_name() {
+        sees(ConformanceCase::SurfaceImagesAndModeAtCreation, &[HELD]);
+    }
+}
