@@ -263,7 +263,8 @@ pub(crate) struct ImageWork {
     pub(crate) blocks: BlockOutput<ImageBlock>,
     /// Per native queue, the list of the batches the submission hands to the realization.
     pub(crate) lists: Box<[AtomicRefCell<BatchList>]>,
-    /// Whether the image in progress is refused: nothing of it is submitted.
+    /// Whether the image in progress is refused: what it neither submitted nor deposited is
+    /// discarded; the lists of its other queues submitted or deposited run.
     refused: AtomicBool,
     /// The code of the first refusal of the image in progress, for the journal.
     refusal: AtomicRefCell<Option<ErrorCode>>,
@@ -414,7 +415,8 @@ impl ImageWork {
         self.discard_list(device, list);
     }
 
-    /// Marks the image in progress refused by `code`: nothing of it is submitted.
+    /// Marks the image in progress refused by `code` (see `refused`), its first code kept for
+    /// the journal.
     pub(crate) fn refuse(&self, code: ErrorCode) {
         // Relaxed: read by the submission after the node, which the graph orders.
         self.refused.store(true, Ordering::Relaxed);
@@ -440,7 +442,7 @@ impl ImageWork {
         journal!(
             warn,
             GPU_CHANNEL,
-            "an image refused by {}: its batches not submitted yet were discarded ({} images refused since the opening)",
+            "an image refused by {}: what it had neither submitted nor deposited was discarded, the lists of its other queues already submitted or deposited run ({} images refused since the opening)",
             code,
             count
         );
