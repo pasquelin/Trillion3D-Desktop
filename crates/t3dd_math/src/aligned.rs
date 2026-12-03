@@ -279,9 +279,10 @@ impl Affine {
         let rows = rows.map(|row| row.map(|value| value * scale));
         let t = self.0.translation.to_array();
         let moved = rows.map(|row| -(row[0] * t[0] + row[1] * t[1] + row[2] * t[2]));
-        let column = |c: usize| glam::Vec3A::new(rows[0][c], rows[1][c], rows[2][c]);
+        let [x_axis, y_axis, z_axis] =
+            core::array::from_fn(|c| glam::Vec3A::new(rows[0][c], rows[1][c], rows[2][c]));
         Self(glam::Affine3A {
-            matrix3: glam::Mat3A::from_cols(column(0), column(1), column(2)),
+            matrix3: glam::Mat3A::from_cols(x_axis, y_axis, z_axis),
             translation: glam::Vec3A::from_array(moved),
         })
     }
