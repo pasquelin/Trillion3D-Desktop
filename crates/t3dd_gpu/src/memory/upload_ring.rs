@@ -67,6 +67,10 @@ const GIVEN: u8 = 5;
 /// Fixed (format): the bits of the state in the word of a region, its low byte; the number of
 /// its last lease takes the 56 bits above.
 const STATE_BITS: u32 = u8::BITS;
+/// Fixed (structure): the sizes a growth under the budget measures at most, below the size
+/// wanted: the room shared by the regions, then once again less what the realization added to
+/// the bytes of that buffer.
+const GROWTH_TRIES: u32 = 2;
 
 /// The word of a region in `state` under the lease `number`; 0 for a region never leased.
 pub(crate) fn region_word(state: u8, number: u64) -> u64 {
@@ -850,7 +854,9 @@ impl GpuDevice {
 
     /// The size of region the ring grows to from `current` towards `wanted` under `room`, the
     /// bytes left under the critical threshold: `wanted` when its buffer holds there, else the
-    /// largest that holds on steps of `step`; 0 when none above `current` holds.
+    /// largest that holds on steps of `step` — the room shared by the regions, then, when the
+    /// realization adds to the bytes of that buffer (a page, a header), once more less what it
+    /// added; 0 when none above `current` holds.
     ///
     /// # Errors
     ///
@@ -863,21 +869,31 @@ impl GpuDevice {
         step: u64,
     ) -> Result<u64, (u64, GpuError)> {
         let ring = &self.objects.upload;
-        let fits = |bytes: u64| {
+        let regions = ring.region_count().max(1);
+        let footprint = |bytes: u64| {
             self.backend_ref()
                 .footprint(ResourceDesc::Buffer(&ring.buffer_desc(bytes)))
-                .map(|footprint| footprint.bytes < room)
+                .map(|footprint| footprint.bytes)
                 .map_err(|error| (bytes, error))
         };
-        if fits(wanted)? {
+        if footprint(wanted)? < room {
             return Ok(wanted);
         }
-        let most = room.saturating_sub(1) / ring.region_count().max(1) / step * step;
-        Ok(if most > current && fits(most)? {
-            most
-        } else {
-            0
-        })
+        // The largest size whose buffer, `added` bytes past its own, stays under the room.
+        let most =
+            |added: u64| room.saturating_sub(1).saturating_sub(added) / regions / step * step;
+        let mut size = most(0);
+        for _ in 0..GROWTH_TRIES {
+            if size <= current {
+                break;
+            }
+            let taken = footprint(size)?;
+            if taken < room {
+                return Ok(size);
+            }
+            size = most(taken.saturating_sub(size.saturating_mul(regions)));
+        }
+        Ok(0)
     }
 
     /// Gives back the buffer the ring left, once the realization says every queue passed it,
@@ -1401,6 +1417,30 @@ mod tests {
         assert_eq!(ring.region_bytes(), grown);
         assert_eq!(ring.growth_held(), 1);
         assert!(wanted > grown);
+    }
+
+    #[test]
+    fn a_growth_takes_the_largest_size_whose_footprint_holds() {
+        use crate::retire::tests::device_with_budget_in_pages;
+
+        /// Fixed (test): the page the footprints of the device are rounded up to.
+        const PAGE: u64 = 1 << 16;
+        static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX >> 8);
+        let device = device_with_budget_in_pages(&BUDGET, PAGE);
+        device.serve_objects();
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        let regions = u64::from(ring.regions() + ring.background_regions());
+        // Room for regions about twice as large, a quarter of a page past whole pages: the room
+        // shared by the regions makes a buffer one page too large once rounded up; less what
+        // the rounding added, it holds.
+        wants_four_times(&device);
+        leave_room(&device, &BUDGET, regions * set * 2 + PAGE / 4);
+        device.serve_upload_ring(false);
+        let grown = ring.region_bytes();
+        assert!(grown > set && grown < set * 2, "{set} grew to {grown}");
+        assert_eq!(ring.growth_held(), 0);
     }
 
     #[test]

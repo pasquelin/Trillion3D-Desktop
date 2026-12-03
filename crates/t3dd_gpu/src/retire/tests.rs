@@ -687,6 +687,19 @@ pub(crate) fn device_with_budget(budget: &'static AtomicU64) -> GpuDevice {
     )
 }
 
+/// A device of the reference backend with the default options whose budget is read from
+/// `budget`, which a test moves, and whose footprints are rounded up to `page` bytes, as a
+/// realization that adds to the bytes of a buffer may.
+pub(crate) fn device_with_budget_in_pages(budget: &'static AtomicU64, page: u64) -> GpuDevice {
+    device_on(
+        Box::new(Probe {
+            align: page,
+            ..budget_read_from(budget)
+        }),
+        &DeviceOptions::default(),
+    )
+}
+
 /// A device of the reference backend opened with `options`, and the count of the calls of
 /// `encode` it receives.
 pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
