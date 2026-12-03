@@ -3,7 +3,8 @@
 //!
 //! Under macOS, in the full screen of the green button, the system shows the title bar of the
 //! window in a window of its own that slides down when the pointer reaches the top of the screen.
-//! Four functions keep the header of the window whole instead:
+//! Four functions keep the header of the window whole instead, and a fifth leaves the full screen
+//! as the menu of the system does:
 //!
 //! - [`read_menu_band`] reads, and writes nothing, what the band of the menu bar is made of: the
 //!   room the system leaves above the window, the height of the menu bar shown, the one the main
@@ -17,7 +18,10 @@
 //!   ([`GiveBackPlan`]) orders it (a head dropped without it does the same, without a plan, and
 //!   takes no window off the screen);
 //! - [`show_full_screen_signs`] puts close and zoom in relief, or out of it: their signs show while
-//!   the pointer is over the group.
+//!   the pointer is over the group;
+//! - [`leave_full_screen`] sends the window the message of the menu and of the keys that leaves the
+//!   full screen, only while it is in it, so that an exit asked by a command ends, for winit, with
+//!   the animation of the system.
 //!
 //! The module reads, writes and reads back; it computes nothing. Where the buttons go, what is
 //! hidden, what counts as held and what the head keeps are said by the plan of the caller, which
@@ -37,7 +41,7 @@
 //! Under UIKit, a view answers [`HeadAnswer::NotFullScreen`], touching nothing.
 
 use objc2::MainThreadMarker;
-use raw_window_handle::{RawWindowHandle, WindowHandle};
+use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
 
 use crate::BridgeError;
 use crate::window_buttons::{BUTTONS, PAIR_PARTS, RectPt};
@@ -689,6 +693,59 @@ pub fn release_full_screen_head(
     {
         let _ = plan;
         match head.never {}
+    }
+}
+
+/// Leaves the full screen of the system of `window` by the message of the menu and of the keys of
+/// AppKit (presentation.md 16.17 (d), « Quand »): if the style of the window has the full screen,
+/// `toggleFullScreen` sent to it, and `true`; otherwise nothing, and `false` (sent out of the full
+/// screen, the message would enter it). An exit so asked is one of AppKit: winit says the window
+/// out of the full screen only at the end of its animation. A view without a window, and a view of
+/// UIKit, answer `false`, touching nothing. Three messages (the window of the view, its style, the
+/// message), no allocation.
+///
+/// Refused, before any message: a handle of another kind than AppKit or UIKit, or a view of
+/// another class (`gpu.surface.window_kind_unsupported`).
+pub fn leave_full_screen(
+    window: &WindowHandle<'_>,
+    main: MainThreadMarker,
+) -> Result<bool, BridgeError> {
+    let _ = main;
+    leave_by_kind(window.as_raw(), |handle| {
+        #[cfg(target_os = "macos")]
+        {
+            let view = appkit_view(view_of(handle.ns_view, window))?;
+            Ok(view.window().is_some_and(|window| {
+                let full_screen = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+                if full_screen {
+                    window.toggleFullScreen(None);
+                }
+                full_screen
+            }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = handle;
+            Ok(false)
+        }
+    })
+}
+
+/// The kind of the handle of [`leave_full_screen`], before any message: AppKit runs `appkit`,
+/// UIKit answers `false`, any other kind is refused (`gpu.surface.window_kind_unsupported`).
+fn leave_by_kind(
+    raw: RawWindowHandle,
+    appkit: impl FnOnce(AppKitWindowHandle) -> Result<bool, BridgeError>,
+) -> Result<bool, BridgeError> {
+    match raw {
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(handle) => appkit(handle),
+        #[cfg(not(target_os = "macos"))]
+        RawWindowHandle::UiKit(_) => {
+            let _ = appkit;
+            Ok(false)
+        }
+        _ => Err(BridgeError::WindowKindUnsupported),
     }
 }
 
@@ -1527,10 +1584,12 @@ impl HeadSide for AppKitHead<'_> {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use core::ptr::NonNull;
     use std::cell::Cell;
     use std::rc::Rc;
 
     use objc2::runtime::NSObject;
+    use raw_window_handle::{UiKitWindowHandle, WebWindowHandle};
 
     use super::*;
 
@@ -2464,6 +2523,38 @@ mod tests {
             );
             assert_eq!(answer.content_in, ContentIn::OurWindow);
         }
+    }
+
+    /// presentation.md 16.17 (f) 9, its part of the kind of the window: a handle of another kind
+    /// than AppKit (the web; UIKit, under macOS) is refused, `gpu.surface.window_kind_unsupported`,
+    /// before any message: the part of AppKit, which sends them, never runs; a handle of AppKit
+    /// runs it. Red if the refusal is removed.
+    #[test]
+    fn leave_full_screen_refuses_another_kind_before_any_message() {
+        let ran = Cell::new(false);
+        let appkit_part = |_| {
+            ran.set(true);
+            Ok(true)
+        };
+        let others = [
+            RawWindowHandle::Web(WebWindowHandle::new(1)),
+            RawWindowHandle::UiKit(UiKitWindowHandle::new(NonNull::dangling())),
+        ];
+        for other in others {
+            let answer = leave_by_kind(other, appkit_part);
+            assert_eq!(
+                answer.map_err(BridgeError::code),
+                Err("gpu.surface.window_kind_unsupported"),
+                "{other:?} not refused"
+            );
+            assert!(!ran.get(), "a message sent for {other:?}");
+        }
+        let appkit = RawWindowHandle::AppKit(AppKitWindowHandle::new(NonNull::dangling()));
+        assert_eq!(leave_by_kind(appkit, appkit_part), Ok(true));
+        assert!(
+            ran.get(),
+            "the part of AppKit not run for a handle of AppKit"
+        );
     }
 
     /// The factory refuses: `Unheld { FactoryRefused }`, the plan never asked, nothing written.
