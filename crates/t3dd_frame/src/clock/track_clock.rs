@@ -168,6 +168,9 @@ impl ExternalBeats {
 pub struct TrackClock {
     anchor: RateAnchor,
     real: RealAnchor,
+    /// The real instant the next step is due at, kept: computed again only when the lot
+    /// returns, at a new anchor, and when the speed or the rate changes, never at a wake of
+    /// the conductor (DEC-080).
     next_due_at: Nanos,
     step: SimStep,
     step_mode: StepMode,
@@ -263,14 +266,6 @@ impl TrackClock {
     #[inline]
     pub fn dropped(&self) -> DropTotals {
         self.dropped
-    }
-
-    /// The real instant the next step is due at, kept: computed again only when the lot
-    /// returns, at a new anchor, and when the speed or the rate changes, never at a wake of
-    /// the conductor (DEC-080).
-    #[inline]
-    pub fn next_due_at(&self) -> Nanos {
-        self.next_due_at
     }
 
     /// Computes again the instant the next step is due at: after the next step, the real
@@ -536,11 +531,6 @@ impl TrackClock {
     /// counted from the next one.
     pub fn set_external_source(&mut self, source: Rate) {
         self.external = Some(ExternalBeats::new(source));
-    }
-
-    /// The external source is gone: the track no longer counts beats.
-    pub fn clear_external_source(&mut self) {
-        self.external = None;
     }
 
     /// A beat of the external source: its image number when the source gives one, its rank
@@ -892,7 +882,7 @@ mod tests {
         );
         let kept = |clock: &TrackClock, after: &str| {
             assert_eq!(
-                clock.next_due_at(),
+                clock.next_due_at,
                 clock.due_at(clock.next_tick()),
                 "{after}"
             );
