@@ -46,7 +46,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{BatchKind, BatchList, EncodeReport, NativeBatch};
 use crate::device::GpuDevice;
-use crate::encode::{ENCODED_AGAIN, KeptNote, add};
+use crate::encode::{ENCODED_AGAIN, KeptNote, add, give_encoding_back, note_wait, queue_at};
 use crate::memory::upload_ring::BackgroundRegion;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
@@ -420,7 +420,7 @@ impl GpuDevice {
             let Some(list) = list.as_mut().filter(|list| !list.holds_nothing()) else {
                 continue;
             };
-            let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+            let queue = queue_at(queue);
             on_main |= queue == main;
             // What was deposited on the queue before goes first.
             self.drain_deposits(queue);
@@ -494,21 +494,13 @@ impl GpuDevice {
                 (queue, cursor),
                 Some(block.saturating_sub(first)),
             );
-            if batch.is_empty() {
-                continue;
-            }
-            if let Err(batch) = list.push(batch) {
-                work.refuse(codes::TABLE_FULL);
-                work.discard_list(self, list);
-                if let Err(batch) = list.push(batch) {
-                    drop(batch);
-                }
+            if !batch.is_empty() {
+                work.push_or_discard(self, list, batch, Some(codes::TABLE_FULL));
             }
         }
         for (rank, (list, cursor)) in lists.iter_mut().zip(next.iter_mut()).enumerate() {
             if let Some(list) = list.as_mut() {
-                let queue = NativeQueue(u32::try_from(rank).unwrap_or(u32::MAX));
-                self.push_noted(list, notes, (queue, cursor), None);
+                self.push_noted(list, notes, (queue_at(rank), cursor), None);
             }
         }
     }
@@ -536,12 +528,7 @@ impl GpuDevice {
                 work.refuse(codes::USAGE_MISMATCH);
                 continue;
             };
-            if list.push_kept(&form).is_err() {
-                work.refuse(codes::TABLE_FULL);
-                work.discard_list(self, list);
-                // An empty list takes it: its entries hold every part.
-                let _ = list.push_kept(&form);
-            }
+            work.push_kept_or_discard(self, list, &form, Some(codes::TABLE_FULL));
         }
     }
 
@@ -630,7 +617,7 @@ impl GpuDevice {
         }; QueueRole::COUNT];
         let mut count = 0;
         for (queue, value) in values.iter().enumerate() {
-            let queue = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+            let queue = queue_at(queue);
             if queue == main {
                 continue;
             }
@@ -767,7 +754,7 @@ impl GpuDevice {
     /// Drains the deposits of every native queue: the service point, before it serves.
     pub(crate) fn drain_every_queue(&self) {
         for queue in 0..self.background.queues.len() {
-            self.drain_deposits(NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX)));
+            self.drain_deposits(queue_at(queue));
         }
     }
 
@@ -807,7 +794,7 @@ impl GpuDevice {
     /// served, which may have held a token.
     pub(crate) fn reread_every_queue(&self) {
         for queue in 0..self.background.queues.len() {
-            self.reread_after_token(NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX)));
+            self.reread_after_token(queue_at(queue));
         }
     }
 
@@ -961,7 +948,7 @@ impl GpuDevice {
             return Some(count);
         }
         for (rank, deposits) in self.background.queues.iter().enumerate() {
-            let queue = NativeQueue(u32::try_from(rank).unwrap_or(u32::MAX));
+            let queue = queue_at(rank);
             if case_roles & queue_bit(queue) == 0 {
                 continue;
             }
@@ -1198,16 +1185,14 @@ impl GpuDevice {
                     submitted,
                 });
             }
-            let held = native.get_mut(..count).unwrap_or(&mut []);
-            if let Some(wait) = held.iter_mut().find(|wait| wait.queue == on) {
-                wait.value = wait.value.max(point.value);
-            } else if let Some(wait) = native.get_mut(count) {
-                *wait = NativeWait {
+            count = note_wait(
+                &mut native,
+                count,
+                NativeWait {
                     queue: on,
                     value: point.value,
-                };
-                count += 1;
-            }
+                },
+            );
         }
         Ok((native, count))
     }
@@ -1350,13 +1335,6 @@ impl GpuDevice {
 /// The bit of `queue` in a word of queues; none past the bits of the word.
 fn queue_bit(queue: NativeQueue) -> u32 {
     1_u32.checked_shl(queue.0).unwrap_or(0)
-}
-
-/// Gives back the right to encode `tapes`, nothing encoded.
-fn give_encoding_back(tapes: &[&CommandTape]) {
-    for tape in tapes {
-        tape.give_encoding_back();
-    }
 }
 
 /// Says in the journal, channel `gpu`, the commands `what` (an image, a background submission)

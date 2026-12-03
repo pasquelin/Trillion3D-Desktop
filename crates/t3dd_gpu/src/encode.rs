@@ -168,22 +168,49 @@ impl ImageTapes {
                 if value == 0 || native == queue {
                     continue;
                 }
-                let held = out.get(..written).unwrap_or(&[]);
-                if let Some(at) = held.iter().position(|wait| wait.queue == native) {
-                    if let Some(wait) = out.get_mut(at) {
-                        wait.value = wait.value.max(value);
-                    }
-                } else if let Some(wait) = out.get_mut(written) {
-                    *wait = NativeWait {
+                written = note_wait(
+                    out,
+                    written,
+                    NativeWait {
                         queue: native,
                         value,
-                    };
-                    written += 1;
-                }
+                    },
+                );
             }
         }
         written
     }
+}
+
+/// Notes `wait` in `waits`, whose first `count` are held: the highest value per native queue.
+/// The count after it.
+pub(crate) fn note_wait(
+    waits: &mut [NativeWait; QueueRole::COUNT],
+    count: usize,
+    wait: NativeWait,
+) -> usize {
+    let held = waits.get_mut(..count).unwrap_or(&mut []);
+    if let Some(same) = held.iter_mut().find(|noted| noted.queue == wait.queue) {
+        same.value = same.value.max(wait.value);
+        count
+    } else if let Some(free) = waits.get_mut(count) {
+        *free = wait;
+        count + 1
+    } else {
+        count
+    }
+}
+
+/// Gives back the right to encode `tapes`, nothing encoded.
+pub(crate) fn give_encoding_back(tapes: &[&CommandTape]) {
+    for tape in tapes {
+        tape.give_encoding_back();
+    }
+}
+
+/// The native queue of rank `rank` among the queues of a device.
+pub(crate) fn queue_at(rank: usize) -> NativeQueue {
+    NativeQueue(u32::try_from(rank).unwrap_or(u32::MAX))
 }
 
 /// A block of an image (§3.10 points 2 and 3): its batch, the ranks in the image of its first
@@ -345,12 +372,46 @@ impl ImageWork {
         };
         // By its slot: a round that never reached its submission may have let its tape go.
         let form = KeptBatch::new(note.slot, note.queue);
-        if list.push_kept(&form).is_err() {
-            self.discard_list(device, &mut list);
-            // An empty list takes it: its entries hold every part.
-            let _ = list.push_kept(&form);
-        }
+        self.push_kept_or_discard(device, &mut list, &form, None);
         true
+    }
+
+    /// Pushes `batch` into `list`. A full list is first noted as the refusal `full` of the
+    /// image when given, then discarded, and takes it empty.
+    pub(crate) fn push_or_discard(
+        &self,
+        device: &GpuDevice,
+        list: &mut BatchList,
+        batch: NativeBatch,
+        full: Option<ErrorCode>,
+    ) {
+        if let Err(batch) = list.push(batch) {
+            if let Some(code) = full {
+                self.refuse(code);
+            }
+            self.discard_list(device, list);
+            if let Err(batch) = list.push(batch) {
+                drop(batch);
+            }
+        }
+    }
+
+    /// Pushes the kept form `form` into `list`, as `push_or_discard` pushes a batch: an empty
+    /// list takes it, its entries holding every part.
+    pub(crate) fn push_kept_or_discard(
+        &self,
+        device: &GpuDevice,
+        list: &mut BatchList,
+        form: &KeptBatch,
+        full: Option<ErrorCode>,
+    ) {
+        if list.push_kept(form).is_err() {
+            if let Some(code) = full {
+                self.refuse(code);
+            }
+            self.discard_list(device, list);
+            let _ = list.push_kept(form);
+        }
     }
 
     /// Marks the image in progress refused by `code`: nothing of it is submitted.
@@ -462,12 +523,7 @@ impl ImageWork {
             drop(batch);
             return;
         };
-        if let Err(batch) = list.push(batch) {
-            self.discard_list(device, &mut list);
-            if let Err(batch) = list.push(batch) {
-                drop(batch);
-            }
-        }
+        self.push_or_discard(device, &mut list, batch, None);
     }
 
     /// The plan of the encoding: throws what a round before left, then shares the tapes in
@@ -657,7 +713,7 @@ impl ImageWork {
                 if block >= end.load(Ordering::Relaxed) {
                     continue;
                 }
-                let native = NativeQueue(u32::try_from(queue).unwrap_or(u32::MAX));
+                let native = queue_at(queue);
                 let written = self.blocks.write(block, |case| {
                     let first = widen(case.first);
                     let last = widen(case.last);
@@ -671,7 +727,7 @@ impl ImageWork {
                                 .encode(run, &handles, part, &mut case.batch);
                         if report.refused.is_some() {
                             // Nothing encoded: the retry encodes them as the first time.
-                            run.iter().for_each(|tape| tape.give_encoding_back());
+                            give_encoding_back(run);
                         }
                         add(&mut case.report, &report);
                     };
