@@ -247,14 +247,7 @@ impl NumberField {
                 Intent::None
             }
             Event::Down(point, mods) if rect.contains(point) => {
-                self.before = self.value;
-                self.press = Some(Press {
-                    from: point.0,
-                    base: point.0,
-                    base_value: self.value,
-                    dragging: false,
-                    shift: mods.shift,
-                });
+                self.press_at(point.0, mods.shift);
                 Intent::None
             }
             Event::Move(point, _) => {
@@ -293,6 +286,19 @@ impl NumberField {
             }
             _ => Intent::None,
         }
+    }
+
+    /// A press goes down at `x` (`shift` held): the gesture starts from the value shown, the one
+    /// writing of a press of the field and of its box.
+    fn press_at(&mut self, x: f32, shift: bool) {
+        self.before = self.value;
+        self.press = Some(Press {
+            from: x,
+            base: x,
+            base_value: self.value,
+            dragging: false,
+            shift,
+        });
     }
 
     /// The value shown.
@@ -363,14 +369,7 @@ impl NumberField {
         }
         match event {
             Event::Down(point, mods) if rect.contains(point) => {
-                self.before = self.value;
-                self.press = Some(Press {
-                    from: point.0,
-                    base: point.0,
-                    base_value: self.value,
-                    dragging: false,
-                    shift: mods.shift,
-                });
+                self.press_at(point.0, mods.shift);
                 Intent::None
             }
             Event::Move(point, mods) => {

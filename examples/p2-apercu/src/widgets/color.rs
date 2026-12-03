@@ -210,15 +210,9 @@ impl ColorField {
             return (rect, Rect::new(rect.right(), rect.y, 0, rect.h), None);
         }
         let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-        let reset = self.default.map(|_| {
-            let side = look.control_inline;
-            Rect::new(
-                rect.right() - side,
-                rect.y + (rect.h - side) / 2,
-                side,
-                side,
-            )
-        });
+        let reset = self
+            .default
+            .map(|_| rect.square_at_end(look.control_inline));
         let hex_x = swatch.right() + look.gap;
         let hex_end = reset.map_or(rect.right(), |reset| reset.x - look.gap);
         (
@@ -470,17 +464,6 @@ impl ColorField {
         if self.disabled {
             return ColorIntent::None;
         }
-        self.field_event(event, rect, look, text)
-    }
-
-    /// Takes `event` for the field at `rect`, its picker closed.
-    fn field_event(
-        &mut self,
-        event: Event<'_>,
-        rect: Rect,
-        look: &Look,
-        text: &Text,
-    ) -> ColorIntent {
         let (swatch, hex_rect, reset) = self.parts(look, rect);
         if let (Some(reset_rect), Some(default)) = (reset, self.default)
             && event.is_pointer()

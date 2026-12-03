@@ -183,10 +183,11 @@ impl VectorField {
     /// The letter and the field of each value side by side in `rect`, a gap between two columns
     /// and between a letter and its field.
     fn columns(look: &Look, rect: Rect) -> [(Rect, Rect); AXES] {
-        let width = (rect.w - 2 * look.gap) / 3;
+        let axes = AXES as i64;
+        let width = (rect.w - (axes - 1) * look.gap) / axes;
         let letter = look.letter_slot.0;
-        let column = |index: i64| {
-            let x = rect.x + index * (width + look.gap);
+        std::array::from_fn(|index| {
+            let x = rect.x + index as i64 * (width + look.gap);
             (
                 Rect::new(x, rect.y, letter, rect.h),
                 Rect::new(
@@ -196,8 +197,7 @@ impl VectorField {
                     rect.h,
                 ),
             )
-        };
-        [column(0), column(1), column(2)]
+        })
     }
 
     /// The parts folded in `rect`: the letters and the values, the link at `lock` if any.
@@ -238,15 +238,7 @@ impl VectorField {
 
     /// The parts in `rect`, out of a line: the values, and the link at the end.
     fn parts(&self, look: &Look, rect: Rect) -> Parts {
-        let lock = self.lock.map(|_| {
-            let side = look.control_inline;
-            Rect::new(
-                rect.right() - side,
-                rect.y + (rect.h - side) / 2,
-                side,
-                side,
-            )
-        });
+        let lock = self.lock.map(|_| rect.square_at_end(look.control_inline));
         let room = lock.map_or(rect.w, |lock| rect.w - lock.w - look.gap);
         Self::folded(
             look,
@@ -315,11 +307,7 @@ impl VectorField {
 
     /// The values shown.
     pub(crate) fn values(&self) -> [f64; AXES] {
-        [
-            self.fields[0].value(),
-            self.fields[1].value(),
-            self.fields[2].value(),
-        ]
+        self.fields.each_ref().map(NumberField::value)
     }
 
     /// Shows `values` (from the caller), in the fields not being used.

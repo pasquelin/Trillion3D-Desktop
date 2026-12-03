@@ -145,11 +145,10 @@ impl TextField {
         let words = self.edit.text();
         let line = text.line_height(style).max(1) as f32;
         let row = ((point.1 - inner.y as f32) / line).floor().max(0.0) as usize + self.top_line;
-        let (_, (start, end)) = shown_lines(text, style, words, inner.w)
-            .enumerate()
-            .take_while(|(index, _)| *index <= row)
+        let (start, end) = shown_lines(text, style, words, inner.w)
+            .take(row.saturating_add(1))
             .last()
-            .unwrap_or((0, (0, 0)));
+            .unwrap_or((0, 0));
         start + text.nearest(style, &words[start..end], point.0 - inner.x as f32)
     }
 
@@ -503,8 +502,11 @@ impl TextField {
         let rows = usize::try_from(inner.h / line).unwrap_or(0).max(1);
         let words = self.edit.text();
         let (caret, (from, to)) = self.edit.caret_and_range();
-        let (caret_line, _) = line_holding(shown_lines(text, style, words, inner.w), caret);
-        if self.editing {
+        // The line of the caret, only while edited: a field at rest lays its lines once.
+        let caret_line = self
+            .editing
+            .then(|| line_holding(shown_lines(text, style, words, inner.w), caret).0);
+        if let Some(caret_line) = caret_line {
             self.top_line = self
                 .top_line
                 .clamp((caret_line + 1).saturating_sub(rows), caret_line);
@@ -527,7 +529,7 @@ impl TextField {
                 canvas.fill(left, top, right - left, line, look.accent_soft);
             }
             text.draw(canvas, (inner.x, top), style, ink, &words[start..end]);
-            if self.editing && index == caret_line {
+            if caret_line == Some(index) {
                 let x = inner.x + text.width(style, &words[start..caret.max(start)]);
                 canvas.fill(x, top, look.edge, line, look.text);
             }

@@ -243,6 +243,16 @@ impl Rect {
         self.y + self.h
     }
 
+    /// The square of side `side` at its end, centred down: a button at the end of a field.
+    pub(crate) const fn square_at_end(&self, side: i64) -> Self {
+        Self::new(
+            self.right() - side,
+            self.y + (self.h - side) / 2,
+            side,
+            side,
+        )
+    }
+
     /// Moved the least to lie inside `bounds`: its start kept when it is larger than them.
     pub(crate) fn kept_within(self, bounds: Self) -> Self {
         Self {
