@@ -371,8 +371,9 @@ struct Kept {
 
 impl Kept {
     /// Keeps `item`, the item of `line`, among the rows that hold keys: those the session plays
-    /// with the keys of `shortcuts`, given now, and those the table writes keys beside, `fixed`
-    /// ([`accelerator`]), which the item holds already.
+    /// with the keys of `shortcuts`, given now to the item made with none, only when there are
+    /// some; and those the table writes keys beside, `fixed` ([`accelerator`]), which the item
+    /// holds already.
     fn keys_of(
         &mut self,
         (line, item): (&'static Line, RowItem),
@@ -380,9 +381,12 @@ impl Kept {
         shortcuts: &Shortcuts,
     ) -> Result<(), muda::Error> {
         if session_plays(line) {
-            let keys = held_accelerator(line, shortcuts);
-            item.hold(keys.clone())?;
-            self.played.push((line, item, keys));
+            let mut shown = None;
+            if let Some(write) = keys_to_write(&mut shown, held_accelerator(line, shortcuts), true)
+            {
+                item.hold(write)?;
+            }
+            self.played.push((line, item, shown));
         } else if let Some(keys) = fixed {
             self.fixed.push((item, keys));
         }
@@ -918,6 +922,15 @@ mod tests {
         );
         assert_eq!(keys_to_write(&mut shown, given, true), None);
         assert_eq!(keys_to_write(&mut shown, None, true), Some(None), "emptied");
+    }
+
+    /// A row the session plays is made with no key ([`Kept::keys_of`]): it is given keys only
+    /// when it has some.
+    #[test]
+    fn a_row_made_with_no_key_is_given_keys_only_when_it_has_some() {
+        let mut shown = None;
+        assert_eq!(keys_to_write(&mut shown, None::<char>, true), None, "none");
+        assert_eq!(keys_to_write(&mut shown, Some('i'), true), Some(Some('i')));
     }
 
     /// The rows the session does not play keep the keys the table writes beside them with
