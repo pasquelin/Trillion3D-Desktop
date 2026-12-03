@@ -38,12 +38,23 @@ pub(crate) fn track_pages(default: bool) -> bool {
 /// Whether the computer is set to bring the thumb to the spot pressed on a track, if it is set.
 #[cfg(target_os = "macos")]
 fn system_jumps_to_spot() -> Option<bool> {
-    let key = objc2_foundation::NSString::from_str("AppleScrollerPagingBehavior");
+    system_value("AppleScrollerPagingBehavior", |defaults, key| {
+        defaults.boolForKey(key)
+    })
+}
+
+/// The setting `key` of the computer, if it is set, as `read` takes it from its settings.
+#[cfg(target_os = "macos")]
+fn system_value<T>(
+    key: &str,
+    read: impl FnOnce(&objc2_foundation::NSUserDefaults, &objc2_foundation::NSString) -> T,
+) -> Option<T> {
+    let key = objc2_foundation::NSString::from_str(key);
     let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
     defaults
         .objectForKey(&key)
         .is_some()
-        .then(|| defaults.boolForKey(&key))
+        .then(|| read(&defaults, &key))
 }
 
 /// Whether the computer is set to bring the thumb to the spot pressed: none read here.
@@ -71,12 +82,9 @@ fn interval_of(seconds: Option<f64>, default: u64) -> u64 {
 /// The interval of a double click the computer is set to, in seconds, if it is set.
 #[cfg(target_os = "macos")]
 fn system_double_click() -> Option<f64> {
-    let key = objc2_foundation::NSString::from_str("com.apple.mouse.doubleClickThreshold");
-    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
-    defaults
-        .objectForKey(&key)
-        .is_some()
-        .then(|| defaults.doubleForKey(&key))
+    system_value("com.apple.mouse.doubleClickThreshold", |defaults, key| {
+        defaults.doubleForKey(key)
+    })
 }
 
 /// The interval of a double click the computer is set to: none read here.

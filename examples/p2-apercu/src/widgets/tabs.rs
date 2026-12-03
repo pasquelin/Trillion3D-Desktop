@@ -309,7 +309,8 @@ impl TabStrip {
                 Some((index, _)) => TabIntent::Menu(index, (point.0 as i64, point.1 as i64)),
                 None => TabIntent::None,
             },
-            // The pointer gone from the window: nothing stays pressed nor lit.
+            // The pointer gone from the window, or the window no longer active: nothing stays
+            // pressed nor lit.
             Event::FocusLost => {
                 self.down = None;
                 self.hover = None;

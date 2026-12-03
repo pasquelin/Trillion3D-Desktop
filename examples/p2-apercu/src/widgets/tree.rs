@@ -751,7 +751,6 @@ impl ScrolledTree {
         if chosen {
             paint::chosen_line(canvas, look, line);
         }
-        let quiet = if chosen { look.text } else { look.muted };
         for (column, (head, span)) in columns.iter().zip(spans).enumerate().skip(1) {
             let Some(span) = span.filter(|(_, width)| *width > 0) else {
                 continue;
@@ -760,8 +759,8 @@ impl ScrolledTree {
                 canvas,
                 (text, look),
                 (line, span),
-                (branches.cell(index, column), quiet),
-                (false, head.numeric),
+                branches.cell(index, column),
+                (false, head.numeric, chosen),
             );
         }
     }

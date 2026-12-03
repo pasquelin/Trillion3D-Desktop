@@ -393,10 +393,7 @@ impl SurfaceHost {
         (gpu, main, look): (&mut Gpu, MainThreadMarker, &widgets::Look),
         draw: impl FnOnce(&mut Canvas, (i64, i64)),
     ) -> Result<(), String> {
-        let Some(shown) = self.shown else {
-            return Ok(());
-        };
-        let Some((pane, _)) = self.pane.as_mut() else {
+        let (Some(shown), Some((pane, _))) = (self.shown, self.pane.as_mut()) else {
             return Ok(());
         };
         pane.begin(gpu, main)?;

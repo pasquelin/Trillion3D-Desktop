@@ -208,7 +208,7 @@ pub(crate) fn bubble_frame(canvas: &mut Canvas, look: &Look, rect: Rect) {
 
 /// The radius of the corners of what floats: a bubble of help's when `bubble`, every other
 /// surface's otherwise; its frame and its shadow share it.
-pub(crate) const fn corners(look: &Look, bubble: bool) -> i64 {
+const fn corners(look: &Look, bubble: bool) -> i64 {
     if bubble {
         look.radius_middle
     } else {

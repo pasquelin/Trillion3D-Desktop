@@ -305,11 +305,6 @@ impl Table {
         if self.scroll.event(event, look, body, rows.content()) {
             return TableIntent::None;
         }
-        // The bar bounded the place within the same content and height.
-        let rows = Rows {
-            offset: self.scroll.offset,
-            ..rows
-        };
         if let Some(sort) = self.head.event(event, head, columns) {
             return TableIntent::Sort(sort);
         }
@@ -368,20 +363,16 @@ impl Table {
             if chosen {
                 paint::chosen_line(canvas, look, line);
             }
-            // The quiet ink of the other columns reads in the color of text on the row chosen.
-            let quiet = if chosen { look.text } else { look.muted };
             for (index, (column, span)) in columns.iter().zip(&spans).enumerate() {
                 let Some(span) = *span else {
                     continue;
                 };
-                let first = index == 0;
-                let ink = if first { look.text } else { quiet };
                 draw_cell(
                     canvas,
                     (text, look),
                     (line, span),
-                    (cells.cell(row, index), ink),
-                    (first, column.numeric),
+                    cells.cell(row, index),
+                    (index == 0, column.numeric, chosen),
                 );
             }
         }
@@ -390,17 +381,23 @@ impl Table {
     }
 }
 
-/// Draws `value` in `ink` in the cell at `span` (its left and its width) of the line at `line`,
-/// inside the padding of a field, cut with an ellipsis: the first column in the style of a row,
-/// the others in that of a menu, a number in figures of one width set at the end of its cell.
-/// One drawing for every cell of a table and of a tree under columns.
+/// Draws `value` in the cell at `span` (its left and its width) of the line at `line`, inside the
+/// padding of a field, cut with an ellipsis: the first column in the style of a row and the color
+/// of text, the others in that of a menu and quiet unless the row is `chosen`, a number in figures
+/// of one width set at the end of its cell. One drawing for every cell of a table and of a tree
+/// under columns.
 pub(super) fn draw_cell(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
     (line, (left, width)): (Rect, (i64, i64)),
-    (value, ink): (&str, Pixel),
-    (first, numeric): (bool, bool),
+    value: &str,
+    (first, numeric, chosen): (bool, bool, bool),
 ) {
+    let ink = if first || chosen {
+        look.text
+    } else {
+        look.muted
+    };
     let style = if first {
         Style::Row
     } else if numeric {
