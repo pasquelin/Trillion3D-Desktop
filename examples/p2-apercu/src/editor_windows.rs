@@ -401,6 +401,8 @@ enum Face {
     Modules {
         search: FieldFace,
         switches: [Toggle; MODULE_COUNT],
+        /// The scroll of the list: a thumb dragged moves it, the bar's face unchanged.
+        offset: i64,
         bar: ScrollBar,
     },
     NewDocument {
@@ -428,6 +430,7 @@ impl Content {
             Self::Modules {
                 search,
                 switches,
+                offset,
                 bar,
                 ..
             } => Face::Modules {
@@ -435,6 +438,7 @@ impl Content {
                 switches: std::array::from_fn(|place| {
                     switches.get(place).copied().unwrap_or_default()
                 }),
+                offset: *offset,
                 bar: *bar,
             },
             Self::NewDocument {
@@ -1168,18 +1172,7 @@ impl EditorWindow {
                 }
                 let content: i64 = shown.iter().map(|place| heights[*place]).sum();
                 let view = layout.list;
-                match event {
-                    Event::Wheel(point, down) if view.contains(point) => {
-                        *offset = within(*offset + down as i64, content, view.h);
-                    }
-                    _ => {
-                        if let Intent::Scrolled(place) =
-                            bar.event(event, look, view, (content as f64, *offset as f64))
-                        {
-                            *offset = place as i64;
-                        }
-                    }
-                }
+                scroll_list(event, look, (view, content), (offset, bar));
                 let mut y = view.y - *offset;
                 for place in shown.iter().copied() {
                     let row = Rect::new(view.x, y, view.w, heights[place]);
@@ -1746,6 +1739,28 @@ fn pointer_in(event: Event<'_>, rect: Rect) -> bool {
     }
 }
 
+/// Takes `event` for a list at `view` of `content` pixels, scrolled by `offset` and its `bar`: the
+/// wheel over it and the thumb of its bar, pressed or dragged, move `offset`.
+fn scroll_list(
+    event: Event<'_>,
+    look: &Look,
+    (view, content): (Rect, i64),
+    (offset, bar): (&mut i64, &mut ScrollBar),
+) {
+    match event {
+        Event::Wheel(point, down) if view.contains(point) => {
+            *offset = within(*offset + down as i64, content, view.h);
+        }
+        _ => {
+            if let Intent::Scrolled(place) =
+                bar.event(event, look, view, (content as f64, *offset as f64))
+            {
+                *offset = place as i64;
+            }
+        }
+    }
+}
+
 /// `offset` kept within a view `height` high of `content` pixels.
 fn within(offset: i64, content: i64, height: i64) -> i64 {
     offset.min((content - height).max(0)).max(0)
@@ -2022,6 +2037,45 @@ mod tests {
         let face = content.face();
         let pressed = Event::Down((10.0, 10.0), Mods::NONE);
         assert!(draws_again(pressed, face, face), "a press draws again");
+    }
+
+    /// The thumb of the bar of the modules dragged scrolls the list as it moves: each move that
+    /// scrolls draws the window again, before the button is let go.
+    #[test]
+    fn the_list_of_the_modules_follows_the_thumb_of_its_bar_while_it_is_dragged() {
+        use super::{Content, Event, Rect, ScrollBar, Toggle, draws_again, scroll_list};
+        use crate::widgets::{Look, Mods};
+        let look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 300, 200);
+        let content = 2_000;
+        let mut window = Content::Modules {
+            search: super::TextField::new(super::FieldKind::Search, "", 64),
+            shown: Vec::new(),
+            switches: vec![Toggle::default(); 1],
+            captions: Vec::new(),
+            offset: 0,
+            bar: ScrollBar::default(),
+        };
+        let (_, width, _) = look.scroll_thumb;
+        let x = (view.right() - look.scroll_inset - width / 2) as f32;
+        let top = (view.y + look.scroll_inset) as f32;
+        let mut moved = |event: Event<'_>| {
+            let before = window.face();
+            let Content::Modules { offset, bar, .. } = &mut window else {
+                panic!("the modules")
+            };
+            let from = *offset;
+            scroll_list(event, &look, (view, content), (offset, bar));
+            let scrolled = *offset != from;
+            (scrolled, draws_again(event, before, window.face()))
+        };
+        let _ = moved(Event::Down((x, top + 2.0), Mods::NONE));
+        let _ = moved(Event::Move((x, top + 10.0), Mods::NONE));
+        for down in [20.0, 40.0, 60.0] {
+            let (scrolled, drawn) = moved(Event::Move((x, top + down), Mods::NONE));
+            assert!(scrolled, "the thumb dragged to {down} scrolls");
+            assert!(drawn, "the list scrolled to {down} is drawn again");
+        }
     }
 
     /// A window lays its parts out again only when what they follow changed: the same size,
