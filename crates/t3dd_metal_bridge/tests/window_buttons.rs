@@ -1225,24 +1225,64 @@ mod apple {
             }
         }
 
-        /// The stop of presentation.md 16.17 (h) (5): red if winit never said the window out, if
-        /// the mask still said full screen at that « out », or if the « out » came at the turn the
-        /// mask lost the full screen (the « out » would no longer be the end).
-        fn out_after_the_mask(&self) -> Result<(), String> {
-            let (out_turn, _, lost_by_then) = self.winit_out.ok_or("winit never said the exit")?;
-            check(lost_by_then, || {
-                "stop (h) (5): the mask still said full screen at the « out » of winit".to_owned()
-            })?;
-            check(
-                self.mask_lost
-                    .is_some_and(|(lost_turn, _)| lost_turn != out_turn),
-                || {
-                    format!(
-                        "stop (h) (5): the « out » of winit came at the turn the mask lost the full \
-                         screen (turn {out_turn})"
-                    )
-                },
-            )
+        /// The faults of the exit itself in presentation.md 16.17 (f) 1, each judged whatever the
+        /// others gave, since (f) and (g) share their posed fault: (f) a call made in the
+        /// transition; the stop of (h) (5) ([`ExitSeen::out_after_the_mask`]); (g) the three
+        /// buttons, the window and they still, more than [`TOLERANCE`] from `placed_before`, their
+        /// place read before the entry, or one of them out of our window.
+        fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
+            let mut faults: Vec<String> = check(self.in_transition.is_empty(), || {
+                format!(
+                    "(f) called in the transition (turn, call): {:?}",
+                    self.in_transition
+                )
+            })
+            .err()
+            .into_iter()
+            .collect();
+            faults.extend(self.out_after_the_mask());
+            faults.extend(match self.buttons.last() {
+                None => Some("(g) the buttons never read after F35".to_owned()),
+                Some((_, _, at_the_end)) => {
+                    check(at_the_end.in_ours && at_the_end.near(placed_before), || {
+                        format!(
+                            "(g) the buttons are not at their place from before the entry: \
+                             {at_the_end:?}, where {placed_before:?} was read"
+                        )
+                    })
+                    .err()
+                }
+            });
+            faults
+        }
+
+        /// The stop of presentation.md 16.17 (h) (5), each of its branches judged: red if winit
+        /// never said the window out, if the mask still said full screen at that « out », or if
+        /// the « out » came at the turn the mask lost the full screen (the « out » would no longer
+        /// be the end).
+        fn out_after_the_mask(&self) -> Vec<String> {
+            let Some((out_turn, _, lost_by_then)) = self.winit_out else {
+                return vec!["winit never said the exit".to_owned()];
+            };
+            [
+                check(lost_by_then, || {
+                    "stop (h) (5): the mask still said full screen at the « out » of winit"
+                        .to_owned()
+                }),
+                check(
+                    self.mask_lost
+                        .is_some_and(|(lost_turn, _)| lost_turn != out_turn),
+                    || {
+                        format!(
+                            "stop (h) (5): the « out » of winit came at the turn the mask lost \
+                             the full screen (turn {out_turn})"
+                        )
+                    },
+                ),
+            ]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect()
         }
     }
 
@@ -2916,7 +2956,8 @@ mod apple {
     /// place read before the entry, or out of our window (its posed fault: the same as (f)); and,
     /// in every exit, if the mask still said full screen at the « out » of winit, or if that
     /// « out » came at the turn the mask lost the full screen (the stop of 16.17 (h) (5)). Every
-    /// case runs; their faults are given together. Notes: what the giving back answered, each
+    /// case runs, and every judgment of a case after its exit, so that (g) is judged on the posed
+    /// fault (f) shares with it; their faults are given together. Notes: what the giving back answered, each
     /// `Unheld` of the exit, the turns of winit and of the mask, and their times; the place of the
     /// buttons of AppKit, the one F35 gave before the entry, and each change of it from F35 to the
     /// stillness, with its turn and its time since the « out ».
@@ -2995,40 +3036,34 @@ mod apple {
              stillness (turn, time since the « out », place) {:?}",
             exit_seen.buttons
         );
-        check(exit_seen.in_transition.is_empty(), || {
-            format!(
-                "called in the transition (turn, call): {:?}",
-                exit_seen.in_transition
-            )
-        })?;
-        exit_seen.out_after_the_mask()?;
-        let (_, _, at_the_end) = exit_seen
-            .buttons
-            .last()
-            .ok_or("the buttons never read after F35")?;
-        check(
-            at_the_end.in_ours && at_the_end.near(&placed_before),
-            || {
-                format!(
-                    "(g) the buttons are not at their place from before the entry: {at_the_end:?}, \
-                 where {placed_before:?} was read"
-                )
-            },
-        )?;
+        // Every case judged, its faults given together: the posed fault of (g) is the one of (f).
+        let mut faults = exit_seen.faults(&placed_before);
         let seen = actions.map(|action| seen_acting_as(main, action, &made.appkit));
-        check(
-            seen.iter()
-                .all(|found| found.len() == 1 && found.iter().all(|(ours, _)| *ours)),
-            || {
-                format!(
-                    "two sets of buttons seen, or one out of our window (ours, frame): {seen:?}"
-                )
-            },
-        )?;
-        let left_made = buttons_in_content(&made.appkit)?.len();
-        check(left_made == 0, || {
-            format!("{left_made} buttons made left in the content view after the exit")
-        })?;
+        faults.extend(
+            check(
+                seen.iter()
+                    .all(|found| found.len() == 1 && found.iter().all(|(ours, _)| *ours)),
+                || {
+                    format!(
+                        "two sets of buttons seen, or one out of our window (ours, frame): \
+                         {seen:?}"
+                    )
+                },
+            )
+            .err(),
+        );
+        faults.extend(
+            buttons_in_content(&made.appkit)
+                .and_then(|left_made| {
+                    check(left_made.is_empty(), || {
+                        format!(
+                            "{} buttons made left in the content view after the exit",
+                            left_made.len()
+                        )
+                    })
+                })
+                .err(),
+        );
         let known = bar.map_or_else(Vec::new, |(window, content)| {
             vec![
                 ("the window of the bar held", window.load()),
@@ -3038,14 +3073,23 @@ mod apple {
                 ),
             ]
         });
-        let over = windows_over_the_buttons(main, &made.appkit, &known)?;
-        check(over.is_empty(), || {
-            format!("other windows seen over the buttons: {over:?}")
-        })?;
+        faults.extend(
+            windows_over_the_buttons(main, &made.appkit, &known)
+                .and_then(|over| {
+                    check(over.is_empty(), || {
+                        format!("other windows seen over the buttons: {over:?}")
+                    })
+                })
+                .err(),
+        );
         let after = made.appkit.frame();
-        check(same_frame(after, before), || {
-            format!("the frame after the exit is {after:?}, where {before:?} was left")
-        })
+        faults.extend(
+            check(same_frame(after, before), || {
+                format!("the frame after the exit is {after:?}, where {before:?} was left")
+            })
+            .err(),
+        );
+        check(faults.is_empty(), || faults.join(", "))
     }
 
     /// The window of the bar a head holds, as the test reads it in full screen before the head
