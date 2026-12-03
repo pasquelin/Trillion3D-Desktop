@@ -6,7 +6,7 @@
 use std::sync::{Arc, Weak};
 
 use t3dd_base::HasErrorCode;
-use t3dd_ecs::{Resource, ResourceSet};
+use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -113,6 +113,78 @@ pub(crate) struct GpuStatus {
     pub(crate) os_version: String,
     /// The retirement of the objects of the device, read on it at the call.
     pub(crate) retire: RetireStatus,
+    /// The encoding of the images of the device, read on it at the call.
+    pub(crate) encode: EncodeStatus,
+    /// The kept forms of the device, read on it at the call.
+    pub(crate) kept: KeptStatus,
+}
+
+/// The kept forms of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.kept_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct KeptStatus {
+    /// The kept forms the realization refused for its kept reservoir empty
+    /// (`gpu.pool_exhausted`), since the opening; a refusal for a table full does not count
+    /// here; 0 without a device.
+    pub(crate) pools_empty: u64,
+}
+
+/// The encoding of the images of the device, as `gpu.status` says it.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.encode_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EncodeStatus {
+    /// The commands the images skipped at their encoding since the opening, by reason; those
+    /// skipped for a resource not resident yet are counted with the residency.
+    pub(crate) skipped: SkippedCommands,
+    /// The kept tapes encoded in an image instead of resubmitted since the opening (no part,
+    /// no form, a form refused, past the budget of closures): a still scene reads it unchanged.
+    pub(crate) kept_reencoded: u64,
+}
+
+/// The commands skipped at their encoding since the opening, by reason; 0 without a device.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.skipped_commands", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SkippedCommands {
+    /// Naming an object whose handle is gone (`gpu.stale_handle`).
+    pub(crate) stale_handle: u64,
+    /// Naming an object destroyed (`gpu.use_after_destroy`).
+    pub(crate) use_after_destroy: u64,
+    /// At fault, each refused by its own code, said in the journal (channel `gpu`); an image
+    /// tape that names a background region counts here.
+    pub(crate) faulty: u64,
+    /// Asking an operation the realization does not encode (`gpu.path_blocked`).
+    pub(crate) path_blocked: u64,
+}
+
+/// What `encode` of `gpu.status` says of `device` now.
+pub(crate) fn encode_status_of(device: &GpuDevice) -> EncodeStatus {
+    // In the order of `SkipReason::ALL`.
+    let [
+        stale_handle,
+        use_after_destroy,
+        _not_resident,
+        faulty,
+        path_blocked,
+    ] = device.image.skipped();
+    EncodeStatus {
+        skipped: SkippedCommands {
+            stale_handle,
+            use_after_destroy,
+            faulty,
+            path_blocked,
+        },
+        kept_reencoded: device.image.kept_reencoded(),
+    }
+}
+
+/// What `kept` of `gpu.status` says of `device` now: one atomic load.
+pub(crate) fn kept_status_of(device: &GpuDevice) -> KeptStatus {
+    KeptStatus {
+        pools_empty: device.kept_pools_empty(),
+    }
 }
 
 /// The retirement of the objects of the device, as `gpu.status` says it.
@@ -276,6 +348,9 @@ pub(crate) struct Asked {
     /// the sum of their bytes given back, and the blocks the last one saw refused (each trim
     /// takes again every block refused before it); nothing when there was none.
     pub(crate) trims: TrimReport,
+    /// Whether a trim asked the upload ring back to the size of its setting: the service point
+    /// takes it once the ring changed.
+    pub(crate) ring_trim: bool,
 }
 
 /// The state of the module `gpu`, as its commands read it: what the device and the adapters
@@ -293,6 +368,23 @@ pub(crate) struct GpuState {
     /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
     #[reflect(skip)]
     device: Option<Weak<GpuDevice>>,
+}
+
+/// The device of the module `gpu` in `world`, for code outside the layer that needs it off the
+/// frame (a tool, an editor, what builds the graph of an image): a copy of the weak reference the
+/// state of the module holds. `None` when `world` holds no state of the module (not installed,
+/// or stopped) or when the host opens no device (`gpu.headless = none`); `gpu.status` says why.
+/// One read of a resource of the world and one copy of a weak reference; never on the path of an
+/// image.
+///
+/// The module alone owns the device, and this reference keeps nothing alive. A tool upgrades it
+/// for one step of its work and lets the strong reference go at the end of that step; it lets it
+/// go before every service point it serves and before the stop of the host, then upgrades it
+/// again: a service point may take the module down (a panic), and a device the tool still held
+/// would stay open past the end of its module, closed on the tool's thread instead of its
+/// watcher's. A reference that no longer upgrades says the device closed.
+pub fn module_device(world: &World) -> Option<Weak<GpuDevice>> {
+    world.resource::<GpuState>().ok()?.device.clone()
 }
 
 /// Why the state reaches no device.
@@ -351,6 +443,8 @@ impl GpuState {
                 }),
                 os_version: os_version_text(opened.os_version),
                 retire: RetireStatus::default(),
+                encode: EncodeStatus::default(),
+                kept: KeptStatus::default(),
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -362,6 +456,7 @@ impl GpuState {
                 reread: 0,
                 requester: Some(requester),
                 trims: TrimReport::default(),
+                ring_trim: false,
             },
             device: Some(Arc::downgrade(device)),
         }
@@ -386,6 +481,8 @@ impl GpuState {
             Ok(device) => {
                 let mut status = self.status.clone();
                 status.retire.waiting_on_views = device.waiting_on_views();
+                status.encode = encode_status_of(&device);
+                status.kept = kept_status_of(&device);
                 status
             }
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {

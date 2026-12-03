@@ -1,0 +1,188 @@
+//! The test of the example: it runs whole into a folder of its own, and the file it wrote is read
+//! back.
+
+use super::*;
+use t3dd_tasks::{Family, ThreadKind};
+use t3dd_topology::ThreadClass;
+
+/// Fixed (structure): a test pattern small enough to run fast, its two sides apart, and of more
+/// than one cell of the checker each.
+const SIZE: [u32; 2] = [48, 32];
+
+/// Fixed (structure): the bound of each wait of the test, the default of `gpu.wait.max_ms`: only
+/// a hang reaches it.
+const TEST_WAIT_MS: u64 = 10_000;
+
+/// Fixed (format): `CLEAR_COLOUR` as `rgba8_unorm` writes it.
+const CLEARED_TEXEL: [u8; 4] = [0, 0, 0, u8::MAX];
+
+/// The texels the file holds: the test pattern of `size`, its middle part cleared.
+fn expected(size: [u32; 2]) -> Vec<u8> {
+    let mut texels = test_pattern(size);
+    let ([left, top], [width, height]) = cleared_part(size);
+    for y in top..top + height {
+        for x in left..left + width {
+            let at = usize::try_from((y * size[0] + x) * TEXEL_BYTES).unwrap_or(usize::MAX);
+            if let Some(texel) = texels.get_mut(at..at + CLEARED_TEXEL.len()) {
+                texel.copy_from_slice(&CLEARED_TEXEL);
+            }
+        }
+    }
+    texels
+}
+
+#[test]
+fn the_example_writes_its_test_pattern() -> Outcome {
+    let project =
+        std::env::temp_dir().join(format!("p2-image-d-essai-project-{}", std::process::id()));
+    let options = Options {
+        project: project.clone(),
+        file: DEFAULT_FILE.to_owned(),
+        size: SIZE,
+        wait_ms: TEST_WAIT_MS,
+        lease_attempts: DEFAULT_LEASE_ATTEMPTS,
+        look_pause_ms: DEFAULT_LOOK_PAUSE_MS,
+        prepare_warn_ms: DEFAULT_PREPARE_WARN_MS,
+    };
+    let report = run(&options);
+    let file = std::fs::read(project.join(DEFAULT_FILE));
+    // Nothing is left on the machine, whatever the outcome.
+    let _ = std::fs::remove_dir_all(&project);
+    let report = report?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
+    let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let frame = reader.next_frame(&mut image)?;
+    image.truncate(frame.buffer_size());
+    assert_eq!((frame.width, frame.height), (SIZE[0], SIZE[1]));
+    assert!(image == expected(SIZE), "the file holds the test pattern");
+    // The example let the device go before each service point it served, and after the stop of
+    // the host the reference it took no longer upgrades.
+    assert_eq!(report.most_owners_at_service, 1);
+    assert!(report.closed_after_stop);
+    Ok(())
+}
+
+#[test]
+fn a_path_is_one_string_of_the_arguments() {
+    assert_eq!(json_text("captures/a.png"), "captures/a.png");
+    assert_eq!(
+        json_text("a\\b\"c\nd"),
+        "a\\\\b\\\"c\\u000ad",
+        "a backslash, a quote and a line break escaped"
+    );
+}
+
+#[test]
+fn a_size_the_device_cannot_take_is_refused_before_the_pattern() {
+    // A pattern of 4 × 4 texels takes 64 bytes.
+    assert_eq!(size_fits([4, 4], 4, 64), Ok(()));
+    assert!(size_fits([5, 1], 4, 64).is_err(), "a side past the texture");
+    assert!(size_fits([4, 4], 4, 63).is_err(), "past the region");
+    // Past what 64 bits count: refused, never wrapped.
+    assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, u64::MAX).is_err());
+}
+
+#[test]
+fn the_service_of_the_example_is_never_left_idle() -> Outcome {
+    let scheduler = start_scheduler(&read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES))?;
+    let service: Vec<ThreadClass> = scheduler
+        .thread_list()
+        .iter()
+        .filter(|record| record.kind == ThreadKind::Worker(Family::Service))
+        .map(|record| record.requested)
+        .collect();
+    scheduler.stop();
+    // The jobs the example waits for run there: the class of a tool, never the idle one.
+    assert!(!service.is_empty(), "the scheduler has service workers");
+    assert!(
+        !service.contains(&ThreadClass::Idle),
+        "the service workers of the example ask {service:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_default_folder_is_the_one_of_the_person() {
+    let temporary = std::env::temp_dir();
+    // Named after the person, the same at each launch: a second launch writes over the first.
+    assert_eq!(
+        project_of(Some("ana")),
+        temporary.join(format!("{DEFAULT_PROJECT}-ana"))
+    );
+    assert_eq!(default_project(), default_project());
+    assert!(default_project().starts_with(&temporary));
+    assert_ne!(
+        default_project(),
+        temporary.join(format!("{DEFAULT_PROJECT}-{}", std::process::id())),
+        "never a folder of the launch alone"
+    );
+    // Without a name it can use, the fixed name.
+    let fixed = temporary.join(DEFAULT_PROJECT);
+    assert_eq!(project_of(None), fixed);
+    assert_eq!(project_of(Some("")), fixed);
+    assert_eq!(project_of(Some("../ana")), fixed);
+}
+
+#[test]
+fn the_options_are_read_and_refused_by_name() {
+    let parsed = |line: &[&str]| Options::parse(line.iter().map(|word| (*word).to_owned()));
+    assert_eq!(
+        parsed(&["--size", "3x2", "--file", "a.png"])
+            .map(|options| options.map(|options| (options.size, options.file))),
+        Ok(Some(([3, 2], "a.png".to_owned())))
+    );
+    assert_eq!(parsed(&["--help"]), Ok(None));
+    // By default, the folder of the person in the temporary folder of the system, never the
+    // repository; each value of the behaviour of the example at its default.
+    assert_eq!(
+        parsed(&[]).map(|options| options.map(|o| (
+            o.project,
+            o.lease_attempts,
+            o.look_pause_ms,
+            o.prepare_warn_ms
+        ))),
+        Ok(Some((
+            default_project(),
+            DEFAULT_LEASE_ATTEMPTS,
+            DEFAULT_LOOK_PAUSE_MS,
+            DEFAULT_PREPARE_WARN_MS
+        )))
+    );
+    assert!(parsed(&["--size", "0x2"]).is_err());
+    assert!(parsed(&["--wait-ms"]).is_err());
+    // A wait the device would refuse is refused here, before any work.
+    let most = WatchOptions::default().wait_max_ms().unwrap_or(0);
+    let past = (u64::from(most) + 1).to_string();
+    assert_eq!(
+        parsed(&["--wait-ms", &most.to_string()]).map(|options| options.map(|o| o.wait_ms)),
+        Ok(Some(u64::from(most)))
+    );
+    assert!(parsed(&["--wait-ms", &past]).is_err());
+    assert!(parsed(&["--colour", "red"]).is_err());
+    // The values of the behaviour of the example, each an option.
+    assert_eq!(
+        parsed(&[
+            "--lease-attempts",
+            "3",
+            "--look-pause-ms",
+            "2",
+            "--prepare-warn-ms",
+            "250"
+        ])
+        .map(|options| options.map(|o| (
+            o.lease_attempts,
+            o.look_pause_ms,
+            o.prepare_warn_ms
+        ))),
+        Ok(Some((3, 2, 250)))
+    );
+    assert!(parsed(&["--lease-attempts", "many"]).is_err());
+    // Zero is refused by name: no region asked, or a core turned during the waits.
+    let refused = |option: &str| {
+        parsed(&[option, "0"])
+            .err()
+            .is_some_and(|text| text.starts_with(option))
+    };
+    assert!(refused("--lease-attempts"));
+    assert!(refused("--look-pause-ms"));
+}

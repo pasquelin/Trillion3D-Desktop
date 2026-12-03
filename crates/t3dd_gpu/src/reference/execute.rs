@@ -1,0 +1,2262 @@
+//! The part of the contract of a device of the reference backend that encodes, submits, waits
+//! and reads back.
+//!
+//! **The shapes.** One entry per rank of native object, reserved at the opening: the
+//! generation, the sort, the bytes and, for a texture, its extent, levels, layers, samples,
+//! format and usage, in atomic words, written by the creation before the layer publishes the
+//! handle, and its generation cleared when the object is released. The creation clears the
+//! generation first, writes the words, then publishes the new generation; a reading takes the
+//! generation, the words, a fence and the generation again, and serves only when both give the
+//! generation of the command. The execution reads the shape of an object whose content it
+//! touches under the lock of that content, never before. The content of a buffer or
+//! a texture is born, at zero, at the first command executed that touches it, in the place of
+//! its rank, and set back to zero at the first command of a new generation: neither the
+//! creation nor the release of an object allocates.
+//!
+//! **The batches.** Per native queue, `gpu.pools.max_per_queue` cases for the background
+//! batches and `gpu.images_in_flight_capacity` × `gpu.pools.max_per_queue` for the batches of
+//! the images, each a buffer of words that keeps its capacity from one use to the next.
+//! `encode` copies the commands of its block there, each handle resolved to the rank and the
+//! generation of its native object, and skips what it cannot execute; `submit` executes them
+//! in order, reads the generation of each object again, and skips and counts a command whose
+//! object was released since its encoding, never an execution on an object released; the
+//! queue reaches the value at the end of `submit`, unless a test holds it.
+//!
+//! **The kept forms.** `gpu.kept.max_tapes` cases of words, reserved at the opening, named by
+//! native slots whose ranks follow those of the objects: `encode_kept` encodes a tape there as
+//! `encode` does, and notes every object it names; `verify_kept`, at the plan, reads the
+//! generation and the mark of retirement of each again, and refuses the form (`Stale`) when one
+//! is released or retiring. `submit` runs a kept entry among its batches, at its place, without
+//! checking it again, and notes the value on its case: a command whose object was released
+//! since is skipped and counted, as in a batch. `retire` and `release` of the device lead a
+//! slot of a kept form here: retired, it is given back once its queue reached the value of its
+//! last resubmission. The mark of retirement of an object is noted here when the device
+//! retires it.
+//!
+//! **The wait** of the watcher thread sleeps until a value it armed is reached or its
+//! deadline passed: the thread that waits is kept in a box of one place, and a value reached
+//! wakes it.
+
+use core::num::{NonZeroU32, NonZeroUsize};
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use t3dd_base::NanoDuration;
+use t3dd_collections::BoundedQueue;
+
+use crate::backend::objects::{
+    CreateRequest, NativeQueue, NativeSlot, NativeWait, NotYet, Released,
+};
+use crate::backend::submit::{
+    BatchKind, BatchList, EncodeReport, KeptBatch, KeptStale, NativeBatch, ReadRingId, SkipReason,
+    SlotRead, SubmitBackend, WaitOutcome,
+};
+use crate::handle_table::{HandleTable, Resolved};
+use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
+use crate::model::error::GpuError;
+use crate::queue::QueueRole;
+use crate::reference::open::ReferenceDevice;
+use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
+use crate::reference::retire::ReferenceObjects;
+use crate::retire::widen;
+use crate::tape::format::{
+    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
+    PLACE_FIELDS, ReadKind, WordSink, header, read_header,
+};
+use crate::tape::recorder::CommandTape;
+
+/// Fixed (format): why the reference skips a command it does not execute.
+const NOT_TRACED: &str = "the reference traces nothing: it executes copies, fills and clears";
+/// Fixed (format): why the reference skips a render pass on a target of several samples.
+const SINGLE_SAMPLE: &str = "the reference executes single-sample targets";
+/// Fixed (format): the word a fill repeats is aligned on its bytes.
+const FILL_ALIGN: u64 = 4;
+/// Fixed (format): the most a channel of eight bits holds.
+const UNORM8_MAX: f32 = 255.0;
+/// Fixed (format): an indirect batch reads words: its count is one word of 32 bits, its
+/// records are made of words.
+const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
+/// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
+const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
+/// Fixed (structure): the kinds of batch, image and background, each its own free cases on
+/// every native queue.
+const BATCH_KINDS: usize = 2;
+
+/// The sort of a native object, as its shape says it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+enum Sort {
+    /// Nothing noted: not a buffer nor a texture, or released.
+    None,
+    Buffer,
+    Texture,
+}
+
+/// The shape of the native object of one rank, in atomic words.
+#[derive(Debug, Default)]
+struct ShapeCell {
+    /// Its generation; 0 for none.
+    generation: AtomicU32,
+    /// The generation of the occupant retired, its mark of retirement; 0 for none.
+    retiring: AtomicU32,
+    sort: AtomicU32,
+    bytes: AtomicU64,
+    usage: AtomicU32,
+    width: AtomicU32,
+    height: AtomicU32,
+    mips: AtomicU32,
+    layers: AtomicU32,
+    samples: AtomicU32,
+    format: AtomicU32,
+}
+
+/// The shape of a native object, read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Shape {
+    sort: Sort,
+    bytes: u64,
+    usage: u32,
+    width: u32,
+    height: u32,
+    mips: u32,
+    layers: u32,
+    samples: u32,
+    format: TextureFormat,
+}
+
+impl Shape {
+    /// The bytes of a texel.
+    fn texel(&self) -> u64 {
+        self.format.texel_bytes()
+    }
+
+    /// The width and the height of the level `mip`.
+    fn level(&self, mip: u32) -> (u32, u32) {
+        let side = |extent: u32| extent.checked_shr(mip).unwrap_or(0).max(1);
+        (side(self.width), side(self.height))
+    }
+
+    /// The offset of the texel `(x, y)` of the level `mip` of the layer `layer`: layer by
+    /// layer, each its levels in order, each its rows.
+    fn texel_at(&self, mip: u32, layer: u32, x: u32, y: u32) -> u64 {
+        let per_level = |level: u32| {
+            let (width, height) = self.level(level);
+            u64::from(width) * u64::from(height) * self.texel()
+        };
+        let layer_bytes: u64 = (0..self.mips.min(u32::BITS)).map(per_level).sum();
+        let before: u64 = (0..mip).map(per_level).sum();
+        let (width, _) = self.level(mip);
+        u64::from(layer) * layer_bytes
+            + before
+            + (u64::from(y) * u64::from(width) + u64::from(x)) * self.texel()
+    }
+
+    /// The offsets of `rows` rows from the texel `[mip, layer, x, y]`, one after the other:
+    /// the first offset computed once, each next one a row of its level further.
+    fn rows_from(self, place: [u32; PLACE_FIELDS], rows: u32) -> impl Iterator<Item = u64> + Clone {
+        let [mip, layer, x, y] = place;
+        let first = self.texel_at(mip, layer, x, y);
+        let pitch = u64::from(self.level(mip).0) * self.texel();
+        (0..u64::from(rows)).map(move |row| first + row * pitch)
+    }
+
+    /// Whether a copy may read it: `COPY_SOURCE` in the usage of its sort.
+    fn copies_from(&self) -> bool {
+        match self.sort {
+            Sort::Buffer => self.usage & BufferUsage::COPY_SOURCE.bits() != 0,
+            Sort::Texture => self.usage & TextureUsage::COPY_SOURCE.bits() != 0,
+            Sort::None => false,
+        }
+    }
+
+    /// Whether a copy may write it: `COPY_DESTINATION` in the usage of its sort.
+    fn copies_into(&self) -> bool {
+        match self.sort {
+            Sort::Buffer => self.usage & BufferUsage::COPY_DESTINATION.bits() != 0,
+            Sort::Texture => self.usage & TextureUsage::COPY_DESTINATION.bits() != 0,
+            Sort::None => false,
+        }
+    }
+
+    /// Whether an indirect batch may read its arguments or its count in it: a buffer with
+    /// `INDIRECT`.
+    fn read_indirect(&self) -> bool {
+        self.sort == Sort::Buffer && self.usage & BufferUsage::INDIRECT.bits() != 0
+    }
+
+    /// Whether `extent` texels from `place` lie in the texture, one sample each.
+    fn holds(&self, place: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
+        let [mip, layer, x, y] = place;
+        let (width, height) = self.level(mip);
+        self.sort == Sort::Texture
+            && self.samples == 1
+            && mip < self.mips
+            && layer < self.layers
+            && u64::from(x) + u64::from(extent[0]) <= u64::from(width)
+            && u64::from(y) + u64::from(extent[1]) <= u64::from(height)
+    }
+}
+
+/// The content of one rank, under its lock, and whether that lock was taken since the bytes of
+/// the rank were last given back.
+#[derive(Debug, Default)]
+struct ContentCell {
+    used: AtomicBool,
+    content: Mutex<Content>,
+}
+
+/// The content of one rank: born at zero at the first command that touches it.
+#[derive(Debug, Default)]
+struct Content {
+    generation: u32,
+    bytes: Vec<u8>,
+}
+
+impl Content {
+    /// Its bytes for the occupant of `generation` of `bytes` bytes, set to zero when the
+    /// occupant changed.
+    fn of(&mut self, generation: u32, bytes: u64) -> &mut [u8] {
+        let len = usize::try_from(bytes).unwrap_or(usize::MAX);
+        if self.generation != generation || self.bytes.len() != len {
+            self.bytes.clear();
+            self.bytes.resize(len, 0);
+            self.generation = generation;
+        }
+        &mut self.bytes
+    }
+}
+
+/// A case of a batch: its generation, whether a batch holds it, its words, and the head of the
+/// chain of the cases of reading back it writes (§3.13).
+#[derive(Debug)]
+struct BatchCase {
+    generation: NonZeroU32,
+    filled: bool,
+    words: CaseWords,
+    readback: u64,
+}
+
+/// The words a case records, each keeping its capacity from one use to the next; for a kept
+/// form, the native objects they name too.
+#[derive(Debug, Default)]
+struct CaseWords {
+    words: Vec<AtomicU32>,
+    /// The objects named, noted for a kept form only: what its resubmission reads again.
+    named: Option<Vec<HandleWord>>,
+}
+
+impl CaseWords {
+    /// Empties it, its capacity kept.
+    fn clear(&mut self) {
+        self.words.clear();
+        if let Some(named) = &mut self.named {
+            named.clear();
+        }
+    }
+
+    /// Its words and its objects named, each cut back to `at`.
+    fn truncate(&mut self, at: (usize, usize)) {
+        self.words.truncate(at.0);
+        if let Some(named) = &mut self.named {
+            named.truncate(at.1);
+        }
+    }
+
+    /// Its words and its objects named, counted: where a pass refused is cut back to.
+    fn len(&self) -> (usize, usize) {
+        (self.words.len(), self.named.as_ref().map_or(0, Vec::len))
+    }
+}
+
+/// The words an encoding records into its case.
+struct Recorded<'w>(&'w mut CaseWords);
+
+impl WordSink for Recorded<'_> {
+    fn word(&mut self, word: u32) {
+        self.0.words.push(AtomicU32::new(word));
+    }
+
+    fn handle(&mut self, handle: HandleWord) {
+        if handle.kind != HandleKind::Upload
+            && let Some(named) = &mut self.0.named
+        {
+            named.push(handle);
+        }
+        for word in handle.words() {
+            self.word(word);
+        }
+    }
+}
+
+/// The state of a case of a kept form.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeptState {
+    /// No form holds it.
+    Free,
+    /// A form holds it, resubmitted image after image.
+    Live,
+    /// Its form is retired: given back once its queue reached its last value.
+    Retiring,
+}
+
+/// A case of a kept form: its generation, its state, its queue, its words and the objects they
+/// name, and the value of its last resubmission (0 for none).
+#[derive(Debug)]
+struct KeptCase {
+    generation: u32,
+    state: KeptState,
+    queue: NativeQueue,
+    words: CaseWords,
+    last: u64,
+}
+
+/// The rows of a buffer a copy of texels reads or writes.
+#[derive(Clone, Copy, Debug)]
+struct Rows {
+    buffer: HandleWord,
+    offset: u64,
+    bytes: u64,
+    row_bytes: u32,
+}
+
+/// A place in a texture.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    texture: HandleWord,
+    place: [u32; PLACE_FIELDS],
+}
+
+/// A copy of texels as its words say it.
+#[derive(Clone, Copy, Debug)]
+enum TexelCopy {
+    BufferToTexture(Rows, Place),
+    TextureToBuffer(Place, Rows),
+    TextureToTexture(Place, Place),
+}
+
+/// The attachments a render pass names: its colours in the low half of `counts`, its depth in
+/// the high half.
+fn attachment_count(counts: u32) -> u32 {
+    (counts & u32::from(u16::MAX)) + (counts >> u16::BITS)
+}
+
+/// The span `offset..offset + bytes` as indices; `None` past what an index holds.
+fn byte_span(offset: u64, bytes: u64) -> Option<Range<usize>> {
+    Some(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(bytes)?).ok()?)
+}
+
+/// The first and the end of the source bytes of `rows`, each (source offset, target offset,
+/// bytes), in one pass: the part of the upload ring a copy reads. `None` for no row, or an end
+/// past the integers.
+fn source_bounds(rows: impl Iterator<Item = (u64, u64, u64)>) -> Option<(u64, u64)> {
+    let mut bounds: Option<(u64, u64)> = None;
+    for (source, _, bytes) in rows {
+        let end = source.checked_add(bytes)?;
+        bounds = Some(bounds.map_or((source, end), |(first, last)| {
+            (first.min(source), last.max(end))
+        }));
+    }
+    bounds
+}
+
+/// Reads a place in a texture.
+fn read_place(words: &mut CommandWords<'_>) -> Option<Place> {
+    let (texture, place) = words.region()?;
+    Some(Place { texture, place })
+}
+
+/// Reads the rows of a buffer.
+fn read_rows(words: &mut CommandWords<'_>) -> Option<Rows> {
+    let ((buffer, offset, bytes), row_bytes) = words.texels()?;
+    Some(Rows {
+        buffer,
+        offset,
+        bytes,
+        row_bytes,
+    })
+}
+
+/// Reads a copy of texels and its extent.
+fn read_texel_copy(words: &mut CommandWords<'_>) -> Option<(TexelCopy, [u32; EXTENT_AXES])> {
+    let copy = match CopyKind::of(words.word())? {
+        CopyKind::BufferToTexture => {
+            let rows = read_rows(words);
+            TexelCopy::BufferToTexture(rows?, read_place(words)?)
+        }
+        CopyKind::TextureToBuffer => {
+            let place = read_place(words);
+            TexelCopy::TextureToBuffer(place?, read_rows(words)?)
+        }
+        CopyKind::TextureToTexture => {
+            let from = read_place(words);
+            TexelCopy::TextureToTexture(from?, read_place(words)?)
+        }
+    };
+    Some((copy, core::array::from_fn(|_| words.word())))
+}
+
+/// The bytes of one texel of `format` cleared to `colour`, and how many are written.
+fn clear_texel(format: TextureFormat, colour: [f32; CHANNELS]) -> ([u8; MAX_TEXEL_BYTES], usize) {
+    let mut texel = [0_u8; MAX_TEXEL_BYTES];
+    let mut at = 0;
+    let mut put = |bytes: &[u8]| {
+        if let Some(place) = texel.get_mut(at..at + bytes.len()) {
+            place.copy_from_slice(bytes);
+        }
+        at += bytes.len();
+    };
+    let unorm = |channel: f32| (channel.clamp(0.0, 1.0) * UNORM8_MAX).round() as u8;
+    let [r, g, b, a] = colour;
+    match format {
+        TextureFormat::Rgba8Unorm => put(&[r, g, b, a].map(unorm)),
+        TextureFormat::Bgra8Unorm => put(&[b, g, r, a].map(unorm)),
+        TextureFormat::Rgba16Float => {
+            for channel in colour {
+                put(&half_bits(channel).to_le_bytes());
+            }
+        }
+        TextureFormat::Rgba32Float => {
+            for channel in colour {
+                put(&channel.to_le_bytes());
+            }
+        }
+        TextureFormat::R32Float | TextureFormat::Depth32Float => put(&r.to_le_bytes()),
+    }
+    (texel, at)
+}
+
+/// Fixed (format): the bits of the mantissa of a float of 32 bits.
+const F32_MANTISSA_BITS: u32 = f32::MANTISSA_DIGITS - 1;
+/// Fixed (format): the bias of the exponent of a float of 32 bits.
+const F32_EXPONENT_BIAS: i32 = f32::MAX_EXP - 1;
+/// Fixed (format): the bits of the exponent of a float of 32 bits, all set.
+const F32_EXPONENT_MASK: u32 = 0xff;
+/// Fixed (format): the bits of the mantissa of a float of 16 bits.
+const F16_MANTISSA_BITS: u32 = 10;
+/// Fixed (format): the bias of the exponent of a float of 16 bits.
+const F16_EXPONENT_BIAS: i32 = 15;
+/// Fixed (format): the exponent of an infinity or a NaN of 16 bits, all its bits set.
+const F16_EXPONENT_FULL: u16 = 0x1f;
+
+/// `value` shifted right by `shift` bits (1 to 31), rounded to the nearest, to even at a tie.
+fn shifted_to_nearest(value: u32, shift: u32) -> u32 {
+    let kept = value >> shift;
+    let rest = value & ((1 << shift) - 1);
+    let tie = 1 << (shift - 1);
+    if rest > tie || (rest == tie && kept & 1 != 0) {
+        kept + 1
+    } else {
+        kept
+    }
+}
+
+/// The bits of `value` as a float of 16 bits, rounded to the nearest, to even at a tie, as a
+/// card converts; past its range, the infinity of its sign.
+fn half_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    // The sign moves from the top bit of 32 to the top bit of 16.
+    let sign = (bits >> (u32::BITS - u16::BITS)) as u16 & (1 << (u16::BITS - 1));
+    let exponent = ((bits >> F32_MANTISSA_BITS) & F32_EXPONENT_MASK) as i32 - F32_EXPONENT_BIAS
+        + F16_EXPONENT_BIAS;
+    let mantissa = bits & ((1 << F32_MANTISSA_BITS) - 1);
+    let full = F16_EXPONENT_FULL << F16_MANTISSA_BITS;
+    if value.is_nan() {
+        // The quiet NaN: the top bit of the mantissa set.
+        return sign | full | 1 << (F16_MANTISSA_BITS - 1);
+    }
+    if exponent >= i32::from(F16_EXPONENT_FULL) {
+        return sign | full;
+    }
+    // The bits of the mantissa a float of 16 bits drops.
+    let dropped = F32_MANTISSA_BITS - F16_MANTISSA_BITS;
+    if exponent <= 0 {
+        // Too small for a normal number: a subnormal, its implicit bit shifted in, or zero; a
+        // carry gives the smallest normal number.
+        let shift = (dropped as i32 + 1 - exponent).min(u32::BITS as i32 - 1) as u32;
+        let shifted = shifted_to_nearest(mantissa | 1 << F32_MANTISSA_BITS, shift);
+        return sign | shifted as u16;
+    }
+    // The exponent and the mantissa rounded together: a carry moves the exponent, and past
+    // the largest number gives the infinity (the exponent below its full value here).
+    let rounded = shifted_to_nearest((exponent as u32) << F32_MANTISSA_BITS | mantissa, dropped);
+    sign | rounded as u16
+}
+
+/// The part of a device of the reference backend that executes: its shapes, the contents of
+/// its objects, the cases of its batches, its held queues and tokens, and the thread that
+/// waits for a value.
+#[derive(Debug)]
+pub(super) struct ReferenceExecution {
+    /// The thread asleep in `wait_any`, if one is: a box of one place, the watcher thread
+    /// being the only one that waits.
+    waiter: BoundedQueue<Thread>,
+    /// The wait was cut (`cut_wait`): every wait returns at once, for good.
+    cut: AtomicBool,
+    /// What tells the batches of two devices apart.
+    device: u32,
+    /// The device every native object of these shapes carries, noted at each creation (0
+    /// before the first, a value no device takes): a slot of another device never touches
+    /// a shape.
+    objects_device: AtomicU32,
+    shapes: Box<[ShapeCell]>,
+    contents: Box<[ContentCell]>,
+    cases: Box<[Mutex<BatchCase>]>,
+    /// Per native queue and kind of batch, its free cases.
+    free: Box<[BoundedQueue<u32>]>,
+    /// The cases of a queue: its background cases, then those of the images.
+    per_queue: u32,
+    /// The background cases of a queue, `gpu.pools.max_per_queue`.
+    background_cases: u32,
+    held_queues: Box<[AtomicBool]>,
+    held_tokens: Box<[AtomicBool]>,
+    /// For the tests: per native queue, whether `submit` refuses its next submission.
+    #[cfg(test)]
+    refused_next: Box<[AtomicBool]>,
+    /// The cases of the kept forms, `gpu.kept.max_tapes`.
+    kept: Box<[Mutex<KeptCase>]>,
+    /// The free cases of the kept forms.
+    kept_free: BoundedQueue<u32>,
+    /// The rank of the slot of the first kept form: the ranks of the objects come before.
+    kept_base: u32,
+    /// The commands `submit` skipped because an object they name was released since their
+    /// encoding.
+    skipped_at_submit: AtomicU64,
+    /// The draws the indirect batches executed, each batch its count read in its buffer at
+    /// the execution, never past its most.
+    indirect_draws: AtomicU64,
+    /// Per native queue, the waits of its last submission: a reading for the tests.
+    last_waits: Box<[LastWaits]>,
+}
+
+/// The waits of the last submission of a native queue, in a fixed place reserved at the
+/// opening: one per queue role at most, as the layer gives them.
+#[derive(Debug, Default)]
+struct LastWaits {
+    count: AtomicU32,
+    queues: [AtomicU32; QueueRole::COUNT],
+    values: [AtomicU64; QueueRole::COUNT],
+}
+
+impl LastWaits {
+    /// Notes `waits`, the first `QueueRole::COUNT` of them: a few writes, no allocation.
+    fn note(&self, waits: &[NativeWait]) {
+        let mut count = 0_u32;
+        for ((queue, value), wait) in self.queues.iter().zip(&self.values).zip(waits) {
+            queue.store(wait.queue.0, Ordering::Relaxed);
+            value.store(wait.value, Ordering::Relaxed);
+            count += 1;
+        }
+        self.count.store(count, Ordering::Release);
+    }
+
+    /// Writes them into `out`, in their order: their count.
+    fn read(&self, out: &mut [NativeWait]) -> usize {
+        let count = widen(self.count.load(Ordering::Acquire));
+        let mut written = 0;
+        for ((queue, value), out) in self
+            .queues
+            .iter()
+            .zip(&self.values)
+            .take(count)
+            .zip(out.iter_mut())
+        {
+            *out = NativeWait {
+                queue: NativeQueue(queue.load(Ordering::Relaxed)),
+                value: value.load(Ordering::Relaxed),
+            };
+            written += 1;
+        }
+        written
+    }
+}
+
+/// The number of the next execution of a device of the reference backend, in the process.
+static NEXT_EXECUTION: AtomicU32 = AtomicU32::new(1);
+
+impl ReferenceExecution {
+    /// The execution of a device of `queues` native queues, of `ranks` native objects (the
+    /// capacity of its table of native objects, rank for rank), of `max_per_queue` cases per
+    /// kind of batch and per each of `images_in_flight` images in flight, and of `kept_tapes`
+    /// cases of kept forms: every shape, content and case reserved now, off the frame, no
+    /// content allocated.
+    pub(super) fn new(
+        queues: u32,
+        ranks: u32,
+        images_in_flight: u32,
+        max_per_queue: NonZeroU32,
+        kept_tapes: u32,
+    ) -> Self {
+        let queues = queues.max(1);
+        let background_cases = max_per_queue.get();
+        let image_cases = background_cases.saturating_mul(images_in_flight.max(1));
+        let per_queue = background_cases.saturating_add(image_cases);
+        let cases = per_queue.saturating_mul(queues);
+        let free = (0..queues)
+            .flat_map(|queue| {
+                let base = queue * per_queue;
+                [
+                    (base, background_cases),
+                    (base + background_cases, image_cases),
+                ]
+            })
+            .map(|(first, count)| {
+                let free =
+                    BoundedQueue::new(NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN));
+                for case in first..first + count {
+                    // The queue holds `count` cases: none is refused.
+                    let _ = free.push(case);
+                }
+                free
+            })
+            .collect();
+        let kept_free =
+            BoundedQueue::new(NonZeroUsize::new(widen(kept_tapes)).unwrap_or(NonZeroUsize::MIN));
+        for case in 0..kept_tapes {
+            // The queue holds `kept_tapes` cases: none is refused.
+            let _ = kept_free.push(case);
+        }
+        Self {
+            waiter: BoundedQueue::new(NonZeroUsize::MIN),
+            cut: AtomicBool::new(false),
+            device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
+            objects_device: AtomicU32::new(0),
+            shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
+            contents: (0..ranks).map(|_| ContentCell::default()).collect(),
+            cases: (0..cases)
+                .map(|_| {
+                    Mutex::new(BatchCase {
+                        generation: NonZeroU32::MIN,
+                        filled: false,
+                        words: CaseWords::default(),
+                        readback: CHAIN_END,
+                    })
+                })
+                .collect(),
+            free,
+            per_queue,
+            background_cases,
+            held_queues: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            kept: (0..kept_tapes)
+                .map(|_| {
+                    Mutex::new(KeptCase {
+                        generation: 1,
+                        state: KeptState::Free,
+                        queue: NativeQueue(0),
+                        words: CaseWords {
+                            words: Vec::new(),
+                            named: Some(Vec::new()),
+                        },
+                        last: 0,
+                    })
+                })
+                .collect(),
+            kept_free,
+            kept_base: ranks,
+            skipped_at_submit: AtomicU64::new(0),
+            indirect_draws: AtomicU64::new(0),
+            last_waits: (0..queues).map(|_| LastWaits::default()).collect(),
+        }
+    }
+
+    /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
+    pub(super) fn note_shape(&self, slot: NativeSlot, request: &CreateRequest<'_>) {
+        self.objects_device.store(slot.device(), Ordering::Relaxed);
+        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+            return;
+        };
+        // The rank is given back before its release clears the generation of its occupant: the
+        // generation cleared first, so that a reading of the words rewritten below never
+        // serves the occupant released (see `shape`).
+        cell.generation.store(0, Ordering::Relaxed);
+        // Release: the clearing above is seen before any word below.
+        fence(Ordering::Release);
+        let (sort, bytes, usage) = match *request {
+            CreateRequest::Buffer { desc, .. } => (Sort::Buffer, desc.bytes, desc.usage.bits()),
+            CreateRequest::Texture { desc, .. } => {
+                for (word, value) in [
+                    (&cell.width, desc.width),
+                    (&cell.height, desc.height),
+                    (&cell.mips, desc.mips),
+                    (&cell.layers, desc.layers),
+                    (&cell.samples, desc.samples),
+                ] {
+                    word.store(value, Ordering::Relaxed);
+                }
+                let format = TextureFormat::ALL
+                    .iter()
+                    .position(|format| *format == desc.format)
+                    .unwrap_or(0);
+                cell.format
+                    .store(u32::try_from(format).unwrap_or(0), Ordering::Relaxed);
+                (Sort::Texture, desc.packed_bytes(), desc.usage.bits())
+            }
+            CreateRequest::Heap(_) | CreateRequest::View { .. } | CreateRequest::Sampler { .. } => {
+                (Sort::None, 0, 0)
+            }
+        };
+        cell.sort.store(sort as u32, Ordering::Relaxed);
+        cell.bytes.store(bytes, Ordering::Relaxed);
+        cell.usage.store(usage, Ordering::Relaxed);
+        cell.retiring.store(0, Ordering::Relaxed);
+        // Release: the words above are seen by whoever reads this generation (acquire).
+        cell.generation.store(slot.generation(), Ordering::Release);
+    }
+
+    /// Forgets the shape of `slot` once released, and gives its bytes back: a command that
+    /// names it is skipped, and its rank holds nothing until a later occupant writes.
+    fn note_released(&self, slot: NativeSlot, released: Released) {
+        // A slot of another device is never touched here: its rank names an object of this
+        // one, whose shape stays.
+        if released != Released::Gone
+            || slot.device() != self.objects_device.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+            return;
+        };
+        // Only the occupant released: a later one keeps its shape and its bytes.
+        let forgotten = cell
+            .generation
+            .compare_exchange(slot.generation(), 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
+        if forgotten {
+            self.forget_content(slot);
+        }
+    }
+
+    /// Gives back the bytes the occupant `slot`, released, wrote into its rank. The rank is free
+    /// already: a later occupant may have written there meanwhile, its bytes kept.
+    fn forget_content(&self, slot: NativeSlot) {
+        // A content never used since its last release holds nothing: no lock taken.
+        let Some(cell) = self.contents.get(widen(slot.rank())) else {
+            return;
+        };
+        if !cell.used.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        // Off the image: a release passes through the service point, and freeing is no
+        // allocation.
+        let mut content = cell.content.lock().unwrap_or_else(PoisonError::into_inner);
+        if content.generation == slot.generation() {
+            content.bytes = Vec::new();
+        } else {
+            // Relaxed: see `content`; written by a later occupant, given back at its release.
+            cell.used.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Retires `slot`: a kept form here, any other object by `objects`, its mark of retirement
+    /// noted once `objects` marked it. What `ObjectBackend::retire` of the device does.
+    pub(super) fn retire(
+        &self,
+        slot: NativeSlot,
+        objects: &ReferenceObjects,
+    ) -> Result<(), GpuError> {
+        if let Some(case) = self.kept_index(slot) {
+            return self.retire_kept(slot, case);
+        }
+        objects.retire(slot)?;
+        if let Some(cell) = self.shapes.get(widen(slot.rank()))
+            && cell.generation.load(Ordering::Acquire) == slot.generation()
+        {
+            // Release: a resubmission that reads the mark (acquire) sees the object retiring.
+            cell.retiring.store(slot.generation(), Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Releases `slot`: a kept form here, any other object by `objects`, its shape forgotten
+    /// once it is gone. What `ObjectBackend::release` of the device does.
+    pub(super) fn release(
+        &self,
+        slot: NativeSlot,
+        objects: &ReferenceObjects,
+    ) -> Result<Released, NotYet> {
+        if let Some(case) = self.kept_index(slot) {
+            return self.release_kept(slot, case, objects);
+        }
+        objects
+            .release(slot)
+            .inspect(|released| self.note_released(slot, *released))
+    }
+
+    /// The case of the kept form `slot` names, when its rank is one of a kept form.
+    fn kept_index(&self, slot: NativeSlot) -> Option<u32> {
+        slot.rank()
+            .checked_sub(self.kept_base)
+            .filter(|case| widen(*case) < self.kept.len())
+    }
+
+    /// The case `case` of a kept form, locked.
+    fn kept_case(&self, case: u32) -> Option<MutexGuard<'_, KeptCase>> {
+        Some(
+            self.kept
+                .get(widen(case))?
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// The case of the kept form `slot`, locked, when its rank is one of a kept form.
+    fn kept_form(&self, slot: NativeSlot) -> Option<MutexGuard<'_, KeptCase>> {
+        self.kept_case(self.kept_index(slot)?)
+    }
+
+    /// Marks the kept form `slot`, of the case `case`, retiring.
+    fn retire_kept(&self, slot: NativeSlot, case: u32) -> Result<(), GpuError> {
+        let stale = GpuError::StaleHandle {
+            object: "kept form",
+        };
+        if slot.device() != self.device {
+            return Err(GpuError::WrongDevice {
+                object: "kept form",
+            });
+        }
+        let mut held = self.kept_case(case).ok_or(stale)?;
+        if held.generation != slot.generation() {
+            return Err(stale);
+        }
+        match held.state {
+            KeptState::Live => {
+                held.state = KeptState::Retiring;
+                Ok(())
+            }
+            KeptState::Retiring => Err(GpuError::AlreadyRetiring),
+            KeptState::Free => Err(stale),
+        }
+    }
+
+    /// Gives back the kept form `slot`, of the case `case`, retired, once its queue reached the
+    /// value of its last resubmission: its words kept reserved, its generation moved on.
+    fn release_kept(
+        &self,
+        slot: NativeSlot,
+        case: u32,
+        objects: &ReferenceObjects,
+    ) -> Result<Released, NotYet> {
+        let Some(mut held) = self.kept_case(case) else {
+            return Ok(Released::Gone);
+        };
+        if slot.device() != self.device || held.generation != slot.generation() {
+            // Of another generation: given back already.
+            return Ok(Released::Gone);
+        }
+        match held.state {
+            KeptState::Free => Ok(Released::Gone),
+            KeptState::Live => Err(NotYet),
+            KeptState::Retiring if objects.completed(held.queue) < held.last => Err(NotYet),
+            KeptState::Retiring => {
+                held.words.clear();
+                held.state = KeptState::Free;
+                held.last = 0;
+                held.generation = held.generation.wrapping_add(1).max(1);
+                drop(held);
+                // The queue holds every case of a kept form: none is refused.
+                let _ = self.kept_free.push(case);
+                Ok(Released::Gone)
+            }
+        }
+    }
+
+    /// Whether the object `word` names is live and not retiring: what a resubmission of a kept
+    /// form reads again of each object it names.
+    fn live_and_unmarked(&self, word: HandleWord) -> bool {
+        let Some(cell) = self.shapes.get(widen(word.index)) else {
+            return false;
+        };
+        // Acquire: see `retire` and `note_shape`.
+        word.generation != 0
+            && cell.generation.load(Ordering::Acquire) == word.generation
+            && cell.retiring.load(Ordering::Acquire) != word.generation
+    }
+
+    /// The shape of the rank `rank` while its occupant is of `generation`, read in four steps:
+    /// the generation, the words, a fence, the generation again; it serves only when both
+    /// readings give `generation`. The execution reads it under the lock of the content of the
+    /// rank, so that a command whose object was released, and perhaps taken again by a new
+    /// occupant, before it took that lock is skipped, never written into the new content.
+    fn shape(&self, rank: u32, generation: u32) -> Option<Shape> {
+        let cell = self.shapes.get(widen(rank))?;
+        // Acquire: the words `note_shape` wrote before it published this generation.
+        if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let sort = match cell.sort.load(Ordering::Relaxed) {
+            1 => Sort::Buffer,
+            2 => Sort::Texture,
+            _ => Sort::None,
+        };
+        let format = cell.format.load(Ordering::Relaxed);
+        let shape = Shape {
+            sort,
+            bytes: cell.bytes.load(Ordering::Relaxed),
+            usage: cell.usage.load(Ordering::Relaxed),
+            width: cell.width.load(Ordering::Relaxed),
+            height: cell.height.load(Ordering::Relaxed),
+            mips: cell.mips.load(Ordering::Relaxed),
+            layers: cell.layers.load(Ordering::Relaxed),
+            samples: cell.samples.load(Ordering::Relaxed),
+            format: TextureFormat::ALL.get(widen(format)).copied()?,
+        };
+        // Acquire: a creation that cleared the generation before rewriting these words is seen
+        // by the reading below.
+        fence(Ordering::Acquire);
+        (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
+    }
+
+    /// The content of the rank `rank`, locked, and noted used.
+    fn content(&self, rank: u32) -> Option<MutexGuard<'_, Content>> {
+        let cell = self.contents.get(widen(rank))?;
+        // Relaxed: read by the release of its occupant, which the card passed.
+        cell.used.store(true, Ordering::Relaxed);
+        Some(cell.content.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The case `case`, locked.
+    fn case(&self, case: u32) -> Option<MutexGuard<'_, BatchCase>> {
+        Some(
+            self.cases
+                .get(widen(case))?
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// The free cases of `kind` on `queue`.
+    fn free_of(&self, queue: NativeQueue, kind: BatchKind) -> Option<&BoundedQueue<u32>> {
+        let of_kind = match kind {
+            BatchKind::Background => 0,
+            BatchKind::Image => 1,
+        };
+        self.free.get(widen(queue.0) * BATCH_KINDS + of_kind)
+    }
+
+    /// Whether `case` is one of the cases of `kind` on `queue`.
+    fn case_is_of(&self, case: u32, queue: NativeQueue, kind: BatchKind) -> bool {
+        let base = queue.0.saturating_mul(self.per_queue);
+        let (first, count) = match kind {
+            BatchKind::Background => (base, self.background_cases),
+            BatchKind::Image => (
+                base + self.background_cases,
+                self.per_queue - self.background_cases,
+            ),
+        };
+        (first..first.saturating_add(count)).contains(&case)
+    }
+
+    /// The case `out` names, taken for it when it is empty, checked when it is filled.
+    fn open_case(&self, out: &mut NativeBatch) -> Result<u32, GpuError> {
+        let (queue, kind) = (out.queue(), out.kind());
+        let Some((case, generation, device)) = out.take() else {
+            let free = self.free_of(queue, kind).ok_or(GpuError::OutOfBounds {
+                what: "a native queue",
+            })?;
+            // The cases of its own kind: those of the images count every image in flight.
+            let case = free.pop().ok_or(GpuError::TableFull {
+                table: "batch cases of a native queue",
+                capacity: u32::try_from(free.capacity()).unwrap_or(u32::MAX),
+                setting: match kind {
+                    BatchKind::Background => "gpu.pools.max_per_queue",
+                    BatchKind::Image => "gpu.pools.max_per_queue, gpu.images_in_flight_capacity",
+                },
+            })?;
+            let mut held = self.case(case).ok_or(GpuError::OutOfBounds {
+                what: "a batch case",
+            })?;
+            held.filled = true;
+            held.words.clear();
+            held.readback = CHAIN_END;
+            out.fill(case, held.generation, self.device)?;
+            return Ok(case);
+        };
+        // Put back at once: a batch is never lost by a refusal.
+        out.fill(case, generation, device)?;
+        self.check(case, generation, device, queue, kind)?;
+        Ok(case)
+    }
+
+    /// Checks a batch of `case`, `generation` and `device`, of `kind` on `queue`.
+    fn check(
+        &self,
+        case: u32,
+        generation: NonZeroU32,
+        device: u32,
+        queue: NativeQueue,
+        kind: BatchKind,
+    ) -> Result<(), GpuError> {
+        if device != self.device {
+            return Err(GpuError::WrongDevice { object: "batch" });
+        }
+        if !self.case_is_of(case, queue, kind) {
+            return Err(GpuError::UsageMismatch {
+                what: "a batch of another queue or kind",
+            });
+        }
+        let held = self.case(case).ok_or(GpuError::OutOfBounds {
+            what: "a batch case",
+        })?;
+        if !held.filled || held.generation != generation {
+            return Err(GpuError::StaleHandle { object: "batch" });
+        }
+        Ok(())
+    }
+
+    /// Gives the case `case` back: emptied, its words kept reserved, its generation moved on.
+    fn give_back(&self, case: u32, queue: NativeQueue, kind: BatchKind) {
+        if let Some(mut held) = self.case(case) {
+            held.words.clear();
+            held.readback = CHAIN_END;
+            held.filled = false;
+            held.generation = held.generation.checked_add(1).unwrap_or(NonZeroU32::MIN);
+        }
+        if let Some(free) = self.free_of(queue, kind) {
+            // The queue holds every case of its kind: none is refused.
+            let _ = free.push(case);
+        }
+    }
+
+    /// Ends `batch`, checked, its case given back: what `discard` does to one batch. The head
+    /// of the chain of its cases of reading back, taken out before.
+    fn end(&self, batch: &mut NativeBatch) -> Result<u64, GpuError> {
+        let (queue, kind) = (batch.queue(), batch.kind());
+        let Some((case, generation, device)) = batch.take() else {
+            return Ok(CHAIN_END);
+        };
+        self.check(case, generation, device, queue, kind)?;
+        let head = self.chain_of(case);
+        self.give_back(case, queue, kind);
+        Ok(head)
+    }
+
+    /// Takes out the head of the chain of the cases of reading back of the batch case `case`.
+    fn chain_of(&self, case: u32) -> u64 {
+        self.case(case).map_or(CHAIN_END, |mut held| {
+            core::mem::replace(&mut held.readback, CHAIN_END)
+        })
+    }
+
+    /// Wakes the thread asleep in `wait_any`, if one is: a value was reached.
+    pub(super) fn wake(&self) {
+        // SeqCst: the value reached, written before, and the thread put in the box by the
+        // waiter, which reads the values after its own fence: one of the two sees the other.
+        fence(Ordering::SeqCst);
+        if let Some(waiter) = self.waiter.pop() {
+            waiter.unpark();
+        }
+    }
+
+    /// Puts the calling thread in the box, then sleeps at most `left` (forever for `None`)
+    /// unless `reached` already says yes; the thread is out of the box when this returns.
+    fn sleep(&self, left: Option<Duration>, reached: impl Fn() -> bool) {
+        let mut current = thread::current();
+        while let Err(back) = self.waiter.push(current) {
+            // A thread of a wait before still in the box: woken, it puts itself back.
+            if let Some(other) = self.waiter.pop() {
+                other.unpark();
+            }
+            current = back;
+        }
+        // SeqCst: see `wake`.
+        fence(Ordering::SeqCst);
+        if !reached() {
+            match left {
+                Some(left) => thread::park_timeout(left),
+                None => thread::park(),
+            }
+        }
+        // Out of the box, whatever woke it; a wake given meanwhile is a wake without cause of
+        // a later sleep, which every wait admits.
+        drop(self.waiter.pop());
+    }
+}
+
+/// Why a command is skipped at its encoding, and its refusal.
+type Skip = (SkipReason, GpuError);
+
+/// A command at fault.
+const fn faulty(error: GpuError) -> Skip {
+    (SkipReason::Faulty, error)
+}
+
+/// A range outside its resource.
+const OUTSIDE: GpuError = GpuError::OutOfBounds {
+    what: "a range or a place outside its resource",
+};
+
+/// The refusal of a copy within one resource whose source and destination share a byte.
+const OVERLAPPING: GpuError = GpuError::OutOfBounds {
+    what: "a copy within one resource whose source and destination overlap",
+};
+
+/// Whether `extent` texels from the place `from` and from the place `to` of one texture share
+/// a texel: the same mip and layer, and rectangles that cross on both axes.
+fn overlap(from: [u32; PLACE_FIELDS], to: [u32; PLACE_FIELDS], extent: [u32; EXTENT_AXES]) -> bool {
+    let [from_mip, from_layer, from_x, from_y] = from.map(u64::from);
+    let [to_mip, to_layer, to_x, to_y] = to.map(u64::from);
+    let [width, height] = extent.map(u64::from);
+    from_mip == to_mip
+        && from_layer == to_layer
+        && from_x < to_x + width
+        && to_x < from_x + width
+        && from_y < to_y + height
+        && to_y < from_y + height
+}
+
+/// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
+/// names one, has not `COPY_DESTINATION`: skipped, at fault.
+fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
+    if source.is_some_and(|shape| !shape.copies_from()) {
+        return Err(faulty(GpuError::UsageMismatch {
+            what: "a copy from a resource without copy_source",
+        }));
+    }
+    if target.is_some_and(|shape| !shape.copies_into()) {
+        return Err(faulty(GpuError::UsageMismatch {
+            what: "a copy into a resource without copy_destination",
+        }));
+    }
+    Ok(())
+}
+
+impl ReferenceDevice {
+    /// Whether a value of `armed` is reached on its queue.
+    fn any_reached(&self, armed: &[NativeWait]) -> bool {
+        armed
+            .iter()
+            .any(|wait| self.objects.completed(wait.queue) >= wait.value)
+    }
+
+    /// Holds `queue` (`held`) or lets it go: held, a submission executes but its queue reaches
+    /// its value only by `simulate_progress`.
+    pub fn hold_queue(&self, queue: NativeQueue, held: bool) {
+        if let Some(flag) = self.execution.held_queues.get(widen(queue.0)) {
+            flag.store(held, Ordering::SeqCst);
+        }
+    }
+
+    /// Holds the submission token of `queue` (`held`) or gives it back: held, `submit` refuses
+    /// by `gpu.queue_busy` before anything, its list intact.
+    pub fn hold_token(&self, queue: NativeQueue, held: bool) {
+        if let Some(flag) = self.execution.held_tokens.get(widen(queue.0)) {
+            flag.store(held, Ordering::SeqCst);
+        }
+    }
+
+    /// For the tests: the next submission on `queue` whose token is free is refused by
+    /// `gpu.native_refused`, its batches discarded, as a realization refuses a submission.
+    #[cfg(test)]
+    pub(crate) fn refuse_next_submission(&self, queue: NativeQueue) {
+        if let Some(flag) = self.execution.refused_next.get(widen(queue.0)) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// For the tests: whether a thread sleeps in `wait_any` now.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self) -> bool {
+        !self.execution.waiter.is_empty()
+    }
+
+    /// The waits of the last submission on `queue`, written into `out` in their order: their
+    /// count, 0 before any submission. A reading for the tests.
+    pub fn last_waits(&self, queue: NativeQueue, out: &mut [NativeWait]) -> usize {
+        self.execution
+            .last_waits
+            .get(widen(queue.0))
+            .map_or(0, |last| last.read(out))
+    }
+
+    /// The commands `submit` skipped since the opening because an object they name was
+    /// released after their encoding: a reading for the tests.
+    pub fn skipped_at_submit(&self) -> u64 {
+        self.execution.skipped_at_submit.load(Ordering::Relaxed)
+    }
+
+    /// The cases of the batches of images of `queue` taken now, by a batch neither submitted
+    /// nor discarded: a reading for the tests.
+    pub fn image_cases_taken(&self, queue: NativeQueue) -> usize {
+        let execution = &self.execution;
+        let cases = widen(
+            execution
+                .per_queue
+                .saturating_sub(execution.background_cases),
+        );
+        execution
+            .free_of(queue, BatchKind::Image)
+            .map_or(0, |free| cases.saturating_sub(free.len()))
+    }
+
+    /// The draws the indirect batches executed since the opening, each batch its count read in
+    /// its buffer at the execution, never past its most: a reading for the tests.
+    pub fn indirect_draws(&self) -> u64 {
+        self.execution.indirect_draws.load(Ordering::Relaxed)
+    }
+
+    /// Lends the bytes `offset..offset + bytes` of the upload ring to `read`, as the execution
+    /// reads them: a reading for the tests.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.out_of_bounds` for a range outside the ring; `read` is not called.
+    pub fn read_upload_ring(
+        &self,
+        offset: u64,
+        bytes: u64,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), GpuError> {
+        self.ring.read(offset, bytes, read)
+    }
+
+    /// Lends the content of the buffer or the texture `slot` to `read`; `false`, `read` not
+    /// called, for an object without a shape. A reading for the tests.
+    pub fn read_content(&self, slot: NativeSlot, read: &mut dyn FnMut(&[u8])) -> bool {
+        let execution = &self.execution;
+        let Some(mut content) = execution.content(slot.rank()) else {
+            return false;
+        };
+        let Some(shape) = execution.shape(slot.rank(), slot.generation()) else {
+            return false;
+        };
+        read(content.of(slot.generation(), shape.bytes));
+        true
+    }
+
+    /// The native handle of `word` and its shape, at the encoding.
+    fn native(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+    ) -> Result<(HandleWord, Shape), Skip> {
+        let slot = match handles.resolve(word) {
+            Resolved::Live(slot) => slot,
+            Resolved::Stale => {
+                return Err((
+                    SkipReason::StaleHandle,
+                    GpuError::StaleHandle { object: "resource" },
+                ));
+            }
+            Resolved::Retiring => {
+                return Err((
+                    SkipReason::UseAfterDestroy,
+                    GpuError::UseAfterDestroy { object: "resource" },
+                ));
+            }
+        };
+        let shape = self
+            .execution
+            .shape(slot.rank(), slot.generation())
+            .ok_or(faulty(GpuError::InvalidDescription {
+                reason: "a resource whose shape its creation did not give",
+            }))?;
+        let native = HandleWord {
+            kind: word.kind,
+            index: slot.rank(),
+            generation: slot.generation(),
+        };
+        Ok((native, shape))
+    }
+
+    /// The native range of a buffer and its shape, checked inside it.
+    fn native_range(
+        &self,
+        handles: &HandleTable<'_>,
+        (word, offset, bytes): (HandleWord, u64, u64),
+    ) -> Result<(HandleWord, Shape), Skip> {
+        let (native, shape) = self.native(handles, word)?;
+        let inside = offset
+            .checked_add(bytes)
+            .is_some_and(|end| end <= shape.bytes);
+        if shape.sort != Sort::Buffer || !inside {
+            return Err(faulty(OUTSIDE));
+        }
+        Ok((native, shape))
+    }
+
+    /// The rows `rows` of a buffer checked to hold `extent` texels of `texel` bytes, and the
+    /// shape of the buffer.
+    fn native_rows(
+        &self,
+        handles: &HandleTable<'_>,
+        rows: Rows,
+        extent: [u32; EXTENT_AXES],
+        texel: u64,
+    ) -> Result<(HandleWord, Shape), Skip> {
+        let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
+        let row = u64::from(extent[0]) * texel;
+        let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
+        if u64::from(rows.row_bytes) < row || rows.bytes < needed {
+            return Err(faulty(OUTSIDE));
+        }
+        Ok((native, shape))
+    }
+
+    /// The native place `place` checked to hold `extent` texels.
+    fn native_place(
+        &self,
+        handles: &HandleTable<'_>,
+        place: Place,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(HandleWord, Shape), Skip> {
+        let (native, shape) = self.native(handles, place.texture)?;
+        if !shape.holds(place.place, extent) {
+            return Err(faulty(OUTSIDE));
+        }
+        Ok((native, shape))
+    }
+
+    /// Encodes one command into `out`, each handle resolved: what it recorded, or why it is
+    /// skipped. A render pass refused skips the rest of its tape. A read back takes its case
+    /// and puts it at the head of the chain `head` of the batch.
+    fn encode_command(
+        &self,
+        handles: &HandleTable<'_>,
+        opcode: Opcode,
+        mut words: CommandWords<'_>,
+        out: &mut CaseWords,
+        head: &mut u64,
+    ) -> Result<(), Skip> {
+        let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
+        match opcode {
+            // The reference executes in order, alone: a cut, pushed data or a phase change
+            // nothing.
+            Opcode::Cuts | Opcode::PushData | Opcode::NextPhase => Ok(()),
+            Opcode::CopyBuffer => {
+                let from = words.range().ok_or(faulty(OUTSIDE))?;
+                let to = words.handle().ok_or(faulty(OUTSIDE))?;
+                let to_offset = words.wide();
+                let (source, from_shape) = self.native_range(handles, from)?;
+                let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
+                copy_usages(Some(&from_shape), Some(&to_shape))?;
+                // Both ranges are inside the buffer: their ends do not overflow.
+                if source == target && from.1 < to_offset + from.2 && to_offset < from.1 + from.2 {
+                    return Err(faulty(OVERLAPPING));
+                }
+                let mut sink = Recorded(out);
+                sink.word(header(opcode, length));
+                sink.handle(source);
+                sink.wide(from.1);
+                sink.wide(from.2);
+                sink.handle(target);
+                sink.wide(to_offset);
+                Ok(())
+            }
+            Opcode::FillBuffer => {
+                let range = words.range().ok_or(faulty(OUTSIDE))?;
+                let value = words.word();
+                let (target, shape) = self.native_range(handles, range)?;
+                if !range.1.is_multiple_of(FILL_ALIGN) || !range.2.is_multiple_of(FILL_ALIGN) {
+                    return Err(faulty(GpuError::OutOfBounds {
+                        what: "a fill not aligned on its word",
+                    }));
+                }
+                if !shape.copies_into() {
+                    return Err(faulty(GpuError::UsageMismatch {
+                        what: "a fill into a buffer without copy_destination",
+                    }));
+                }
+                let mut sink = Recorded(out);
+                sink.word(header(opcode, length));
+                sink.handle(target);
+                sink.wide(range.1);
+                sink.wide(range.2);
+                sink.word(value);
+                Ok(())
+            }
+            Opcode::CopyTexture => {
+                let (copy, extent) = read_texel_copy(&mut words).ok_or(faulty(OUTSIDE))?;
+                // Every handle resolved and checked before a word is written.
+                let rows = |sink: &mut Recorded<'_>, native: HandleWord, rows: Rows| {
+                    sink.span(native, rows.offset, rows.bytes);
+                    sink.word(rows.row_bytes);
+                };
+                let mut sink = Recorded(out);
+                match copy {
+                    TexelCopy::BufferToTexture(from, to) => {
+                        let (target, shape) = self.native_place(handles, to, extent)?;
+                        let (source, rows_shape) =
+                            self.native_rows(handles, from, extent, shape.texel())?;
+                        copy_usages(Some(&rows_shape), Some(&shape))?;
+                        sink.word(header(opcode, length));
+                        sink.word(CopyKind::BufferToTexture as u32);
+                        rows(&mut sink, source, from);
+                        sink.place(target, to.place);
+                    }
+                    TexelCopy::TextureToBuffer(from, to) => {
+                        let (source, shape) = self.native_place(handles, from, extent)?;
+                        let (target, rows_shape) =
+                            self.native_rows(handles, to, extent, shape.texel())?;
+                        copy_usages(Some(&shape), Some(&rows_shape))?;
+                        sink.word(header(opcode, length));
+                        sink.word(CopyKind::TextureToBuffer as u32);
+                        sink.place(source, from.place);
+                        rows(&mut sink, target, to);
+                    }
+                    TexelCopy::TextureToTexture(from, to) => {
+                        let (source, from_shape) = self.native_place(handles, from, extent)?;
+                        let (target, to_shape) = self.native_place(handles, to, extent)?;
+                        if from_shape.format != to_shape.format {
+                            return Err(faulty(GpuError::InvalidDescription {
+                                reason: "a copy between textures of one format",
+                            }));
+                        }
+                        copy_usages(Some(&from_shape), Some(&to_shape))?;
+                        if source == target && overlap(from.place, to.place, extent) {
+                            return Err(faulty(OVERLAPPING));
+                        }
+                        sink.word(header(opcode, length));
+                        sink.word(CopyKind::TextureToTexture as u32);
+                        sink.place(source, from.place);
+                        sink.place(target, to.place);
+                    }
+                }
+                for axis in extent {
+                    sink.word(axis);
+                }
+                Ok(())
+            }
+            Opcode::BeginRender => self.encode_pass(handles, words, length, out),
+            Opcode::DrawIndirect | Opcode::DrawMeshIndirect => {
+                let args = words.range().ok_or(faulty(OUTSIDE))?;
+                let count = words.range().ok_or(faulty(OUTSIDE))?;
+                let max_count = words.word();
+                let stride = words.word();
+                let (args_native, args_shape) = self.native_range(handles, args)?;
+                let (count_native, count_shape) = self.native_range(handles, count)?;
+                if !args_shape.read_indirect() {
+                    return Err(faulty(GpuError::UsageMismatch {
+                        what: "indirect arguments in a buffer without indirect",
+                    }));
+                }
+                if !count_shape.read_indirect() {
+                    return Err(faulty(GpuError::UsageMismatch {
+                        what: "an indirect count in a buffer without indirect",
+                    }));
+                }
+                let needed = u64::from(max_count) * u64::from(stride);
+                let aligned = stride != 0
+                    && u64::from(stride).is_multiple_of(INDIRECT_ALIGN)
+                    && args.1.is_multiple_of(INDIRECT_ALIGN)
+                    && count.1.is_multiple_of(INDIRECT_ALIGN);
+                if !aligned {
+                    return Err(faulty(GpuError::OutOfBounds {
+                        what: "an indirect batch not aligned on its word",
+                    }));
+                }
+                if args.2 < needed || count.2 < INDIRECT_ALIGN {
+                    return Err(faulty(OUTSIDE));
+                }
+                let mut sink = Recorded(out);
+                sink.word(header(opcode, length));
+                sink.span(args_native, args.1, args.2);
+                sink.span(count_native, count.1, count.2);
+                sink.word(max_count);
+                sink.word(stride);
+                Ok(())
+            }
+            Opcode::ReadBack => self.encode_read_back(handles, words, length, out, head),
+            // The reader yields neither the end of a chunk nor the head of declared accesses.
+            Opcode::ChunkEnd
+            | Opcode::Accesses
+            | Opcode::SetPipeline
+            | Opcode::Draw
+            | Opcode::DrawMesh
+            | Opcode::Dispatch
+            | Opcode::DispatchIndirect
+            | Opcode::BuildAccel
+            | Opcode::BeginTiming
+            | Opcode::EndTiming => Err((
+                SkipReason::PathBlocked,
+                GpuError::PathBlocked {
+                    capability: opcode.as_str(),
+                    reason: NOT_TRACED,
+                },
+            )),
+        }
+    }
+
+    /// Encodes the commands of `tape` into `out`, each counted in `report`: a command that
+    /// cannot be encoded is skipped by its reason, and a render pass refused skips the rest of
+    /// its tape.
+    fn encode_tape(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        out: &mut CaseWords,
+        head: &mut u64,
+        report: &mut EncodeReport,
+    ) {
+        let mut skipping = false;
+        for (opcode, words) in tape.read() {
+            let encoded = if skipping {
+                Err(faulty(GpuError::UsageMismatch {
+                    what: "a command of a render pass refused",
+                }))
+            } else {
+                self.encode_command(handles, opcode, words, out, head)
+            };
+            match encoded {
+                Ok(()) => report.commands += 1,
+                Err((reason, error)) => {
+                    // A read back skipped: its case marked never written, but for the filet
+                    // of a case still at an old writer.
+                    if opcode == Opcode::ReadBack && error != GpuError::ReadbackInUse {
+                        let mut named = words;
+                        let ring = ReadRingId::new(named.word(), named.word());
+                        self.readback
+                            .mark_unwritten(&self.objects, ring, named.word());
+                    }
+                    skipping |= opcode == Opcode::BeginRender;
+                    if let Some(count) = report.skipped.get_mut(reason as usize) {
+                        *count += 1;
+                    }
+                    report.first_skip.get_or_insert(error);
+                }
+            }
+        }
+    }
+
+    /// Encodes the start of a render pass: its attachments resolved, a transient one never
+    /// loaded nor stored.
+    fn encode_pass(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: CommandWords<'_>,
+        length: u32,
+        out: &mut CaseWords,
+    ) -> Result<(), Skip> {
+        let counts = words.word();
+        let flags = words.word();
+        let attachments = attachment_count(counts);
+        let start = out.len();
+        let mut sink = Recorded(out);
+        sink.word(header(Opcode::BeginRender, length));
+        sink.word(counts);
+        sink.word(flags);
+        for _ in 0..attachments {
+            let attachment = words.attachment();
+            let resolved = attachment
+                .ok_or(faulty(OUTSIDE))
+                .and_then(|(place, load, stored)| {
+                    let (native, shape) = self.native(handles, place.0)?;
+                    if shape.sort == Sort::Texture
+                        && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
+                    {
+                        return Err(faulty(GpuError::UsageMismatch {
+                            what: "an attachment without render_target",
+                        }));
+                    }
+                    let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
+                    if transient && (load == LoadAction::Load || stored) {
+                        return Err(faulty(GpuError::UsageMismatch {
+                            what: "a transient attachment loaded or stored",
+                        }));
+                    }
+                    if shape.sort == Sort::Texture && shape.samples > 1 {
+                        return Err((
+                            SkipReason::PathBlocked,
+                            GpuError::PathBlocked {
+                                capability: Opcode::BeginRender.as_str(),
+                                reason: SINGLE_SAMPLE,
+                            },
+                        ));
+                    }
+                    if !shape.holds(place.1, [1, 1]) {
+                        return Err(faulty(OUTSIDE));
+                    }
+                    Ok((native, place.1, load, stored))
+                });
+            let (native, place, load, stored) = match resolved {
+                Ok(resolved) => resolved,
+                Err(skip) => {
+                    // Nothing of the pass is kept.
+                    sink.0.truncate(start);
+                    return Err(skip);
+                }
+            };
+            sink.attachment_at(native, place, load, stored);
+        }
+        Ok(())
+    }
+
+    /// Encodes a read back: its source resolved and checked, then its case taken, free to
+    /// writing, and put at the head of the chain `head`.
+    fn encode_read_back(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: CommandWords<'_>,
+        length: u32,
+        out: &mut CaseWords,
+        head: &mut u64,
+    ) -> Result<(), Skip> {
+        let ring = ReadRingId::new(words.word(), words.word());
+        let slot = words.word();
+        let kind = ReadKind::of(words.word()).ok_or(faulty(OUTSIDE))?;
+        let (source, bytes) = match kind {
+            ReadKind::Buffer => {
+                let range = words.range().ok_or(faulty(OUTSIDE))?;
+                let (native, shape) = self.native_range(handles, range)?;
+                // Its target, a case made for this use alone, is not checked.
+                copy_usages(Some(&shape), None)?;
+                (
+                    (native, [0; PLACE_FIELDS], range.1, [0; EXTENT_AXES], 0, 0),
+                    range.2,
+                )
+            }
+            ReadKind::Texture => {
+                let place = read_place(&mut words).ok_or(faulty(OUTSIDE))?;
+                let extent = [words.word(), words.word()];
+                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let row_bytes = words.wide();
+                let (native, shape) = self.native_place(handles, place, extent)?;
+                copy_usages(Some(&shape), None)?;
+                if declared != Some(shape.format) {
+                    return Err(faulty(GpuError::InvalidDescription {
+                        reason: "a read of another format than its texture's",
+                    }));
+                }
+                let row = u64::from(extent[0]) * shape.texel();
+                if row_bytes < row {
+                    return Err(faulty(OUTSIDE));
+                }
+                let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
+                let format = shape.format as u32;
+                ((native, place.place, 0, extent, format, row_bytes), bytes)
+            }
+        };
+        let target = self
+            .readback
+            .begin_write(&self.objects, ring, slot, bytes)
+            .map_err(|error| match error {
+                GpuError::StaleHandle { .. } => (SkipReason::StaleHandle, error),
+                _ => faulty(error),
+            })?;
+        *head = ReferenceReadback::chain(&target, ring.rank(), slot, *head);
+        let (native, place, offset, extent, format, row_bytes) = source;
+        let mut sink = Recorded(out);
+        sink.word(header(Opcode::ReadBack, length));
+        sink.word(ring.rank());
+        sink.word(ring.generation());
+        sink.word(slot);
+        sink.word(kind as u32);
+        match kind {
+            ReadKind::Buffer => sink.span(native, offset, bytes),
+            ReadKind::Texture => {
+                sink.place(native, place);
+                for axis in extent {
+                    sink.word(axis);
+                }
+                // The words of the tape, the format included: the execution steps by them.
+                sink.word(format);
+                sink.wide(row_bytes);
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes a read back: its source copied into its case, under the lock of the case,
+    /// taken after the one of the source.
+    fn execute_read_back(&self, mut words: CommandWords<'_>) -> Option<()> {
+        let rank = words.word();
+        let _generation = words.word();
+        let slot = words.word();
+        let ring = self.readback.ring(rank)?;
+        match ReadKind::of(words.word())? {
+            ReadKind::Buffer => {
+                let (from, offset, bytes) = words.range()?;
+                self.copy_out(from, &ring, slot, |_| core::iter::once((offset, 0, bytes)))
+            }
+            ReadKind::Texture => {
+                let place = read_place(&mut words)?;
+                let [width, height] = [words.word(), words.word()];
+                // The format, compared at the encoding: the texel follows the shape.
+                let _format = words.word();
+                let row_bytes = words.wide();
+                self.copy_out(place.texture, &ring, slot, |shape| {
+                    let row = u64::from(width) * shape.texel();
+                    let cases = (0..).map(move |at: u64| at * row_bytes);
+                    shape
+                        .rows_from(place.place, height)
+                        .zip(cases)
+                        .map(move |(source, at)| (source, at, row))
+                })
+            }
+        }
+    }
+
+    /// Copies the rows `rows` gives from the shape of `from`, each (source offset, case
+    /// offset, bytes), into the case `slot` of `ring`; the shape is read under the lock of the
+    /// content of `from`, and the upload ring is named again under the lock of its bytes.
+    fn copy_out<I>(
+        &self,
+        from: HandleWord,
+        ring: &ReadRing,
+        slot: u32,
+        rows: impl Fn(&Shape) -> I,
+    ) -> Option<()>
+    where
+        I: Iterator<Item = (u64, u64, u64)> + Clone,
+    {
+        let copy = |rows: I, source: &[u8], case: &mut [u8], base: u64| {
+            for (at_source, at, bytes) in rows {
+                let source = source.get(byte_span(at_source.checked_sub(base)?, bytes)?)?;
+                case.get_mut(byte_span(at, bytes)?)?.copy_from_slice(source);
+            }
+            Some(())
+        };
+        if from.kind == HandleKind::Upload {
+            let rows = rows(&self.live(from)?);
+            let (first, end) = source_bounds(rows.clone())?;
+            let mut done = None;
+            let read = self.ring.read(first, end - first, &mut |source| {
+                // The ring named again under the lock of its bytes.
+                if self.live(from).is_some() {
+                    done = ring.write(slot, |case| copy(rows.clone(), source, case, first));
+                }
+            });
+            return read.ok().and(done);
+        }
+        let (mut content, shape) = self.locked(from)?;
+        let source = content.of(from.generation, shape.bytes);
+        ring.write(slot, |case| copy(rows(&shape), source, case, 0))
+    }
+
+    /// The content of the object `word` names, locked, and its shape read under that lock.
+    fn locked(&self, word: HandleWord) -> Option<(MutexGuard<'_, Content>, Shape)> {
+        let content = self.execution.content(word.index)?;
+        Some((content, self.live(word)?))
+    }
+
+    /// Checks the kept entry `slot` of a submission on `queue` before anything executes: a
+    /// live form of this device, for this queue.
+    fn check_kept_entry(&self, queue: NativeQueue, slot: NativeSlot) -> Result<(), GpuError> {
+        let execution = &self.execution;
+        if slot.device() != execution.device {
+            return Err(GpuError::WrongDevice {
+                object: "kept form",
+            });
+        }
+        let stale = GpuError::StaleHandle {
+            object: "kept form",
+        };
+        let form = execution.kept_form(slot).ok_or(stale)?;
+        if form.generation != slot.generation() || form.state != KeptState::Live {
+            return Err(stale);
+        }
+        if form.queue != queue {
+            return Err(GpuError::UsageMismatch {
+                what: "a kept form of another queue",
+            });
+        }
+        Ok(())
+    }
+
+    /// Executes the words of the kept form `slot` and notes `value` on its case, the value of
+    /// its last resubmission.
+    fn run_kept(&self, slot: NativeSlot, value: u64) {
+        let Some(mut form) = self.execution.kept_form(slot) else {
+            return;
+        };
+        if form.generation != slot.generation() {
+            return;
+        }
+        self.execute(&form.words.words);
+        form.last = value;
+    }
+
+    /// Executes the words of one batch, in order.
+    fn execute(&self, words: &[AtomicU32]) {
+        let mut at = 0;
+        while let Some(head) = words.get(at) {
+            // Relaxed: the words were written under the lock of their case, held here.
+            let Some((opcode, length)) = read_header(head.load(Ordering::Relaxed)) else {
+                return;
+            };
+            let start = at + 1;
+            at = start + widen(length);
+            let command = CommandWords::new(words.get(start..at).unwrap_or(&[]));
+            if self.execute_command(opcode, command).is_none() {
+                self.execution
+                    .skipped_at_submit
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The shape of a native handle still live, at the execution.
+    fn live(&self, word: HandleWord) -> Option<Shape> {
+        self.execution.shape(word.index, word.generation)
+    }
+
+    /// Executes one command; `None` when an object it names was released since its encoding.
+    fn execute_command(&self, opcode: Opcode, mut words: CommandWords<'_>) -> Option<()> {
+        match opcode {
+            Opcode::CopyBuffer => {
+                let (from, offset, bytes) = words.range()?;
+                let to = words.handle()?;
+                let to_offset = words.wide();
+                self.copy_rows(from, to, |_, _| {
+                    core::iter::once((offset, to_offset, bytes))
+                })
+            }
+            Opcode::FillBuffer => {
+                let (to, offset, bytes) = words.range()?;
+                let value = words.word().to_le_bytes();
+                let (mut content, shape) = self.locked(to)?;
+                let target = content.of(to.generation, shape.bytes);
+                for word in target
+                    .get_mut(byte_span(offset, bytes)?)?
+                    .chunks_exact_mut(value.len())
+                {
+                    word.copy_from_slice(&value);
+                }
+                Some(())
+            }
+            Opcode::CopyTexture => {
+                let (copy, [width, height]) = read_texel_copy(&mut words)?;
+                let texel_rows =
+                    move |shape: &Shape, place: Place| shape.rows_from(place.place, height);
+                let buffer_rows = move |rows: Rows| {
+                    (0..u64::from(height))
+                        .map(move |row| rows.offset + row * u64::from(rows.row_bytes))
+                };
+                // The rows of texels follow the shapes read under the locks of the contents.
+                match copy {
+                    TexelCopy::BufferToTexture(from, to) => {
+                        self.copy_rows(from.buffer, to.texture, |_, shape| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = buffer_rows(from).zip(texel_rows(shape, to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
+                    }
+                    TexelCopy::TextureToBuffer(from, to) => {
+                        self.copy_rows(from.texture, to.buffer, |shape, _| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = texel_rows(shape, from).zip(buffer_rows(to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
+                    }
+                    TexelCopy::TextureToTexture(from, to) => {
+                        self.copy_rows(from.texture, to.texture, |shape, target| {
+                            let row = u64::from(width) * shape.texel();
+                            let rows = texel_rows(shape, from).zip(texel_rows(target, to));
+                            rows.map(move |(s, d)| (s, d, row))
+                        })
+                    }
+                }
+            }
+            Opcode::BeginRender => {
+                let counts = words.word();
+                let _flags = words.word();
+                // Every attachment still live before any is cleared: a pass skipped whole,
+                // never half cleared.
+                let attachments = attachment_count(counts);
+                let mut checked = words;
+                for _ in 0..attachments {
+                    let ((target, _), ..) = checked.attachment()?;
+                    self.live(target)?;
+                }
+                for _ in 0..attachments {
+                    let ((target, [mip, layer, _, _]), load, _) = words.attachment()?;
+                    if let LoadAction::Clear(colour) = load {
+                        self.clear(target, mip, layer, colour)?;
+                    }
+                }
+                Some(())
+            }
+            Opcode::DrawIndirect | Opcode::DrawMeshIndirect => {
+                let (args, ..) = words.range()?;
+                let (count, offset, _) = words.range()?;
+                let max_count = words.word();
+                self.live(args)?;
+                let (mut content, shape) = self.locked(count)?;
+                let start = usize::try_from(offset).ok()?;
+                let mut written = [0_u8; size_of::<u32>()];
+                let end = start + written.len();
+                written.copy_from_slice(content.of(count.generation, shape.bytes).get(start..end)?);
+                // The count the card wrote, never past the most the batch reads.
+                let draws = u32::from_le_bytes(written).min(max_count);
+                self.execution
+                    .indirect_draws
+                    .fetch_add(u64::from(draws), Ordering::Relaxed);
+                Some(())
+            }
+            Opcode::ReadBack => self.execute_read_back(words),
+            _ => Some(()),
+        }
+    }
+
+    /// Clears the level `mip` of the layer `layer` of `target` to `colour`.
+    fn clear(
+        &self,
+        target: HandleWord,
+        mip: u32,
+        layer: u32,
+        colour: [f32; CHANNELS],
+    ) -> Option<()> {
+        let (mut content, shape) = self.locked(target)?;
+        let (width, height) = shape.level(mip);
+        let (texel, used) = clear_texel(shape.format, colour);
+        let start = usize::try_from(shape.texel_at(mip, layer, 0, 0)).ok()?;
+        let bytes = usize::try_from(u64::from(width) * u64::from(height) * shape.texel()).ok()?;
+        let level = content
+            .of(target.generation, shape.bytes)
+            .get_mut(start..start + bytes)?;
+        for cell in level.chunks_exact_mut(used) {
+            cell.copy_from_slice(texel.get(..used)?);
+        }
+        Some(())
+    }
+
+    /// Copies the rows `rows` gives from the shapes of `from` and `to`, each (source offset,
+    /// target offset, bytes), from `from` into `to`. The shapes are read under the locks of the
+    /// contents, two contents locked by their rank, the lower first; the upload ring is read
+    /// under its own lock and named again there.
+    fn copy_rows<I>(
+        &self,
+        from: HandleWord,
+        to: HandleWord,
+        rows: impl Fn(&Shape, &Shape) -> I,
+    ) -> Option<()>
+    where
+        I: Iterator<Item = (u64, u64, u64)> + Clone,
+    {
+        let execution = &self.execution;
+        if from.kind == HandleKind::Upload {
+            let (mut content, to_shape) = self.locked(to)?;
+            let rows = rows(&self.live(from)?, &to_shape);
+            let (first, end) = source_bounds(rows.clone())?;
+            let target = content.of(to.generation, to_shape.bytes);
+            let mut done = Some(());
+            let read = self.ring.read(first, end - first, &mut |ring| {
+                // The ring named again under the lock of its bytes.
+                if self.live(from).is_none() {
+                    done = None;
+                    return;
+                }
+                for (source, at, bytes) in rows.clone() {
+                    let copied = byte_span(source - first, bytes)
+                        .and_then(|source| ring.get(source))
+                        .zip(byte_span(at, bytes).and_then(|at| target.get_mut(at)))
+                        .map(|(source, target)| target.copy_from_slice(source));
+                    done = done.and(copied);
+                }
+            });
+            return read.ok().and(done);
+        }
+        if from.index == to.index {
+            let (mut content, to_shape) = self.locked(to)?;
+            let rows = rows(&self.live(from)?, &to_shape);
+            let bytes = content.of(to.generation, to_shape.bytes);
+            for (source, at, len) in rows {
+                // Both ends inside the content: a copy past it is skipped, never a panic.
+                let source = byte_span(source, len).filter(|from| from.end <= bytes.len())?;
+                byte_span(at, len).filter(|at| at.end <= bytes.len())?;
+                bytes.copy_within(source, usize::try_from(at).ok()?);
+            }
+            return Some(());
+        }
+        let (mut source_content, mut target_content) = if from.index < to.index {
+            let source = execution.content(from.index)?;
+            (source, execution.content(to.index)?)
+        } else {
+            let target = execution.content(to.index)?;
+            (execution.content(from.index)?, target)
+        };
+        let (from_shape, to_shape) = (self.live(from)?, self.live(to)?);
+        let source = source_content.of(from.generation, from_shape.bytes);
+        let target = target_content.of(to.generation, to_shape.bytes);
+        for (at_source, at, len) in rows(&from_shape, &to_shape) {
+            target
+                .get_mut(byte_span(at, len)?)?
+                .copy_from_slice(source.get(byte_span(at_source, len)?)?);
+        }
+        Some(())
+    }
+}
+
+impl SubmitBackend for ReferenceDevice {
+    fn encode(
+        &self,
+        block: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        _part: u32,
+        out: &mut NativeBatch,
+    ) -> EncodeReport {
+        let mut report = EncodeReport::default();
+        let case = match self.execution.open_case(out) {
+            Ok(case) => case,
+            Err(error) => {
+                report.refused = Some(error);
+                return report;
+            }
+        };
+        let Some(mut held) = self.execution.case(case) else {
+            return report;
+        };
+        let BatchCase {
+            words: out,
+            readback,
+            ..
+        } = &mut *held;
+        for tape in block {
+            self.encode_tape(tape, handles, out, readback, &mut report);
+        }
+        report
+    }
+
+    fn encode_kept(
+        &self,
+        tape: &CommandTape,
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> Result<KeptBatch, GpuError> {
+        let execution = &self.execution;
+        // A kept form writes no case of reading back: each resubmission would write it again.
+        if tape.writes_readback() {
+            return Err(GpuError::KeptTapeWritesReadback);
+        }
+        if widen(queue.0) >= execution.held_tokens.len() {
+            return Err(GpuError::OutOfBounds {
+                what: "a native queue",
+            });
+        }
+        let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
+            table: "kept forms",
+            capacity: u32::try_from(execution.kept.len()).unwrap_or(u32::MAX),
+            setting: "gpu.kept.max_tapes",
+        })?;
+        let Some(mut held) = execution.kept_case(case) else {
+            return Err(GpuError::OutOfBounds {
+                what: "a case of a kept form",
+            });
+        };
+        held.words.clear();
+        let mut head = CHAIN_END;
+        let mut report = EncodeReport::default();
+        self.encode_tape(tape, handles, &mut held.words, &mut head, &mut report);
+        // A form is faithful to its tape or does not exist: a command skipped refuses it, by
+        // the refusal of the first, its case given back.
+        if report.skipped.iter().any(|count| *count > 0) {
+            held.words.clear();
+            drop(held);
+            // The queue holds every case of a kept form: none is refused.
+            let _ = execution.kept_free.push(case);
+            return Err(report.first_skip.unwrap_or(GpuError::UsageMismatch {
+                what: "a kept form with a command skipped",
+            }));
+        }
+        held.state = KeptState::Live;
+        held.queue = queue;
+        held.last = 0;
+        let slot = NativeSlot::new(
+            execution.kept_base.saturating_add(case),
+            held.generation,
+            execution.device,
+        );
+        Ok(KeptBatch::new(slot, queue))
+    }
+
+    fn submit(
+        &self,
+        queue: NativeQueue,
+        batches: &mut BatchList,
+        waits: &[NativeWait],
+    ) -> Result<u64, GpuError> {
+        let execution = &self.execution;
+        let held = execution
+            .held_tokens
+            .get(widen(queue.0))
+            .ok_or(GpuError::OutOfBounds {
+                what: "a native queue",
+            })?;
+        if held.load(Ordering::SeqCst) {
+            return Err(GpuError::QueueBusy);
+        }
+        #[cfg(test)]
+        if execution
+            .refused_next
+            .get(widen(queue.0))
+            .is_some_and(|refused| refused.swap(false, Ordering::SeqCst))
+        {
+            let _ = self.discard(batches);
+            return Err(GpuError::NativeRefused {
+                object: "a submission",
+            });
+        }
+        // Every batch and every wait checked before anything executes: a submission is never
+        // executed by halves.
+        let checked = batches
+            .as_slice()
+            .iter()
+            .try_for_each(|batch| {
+                if batch.queue() != queue {
+                    return Err(GpuError::UsageMismatch {
+                        what: "a batch of another queue",
+                    });
+                }
+                batch.named().map_or(Ok(()), |(case, generation, device)| {
+                    execution.check(case, generation, device, queue, batch.kind())
+                })
+            })
+            .and_then(|()| {
+                batches
+                    .kept()
+                    .iter()
+                    .try_for_each(|entry| self.check_kept_entry(queue, entry.slot))
+            })
+            .and_then(|()| {
+                waits
+                    .iter()
+                    .try_for_each(|wait| self.objects.reached(*wait).map(drop))
+            });
+        if let Err(error) = checked {
+            // A batch refused keeps the case it names: another batch may hold it.
+            let _ = self.discard(batches);
+            return Err(error);
+        }
+        if let Some(last) = execution.last_waits.get(widen(queue.0)) {
+            last.note(waits);
+        }
+        // The value is noted on the cases of reading back before they pass to written.
+        let value = self.simulate_submission(queue);
+        // The batches and the kept forms in their order, each form not checked again: a
+        // command whose object was released since is skipped and counted, as in a batch.
+        let mut entries = batches.kept().iter().peekable();
+        for (rank, batch) in batches.as_slice().iter().enumerate() {
+            while let Some(entry) = entries.next_if(|entry| widen(entry.before) <= rank) {
+                self.run_kept(entry.slot, value);
+            }
+            if let Some(held) = batch.named().and_then(|(case, ..)| execution.case(case)) {
+                self.execute(&held.words.words);
+            }
+        }
+        for entry in entries {
+            self.run_kept(entry.slot, value);
+        }
+        for mut batch in batches.drain() {
+            let kind = batch.kind();
+            let Some((case, ..)) = batch.take() else {
+                continue;
+            };
+            let head = execution.chain_of(case);
+            self.readback.end_chain(head, Some((queue, value)));
+            execution.give_back(case, queue, kind);
+        }
+        let holding = execution
+            .held_queues
+            .get(widen(queue.0))
+            .is_some_and(|held| held.load(Ordering::SeqCst));
+        if !holding {
+            self.simulate_progress(queue, value);
+        }
+        Ok(value)
+    }
+
+    fn discard(&self, batches: &mut BatchList) -> Result<(), GpuError> {
+        let mut refused = None;
+        for mut batch in batches.drain() {
+            match self.execution.end(&mut batch) {
+                Ok(head) => self.readback.end_chain(head, None),
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    fn verify_kept(&self, queue: NativeQueue, kept: &KeptBatch) -> Result<(), KeptStale> {
+        let execution = &self.execution;
+        let slot = kept.slot();
+        if slot.device() != execution.device {
+            return Err(KeptStale::WrongDevice);
+        }
+        // Never pending: the reference makes a form whole in `encode_kept`.
+        if widen(queue.0) >= execution.held_tokens.len() {
+            return Err(KeptStale::Refused(GpuError::OutOfBounds {
+                what: "a native queue",
+            }));
+        }
+        if kept.queue() != queue {
+            return Err(KeptStale::Refused(GpuError::UsageMismatch {
+                what: "a kept form of another queue",
+            }));
+        }
+        let stale = KeptStale::Refused(GpuError::StaleHandle {
+            object: "kept form",
+        });
+        let form = execution.kept_form(slot).ok_or(stale)?;
+        if form.generation != slot.generation() || form.state != KeptState::Live {
+            return Err(stale);
+        }
+        // Each object it names read again: one released or retiring, and it is refused. The
+        // reference holds no epoch per batch: the token it opens is nothing.
+        let named = form.words.named.as_deref().unwrap_or(&[]);
+        if named.iter().all(|word| execution.live_and_unmarked(*word)) {
+            Ok(())
+        } else {
+            Err(KeptStale::Stale)
+        }
+    }
+
+    fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome {
+        // Computed once, on the monotonic clock; past what the clock holds, no deadline.
+        let deadline = Instant::now().checked_add(Duration::from_nanos(timeout.0));
+        let cut = || self.execution.cut.load(Ordering::SeqCst);
+        loop {
+            if cut() {
+                return WaitOutcome::Cut;
+            }
+            if self.any_reached(armed) {
+                return WaitOutcome::Reached;
+            }
+            let left = match deadline {
+                Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                    Some(left) if !left.is_zero() => Some(left),
+                    _ => return WaitOutcome::TimedOut,
+                },
+                None => None,
+            };
+            self.execution
+                .sleep(left, || cut() || self.any_reached(armed));
+        }
+    }
+
+    fn cut_wait(&self) {
+        // SeqCst, then the wake and its fence: a wait that put its thread in the box before
+        // reads the cut after its own fence, so one of the two sees the other.
+        self.execution.cut.store(true, Ordering::SeqCst);
+        self.execution.wake();
+    }
+
+    fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
+        self.readback.create(&self.objects, slots, slot_bytes)
+    }
+
+    fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
+        self.readback.release(&self.objects, ring)
+    }
+
+    fn read_slot(
+        &self,
+        ring: ReadRingId,
+        slot: u32,
+        read: &mut dyn FnMut(&[u8]),
+    ) -> Result<SlotRead, GpuError> {
+        self.readback.read(&self.objects, ring, slot, read)
+    }
+
+    fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
+        self.readback.abandon(ring, slot)
+    }
+}
+
+#[cfg(test)]
+mod tests;
