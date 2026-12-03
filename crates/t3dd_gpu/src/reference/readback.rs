@@ -365,16 +365,17 @@ impl ReferenceReadback {
         self.free_dropped(objects, &ring, case);
         // SeqCst: see `release`. A mark found takes itself off (the filet): the case is not
         // given back to the layer for it.
-        let taken = [FREE, FREE_UNWRITTEN].into_iter().any(|free| {
+        let taken = [FREE, FREE_UNWRITTEN].into_iter().find(|free| {
             case.state
-                .compare_exchange(free, WRITING, Ordering::SeqCst, Ordering::Relaxed)
+                .compare_exchange(*free, WRITING, Ordering::SeqCst, Ordering::Relaxed)
                 .is_ok()
         });
-        if !taken {
+        let Some(taken) = taken else {
             return Err(GpuError::ReadbackInUse);
-        }
+        };
         if ring.closing.load(Ordering::SeqCst) {
-            case.state.store(FREE, Ordering::SeqCst);
+            // Back as it was, its mark of a case never written kept for its ticket.
+            case.state.store(taken, Ordering::SeqCst);
             return Err(GpuError::StaleHandle {
                 object: "readback ring",
             });
@@ -729,6 +730,31 @@ mod tests {
         bytes.len() == usize::try_from(BYTES).unwrap_or(0)
             && rest.is_empty()
             && words.iter().all(|word| *word == PATTERN.to_le_bytes())
+    }
+
+    #[test]
+    fn a_writer_turned_back_by_a_closing_ring_keeps_the_mark_of_its_case() {
+        let device = device(&DeviceOptions::default());
+        let reference = reference(&device);
+        let readback = &reference.readback;
+        let id = readback
+            .create(&reference.objects, 1, BYTES)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        readback.mark_unwritten(&reference.objects, id, 0);
+        let ring = readback
+            .ring_of(id)
+            .unwrap_or_else(|error| panic!("{error}"));
+        // A release refused meanwhile: the ring closing while the writer takes its case.
+        ring.closing.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            readback.begin_write(&reference.objects, id, 0, BYTES),
+            Err(GpuError::StaleHandle { .. })
+        ));
+        assert_eq!(
+            ring.cases[0].state.load(Ordering::SeqCst),
+            FREE_UNWRITTEN,
+            "its ticket still told it was never written"
+        );
     }
 
     #[test]
