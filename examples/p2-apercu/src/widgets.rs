@@ -243,6 +243,12 @@ impl Rect {
         self.y + self.h
     }
 
+    /// Its middle, on the pixel grid (half its size rounded down): where a press, a move or a
+    /// turn of the wheel aimed at it falls.
+    pub(crate) fn middle(self) -> (f32, f32) {
+        ((self.x + self.w / 2) as f32, (self.y + self.h / 2) as f32)
+    }
+
     /// The square of side `side` at its end, centred down: a button at the end of a field.
     pub(crate) const fn square_at_end(&self, side: i64) -> Self {
         Self::new(

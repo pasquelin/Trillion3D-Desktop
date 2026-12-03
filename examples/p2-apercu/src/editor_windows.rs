@@ -1467,7 +1467,7 @@ impl EditorWindow {
             ) => folders.folder_rect((text, look), layout.folders, (&**places, column, index)),
             _ => return None,
         };
-        Some(((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32))
+        Some(rect.middle())
     }
 
     /// What the pointer looks like over `point`, in the pixels of its window: what the control

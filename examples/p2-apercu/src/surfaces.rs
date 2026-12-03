@@ -693,15 +693,8 @@ mod tests {
                     let found = menu.line_at(&look, lines, (size, (x as f32, y as f32)));
                     assert_eq!(
                         found.map(|(at, _)| at),
-                        menu.line_at(
-                            &look,
-                            lines,
-                            (
-                                size,
-                                ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32)
-                            )
-                        )
-                        .map(|(at, _)| at),
+                        menu.line_at(&look, lines, (size, row.middle()))
+                            .map(|(at, _)| at),
                         "the line {index} at {scale}"
                     );
                     assert_eq!((x as i64, y as i64), (row.x + row.w / 2, row.y + row.h / 2));

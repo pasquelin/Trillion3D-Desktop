@@ -3,7 +3,7 @@
 //! window), its events in its own pixels, what closes it, and nothing allocated at a second
 //! opening.
 
-use super::test_kit::{NONE, canvas, center, click, drag, text};
+use super::test_kit::{NONE, canvas, click, drag, text};
 use super::window::Grip;
 use super::{
     AssetField, AssetIntent, AssetSpec, BarIntent, BarLay, BarView, BarWords, BrowserBar,
@@ -40,7 +40,7 @@ fn a_select_opens_its_list_in_a_surface_of_its_own_and_draws_nothing_in_its_wind
     let mut closed = canvas(400, 400);
     Select::default().draw(&mut closed, &text, &look, field, OPTIONS[0]);
     let mut select = Select::default();
-    let [down, up] = click(center(field));
+    let [down, up] = click(Rect::middle(field));
     assert_eq!(select.event_field(down, field, options), Intent::Opened);
     assert_eq!(select.event_field(up, field, options), Intent::None);
     let mut window = canvas(400, 400);
@@ -85,7 +85,7 @@ fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened
     let mut select = Select::default();
     for closing in [
         Event::Key(Key::Escape, NONE),
-        Event::Down(center(field), NONE),
+        Event::Down(Rect::middle(field), NONE),
         Event::Down((300.0, 300.0), NONE),
         Event::Wheel((300.0, 300.0), 40.0),
         Event::FocusLost,
@@ -112,7 +112,7 @@ fn a_list_closes_at_escape_and_at_a_press_or_the_wheel_in_the_window_that_opened
 fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_arrows_change_a_closed_one()
  {
     let field = Rect::new(10, 10, 200, 24);
-    let [down, up] = click(center(field));
+    let [down, up] = click(Rect::middle(field));
     // A button with a menu: open at the press; a press on it open closes it, its release does
     // not open it again.
     let mut button = MenuButton::default();
@@ -133,7 +133,7 @@ fn a_list_opens_at_the_press_a_press_on_its_button_closes_it_for_good_and_the_ar
     select.event_field(up, field, options);
     assert_eq!(select.event_field(down, field, options), Intent::Closed);
     assert_eq!(select.event_field(up, field, options), Intent::None);
-    let wheel = Event::Wheel(center(field), 30.0);
+    let wheel = Event::Wheel(Rect::middle(field), 30.0);
     assert_eq!(select.event_field(wheel, field, options), Intent::None);
     let key = |key| Event::Key(key, NONE);
     assert_eq!(
@@ -158,7 +158,7 @@ fn the_release_of_the_press_that_opens_a_list_never_chooses() {
     let field = Rect::new(10, 0, 200, look.control);
     let options = (&OPTIONS[..], 1);
     let mut select = Select::default();
-    let [down, up] = click(center(field));
+    let [down, up] = click(Rect::middle(field));
     assert_eq!(select.event_field(down, field, options), Intent::Opened);
     assert_eq!(select.event_field(up, field, options), Intent::None);
     assert!(select.is_open());
@@ -231,7 +231,7 @@ fn the_mark_of_a_submenu_at_rest_is_small_and_grey_as_a_shortcut() {
     let (text, look) = (text(2.0), Look::chart(2.0));
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         menu.event_button(event, button, &ENTRIES);
     }
     let Some(surface) = menu.surface((Level::List, Rect::default()), (&text, &look), &ENTRIES)
@@ -279,7 +279,7 @@ fn a_menu_opens_its_submenu_in_a_surface_at_the_right_of_its_line() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         menu.event_button(event, button, &ENTRIES);
     }
     let no_list = Rect::default();
@@ -335,7 +335,7 @@ fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once
     let (text, look) = (text(1.0), Look::chart(1.0));
     let button = Rect::new(20, 20, 80, look.control);
     let mut menu = MenuButton::default();
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         menu.event_button(event, button, &ENTRIES);
     }
     let no_list = Rect::default();
@@ -381,7 +381,7 @@ fn a_sweep_over_a_list_opens_no_submenu_on_its_way_and_a_press_opens_one_at_once
 fn tab_in_a_submenu_closes_the_menu() {
     let button = Rect::new(20, 20, 80, 24);
     let mut menu = MenuButton::default();
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         menu.event_button(event, button, &ENTRIES);
     }
     for key in [Key::Down, Key::Down, Key::Right] {
@@ -426,7 +426,7 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
     let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-    let [down, up] = click(center(swatch));
+    let [down, up] = click(Rect::middle(swatch));
     field.event_field(down, rect, &look, &text);
     assert_eq!(
         field.event_field(up, rect, &look, &text),
@@ -464,7 +464,7 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
         (ColorIntent::None, false)
     );
     assert_eq!(
-        play(&mut field, Event::Move(center(keep), NONE)),
+        play(&mut field, Event::Move(Rect::middle(keep), NONE)),
         (ColorIntent::None, true),
         "the button lit"
     );
@@ -500,7 +500,7 @@ fn a_color_opens_its_picker_in_a_window_of_its_own_that_says_when_it_is_to_be_dr
 fn a_picker_opened_again_allocates_nothing() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let rect = Rect::new(20, 20, 200, look.control);
-    let swatch = center(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
+    let swatch = Rect::middle(Rect::new(rect.x, rect.y, look.swatch.0, rect.h));
     let mut own = canvas(400, 400);
     let mut field = ColorField::new(crate::canvas::rgb(40, 80, 160), None);
     let content = (ColorField::window_size(&look), ("Valider", "Annuler"));
@@ -697,7 +697,7 @@ fn a_field_of_a_file_folds_its_tools_into_one_box_that_opens_them_in_a_menu() {
     let play = |asset: &mut AssetField, event| {
         asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
     };
-    let [down, up] = click(center(more));
+    let [down, up] = click(Rect::middle(more));
     let opened = [play(&mut asset, down), play(&mut asset, up)];
     assert!(opened.contains(&AssetIntent::Opened), "{opened:?}");
     let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
@@ -731,7 +731,7 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
     };
     let field = Rect::new(rect.x, rect.y, 100, rect.h);
-    let [down, up] = click(center(field));
+    let [down, up] = click(Rect::middle(field));
     play(&mut asset, down);
     assert_eq!(play(&mut asset, up), AssetIntent::Opened);
     let mut window = canvas(400, 400);
@@ -781,7 +781,7 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         AssetIntent::Chosen(2)
     );
     // Opened again, a press in its window closes it.
-    let [down, up] = click(center(field));
+    let [down, up] = click(Rect::middle(field));
     play(&mut asset, down);
     play(&mut asset, up);
     assert_eq!(
@@ -789,12 +789,12 @@ fn a_field_of_a_file_opens_its_search_and_list_in_a_surface_of_its_own() {
         AssetIntent::Closed
     );
     // A search typed then Escape: opened again, the list starts with no search.
-    for event in click(center(field)) {
+    for event in click(Rect::middle(field)) {
         play(&mut asset, event);
     }
     play(&mut asset, Event::Text("sa"));
     play(&mut asset, Event::Key(Key::Escape, NONE));
-    for event in click(center(field)) {
+    for event in click(Rect::middle(field)) {
         play(&mut asset, event);
     }
     let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
@@ -813,7 +813,7 @@ fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the
         asset.event_field(event, (&text, &look), (rect, &FILE), &FILES)
     };
     let field = Rect::new(rect.x, rect.y, 100, rect.h);
-    for event in click(center(field)) {
+    for event in click(Rect::middle(field)) {
         play(&mut asset, event);
     }
     let head = look.control + look.menu_gap;
@@ -842,7 +842,7 @@ fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the
         AssetIntent::Browse
     );
     // Pressed in its own pixels.
-    for event in click(center(field)) {
+    for event in click(Rect::middle(field)) {
         play(&mut asset, event);
     }
     let Some(surface) = asset.surface((&text, &look), rect, &FILES) else {
@@ -863,7 +863,7 @@ fn a_field_of_a_file_ends_its_list_with_a_line_that_asks_the_box_of_files_of_the
 fn a_list_of_files_opened_again_allocates_nothing() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     let rect = Rect::new(20, 20, 260, look.control);
-    let field = center(Rect::new(rect.x, rect.y, 100, rect.h));
+    let field = Rect::middle(Rect::new(rect.x, rect.y, 100, rect.h));
     let mut own = canvas(400, 400);
     let mut asset = AssetField::new();
     let mut open_draw_close = |asset: &mut AssetField| {
@@ -938,7 +938,7 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
     let rect = Rect::new(20, 20, 200, look.control);
     let mut choice = ModelChoice::new(64);
     let none = (0, 0);
-    for event in click(center(rect)) {
+    for event in click(Rect::middle(rect)) {
         choice.event_field(event, (&text, &look), (rect, &Three), none);
     }
     let Some(surface) = choice.surface(&look, rect, &Three) else {
@@ -1083,7 +1083,7 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
     assert!(accent > 0 && accent <= look.status_progress, "{accent}");
     let mut flyout = StatusFlyout::default();
     let before = window.bytes().to_vec();
-    let [down, up] = click(center(face));
+    let [down, up] = click(Rect::middle(face));
     assert_eq!(flyout.event_face(down, face), Intent::Opened);
     assert_eq!(flyout.event_face(up, face), Intent::None);
     assert!(
@@ -1149,7 +1149,7 @@ fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() 
 
 /// A press at the middle of `rect`.
 fn down_at(rect: Rect) -> Event<'static> {
-    let [down, _] = click(center(rect));
+    let [down, _] = click(Rect::middle(rect));
     down
 }
 
@@ -1163,7 +1163,7 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
     let hover = |menu: &mut MenuButton, event| menu.event_hover(event, rect, &ENTRIES, grace);
     let _ = menu.tick(1000);
     assert_eq!(
-        hover(&mut menu, Event::Move(center(rect), NONE)),
+        hover(&mut menu, Event::Move(Rect::middle(rect), NONE)),
         Intent::Opened,
         "open with no click and no wait"
     );
@@ -1180,8 +1180,8 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
     assert_eq!(menu.tick(1010 + grace - 1), Intent::None);
     assert_eq!(menu.tick(1010 + grace), Intent::Closed, "then it closes");
     // Back over it: open again; a click asks it, which it keeps.
-    hover(&mut menu, Event::Move(center(rect), NONE));
-    for event in click(center(rect)) {
+    hover(&mut menu, Event::Move(Rect::middle(rect), NONE));
+    for event in click(Rect::middle(rect)) {
         hover(&mut menu, event);
     }
     assert!(
@@ -1194,7 +1194,7 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
         "asked, it takes the keys"
     );
     // Crossed by the pointer, a press away closes it and plays where it falls.
-    hover(&mut menu, Event::Move(center(rect), NONE));
+    hover(&mut menu, Event::Move(Rect::middle(rect), NONE));
     assert_eq!(
         hover(&mut menu, Event::Down((400.0, 400.0), NONE)),
         Intent::None
@@ -1204,7 +1204,7 @@ fn a_menu_that_follows_the_pointer_opens_over_its_button_and_closes_a_moment_aft
     menu.button_mut().disabled = true;
     hover(&mut menu, Event::Move((0.0, 0.0), NONE));
     assert_eq!(
-        hover(&mut menu, Event::Move(center(rect), NONE)),
+        hover(&mut menu, Event::Move(Rect::middle(rect), NONE)),
         Intent::None
     );
     assert!(!menu.is_open());
@@ -1225,26 +1225,46 @@ fn of_two_menus_open_the_one_opened_last_stays_and_one_the_keys_walk_keeps_the_s
     };
     let mut menus = [MenuButton::default(); 2];
     let _ = menus[0].tick(1000);
-    menus[0].event_hover(Event::Move(center(first), NONE), first, &ENTRIES, grace);
+    menus[0].event_hover(
+        Event::Move(Rect::middle(first), NONE),
+        first,
+        &ENTRIES,
+        grace,
+    );
     // The pointer goes on to the second button: the first waits out its grace, the second opens.
     for menu in &mut menus {
         let _ = menu.tick(1020);
     }
-    menus[0].event_hover(Event::Move(center(second), NONE), first, &ENTRIES, grace);
-    menus[1].event_hover(Event::Move(center(second), NONE), second, &ENTRIES, grace);
+    menus[0].event_hover(
+        Event::Move(Rect::middle(second), NONE),
+        first,
+        &ENTRIES,
+        grace,
+    );
+    menus[1].event_hover(
+        Event::Move(Rect::middle(second), NONE),
+        second,
+        &ENTRIES,
+        grace,
+    );
     assert!(menus[0].is_open() && menus[1].is_open());
     keep_one(&mut menus);
     assert!(!menus[0].is_open(), "the first closes at once");
     assert!(menus[1].is_open(), "the one opened last stays");
     // The second walked by the keys: a menu the pointer opens elsewhere does not take its place.
     for event in [
-        Event::Down(center(second), NONE),
+        Event::Down(Rect::middle(second), NONE),
         Event::Key(Key::Down, NONE),
     ] {
         menus[1].event_hover(event, second, &ENTRIES, grace);
     }
     let _ = menus[0].tick(1040);
-    menus[0].event_hover(Event::Move(center(first), NONE), first, &ENTRIES, grace);
+    menus[0].event_hover(
+        Event::Move(Rect::middle(first), NONE),
+        first,
+        &ENTRIES,
+        grace,
+    );
     keep_one(&mut menus);
     assert!(
         !menus[0].is_open() && menus[1].is_open(),

@@ -915,7 +915,7 @@ mod tests {
         let mut field = ColorField::new(rgb(0x34, 0x6e, 0xf2), None);
         let rect = Rect::new(0, 0, 200, look.control);
         let (swatch, _, _) = field.parts(&look, rect);
-        for event in test_kit::click(test_kit::center(swatch)) {
+        for event in test_kit::click(Rect::middle(swatch)) {
             field.event_field(event, rect, &look, &text);
         }
         assert!(field.is_open());
@@ -965,11 +965,11 @@ mod tests {
                 .collect()
         };
         // The value typed, then a click on the swatch: kept, and the picker opens.
-        let mut events = test_kit::click(test_kit::center(hex_rect)).to_vec();
+        let mut events = test_kit::click(Rect::middle(hex_rect)).to_vec();
         events.push(Event::Key(Key::Letter('a'), test_kit::COMMAND));
         events.push(Event::Text("#ff0000"));
         play(&mut field, &events);
-        let intents = play(&mut field, &test_kit::click(test_kit::center(swatch)));
+        let intents = play(&mut field, &test_kit::click(Rect::middle(swatch)));
         assert_eq!(
             intents,
             [ColorIntent::Committed(rgb(255, 0, 0)), ColorIntent::Opened]
@@ -983,7 +983,7 @@ mod tests {
         let in_picker = |field: &mut ColorField, event| {
             field.event_window(event, (&text, &look), (size, words))
         };
-        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+        for event in test_kit::click(Rect::middle(picker.channels[0])) {
             in_picker(&mut field, event);
         }
         in_picker(&mut field, Event::Text("7"));
@@ -1003,7 +1003,7 @@ mod tests {
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, _, _) = field.parts(&look, rect);
-        for event in test_kit::click(test_kit::center(swatch)) {
+        for event in test_kit::click(Rect::middle(swatch)) {
             field.event_field(event, rect, &look, &text);
         }
         let words = ("Valider", "Annuler");
@@ -1011,13 +1011,13 @@ mod tests {
         let frame = Rect::new(0, 0, size.0, size.1);
         let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
         let mut in_picker = |event| field.event_window(event, (&text, &look), (size, words));
-        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+        for event in test_kit::click(Rect::middle(picker.channels[0])) {
             in_picker(event);
         }
         in_picker(Event::Key(Key::Letter('a'), test_kit::COMMAND));
         in_picker(Event::Text("7"));
         // One click in green: red is kept and green is typed, no second click.
-        for event in test_kit::click(test_kit::center(picker.channels[1])) {
+        for event in test_kit::click(Rect::middle(picker.channels[1])) {
             in_picker(event);
         }
         assert_eq!(field.color(), rgb(7, 20, 30));
@@ -1031,7 +1031,7 @@ mod tests {
         let rect = Rect::new(0, 0, 220, look.control);
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, _, _) = field.parts(&look, rect);
-        for event in test_kit::click(test_kit::center(swatch)) {
+        for event in test_kit::click(Rect::middle(swatch)) {
             field.event_field(event, rect, &look, &text);
         }
         let words = ("Valider", "Annuler");
@@ -1041,7 +1041,7 @@ mod tests {
         let in_picker = |field: &mut ColorField, event| {
             field.event_window(event, (&text, &look), (size, words))
         };
-        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+        for event in test_kit::click(Rect::middle(picker.channels[0])) {
             in_picker(&mut field, event);
         }
         in_picker(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
@@ -1061,10 +1061,10 @@ mod tests {
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, hex_rect, _) = field.parts(&look, rect);
         let mut play = |event| field.event_field(event, rect, &look, &text);
-        for event in test_kit::click(test_kit::center(swatch)) {
+        for event in test_kit::click(Rect::middle(swatch)) {
             play(event);
         }
-        for event in test_kit::click(test_kit::center(hex_rect)) {
+        for event in test_kit::click(Rect::middle(hex_rect)) {
             play(event);
         }
         play(Event::Key(Key::Letter('a'), test_kit::COMMAND));
@@ -1093,16 +1093,16 @@ mod tests {
                 steps.push(color);
             }
         };
-        for event in test_kit::click(test_kit::center(swatch)) {
+        for event in test_kit::click(Rect::middle(swatch)) {
             play(&mut field, event);
         }
-        for event in test_kit::click(test_kit::center(hex_rect)) {
+        for event in test_kit::click(Rect::middle(hex_rect)) {
             play(&mut field, event);
         }
         play(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
         play(&mut field, Event::Text("#ff0000"));
         play(&mut field, Event::Key(Key::Enter, test_kit::NONE));
-        for event in test_kit::click(test_kit::center(reset)) {
+        for event in test_kit::click(Rect::middle(reset)) {
             play(&mut field, event);
         }
         assert!(steps.is_empty(), "no step while open: {steps:?}");
@@ -1118,7 +1118,7 @@ mod tests {
         let Some(reset) = reset else {
             panic!("a default, a reset");
         };
-        let over = |field: &ColorField, part| field.cursor_at(&look, rect, test_kit::center(part));
+        let over = |field: &ColorField, part| field.cursor_at(&look, rect, Rect::middle(part));
         assert_eq!(over(&field, swatch), Cursor::Pointer);
         assert_eq!(over(&field, hex_rect), Cursor::Text, "typed at a click");
         assert_eq!(over(&field, reset), Cursor::NotAllowed, "at its default");

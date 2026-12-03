@@ -177,7 +177,7 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
     let mut reset = ResetButton::default();
     let button = line.action(&look, 1);
     let mut intents = Vec::new();
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         intents.push(reset.event(event, button, false));
     }
     assert_eq!(
@@ -185,7 +185,7 @@ fn a_line_of_property_keeps_its_columns_and_its_reset_plays_only_when_the_value_
         vec![Intent::None, Intent::None],
         "the value is its default"
     );
-    for event in click(center(button)) {
+    for event in click(Rect::middle(button)) {
         intents.push(reset.event(event, button, true));
     }
     assert_eq!(intents.last(), Some(&Intent::Pressed));
@@ -344,7 +344,10 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
             .find(|intent| *intent != VectorIntent::None)
             .unwrap_or(VectorIntent::None)
     };
-    let (link, reset) = (center(line.action(&look, 0)), center(line.action(&look, 1)));
+    let (link, reset) = (
+        Rect::middle(line.action(&look, 0)),
+        Rect::middle(line.action(&look, 1)),
+    );
     // The values take the control, the link and the button of the defaults the column at the end.
     let mut canvas = canvas(460, look.control as u32);
     canvas.fill(0, 0, 460, look.control, look.panel);
@@ -414,7 +417,7 @@ fn a_drag_in_the_picker_cut_by_the_loss_of_the_focus_ends_and_the_picker_keeps_i
     let rect = Rect::new(20, 20, 200, look.control);
     let mut field = ColorField::new(rgb(40, 80, 160), None);
     let swatch = Rect::new(rect.x, rect.y, look.swatch.0, rect.h);
-    for event in click(center(swatch)) {
+    for event in click(Rect::middle(swatch)) {
         field.event_field(event, rect, &look, &text);
     }
     let window = (ColorField::window_size(&look), PICKER_WORDS);
@@ -822,10 +825,10 @@ fn the_pointer_is_the_hand_over_a_tab_and_the_open_hand_over_the_empty_band() {
         panic!("the first tab is shown with its button");
     };
     let over = |point| strip.cursor_at((&text, &look), band, (&TABS, 0), point);
-    assert_eq!(over(center(first)), Cursor::Pointer);
-    assert_eq!(over(center(cross)), Cursor::Pointer);
+    assert_eq!(over(Rect::middle(first)), Cursor::Pointer);
+    assert_eq!(over(Rect::middle(cross)), Cursor::Pointer);
     // Past the last tab: the band, where the group of tabs is taken.
-    assert_eq!(over((850.0, center(first).1)), Cursor::Grab);
+    assert_eq!(over((850.0, Rect::middle(first).1)), Cursor::Grab);
     assert_eq!(over((850.0, 200.0)), Cursor::Default, "out of the band");
 }
 
@@ -840,13 +843,13 @@ fn a_tab_is_chosen_closed_on_its_button_and_asks_its_menu() {
         panic!("the first two tabs are shown, the first with its button");
     };
     assert!(cross.x >= first.x && cross.right() <= first.right());
-    let second = center(second);
+    let second = Rect::middle(second);
     assert_eq!(
         play(&mut strip, Event::Down(second, NONE)),
         TabIntent::Choose(1)
     );
     assert_eq!(play(&mut strip, Event::Up(second, NONE)), TabIntent::None);
-    let point = center(cross);
+    let point = Rect::middle(cross);
     play(&mut strip, Event::Down(point, NONE));
     assert_eq!(
         play(&mut strip, Event::Up(point, NONE)),
@@ -1018,20 +1021,19 @@ fn a_category_lies_where_the_list_says_scrolled_or_not() {
     let rect = Rect::new(0, 0, look.nav.0, 2 * look.nav.1 + 3 * look.control);
     let items: [(Option<Icon>, &str); 8] = [(None, "Une"); 8];
     let mut nav = NavList::default();
-    let middle = |line: Rect| ((line.x + line.w / 2) as f32, (line.y + line.h / 2) as f32);
     let click = |nav: &mut NavList, at: (f32, f32), chosen: usize| {
         nav.event(Event::Down(at, NONE), &look, rect, (&items, chosen));
         nav.event(Event::Up(at, NONE), &look, rect, (&items, chosen))
     };
     let second = nav.line_rect(&look, rect, (8, 1));
-    assert_eq!(click(&mut nav, middle(second), 0), Intent::Chosen(1));
+    assert_eq!(click(&mut nav, second.middle(), 0), Intent::Chosen(1));
     // The arrows walk down to the last, the list scrolling to show it.
     for chosen in 1..7 {
         let _ = nav.event(Event::Key(Key::Down, NONE), &look, rect, (&items, chosen));
     }
     let last = nav.line_rect(&look, rect, (8, 7));
     assert!(last.bottom() <= rect.bottom(), "in view: {last:?}");
-    assert_eq!(click(&mut nav, middle(last), 0), Intent::Chosen(7));
+    assert_eq!(click(&mut nav, last.middle(), 0), Intent::Chosen(7));
 }
 
 #[test]
@@ -1072,12 +1074,12 @@ fn a_line_of_alert_under_a_setting_says_it_in_danger_and_its_button_ends_under_t
     let danger = (room.y..room.bottom())
         .any(|y| (room.x..room.right()).any(|x| canvas.pixel(x, y) == Some(look.danger)));
     assert!(danger, "its words in the color of danger");
-    let pressed: Vec<Intent> = click(center(button))
+    let pressed: Vec<Intent> = click(Rect::middle(button))
         .into_iter()
         .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
         .collect();
     assert_eq!(pressed, [Intent::None, Intent::Pressed]);
-    let away: Vec<Intent> = click(center(room))
+    let away: Vec<Intent> = click(Rect::middle(room))
         .into_iter()
         .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
         .collect();
@@ -1467,12 +1469,22 @@ fn a_tree_row_with_a_button_at_its_end_presses_it_without_choosing_the_row() {
         side,
     );
     assert_eq!(
-        row.event_with(Event::Down(center(button), NONE), &look, rect, (&ROW, plus)),
+        row.event_with(
+            Event::Down(Rect::middle(button), NONE),
+            &look,
+            rect,
+            (&ROW, plus)
+        ),
         RowIntent::None,
         "a press on the button does not choose the row"
     );
     assert_eq!(
-        row.event_with(Event::Up(center(button), NONE), &look, rect, (&ROW, plus)),
+        row.event_with(
+            Event::Up(Rect::middle(button), NONE),
+            &look,
+            rect,
+            (&ROW, plus)
+        ),
         RowIntent::Action
     );
     // The eye moves before the button; the name gives way to both.
@@ -1592,7 +1604,7 @@ fn a_tree_row_folds_shows_chooses_and_opens() {
         row.event_with(Event::Up(eye, NONE), &look, rect, (&ROW, None)),
         RowIntent::Show(false)
     );
-    let name = center(TreeRow::name_rect(&look, rect, &ROW));
+    let name = Rect::middle(TreeRow::name_rect(&look, rect, &ROW));
     assert_eq!(
         row.event_with(Event::Down(name, SHIFT), &look, rect, (&ROW, None)),
         RowIntent::Choose {
@@ -1651,10 +1663,7 @@ fn a_field_of_a_file_opens_its_list_searches_chooses_and_plays_its_buttons() {
     // The three buttons in the room of the tools at the end: the first cannot play, the second
     // shows the file.
     let columns = super::ChooserColumns::of(&look, rect);
-    let button = |index: i64| {
-        let slot = columns.tool(&look, index);
-        ((slot.x + slot.w / 2) as f32, (slot.y + slot.h / 2) as f32)
-    };
+    let button = |index: i64| columns.tool(&look, index).middle();
     let [down, up] = click(button(0));
     play(&mut field, down);
     assert_eq!(
@@ -1782,7 +1791,7 @@ fn a_field_of_a_file_says_its_list_closed_when_made_unplayable_and_asks_its_menu
     );
     // Over the first button, which cannot take now: the tooltip names it and says why.
     let slot = super::ChooserColumns::of(&look, rect).tool(&look, 0);
-    let first = ((slot.x + slot.w / 2) as f32, (slot.y + slot.h / 2) as f32);
+    let first = slot.middle();
     play(&mut field, Event::Move(first, NONE));
     assert_eq!(field.button_over(), Some(0));
 }
@@ -1945,7 +1954,7 @@ fn a_chip_plays_through_the_one_button() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let chip = Rect::new(0, 0, Chip::width(&text, &look, "Images"), look.control);
     let mut state = ButtonState::default();
-    let [down, up] = click(center(chip));
+    let [down, up] = click(Rect::middle(chip));
     state.event(down, chip);
     assert_eq!(state.event(up, chip), Intent::Pressed);
 }
@@ -2093,7 +2102,8 @@ fn a_bar_of_tools_gives_the_button_pressed_and_never_one_that_cannot_play() {
     );
     // Where each item lies: the one pressed above, past the rule.
     assert_eq!(
-        bar.item_rect((&text, &look), at, (&TOOLS, 4)).map(center),
+        bar.item_rect((&text, &look), at, (&TOOLS, 4))
+            .map(Rect::middle),
         Some(item_center(&look, at, 3, Some(2)))
     );
     assert_eq!(bar.item_rect((&text, &look), at, (&TOOLS, 9)), None);
@@ -2148,7 +2158,7 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     let list = Rect::new(list_x, inset, w - inset - list_x, side);
     assert!(list.w > side, "a list is wider than a tool: {list:?}");
     assert_eq!(h, 2 * inset + side);
-    let [down, up] = click(center(list));
+    let [down, up] = click(Rect::middle(list));
     assert_eq!(
         bar.event(down, (&text, &look), at, &items),
         ToolIntent::Opened(2),
@@ -2227,7 +2237,12 @@ fn a_list_of_a_bar_shows_its_value_and_opens_its_lines_in_a_surface_of_its_own()
     let mut at_rest = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row);
     assert_eq!(inks(&mut at_rest), (true, false), "muted at rest");
     let mut over = Toolbar::new(items.len(), ToolHost::Bar, Lay::Row);
-    let _ = over.event(Event::Move(center(list), NONE), (&text, &look), at, &items);
+    let _ = over.event(
+        Event::Move(Rect::middle(list), NONE),
+        (&text, &look),
+        at,
+        &items,
+    );
     assert!(inks(&mut over).1, "the color of text under the pointer");
 }
 
@@ -2578,7 +2593,7 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
         look.control,
     );
     let mut button = MenuButton::default();
-    let [down, up] = click(center(rect));
+    let [down, up] = click(Rect::middle(rect));
     assert_eq!(button.event_button(down, rect, &ENTRIES), Intent::Opened);
     button.event_button(up, rect, &ENTRIES);
     button.event_button(Event::Key(Key::Down, NONE), rect, &ENTRIES);
@@ -2590,7 +2605,7 @@ fn a_button_with_a_menu_opens_it_and_chooses_a_line() {
     );
     assert!(!button.is_open());
     // A press on the button while its menu is open closes it.
-    let [press, release] = click(center(rect));
+    let [press, release] = click(Rect::middle(rect));
     button.event_button(press, rect, &ENTRIES);
     button.event_button(release, rect, &ENTRIES);
     assert!(button.is_open());
@@ -2636,7 +2651,7 @@ fn the_cards_of_templates_lie_6_apart_and_show_their_kind_their_choice_and_the_p
     let second = Tiles::place(&text, &look, (rect, 0), TileLay::Cards(96), 1);
     assert_eq!((second.x, second.w, second.h), (96 + 6, 96, 96));
     tiles.event(
-        Event::Move(center(second), NONE),
+        Event::Move(Rect::middle(second), NONE),
         (&text, &look),
         (rect, 0),
         lay,
@@ -2677,7 +2692,7 @@ fn no_tile_stays_lit_once_the_pointer_or_the_window_is_gone() {
     let side = look.tile.1;
     let rect = Rect::new(0, 0, 3 * side + 2 * look.gap, 400);
     let lay = TileLay::Grid(side);
-    let over = center(Tiles::place(&text, &look, (rect, 0), lay, 1));
+    let over = Rect::middle(Tiles::place(&text, &look, (rect, 0), lay, 1));
     for gone in [Event::FocusLost, crate::widgets::pointer_gone(NONE)] {
         let mut tiles = Tiles::default();
         let mut play = |event| tiles.event(event, (&text, &look), (rect, 0), (lay, TILES.len()));
@@ -2697,7 +2712,7 @@ fn a_grid_of_tiles_chooses_opens_and_moves_by_rows() {
     let play = |tiles: &mut Tiles, event| {
         tiles.event(event, (&text, &look), (rect, 0), (lay, TILES.len()))
     };
-    let second = center(Tiles::place(&text, &look, (rect, 0), lay, 1));
+    let second = Rect::middle(Tiles::place(&text, &look, (rect, 0), lay, 1));
     assert_eq!(
         play(&mut tiles, Event::Down(second, NONE)),
         TileIntent::Choose(1, false)

@@ -452,7 +452,7 @@ mod tests {
 
     /// A press and a release at the middle of `rect`.
     fn click_at(rect: widgets::Rect) -> [Event<'static>; 2] {
-        let middle = ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32);
+        let middle = rect.middle();
         let mods = widgets::Mods::default();
         [Event::Down(middle, mods), Event::Up(middle, mods)]
     }
@@ -708,13 +708,7 @@ mod tests {
         let lay = (tiles.control(), side);
         assert_eq!(inputs.documents.recent_tip((&text, &look), lay), None);
         let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
-        let moved = Event::Move(
-            (
-                (stone.x + stone.w / 2) as f32,
-                (stone.y + stone.h / 2) as f32,
-            ),
-            widgets::Mods::default(),
-        );
+        let moved = Event::Move(stone.middle(), widgets::Mods::default());
         crate::panels::library_tiles_event(
             &mut inputs,
             (place, lay),
@@ -797,8 +791,7 @@ mod tests {
         let Some((tab, _)) = TabStrip::tab_rect(setup, band, (&tabs[..count], 1), 0) else {
             panic!("the tab of the scene laid");
         };
-        let middle = ((tab.x + tab.w / 2) as f32, (tab.y + tab.h / 2) as f32);
-        let down = Event::Down(middle, widgets::Mods::default());
+        let down = Event::Down(tab.middle(), widgets::Mods::default());
         let press = |documents: &mut Documents| documents.event_band(down, setup, band);
         assert_eq!(press(&mut documents), DocumentAsk::Changed);
         assert!(documents.scene_shown());

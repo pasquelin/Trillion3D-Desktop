@@ -886,10 +886,7 @@ mod tests {
         let mut nav = NavList::default();
         let line = nav.line_rect(&look, rect, (1, 0));
         let chevron = nav.chevron(&look, line, &pages[0]);
-        let at = (
-            (chevron.x + chevron.w / 2) as f32,
-            (chevron.y + chevron.h / 2) as f32,
-        );
+        let at = chevron.middle();
         let mut play = |event| nav.event_pages(event, &look, rect, (&pages, 0));
         play(Event::Move(at, NONE));
         play(Event::Down(at, NONE));

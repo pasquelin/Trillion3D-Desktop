@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn a_menu_of_filters_opens_as_the_pointer_comes_over_its_button_and_a_click_asks_it() {
-        use super::super::test_kit::{NONE, center, click};
+        use super::super::test_kit::{NONE, click};
         let (text, look) = (text(1.0), Look::chart(1.0));
         let facets = [levels(0), levels(0)];
         let rect = Rect::new(10, 0, 1000, 40);
@@ -493,7 +493,7 @@ mod tests {
             bar.surface((&text, &look), (&facets, &WORDS))
                 .map(|surface| surface.anchor)
         };
-        play(&mut bar, Event::Move(center(parts.menus[1]), NONE));
+        play(&mut bar, Event::Move(Rect::middle(parts.menus[1]), NONE));
         assert_eq!(
             opened(&bar),
             Some(parts.menus[1]),
@@ -501,12 +501,12 @@ mod tests {
         );
         assert!(bar.menus.iter().all(|menu| !menu.asked()));
         // Crossed by the pointer, it leaves the keys to the search.
-        for event in click(center(parts.search)) {
+        for event in click(Rect::middle(parts.search)) {
             play(&mut bar, event);
         }
         assert_eq!(opened(&bar), None, "a press away closes it");
-        play(&mut bar, Event::Move(center(parts.menus[0]), NONE));
-        for event in click(center(parts.menus[0])) {
+        play(&mut bar, Event::Move(Rect::middle(parts.menus[0]), NONE));
+        for event in click(Rect::middle(parts.menus[0])) {
             play(&mut bar, event);
         }
         assert_eq!(opened(&bar), Some(parts.menus[0]));
@@ -601,11 +601,13 @@ mod tests {
         let mut bar = LogBar::new(64);
         let rect = Rect::new(10, 0, 1000, 40);
         let parts = bar.parts((&text, &look), rect, (&[levels(0b010), subjects], &WORDS));
-        let middle = |at: Rect| ((at.x + at.w / 2) as f32, (at.y + at.h / 2) as f32);
-        let first = bar.tip_at((&text, &look), rect, middle(parts.menus[0]));
+        let first = bar.tip_at((&text, &look), rect, parts.menus[0].middle());
         assert_eq!(first, Some((parts.menus[0], "Niveau : Avertissement")));
-        let second = bar.tip_at((&text, &look), rect, middle(parts.menus[1]));
+        let second = bar.tip_at((&text, &look), rect, parts.menus[1].middle());
         assert_eq!(second, Some((parts.menus[1], "Sujet : Tout")));
-        assert_eq!(bar.tip_at((&text, &look), rect, middle(parts.search)), None);
+        assert_eq!(
+            bar.tip_at((&text, &look), rect, parts.search.middle()),
+            None
+        );
     }
 }

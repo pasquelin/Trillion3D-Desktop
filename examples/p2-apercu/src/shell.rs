@@ -1826,7 +1826,7 @@ mod tests {
         let size = (400, 600);
         for (index, line) in lines.iter().enumerate() {
             let row = menu.line_rect(&look, lines, (size, index));
-            let middle = row.map(|row| ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32));
+            let middle = row.map(crate::widgets::Rect::middle);
             let found = middle.and_then(|point| menu.line_at(&look, lines, (size, point)));
             match line {
                 MenuEntry::Separator => assert_eq!(found, None, "the rule {index}"),

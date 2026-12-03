@@ -32,6 +32,12 @@ fn a_chip_cuts_its_word_within_its_rectangle_and_fades_its_ground_when_it_cannot
 }
 
 #[test]
+fn the_middle_of_a_rectangle_lies_on_the_pixel_grid_half_its_size_from_its_corner() {
+    assert_eq!(Rect::new(10, 20, 31, 41).middle(), (25.0, 40.0));
+    assert_eq!(Rect::new(-8, 0, 4, 2).middle(), (-6.0, 1.0));
+}
+
+#[test]
 fn a_field_of_an_axis_that_cannot_play_fades_beside_its_band_too() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let spec = NumberSpec::new(1.0, 0).axis(look.axes[0]);
@@ -457,7 +463,7 @@ fn a_simple_expression_typed_is_worked_out_and_one_that_is_not_brings_back_the_v
 fn a_press_away_from_a_field_being_typed_validates_it_as_enter_does() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(10, 10, 300, look.control);
-    let inside = center(rect);
+    let inside = Rect::middle(rect);
     let away = Event::Down((900.0, 900.0), NONE);
     // A line of text.
     let mut line = TextField::new(FieldKind::Text, "Sol", 64);
@@ -901,7 +907,7 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
         "clear at rest"
     );
     let lines = [MenuEntry::Item(MenuItem::new("Ouvrir"))];
-    button.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    button.event_button(Event::Move(Rect::middle(rect), NONE), rect, &lines);
     let raised = crate::canvas::mix(look.chassis, look.elevated, look.ghost_hover);
     assert_eq!(
         drawn(&button, &mut canvas),
@@ -923,7 +929,7 @@ fn a_flat_button_of_a_menu_is_clear_at_rest_and_raised_under_the_pointer() {
             .count()
     };
     let mut plain = MenuButton::default();
-    plain.event_button(Event::Move(center(rect), NONE), rect, &lines);
+    plain.event_button(Event::Move(Rect::middle(rect), NONE), rect, &lines);
     canvas.fill(0, 0, 200, 40, look.chassis);
     plain.draw_flat_with(
         &mut canvas,
@@ -1171,7 +1177,7 @@ fn a_section_folds_by_its_row_and_turns_by_its_switch() {
     assert!(!head.open);
     let switch = Toggle::at_end(&look, row, look.field_padding);
     let mut intents = Vec::new();
-    for event in click(center(switch)) {
+    for event in click(Rect::middle(switch)) {
         intents.push(head.event(event, row, &look, &spec));
     }
     assert_eq!(intents, vec![Intent::None, Intent::Toggled(false)]);
@@ -1275,7 +1281,7 @@ fn a_menu_a_click_opened_stays_open_when_the_pointer_leaves_its_window_for_it() 
         MenuEntry::Item(MenuItem::new("Sphère")),
     ];
     let mut button = MenuButton::default();
-    let point = center(rect);
+    let point = Rect::middle(rect);
     assert_eq!(
         button.event_button(Event::Down(point, NONE), rect, &lines),
         Intent::Opened

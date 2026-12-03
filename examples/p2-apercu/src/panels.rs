@@ -5335,10 +5335,8 @@ mod tests {
             let Some(button) = self.ui.rect_of(hit) else {
                 panic!("{panel:?} shows {hit:?}");
             };
-            let middle = (
-                (button.x + button.width / 2) as f64,
-                (button.y + button.height / 2) as f64,
-            );
+            let (x, y) = button.control().middle();
+            let middle = (f64::from(x), f64::from(y));
             self.ui.hovered = self.ui.at(middle);
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
@@ -5600,12 +5598,9 @@ mod tests {
         let line = vector_line(&look, block);
         assert_eq!(line, PropertyLine::at(&look, row.control()));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
-        let middle = |rect: crate::widgets::Rect| {
-            ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
-        };
         let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
-        let over = |field: &crate::widgets::VectorField, rect| {
-            field.cursor_line(&look, (&line, &spec), middle(rect))
+        let over = |field: &crate::widgets::VectorField, rect: crate::widgets::Rect| {
+            field.cursor_line(&look, (&line, &spec), rect.middle())
         };
         for place in [VECTOR_POSITION, VECTOR_ROTATION, VECTOR_SCALE] {
             let mut field = vector_field(usize::from(place));
@@ -5828,7 +5823,8 @@ mod tests {
     fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
         let middle = |rect: crate::widgets::Rect| {
-            ((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64)
+            let (x, y) = rect.middle();
+            (f64::from(x), f64::from(y))
         };
         let mut parts = 0;
         for sun_on in [false, true] {
@@ -6302,10 +6298,7 @@ mod tests {
         else {
             panic!("the prompt laid");
         };
-        let point = (
-            (prompt.x + prompt.w / 2) as f32,
-            (prompt.y + prompt.h / 2) as f32,
-        );
+        let point = prompt.middle();
         assert_eq!(
             bench.ui.at((f64::from(point.0), f64::from(point.1))),
             Some(hit)

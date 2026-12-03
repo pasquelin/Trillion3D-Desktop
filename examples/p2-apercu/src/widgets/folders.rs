@@ -483,13 +483,13 @@ mod tests {
             folders.folder_rect((&text, &look), rect, (tree, column, index))
         };
         let top = at(&folders, &long, (1, 0)).y;
-        let wheel = test_kit::center(at(&folders, &long, (1, 0)));
+        let wheel = Rect::middle(at(&folders, &long, (1, 0)));
         folders.event(Event::Wheel(wheel, 200.0), (&text, &look), rect, &long);
         let scrolled = at(&folders, &long, (1, 0)).y;
         assert!(scrolled < top, "scrolled");
         let click = |folders: &mut FolderColumns, (column, index)| {
             let mut chosen = Intent::None;
-            for event in test_kit::click(test_kit::center(at(folders, &long, (column, index)))) {
+            for event in test_kit::click(Rect::middle(at(folders, &long, (column, index)))) {
                 let intent = folders.event(event, (&text, &look), rect, &long);
                 if intent != Intent::None {
                     chosen = intent;

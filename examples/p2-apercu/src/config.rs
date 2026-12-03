@@ -162,11 +162,6 @@ impl Shortcut {
     }
 }
 
-/// The middle of `rect`, where a press or a turn of the wheel of the self-test falls.
-fn middle_of(rect: Rect) -> (f32, f32) {
-    ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
-}
-
 /// The two captures of a shortcut, side by side in `control`.
 fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
     let width = ((control.w - look.gap) / 2).max(0);
@@ -2446,7 +2441,7 @@ impl Config {
         let Some(rect) = slot_rects(control, look).get(slot).copied() else {
             return false;
         };
-        self.press_at(middle_of(rect), (text, look), session);
+        self.press_at(Rect::middle(rect), (text, look), session);
         true
     }
 
@@ -2469,7 +2464,7 @@ impl Config {
         }) else {
             return false;
         };
-        self.press_at(middle_of(reset), (text, look), session);
+        self.press_at(Rect::middle(reset), (text, look), session);
         true
     }
 
@@ -2496,7 +2491,7 @@ impl Config {
         let Some((_, button)) = self.conflict_parts(text, look) else {
             return false;
         };
-        self.press_at(middle_of(button), (text, look), session);
+        self.press_at(Rect::middle(button), (text, look), session);
         true
     }
 
@@ -2532,7 +2527,7 @@ impl Config {
             self.place(look);
         }
         // Under the end of the view: the page is scrolled down to it, as the wheel would.
-        let middle = middle_of(self.layout.view);
+        let middle = Rect::middle(self.layout.view);
         for _ in 0..self.rows.len() {
             if self.control_of(index, text, look).is_some() {
                 break;
@@ -2878,7 +2873,7 @@ mod tests {
         let Some(list) = config.control_of(index, &text, &look) else {
             panic!("seen whole");
         };
-        click(&mut config, middle_of(list), setup, &session);
+        click(&mut config, Rect::middle(list), setup, &session);
         assert!(config.open_popup().is_some(), "the list open");
         config.event(Event::Tick(look.scroll_linger + 1), setup, &session);
         assert!(!config.scroll.lingers(), "the bar hidden all the same");
@@ -2984,7 +2979,7 @@ mod tests {
             let Some(head) = head else {
                 panic!("the head of {} is seen", config.sections[index].title)
             };
-            let _ = click(&mut config, middle_of(head), setup, &session);
+            let _ = click(&mut config, Rect::middle(head), setup, &session);
         }
         let Source::Engine(key) = config.rows[rank].source else {
             panic!("of the engine")
@@ -2996,7 +2991,7 @@ mod tests {
             if config.control_of(rank, &text, &look).is_some() {
                 break;
             }
-            let wheel = Event::Wheel(middle_of(layout.view), look.control as f32);
+            let wheel = Event::Wheel(Rect::middle(layout.view), look.control as f32);
             let _ = config.event(wheel, setup, &session);
         }
         config.place(&look);
@@ -3005,7 +3000,7 @@ mod tests {
         };
         let _ = click(
             &mut config,
-            middle_of(Toggle::at_end(&look, control, 0)),
+            Rect::middle(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
@@ -3015,7 +3010,12 @@ mod tests {
             before,
             "nothing written before Apply"
         );
-        let intent = click(&mut config, middle_of(layout.buttons[1]), setup, &session);
+        let intent = click(
+            &mut config,
+            Rect::middle(layout.buttons[1]),
+            setup,
+            &session,
+        );
         let ConfigIntent::Calls(calls, false) = intent else {
             panic!("Apply calls: {intent:?}")
         };
@@ -3036,7 +3036,7 @@ mod tests {
         };
         let intent = click(
             &mut config,
-            middle_of(SettingLine::at(&text, &look, rect).reset),
+            Rect::middle(SettingLine::at(&text, &look, rect).reset),
             setup,
             &session,
         );
@@ -3048,7 +3048,7 @@ mod tests {
         assert_eq!(session.settings.value(key).cloned(), before);
         assert!(!config.rows[rank].differs);
         // A line of example, changed then forgotten by Cancel (the page scrolled back up).
-        let up = Event::Wheel(middle_of(layout.view), -1.0e6);
+        let up = Event::Wheel(Rect::middle(layout.view), -1.0e6);
         let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "debug.stats");
         config.place(&look);
@@ -3057,18 +3057,23 @@ mod tests {
         };
         let _ = click(
             &mut config,
-            middle_of(Toggle::at_end(&look, control, 0)),
+            Rect::middle(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
         assert!(config.rows[sample].staged.is_some());
-        let _ = click(&mut config, middle_of(layout.buttons[0]), setup, &session);
+        let _ = click(
+            &mut config,
+            Rect::middle(layout.buttons[0]),
+            setup,
+            &session,
+        );
         assert!(config.rows[sample].staged.is_none());
         // Closing on a value not applied asks first: Escape keeps the window, Enter drops it.
         let mods = Mods::default();
         let _ = click(
             &mut config,
-            middle_of(Toggle::at_end(&look, control, 0)),
+            Rect::middle(Toggle::at_end(&look, control, 0)),
             setup,
             &session,
         );
@@ -3094,7 +3099,7 @@ mod tests {
         assert!(!config.pending(), "dropped");
         // The search finds a line of another page.
         let mods = Mods::default();
-        let _ = click(&mut config, middle_of(layout.search), setup, &session);
+        let _ = click(&mut config, Rect::middle(layout.search), setup, &session);
         let _ = config.event(Event::Text("max_steps"), setup, &session);
         let found = row_named(&config, "history.max_steps");
         assert!(
@@ -3201,16 +3206,16 @@ mod tests {
         assert_eq!(layout.title.h, text.line_height(Style::PageTitle));
         assert!(text.line_height(Style::PageTitle) > text.line_height(Style::Title));
         assert_eq!(
-            config.cursor_at(setup, middle_of(layout.search)),
+            config.cursor_at(setup, Rect::middle(layout.search)),
             Cursor::Text
         );
         // OK and Cancel play; Apply waits for a value changed.
         assert_eq!(
-            config.cursor_at(setup, middle_of(layout.buttons[0])),
+            config.cursor_at(setup, Rect::middle(layout.buttons[0])),
             Cursor::Pointer
         );
         assert_eq!(
-            config.cursor_at(setup, middle_of(layout.buttons[1])),
+            config.cursor_at(setup, Rect::middle(layout.buttons[1])),
             Cursor::NotAllowed
         );
         // The button of the default of a line at its default: its place, not allowed.
@@ -3224,7 +3229,7 @@ mod tests {
             panic!("a line at its default");
         };
         assert_eq!(
-            config.cursor_at(setup, middle_of(reset)),
+            config.cursor_at(setup, Rect::middle(reset)),
             Cursor::NotAllowed
         );
         assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
@@ -3275,7 +3280,7 @@ mod tests {
             assert!((rect.y + rect.h / 2 - line).abs() <= 1, "on its line");
         }
         assert_eq!(world.scope(), 0);
-        let intent = click(&mut world, middle_of(rects[1]), (&text, &look), &session);
+        let intent = click(&mut world, Rect::middle(rects[1]), (&text, &look), &session);
         assert_eq!(world.scope(), 1, "this scene only");
         assert!(
             matches!(&intent, ConfigIntent::Calls(calls, false)
@@ -3285,7 +3290,7 @@ mod tests {
         // Its tooltip says what it does.
         let mods = Mods::default();
         let _ = world.event(
-            Event::Move(middle_of(rects[0]), mods),
+            Event::Move(Rect::middle(rects[0]), mods),
             (&text, &look),
             &session,
         );
@@ -3304,7 +3309,7 @@ mod tests {
             panic!("the world shows a line it does not set");
         };
         let _ = world.event(
-            Event::Move(middle_of(greyed), mods),
+            Event::Move(Rect::middle(greyed), mods),
             (&text, &look),
             &session,
         );
@@ -3523,7 +3528,7 @@ mod tests {
             panic!("the line of the command in view");
         };
         let mark = clash_mark(&look, config.own_control(remove, setup, row));
-        let _ = config.event(Event::Move(middle_of(mark), Mods::NONE), setup, &session);
+        let _ = config.event(Event::Move(Rect::middle(mark), Mods::NONE), setup, &session);
         let Some((at, tip)) = config.tip() else {
             panic!("the mark of the alert has a bubble");
         };
@@ -3583,13 +3588,13 @@ mod tests {
         let mut config = window(&session, setup, PageId::Project);
         let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
-        let away = middle_of(config.layout.title);
+        let away = Rect::middle(config.layout.title);
         // Clicked in, then away: nothing changed, nothing waits.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
         assert_eq!(config.rows[index].staged, None);
         // Typed, then given up by Escape: nothing waits, and Escape closed nothing.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
         assert!(config.pending(), "a text typed waits");
         let escape = Event::Key(Key::Escape, Mods::NONE);
@@ -3597,22 +3602,22 @@ mod tests {
         assert_eq!(config.rows[index].staged, None);
         assert!(!config.pending());
         // A text waiting, typed again then given up: the text of before waits again.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("x"), setup, &session);
         let enter = Event::Key(Key::Enter, Mods::NONE);
         let _ = config.event(enter, setup, &session);
         let waiting = config.rows[index].staged.clone();
         assert!(matches!(&waiting, Some(Value::Text(words)) if words.ends_with('x')));
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("y"), setup, &session);
         let _ = config.event(escape, setup, &session);
         assert_eq!(config.rows[index].staged, waiting);
         // Clicked in and away again: what waits stays.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
         assert_eq!(config.rows[index].staged, waiting);
         // Each key writes in the room of the text waiting: no allocation.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("a"), setup, &session);
         let counted = allocation_counter::measure(|| {
             for _ in 0..8 {
@@ -3631,15 +3636,15 @@ mod tests {
         let mut config = window(&session, setup, PageId::General);
         let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
-        let away = middle_of(config.layout.title);
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let away = Rect::middle(config.layout.title);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = click(&mut config, away, setup, &session);
         assert_eq!(
             config.rows[index].staged, None,
             "a number clicked then left"
         );
         // Its value typed again in other words (plus nothing): nothing changed.
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Key(Key::End, Mods::NONE), setup, &session);
         let _ = config.event(Event::Text("+0"), setup, &session);
         let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
@@ -3677,7 +3682,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let search = middle_of(config.layout.search);
+        let search = Rect::middle(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("max"), setup, &session);
         let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
@@ -3697,14 +3702,14 @@ mod tests {
         let mut config = window(&session, setup, PageId::General);
         let is_number = |row: &Row| row.settable && matches!(row.control, Control::Number(..));
         let (index, field) = shown_line(&mut config, PageId::General, &is_number, setup);
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         assert!(config.row_edited(index));
         // Its window made low enough for its page to scroll, then scrolled by the wheel to an end
         // of the page where its line is not whole.
         config.resize(Rect::new(0, 0, 1520, 230), &text, &look);
         let view = config.layout.view;
         for down in [1.0e6, -1.0e6] {
-            let _ = config.event(Event::Wheel(middle_of(view), down), setup, &session);
+            let _ = config.event(Event::Wheel(Rect::middle(view), down), setup, &session);
             config.place(&look);
             if config.control_of(index, &text, &look).is_none() {
                 break;
@@ -3748,10 +3753,8 @@ mod tests {
                     ) =>
                 {
                     let control = config.own_control(index, setup, *rect);
-                    (control.y < view.bottom() && control.bottom() > view.bottom() + 1).then(|| {
-                        let x = (control.x + control.w / 2) as f32;
-                        (index, (x, (view.bottom() + 1) as f32))
-                    })
+                    (control.y < view.bottom() && control.bottom() > view.bottom() + 1)
+                        .then(|| (index, (control.middle().0, (view.bottom() + 1) as f32)))
                 }
                 _ => None,
             })
@@ -3835,7 +3838,7 @@ mod tests {
                 && matches!(row.control, Control::Toggle(..))
         };
         let (index, control) = shown_line(&mut config, PageId::Debug, &is_switch, setup);
-        let switch = middle_of(Toggle::at_end(&look, control, 0));
+        let switch = Rect::middle(Toggle::at_end(&look, control, 0));
         let _ = click(&mut config, switch, setup, &session);
         let waiting = config.rows[index].staged.clone();
         assert!(waiting.is_some(), "the switch waits");
@@ -3843,7 +3846,7 @@ mod tests {
         if let Some(section) = folded {
             config.sections[section].head.open = false;
         }
-        let search = middle_of(config.layout.search);
+        let search = Rect::middle(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("stats"), setup, &session);
         let (page, items) = (config.page, config.items.clone());
@@ -3879,7 +3882,7 @@ mod tests {
         // edit, the text waiting, and asks.
         let is_text = |row: &Row| row.settable && matches!(row.control, Control::Text(_));
         let (index, field) = shown_line(&mut config, PageId::Project, &is_text, setup);
-        let _ = click(&mut config, middle_of(field), setup, &session);
+        let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
         assert!(matches!(config.close(setup), ConfigIntent::Ask(_)));
         assert!(!config.row_edited(index), "the edit ended");
@@ -3900,7 +3903,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let search = middle_of(config.layout.search);
+        let search = Rect::middle(config.layout.search);
         // The pointer moving over the window, and the shape it takes there: nothing laid out
         // again, the window unchanged.
         let _ = config.event(Event::Move((5.0, 5.0), Mods::NONE), setup, &session);
@@ -4051,7 +4054,7 @@ mod tests {
         let look = Look::chart(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
-        let search = middle_of(config.layout.search);
+        let search = Rect::middle(config.layout.search);
         let _ = click(&mut config, search, setup, &session);
         let _ = config.event(Event::Text("zzzz"), setup, &session);
         assert_eq!(config.items, vec![Item::Empty]);

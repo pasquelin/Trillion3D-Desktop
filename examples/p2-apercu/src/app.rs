@@ -2690,7 +2690,7 @@ impl Running {
         )
         .action
         .ok_or("the line of the collections has no « + »")?;
-        let point = ((plus.x + plus.w / 2) as f32, (plus.y + plus.h / 2) as f32);
+        let point = plus.middle();
         let mods = widgets::Mods::default();
         self.focus = Some(Hit::Folders);
         for event in [
@@ -2732,10 +2732,7 @@ impl Running {
         let order = self
             .bar_part(place, widgets::BarPart::Order)
             .ok_or_else(|| format!("no order of the bar {place} drawn"))?;
-        let point = (
-            (order.x + order.w / 2) as f32,
-            (order.y + order.h / 2) as f32,
-        );
+        let point = order.middle();
         let mods = widgets::Mods::default();
         self.focus = Some(Hit::Bar(place));
         self.give_bar(place, widgets::Event::Down(point, mods));
@@ -3196,7 +3193,7 @@ impl Running {
         let state = (view_tools::Held::of(&self.session.editor), self.language);
         let setup = (&self.text, &self.inputs.look);
         let rect = self.tools.item_rect(bar, setup, state, index)?;
-        Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
+        Some(middle_of(rect))
     }
 
     /// Whether a window of the editor has the focus: the application is the active one. A list
@@ -4619,7 +4616,7 @@ impl Running {
             .library_at(place)
             .kinds
             .line_rect(look, rect, (lines, 0));
-        Some(((line.x + line.w / 2) as f64, (line.y + line.h / 2) as f64))
+        Some(middle_of(line))
     }
 
     /// The middle of the tile of the recent document of place `document` in the welcome, its
@@ -4642,7 +4639,7 @@ impl Running {
             widgets::TileLay::Grid(side),
             rank,
         );
-        Some(((tile.x + tile.w / 2) as f64, (tile.y + tile.h / 2) as f64))
+        Some(middle_of(tile))
     }
 
     /// Gives `event`, a move of the pointer or its leaving, to `hit`: the band of the tabs of the
@@ -4786,7 +4783,7 @@ impl Running {
                 .below(look, i64::try_from(axis).ok()? + 1)
                 .action(look, last - 1),
         };
-        Some(((rect.x + rect.w / 2) as f64, (rect.y + rect.h / 2) as f64))
+        Some(middle_of(rect))
     }
 
     /// The time that passed, as the controls read it: the milliseconds since the opening.
@@ -7487,12 +7484,7 @@ impl App {
                     .running
                     .as_ref()
                     .and_then(|running| running.bar_part(place, widgets::BarPart::Search))
-                    .map(|search| {
-                        (
-                            (search.x + search.w / 2) as f64,
-                            (search.y + search.h / 2) as f64,
-                        )
-                    })
+                    .map(middle_of)
                     .ok_or_else(|| format!("no search of the bar {place} drawn"))?;
                 self.type_at((Hit::Bar(place), point), (words, true), ENTER)
             }
@@ -7505,8 +7497,7 @@ impl App {
                 // Its list, at the end of its bar, where the panel lays it.
                 let list = widgets::Shelves::categories_rect(&running.inputs.look, rect.control())
                     .ok_or("the panel of things to place shows no list of categories")?;
-                let point = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
-                self.cursor_moved(Some(point));
+                self.cursor_moved(Some(middle_of(list)));
                 self.left_button(ElementState::Pressed);
                 self.left_button(ElementState::Released);
                 Ok(())
@@ -7717,7 +7708,7 @@ impl App {
             Gesture::PressAway => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 let bounds = running.settings_bounds();
-                let point = ((bounds.w / 2) as f32, (bounds.h / 2) as f32);
+                let point = bounds.middle();
                 let mods = widgets::Mods::default();
                 running.give_settings(widgets::Event::Down(point, mods));
                 running.give_settings(widgets::Event::Up(point, mods));
@@ -7742,7 +7733,7 @@ impl App {
                         .project_menu
                         .line_rect(&look, &lines[..count], (size, rank))
                         .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
-                    ((row.x + row.w / 2) as f32, (row.y + row.h / 2) as f32)
+                    row.middle()
                 } else {
                     let rank = i64::try_from(rank).unwrap_or_default();
                     (
@@ -7917,11 +7908,7 @@ impl App {
                     .inputs
                     .vectors
                     .get(usize::from(panels::VECTOR_POSITION))?;
-                let value = field.axis_in_line(look, &line, axis);
-                Some((
-                    (value.x + value.w / 2) as f64,
-                    (value.y + value.h / 2) as f64,
-                ))
+                Some(middle_of(field.axis_in_line(look, &line, axis)))
             })
             .ok_or("no position drawn")?;
         self.type_at((hit, point), (words, true), ENTER)
@@ -7940,10 +7927,7 @@ impl App {
                 let place = (place, running.language);
                 let control =
                     panels::form_control(&running.inputs, &running.text, place, (rect, 0))?;
-                Some((
-                    (control.x + control.w / 2) as f64,
-                    (control.y + control.h / 2) as f64,
-                ))
+                Some(middle_of(control))
             })
             .ok_or_else(|| format!("no form {place} drawn"))?;
         self.type_at((hit, point), (words, false), TAB)
@@ -7978,10 +7962,7 @@ impl App {
                 running.inputs.documents.close_place(setup, band)
             })
             .ok_or("no button that closes the tab shown")?;
-        self.cursor_moved(Some((
-            (close.x + close.w / 2) as f64,
-            (close.y + close.h / 2) as f64,
-        )));
+        self.cursor_moved(Some(middle_of(close)));
         self.left_button(ElementState::Pressed);
         self.left_button(ElementState::Released);
         Ok(())
@@ -8019,17 +8000,13 @@ impl App {
             .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Band))
             .map(|rect| {
                 let side = crate::theme::px(crate::theme::LIBRARY_TILE, running.scale());
-                let place = widgets::Tiles::place(
+                middle_of(widgets::Tiles::place(
                     &running.text,
                     &running.inputs.look,
                     (rect.control(), 0),
                     widgets::TileLay::Grid(side),
                     0,
-                );
-                (
-                    (place.x + place.w / 2) as f64,
-                    (place.y + place.h / 2) as f64,
-                )
+                ))
             })
             .ok_or("no templates of the library drawn")?;
         self.cursor_moved(Some(tile));
@@ -8487,14 +8464,18 @@ fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
 /// the status bar (its middle on it: its buttons overhang it) keeps the arrow, as a bar of the
 /// system's; any other piece, none.
 fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Cursor> {
-    let middle = (
-        (piece.x + piece.width / 2) as f64,
-        (piece.y + piece.height / 2) as f64,
-    );
+    let middle = middle_of(piece.control());
     zones
         .status
         .contains(middle.0, middle.1)
         .then(widgets::StatusFlyout::cursor)
+}
+
+/// The middle of `rect` ([`widgets::Rect::middle`]), in the pixels of the window the pointer moves
+/// in.
+fn middle_of(rect: widgets::Rect) -> (f64, f64) {
+    let (x, y) = rect.middle();
+    (f64::from(x), f64::from(y))
 }
 
 /// What the tooltip of the piece `hit` says: its name, its shortcut, and what it does or why it
@@ -9766,7 +9747,7 @@ mod tests {
         let Some(list) = widgets::Shelves::categories_rect(&look, shelves.control()) else {
             panic!("its list of the categories");
         };
-        let middle = ((list.x + list.w / 2) as f64, (list.y + list.h / 2) as f64);
+        let middle = middle_of(list);
         assert_eq!(categories_under(&ui, &look, Some(middle)), Some(list));
         // Beside it, its search: the bubble is the list's alone.
         let search = ((list.x - look.gap * 2) as f64, middle.1);
@@ -10232,12 +10213,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
-        let middle = |rect: crate::ui::Rect| {
-            (
-                (rect.x + rect.width / 2) as f64,
-                (rect.y + rect.height / 2) as f64,
-            )
-        };
+        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
         let Some(tree) = zones.right_top else {
             panic!("the tree at the opening");
         };

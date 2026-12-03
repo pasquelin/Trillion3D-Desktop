@@ -212,7 +212,7 @@ fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
             "never at its full color while it cannot play"
         );
         assert_eq!(
-            vector.cursor_line(&look, (&line, &spec), center(reset)),
+            vector.cursor_line(&look, (&line, &spec), Rect::middle(reset)),
             Cursor::NotAllowed
         );
     }
@@ -244,7 +244,11 @@ fn the_letter_of_an_axis_stands_before_its_field_whose_start_edge_takes_the_colo
         // The pointer: the arrow over the letter, what the field says over the field, framed as
         // the field frames itself.
         let over = |point| vector.cursor_line(&look, (&line, &spec), point);
-        assert_eq!(over(center(letter)), Cursor::Default, "over the letter");
+        assert_eq!(
+            over(Rect::middle(letter)),
+            Cursor::Default,
+            "over the letter"
+        );
         let middle = (look.control / 2) as f32;
         assert_eq!(over((field as f32, middle)), Cursor::ResizeHorizontal);
         assert_eq!(over(((field - 1) as f32, middle)), Cursor::Default);
@@ -274,7 +278,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
         .with_defaults([0.0; 3])
         .with_holds();
     let spec = NumberSpec::new(0.01, 2);
-    let name = center(line.label);
+    let name = Rect::middle(line.label);
     assert_eq!(
         vector.cursor_line(&look, (&line, &spec), name),
         Cursor::Pointer
@@ -290,7 +294,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
     let [x, y, _] = [1, 2, 3].map(|rows| line.below(&look, rows));
     // The reset of X is inert (X is at its default); that of Y plays and puts Y back alone.
     assert_eq!(
-        vector.cursor_line(&look, (&line, &spec), center(x.action(&look, 1))),
+        vector.cursor_line(&look, (&line, &spec), Rect::middle(x.action(&look, 1))),
         Cursor::NotAllowed
     );
     assert_eq!(
@@ -298,14 +302,14 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
             &mut vector,
             &line,
             (&look, &text),
-            center(y.action(&look, 1))
+            Rect::middle(y.action(&look, 1))
         ),
         VectorIntent::Reset
     );
     assert_eq!(vector.values(), [0.0, 0.0, 0.0]);
     // The padlock of X holds X: its field is faded, nothing moves it.
     assert_eq!(
-        vector.cursor_line(&look, (&line, &spec), center(x.action(&look, 0))),
+        vector.cursor_line(&look, (&line, &spec), Rect::middle(x.action(&look, 0))),
         Cursor::Pointer
     );
     assert_eq!(
@@ -313,12 +317,12 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
             &mut vector,
             &line,
             (&look, &text),
-            center(x.action(&look, 0))
+            Rect::middle(x.action(&look, 0))
         ),
         VectorIntent::Held(0, true)
     );
     assert_eq!(vector.held(), [true, false, false]);
-    let field = center(x.control);
+    let field = Rect::middle(x.control);
     assert_eq!(
         vector.cursor_line(&look, (&line, &spec), field),
         Cursor::NotAllowed
@@ -348,7 +352,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
             &mut vector,
             &line,
             (&look, &text),
-            center(x.action(&look, 0))
+            Rect::middle(x.action(&look, 0))
         ),
         VectorIntent::Held(0, false)
     );
@@ -383,7 +387,7 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
             &mut vector,
             &line,
             (&look, &text),
-            center(line.action(&look, 1))
+            Rect::middle(line.action(&look, 1))
         ),
         VectorIntent::Reset
     );
@@ -391,7 +395,7 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
     // As the web's: the reset of the line plays while an axis differs, held or not; the held
     // axis stays where it is. That of the held axis itself does not play.
     assert_eq!(
-        vector.cursor_line(&look, (&line, &spec), center(line.action(&look, 1))),
+        vector.cursor_line(&look, (&line, &spec), Rect::middle(line.action(&look, 1))),
         Cursor::Pointer,
     );
     assert_eq!(
@@ -399,7 +403,7 @@ fn a_held_axis_does_not_follow_the_proportions_nor_the_reset_of_its_line() {
             &mut vector,
             &line,
             (&look, &text),
-            center(line.action(&look, 1))
+            Rect::middle(line.action(&look, 1))
         ),
         VectorIntent::Reset
     );
@@ -533,7 +537,7 @@ fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_fie
         "its extension after"
     );
     // What is typed goes to the name; the extension is never part of it.
-    for event in click(center(parts.field)) {
+    for event in click(Rect::middle(parts.field)) {
         name.event(event, (&text, &look), rect, ".mtlx");
     }
     name.event(
@@ -548,7 +552,11 @@ fn the_name_of_a_new_document_has_its_name_above_and_its_extension_after_the_fie
     );
     assert_eq!(name.field.text(), "Or");
     assert_eq!(
-        name.cursor((&text, &look), rect, (".mtlx", center(parts.extension))),
+        name.cursor(
+            (&text, &look),
+            rect,
+            (".mtlx", Rect::middle(parts.extension))
+        ),
         Cursor::Default
     );
     // Without an extension the field takes the whole line.
@@ -797,13 +805,13 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
     let bar = BrowserBar::new(32);
     let at = (Rect::new(0, 0, 600, look.control), BarLay::Header);
     let search = BrowserBar::part_rect((&text, &look), at, &view, BarPart::Search)
-        .map_or((0.0, 0.0), center);
+        .map_or((0.0, 0.0), Rect::middle);
     assert_eq!(
         bar.cursor_at((&text, &look), at, (&view, search)),
         Cursor::Text
     );
     let larger = BrowserBar::part_rect((&text, &look), at, &view, BarPart::Larger)
-        .map_or((0.0, 0.0), center);
+        .map_or((0.0, 0.0), Rect::middle);
     assert_eq!(
         bar.cursor_at((&text, &look), at, (&view, larger)),
         Cursor::NotAllowed
@@ -821,8 +829,11 @@ fn the_pointer_is_told_point_by_point_over_tiles_a_rail_a_bar_and_a_form() {
     let area = Rect::new(0, 0, 400, 200);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 400, look.control));
     let cursor = |point| form.cursor_at((&text, &look), (area, 0), (&fields, point));
-    assert_eq!(cursor(center(line.control)), Cursor::ResizeHorizontal);
-    assert_eq!(cursor(center(line.action(&look, 1))), Cursor::NotAllowed);
+    assert_eq!(cursor(Rect::middle(line.control)), Cursor::ResizeHorizontal);
+    assert_eq!(
+        cursor(Rect::middle(line.action(&look, 1))),
+        Cursor::NotAllowed
+    );
     assert_eq!(cursor((200.0, 150.0)), Cursor::Default);
 }
 
@@ -857,7 +868,7 @@ fn a_field_of_text_or_of_a_number_starts_its_words_12_in_and_a_number_reads_in_1
     // Its edge: the light ink at 20 % over the surface at rest, the color of text while edited.
     assert_eq!(look.field_edge, crate::canvas::rgb(71, 71, 75));
     assert_eq!(sheet.pixel(100, 0), Some(look.field_edge));
-    for event in click(center(rect)) {
+    for event in click(Rect::middle(rect)) {
         field.event(event, rect, &look, &text);
     }
     field.draw(&mut sheet, &text, &look, rect, "");
@@ -926,7 +937,7 @@ fn a_shortcut_another_command_holds_too_is_outlined_in_the_danger_and_filled_wit
     assert_eq!(outlined.pixel(edge.0, edge.1), Some(look.danger));
     assert_eq!(outlined.pixel(inside.0, inside.1), Some(look.panel));
     let mut over = KeyCapture::default();
-    let _ = over.event(Event::Move(center(rect), NONE), rect);
+    let _ = over.event(Event::Move(Rect::middle(rect), NONE), rect);
     let filled = draw(&over, true);
     assert_eq!(filled.pixel(inside.0, inside.1), Some(look.danger));
 }
@@ -1276,7 +1287,7 @@ fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent
     );
     let rect = Rect::new(0, 0, 191, 28);
     let mut state = ButtonState::default();
-    state.event(Event::Move(center(rect), NONE), rect);
+    state.event(Event::Move(Rect::middle(rect), NONE), rect);
     let mut lit = canvas(191, 28);
     let kind = (
         "Créer un projet",
@@ -1454,7 +1465,7 @@ fn the_cross_of_a_tab_is_16_and_8_from_its_end_and_the_glyph_of_its_kind_stays_m
     // corners left as they were.
     let mut strip = TabStrip::default();
     strip.event(
-        Event::Move(center(cross), NONE),
+        Event::Move(Rect::middle(cross), NONE),
         (&text, &look),
         band,
         (&tabs, 0),
@@ -1505,7 +1516,7 @@ fn a_tab_and_its_cross_go_dark_when_the_pointer_leaves_the_window() {
     let mut strip = TabStrip::default();
     let to_strip =
         |strip: &mut TabStrip, event| strip.event(event, (&text, &look), band, (&tabs, 0));
-    to_strip(&mut strip, Event::Move(center(cross), NONE));
+    to_strip(&mut strip, Event::Move(Rect::middle(cross), NONE));
     assert_ne!(
         drawn(&strip),
         at_rest,

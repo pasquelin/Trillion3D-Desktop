@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Event, Mods, Rect};
+use super::{Event, Mods};
 use crate::canvas::Canvas;
 use crate::text::Text;
 
@@ -32,11 +32,6 @@ pub(super) fn canvas(width: u32, height: u32) -> Canvas {
     let mut canvas = Canvas::with_capacity(width as usize * height as usize);
     canvas.resize(width, height);
     canvas
-}
-
-/// The center of `rect`.
-pub(crate) fn center(rect: Rect) -> (f32, f32) {
-    ((rect.x + rect.w / 2) as f32, (rect.y + rect.h / 2) as f32)
 }
 
 /// A press and a release at `point`.

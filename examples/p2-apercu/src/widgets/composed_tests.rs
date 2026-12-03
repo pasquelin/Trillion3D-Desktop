@@ -246,7 +246,7 @@ fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
     let Some(third) = grown.part_rect(&look, (rect, false), &three, ShelfPart::Head(2)) else {
         panic!("the third head is seen");
     };
-    let head = center(third);
+    let head = Rect::middle(third);
     for _ in 0..2 {
         for event in click(head) {
             grown.event(event, (&text, &look), rect, &three);
@@ -307,9 +307,9 @@ fn a_panel_says_when_what_is_seen_changed_and_only_then() {
         panic!("the second head is seen");
     };
     play(&mut panel, Event::Down(head, NONE));
-    play(&mut panel, Event::Move(center(second), NONE));
+    play(&mut panel, Event::Move(Rect::middle(second), NONE));
     assert_eq!(
-        play(&mut panel, Event::Up(center(second), NONE)),
+        play(&mut panel, Event::Up(Rect::middle(second), NONE)),
         ShelfIntent::None
     );
 }
@@ -330,7 +330,7 @@ fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit
     };
     let at_rest = draw(&mut panel);
     panel.event(
-        Event::Move(center(first), NONE),
+        Event::Move(Rect::middle(first), NONE),
         (&text, &look),
         rect,
         &shelf,
@@ -340,7 +340,7 @@ fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit
         "the line under the pointer is drawn as at rest"
     );
     panel.event(
-        Event::Down(center(first), NONE),
+        Event::Down(Rect::middle(first), NONE),
         (&text, &look),
         rect,
         &shelf,
@@ -371,7 +371,7 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
         look.category_width,
         look.control,
     );
-    let at_list = center(list);
+    let at_list = Rect::middle(list);
     // The pixels of the field of the list in `ink`, the panel drawn as it is.
     let inked = |panel: &mut Shelves, ink| {
         let mut canvas = canvas(300, 600);
@@ -491,7 +491,7 @@ fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
     };
     assert_eq!(
         panel.event(
-            Event::Down(center(sphere), NONE),
+            Event::Down(Rect::middle(sphere), NONE),
             (&text, &look),
             rect,
             &shelf
@@ -501,7 +501,7 @@ fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
     let Some(head) = part(&panel, ShelfPart::Head(0)) else {
         panic!("the head of the shapes is in view");
     };
-    for event in click(center(head)) {
+    for event in click(Rect::middle(head)) {
         panel.event(event, (&text, &look), rect, &shelf);
     }
     assert_eq!(part(&panel, ShelfPart::Thing(0, 1)), None, "folded away");
@@ -537,7 +537,7 @@ fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
     assert_eq!(head.x, rect.x, "a head runs from the edge");
     // Drawn: the tile of 32 points at the middle of the box of the picture, the title 8 points
     // after that box, the ground of the line chosen at the small radius.
-    for event in click(center(first)) {
+    for event in click(Rect::middle(first)) {
         panel.event(event, (&text, &look), rect, &shelf);
     }
     let mut canvas = canvas(300, 600);
@@ -934,21 +934,21 @@ fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
     };
     assert_eq!(part(BarPart::More), None, "nothing folded");
     assert_eq!(
-        play_bar(&mut bar, both, lay, &view, &click(center(larger))),
+        play_bar(&mut bar, both, lay, &view, &click(Rect::middle(larger))),
         BarIntent::Tile(120)
     );
     assert_eq!(
-        play_bar(&mut bar, both, lay, &view, &click(center(smaller))),
+        play_bar(&mut bar, both, lay, &view, &click(Rect::middle(smaller))),
         BarIntent::Tile(72)
     );
     let seen = |bar: &mut BrowserBar, event| bar.event_seen(event, both, lay, (&view, &BAR_WORDS));
-    let over = center(larger);
+    let over = Rect::middle(larger);
     assert!(seen(&mut bar, Event::Move(over, NONE)).1, "lit");
     assert_eq!(
         seen(&mut bar, Event::Move(over, NONE)),
         (BarIntent::None, false)
     );
-    let search = center(part(BarPart::Search).unwrap_or_default());
+    let search = Rect::middle(part(BarPart::Search).unwrap_or_default());
     assert!(seen(&mut bar, Event::Move(search, NONE)).1, "unlit");
     assert_eq!(
         seen(&mut bar, Event::Move(search, NONE)),
@@ -987,17 +987,21 @@ fn the_bubble_of_a_search_hangs_from_its_field_and_not_from_its_button_that_clea
     let mut bar = BrowserBar::new(64);
     let search = BrowserBar::part_rect(both, lay, &view, BarPart::Search).unwrap_or_default();
     let tip = |bar: &BrowserBar, point| bar.search_tip_at(both, lay, (&view, point));
-    assert_eq!(tip(&bar, center(search)), Some(search));
-    let [down, up] = click(center(search));
+    assert_eq!(tip(&bar, Rect::middle(search)), Some(search));
+    let [down, up] = click(Rect::middle(search));
     play_bar(&mut bar, both, lay, &view, &[down, up, Event::Text("sol")]);
     let clear = (
         (search.right() - look.field_padding / 2 - look.glyph_row / 2) as f32,
-        center(search).1,
+        Rect::middle(search).1,
     );
     assert_eq!(tip(&bar, clear), None, "not over its button that clears");
-    assert_eq!(tip(&bar, center(search)), Some(search), "over the words");
+    assert_eq!(
+        tip(&bar, Rect::middle(search)),
+        Some(search),
+        "over the words"
+    );
     let order = BrowserBar::part_rect(both, lay, &view, BarPart::Order).unwrap_or_default();
-    assert_eq!(tip(&bar, center(order)), None, "nor over the order");
+    assert_eq!(tip(&bar, Rect::middle(order)), None, "nor over the order");
 }
 
 /// A caller's tools as the content browser's: one that never folds and one that folds at 3
@@ -1103,7 +1107,7 @@ fn a_bar_keeps_the_places_of_its_callers_tools_and_folds_them_one_rank_after_ano
     let Some(more) = at(width, BarPart::More) else {
         panic!("« ⋯ » is shown");
     };
-    let [press, release] = click(center(more));
+    let [press, release] = click(Rect::middle(more));
     let (down, enter) = (Event::Key(Key::Down, NONE), Event::Key(Key::Enter, NONE));
     let mut bar = BrowserBar::new(64);
     let first = [press, release, down, enter];
@@ -1167,7 +1171,7 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     let icons = BrowserBar::part_rect(both, lay, &listed, BarPart::View(true)).unwrap_or_default();
     assert_eq!(icons.right(), 600 - side - gap);
     assert_eq!(
-        play_bar(&mut bar, both, lay, &listed, &click(center(icons))),
+        play_bar(&mut bar, both, lay, &listed, &click(Rect::middle(icons))),
         BarIntent::View(true)
     );
     // The search.
@@ -1290,8 +1294,8 @@ fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_noth
     let mut bar = BrowserBar::new(64);
     let at = BrowserBar::part_rect(both, lay, &view, BarPart::Order).unwrap_or_default();
     let keys = [
-        Event::Down(center(at), NONE),
-        Event::Up(center(at), NONE),
+        Event::Down(Rect::middle(at), NONE),
+        Event::Up(Rect::middle(at), NONE),
         Event::Key(Key::Down, NONE),
         Event::Key(Key::Down, NONE),
         Event::Key(Key::Enter, NONE),
@@ -1327,7 +1331,7 @@ fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
         panic!("its order folded into « ⋯ »");
     };
     let mut bar = BrowserBar::new(64);
-    let [press, release] = click(center(more));
+    let [press, release] = click(Rect::middle(more));
     let down = Event::Key(Key::Down, NONE);
     let enter = Event::Key(Key::Enter, NONE);
     // The three orders alone, no rule after them: the third is the last line.
@@ -1358,7 +1362,7 @@ fn the_menu_of_what_folded_opens_as_the_pointer_comes_over_it_and_the_order_wait
         both,
         inline,
         &view,
-        &[Event::Move(center(order), NONE)],
+        &[Event::Move(Rect::middle(order), NONE)],
     );
     assert_eq!(
         opened(&bar, inline),
@@ -1379,7 +1383,7 @@ fn the_menu_of_what_folded_opens_as_the_pointer_comes_over_it_and_the_order_wait
         both,
         header,
         &view,
-        &[Event::Move(center(more), NONE)],
+        &[Event::Move(Rect::middle(more), NONE)],
     );
     assert_eq!(
         opened(&bar, header),
@@ -1487,7 +1491,7 @@ fn a_field_not_developed_yet_is_played_by_nothing() {
     let mut fields = FIELDS;
     fields[1].unbuilt = true;
     let mut form = Form::new(&fields, &[], &look);
-    let number = center(form_line(&look, 1).control);
+    let number = Rect::middle(form_line(&look, 1).control);
     assert_eq!(
         form.cursor_at((&text, &look), rect, (&fields, number)),
         Cursor::NotAllowed
@@ -1582,13 +1586,13 @@ fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
         Some(look.field_edge),
         "its box four lines high"
     );
-    let end = ((prompt.right() - 2) as f32, center(prompt).1);
+    let end = ((prompt.right() - 2) as f32, Rect::middle(prompt).1);
     assert_eq!(
         form.cursor_at((&text, &look), rect, (&fields, end)),
         Cursor::Text
     );
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &fields);
-    for event in click(center(prompt)) {
+    for event in click(Rect::middle(prompt)) {
         play(&mut form, event);
     }
     play(&mut form, Event::Text("un"));
@@ -1648,7 +1652,7 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
         "a text for a number: the empty number"
     );
     // At its default, bounded: the button that puts it back has nothing to put back.
-    let reset = center(form_line(&look, 0).action(&look, 1));
+    let reset = Rect::middle(form_line(&look, 0).action(&look, 1));
     for event in click(reset) {
         assert_eq!(
             form.event_form(event, (&text, &look), rect, &fields),
@@ -1665,13 +1669,13 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
         danger_within(&drawn, &look, Rect::new(0, 0, 400, 200))
     };
     let typed = [Event::Text("a"), Event::Key(Key::Backspace, NONE)];
-    for event in click(center(name)).into_iter().chain(typed) {
+    for event in click(Rect::middle(name)).into_iter().chain(typed) {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     }
     let _ = form.event_form(Event::FocusLost, (&text, &look), rect, &fields);
     assert!(!alerted(&mut form), "emptied and left, before any sending");
     let enter = Event::Key(Key::Enter, NONE);
-    for event in click(center(name)) {
+    for event in click(Rect::middle(name)) {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     }
     assert_eq!(
@@ -1680,7 +1684,10 @@ fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_s
         "refused: not sent"
     );
     assert!(alerted(&mut form), "refused once a sending was tried");
-    for event in click(center(name)).into_iter().chain([Event::Text("Ana")]) {
+    for event in click(Rect::middle(name))
+        .into_iter()
+        .chain([Event::Text("Ana")])
+    {
         let _ = form.event_form(event, (&text, &look), rect, &fields);
     }
     assert!(!alerted(&mut form), "filled: accepted at once");
@@ -1733,7 +1740,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
     };
     let whole = Rect::new(0, 0, 400, 600);
     assert_eq!(edge(&mut form), Some(look.field_edge), "shown");
-    for event in click(center(prompt)) {
+    for event in click(Rect::middle(prompt)) {
         play(&mut form, event);
     }
     assert_eq!(edge(&mut form), Some(look.text), "focused, nothing typed");
@@ -1775,7 +1782,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
         form.cursor_at((&text, &look), rect, (&fields, number)),
         Cursor::ResizeHorizontal
     );
-    for event in click(center(prompt))
+    for event in click(Rect::middle(prompt))
         .into_iter()
         .chain([Event::Text("un chat")])
     {
@@ -1807,22 +1814,28 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     // The switch, then its default back by the button at the end of its line.
     let switch = form_line(&look, 0);
     let at = Toggle::at_end(&look, switch.control, 0);
-    assert_eq!(clicked(&mut form, center(at)), FormIntent::Committed(0));
+    assert_eq!(
+        clicked(&mut form, Rect::middle(at)),
+        FormIntent::Committed(0)
+    );
     assert_eq!(form.value(0), Some(FormValue::On(false)));
     let reset = switch.action(&look, 1);
-    assert_eq!(clicked(&mut form, center(reset)), FormIntent::Committed(0));
+    assert_eq!(
+        clicked(&mut form, Rect::middle(reset)),
+        FormIntent::Committed(0)
+    );
     assert_eq!(form.value(0), Some(FormValue::On(true)));
     // A bounded number is the box of a slider: dragged to its middle, the middle, given once at
     // the release; nothing given while it moves.
     let intensity = form_line(&look, 1).control;
-    let from = ((intensity.x + 2) as f32, center(intensity).1);
+    let from = ((intensity.x + 2) as f32, Rect::middle(intensity).1);
     assert_eq!(play(&mut form, Event::Down(from, NONE)), FormIntent::None);
     assert_eq!(
-        play(&mut form, Event::Move(center(intensity), NONE)),
+        play(&mut form, Event::Move(Rect::middle(intensity), NONE)),
         FormIntent::None
     );
     assert_eq!(
-        play(&mut form, Event::Up(center(intensity), NONE)),
+        play(&mut form, Event::Up(Rect::middle(intensity), NONE)),
         FormIntent::Committed(1)
     );
     let Some(FormValue::Number(value)) = form.value(1) else {
@@ -1831,7 +1844,7 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     assert!((value - 5.0).abs() <= 0.1, "{value}");
     // An unbounded number has none: its whole control is typed.
     let seed = form_line(&look, 2).control;
-    let start = ((seed.x + 6) as f32, center(seed).1);
+    let start = ((seed.x + 6) as f32, Rect::middle(seed).1);
     clicked(&mut form, start);
     play(&mut form, Event::Key(Key::Letter('a'), COMMAND));
     play(&mut form, Event::Text("42"));
@@ -1841,7 +1854,7 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     );
     assert_eq!(form.value(2), Some(FormValue::Number(42.0)));
     // A line of text: Enter makes it final and, the form accepted, asks for it to be sent.
-    clicked(&mut form, center(form_line(&look, 3).control));
+    clicked(&mut form, Rect::middle(form_line(&look, 3).control));
     play(&mut form, Event::Text("Sol"));
     assert_eq!(
         play(&mut form, Event::Key(Key::Enter, NONE)),
@@ -1885,10 +1898,10 @@ fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_
     );
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     // A click without moving: the value typed.
-    for event in click(center(control)) {
+    for event in click(Rect::middle(control)) {
         assert_eq!(play(&mut form, event), FormIntent::None);
     }
-    let over = form.cursor_at((&text, &look), rect, (&FIELDS, center(control)));
+    let over = form.cursor_at((&text, &look), rect, (&FIELDS, Rect::middle(control)));
     assert_eq!(over, Cursor::Text, "typed");
     assert_eq!(
         play(&mut form, Event::Key(Key::Escape, NONE)),
@@ -1936,7 +1949,7 @@ fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
     assert_eq!(drawn.pixel(quarter - 4, low), Some(look.surface), "rest");
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     // Focused by a click, its typing given up.
-    for event in click(center(control)) {
+    for event in click(Rect::middle(control)) {
         play(&mut form, event);
     }
     play(&mut form, Event::Key(Key::Escape, NONE));
@@ -1945,8 +1958,8 @@ fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
     play(&mut form, Event::Key(Key::Right, NONE));
     assert_eq!(form.value(1), Some(FormValue::Number(2.5)));
     // A drag to a tenth of the box from its right edge: a tenth of the bounds.
-    let y = center(control).1;
-    let from = ((control.x + control.w / 2) as f32, y);
+    let from = control.middle();
+    let y = from.1;
     let to = ((control.right() - control.w / 10) as f32, y);
     for event in drag(from, to, NONE) {
         play(&mut form, event);
@@ -1984,7 +1997,7 @@ fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_t
     let mut form = Form::new(&fields, &[], &look);
     form.set_open_end(Some((0, 1, "infinie")));
     let span = form_line(&look, 1).control;
-    let far = ((span.x + span.w * 3 / 4) as f32, center(span).1);
+    let far = ((span.x + span.w * 3 / 4) as f32, Rect::middle(span).1);
     let far_half = Rect::new(span.x + span.w / 2, span.y, span.w / 2, span.h);
     let cursor = |form: &Form| form.cursor_at((&text, &look), rect, (&fields, far));
     let drawn = |form: &mut Form| {
@@ -1995,7 +2008,7 @@ fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_t
     assert_eq!(cursor(&form), Cursor::ResizeHorizontal, "off: its number");
     let off = drawn(&mut form);
     let switch = Toggle::at_end(&look, form_line(&look, 0).control, 0);
-    for event in click(center(switch)) {
+    for event in click(Rect::middle(switch)) {
         form.event_form(event, (&text, &look), rect, &fields);
     }
     assert_eq!(form.value(0), Some(FormValue::On(true)));
@@ -2013,12 +2026,12 @@ fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
     let mut form = Form::new(&FIELDS, &[], &look);
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     // A name typed, then a press on another line: the name is final, never lost.
-    for event in click(center(form_line(&look, 3).control)) {
+    for event in click(Rect::middle(form_line(&look, 3).control)) {
         play(&mut form, event);
     }
     play(&mut form, Event::Text("Sol"));
     let seed = form_line(&look, 2).control;
-    let start = ((seed.x + 6) as f32, center(seed).1);
+    let start = ((seed.x + 6) as f32, Rect::middle(seed).1);
     assert_eq!(
         play(&mut form, Event::Down(start, NONE)),
         FormIntent::Committed(3)
@@ -2033,7 +2046,7 @@ fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
     );
     assert_eq!(form.value(2), Some(FormValue::Number(0.0)));
     // A text typed then Escape: the same.
-    for event in click(center(form_line(&look, 3).control)) {
+    for event in click(Rect::middle(form_line(&look, 3).control)) {
         play(&mut form, event);
     }
     play(&mut form, Event::Text("x"));
@@ -2133,7 +2146,7 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
         let size = model_size(choice, &look, rect, &models);
         choice.event_surface(event, (&text, &look), &models, size)
     };
-    let [down, up] = click(center(rect));
+    let [down, up] = click(Rect::middle(rect));
     play(&mut choice, down);
     assert_eq!(play(&mut choice, up), ModelIntent::Opened);
     for _ in 0..3 {
@@ -2499,7 +2512,7 @@ fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
         CaptureIntent::None,
         "not before it waits"
     );
-    let [down, up] = click(center(rect));
+    let [down, up] = click(Rect::middle(rect));
     capture.event(down, rect);
     assert_eq!(capture.event(up, rect), CaptureIntent::Waiting);
     assert!(capture.is_waiting());
@@ -3115,7 +3128,7 @@ fn a_tree_scrolled_by_the_keys_leaves_no_row_lit_under_a_pointer_that_did_not_mo
         drawn.bytes().to_vec()
     };
     let mut pointed = ScrolledTree::default();
-    pointed.event(Event::Move(center(eye), NONE), &look, rect, &forest);
+    pointed.event(Event::Move(Rect::middle(eye), NONE), &look, rect, &forest);
     walk(&mut pointed);
     let mut alone = ScrolledTree::default();
     walk(&mut alone);
@@ -3178,7 +3191,7 @@ fn a_double_click_on_a_row_opens_it_or_in_the_tree_of_the_scene_renames_it() {
         (&forest.row(1), None),
     )
     .chevron;
-    let on_chevron = Event::Down(center(chevron), double);
+    let on_chevron = Event::Down(Rect::middle(chevron), double);
     assert_eq!(
         tree.event(on_chevron, &look, rect, &forest),
         TreeIntent::Row(1, RowIntent::Fold(false))
@@ -3414,7 +3427,7 @@ fn a_row_greyed_chooses_nothing_its_button_still_plays_and_the_pointer_says_so()
     let Some(plus) = TreeRow::parts(&look, line, (&Groups.row(1), Groups.action(1))).action else {
         panic!("the row greyed keeps its « + »");
     };
-    let [down, up] = click(center(plus));
+    let [down, up] = click(Rect::middle(plus));
     tree.event(down, &look, rect, &Groups);
     assert_eq!(
         tree.event(up, &look, rect, &Groups),
@@ -3425,7 +3438,7 @@ fn a_row_greyed_chooses_nothing_its_button_still_plays_and_the_pointer_says_so()
     // arrow under the rows.
     let cursor = |point| tree.cursor_at(&look, rect, (&Groups, point));
     assert_eq!(cursor(on_row(&look, rect, 1)), Cursor::NotAllowed);
-    assert_eq!(cursor(center(plus)), Cursor::Pointer);
+    assert_eq!(cursor(Rect::middle(plus)), Cursor::Pointer);
     assert_eq!(cursor(on_row(&look, rect, 0)), Cursor::Pointer);
     assert_eq!(cursor(on_row(&look, rect, 5)), Cursor::Default);
     // Drawn at rest: the name and the glyph of the row greyed are muted, nothing on it lighter;

@@ -1405,7 +1405,7 @@ mod tests {
 
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
-        use crate::widgets::test_kit::{center, click, text};
+        use crate::widgets::test_kit::{click, text};
         let (text, look) = (text(1.0), Look::chart(1.0));
         let setup = (&text, &look);
         let mut tools = ViewTools::new();
@@ -1413,7 +1413,7 @@ mod tests {
         let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
             panic!("the menu of the views is laid");
         };
-        for event in click(center(button)) {
+        for event in click(button.middle()) {
             tools.event(Bar::Column, event, setup, bare);
         }
         let list = (Level::List, Rect::default());
@@ -1436,7 +1436,7 @@ mod tests {
     #[test]
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
-        use crate::widgets::test_kit::{center, click, text};
+        use crate::widgets::test_kit::{click, text};
         use crate::widgets::{Mods, Rect};
         let (text, look) = (text(1.0), Look::chart(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));
@@ -1445,7 +1445,7 @@ mod tests {
         let Some(button) = tools.item_rect(Bar::Column, setup, state, views(false)) else {
             panic!("the menu of the views is laid");
         };
-        for event in click(center(button)) {
+        for event in click(button.middle()) {
             tools.event(Bar::Column, event, setup, state);
         }
         let list = (Level::List, Rect::default());

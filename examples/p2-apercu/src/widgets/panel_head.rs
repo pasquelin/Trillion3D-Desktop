@@ -105,11 +105,7 @@ impl PanelHead {
         let state = |index: usize, place: Rect| {
             let mut state = ButtonState::default();
             if lit == Some(index) {
-                let middle = (
-                    (place.x + place.w / 2) as f32,
-                    (place.y + place.h / 2) as f32,
-                );
-                let _ = state.event(Event::Move(middle, Mods::default()), place);
+                let _ = state.event(Event::Move(place.middle(), Mods::default()), place);
             }
             state
         };
