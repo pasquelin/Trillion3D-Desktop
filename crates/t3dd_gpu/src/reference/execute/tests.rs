@@ -639,6 +639,27 @@ fn a_pass_whose_target_is_released_after_encoding_clears_none() {
 }
 
 #[test]
+fn the_bytes_of_an_object_given_back_are_freed() {
+    let device = device(&DeviceOptions::default());
+    let reference = reference(&device);
+    let bytes = 4096;
+    let source = buffer(&device, bytes);
+    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
+    run(&device, &[&fill]);
+    let rank = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw())).rank();
+    let held = |rank| {
+        reference
+            .execution
+            .content(rank)
+            .map_or(0, |content| content.bytes.capacity())
+    };
+    assert!(held(rank) >= 4096, "its bytes held while it lives");
+    assert!(device.destroy(DeviceObject::Buffer(source)).is_ok());
+    device.serve_objects();
+    assert_eq!(held(rank), 0, "its bytes given back with it");
+}
+
+#[test]
 fn a_multisampled_target_is_a_path_the_reference_blocks() {
     let device = device(&DeviceOptions::default());
     let target = device

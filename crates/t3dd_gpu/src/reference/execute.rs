@@ -204,6 +204,14 @@ impl Shape {
     }
 }
 
+/// The content of one rank, under its lock, and whether that lock was taken since the bytes of
+/// the rank were last given back.
+#[derive(Debug, Default)]
+struct ContentCell {
+    used: AtomicBool,
+    content: Mutex<Content>,
+}
+
 /// The content of one rank: born at zero at the first command that touches it.
 #[derive(Debug, Default)]
 struct Content {
@@ -498,7 +506,7 @@ pub(super) struct ReferenceExecution {
     /// a shape.
     objects_device: AtomicU32,
     shapes: Box<[ShapeCell]>,
-    contents: Box<[Mutex<Content>]>,
+    contents: Box<[ContentCell]>,
     cases: Box<[Mutex<BatchCase>]>,
     /// Per native queue and kind of batch, its free cases.
     free: Box<[BoundedQueue<u32>]>,
@@ -630,7 +638,7 @@ impl ReferenceExecution {
             device: NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed),
             objects_device: AtomicU32::new(0),
             shapes: (0..ranks).map(|_| ShapeCell::default()).collect(),
-            contents: (0..ranks).map(|_| Mutex::default()).collect(),
+            contents: (0..ranks).map(|_| ContentCell::default()).collect(),
             cases: (0..cases)
                 .map(|_| {
                     Mutex::new(BatchCase {
@@ -714,7 +722,8 @@ impl ReferenceExecution {
         cell.generation.store(slot.generation(), Ordering::Release);
     }
 
-    /// Forgets the shape of `slot` once released: a command that names it is skipped.
+    /// Forgets the shape of `slot` once released, and gives its bytes back: a command that
+    /// names it is skipped, and its rank holds nothing until a later occupant writes.
     fn note_released(&self, slot: NativeSlot, released: Released) {
         // A slot of another device is never touched here: its rank names an object of this
         // one, whose shape stays.
@@ -723,14 +732,25 @@ impl ReferenceExecution {
         {
             return;
         }
-        if let Some(cell) = self.shapes.get(widen(slot.rank())) {
-            // Only the occupant released: a later one keeps its shape.
-            let _ = cell.generation.compare_exchange(
-                slot.generation(),
-                0,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            );
+        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+            return;
+        };
+        // Only the occupant released: a later one keeps its shape and its bytes.
+        let forgotten = cell
+            .generation
+            .compare_exchange(slot.generation(), 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok();
+        // A content never used since its last release holds nothing: no lock taken.
+        if let Some(cell) = self.contents.get(widen(slot.rank()))
+            && forgotten
+            && cell.used.swap(false, Ordering::Relaxed)
+        {
+            // Off the image: a release passes through the service point, and freeing is no
+            // allocation.
+            cell.content
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bytes = Vec::new();
         }
     }
 
@@ -893,14 +913,12 @@ impl ReferenceExecution {
         (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
     }
 
-    /// The content of the rank `rank`, locked.
+    /// The content of the rank `rank`, locked, and noted used.
     fn content(&self, rank: u32) -> Option<MutexGuard<'_, Content>> {
-        Some(
-            self.contents
-                .get(widen(rank))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        let cell = self.contents.get(widen(rank))?;
+        // Relaxed: read by the release of its occupant, which the card passed.
+        cell.used.store(true, Ordering::Relaxed);
+        Some(cell.content.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The case `case`, locked.
