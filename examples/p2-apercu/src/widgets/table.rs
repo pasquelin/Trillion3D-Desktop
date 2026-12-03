@@ -302,7 +302,14 @@ impl Table {
         let (head, body, rows) = self.parts(look, rect, cells.rows());
         // A source that shrank: no row past its end stays chosen.
         self.chosen = self.chosen.filter(|row| *row < rows.count);
-        if self.scroll.event(event, look, body, rows.content()) {
+        // The wheel over the head scrolls the rows under it, as a list with columns does.
+        let scrolled = match event {
+            Event::Wheel(point, down) if rect.contains(point) && !body.contains(point) => {
+                Event::Wheel((point.0, body.y as f32), down)
+            }
+            other => other,
+        };
+        if self.scroll.event(scrolled, look, body, rows.content()) {
             return TableIntent::None;
         }
         if let Some(sort) = self.head.event(event, head, columns) {

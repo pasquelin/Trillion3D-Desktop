@@ -1247,6 +1247,21 @@ fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its
     assert_eq!(wheel(&mut table, 1_000_000.0), last);
     assert_eq!(wheel(&mut table, 1.0), last);
     assert_eq!(wheel(&mut table, -1_000_000.0), 0);
+    // Over the head too, as a list with columns.
+    let over_head = (50.0, (look.control / 2) as f32);
+    table.event(
+        Event::Wheel(over_head, 10.0),
+        &look,
+        rect,
+        (&COLUMNS, &TenFiles),
+    );
+    assert_eq!(table.offset(), 10, "the wheel over the head");
+    table.event(
+        Event::Wheel(over_head, -10.0),
+        &look,
+        rect,
+        (&COLUMNS, &TenFiles),
+    );
     // Fewer rows than the view holds: nothing to scroll.
     let mut short = Table::default();
     short.event(
