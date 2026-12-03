@@ -509,9 +509,10 @@ mod apple {
         }
     }
 
-    /// The windows the loop of events makes, the window it closes, the changes of focus it saw,
-    /// the windows it saw destroyed, and the count of the events at which a caller asks for the
-    /// buttons again (presentation.md 15.4: a new size, a new scale, a new theme, the focus).
+    /// The windows the loop of events makes, the window it closes, the window it takes to full
+    /// screen or out of it, the changes of focus it saw, the windows it saw destroyed, and the
+    /// count of the events at which a caller asks for the buttons again (presentation.md 15.4: a
+    /// new size, a new scale, a new theme, the focus).
     #[derive(Default)]
     struct Windows {
         asked: Option<WindowAttributes>,
@@ -523,6 +524,12 @@ mod apple {
         focus: Vec<(WindowId, bool)>,
         destroyed: Vec<WindowId>,
         layout_events: u32,
+        /// The window the loop takes to full screen or out of it, inside its handler, as AppKit
+        /// runs the click of the green button inside its loop: a change of a window asked outside
+        /// the loop gives its events while winit has no handler, and winit drops them (a resizing
+        /// asked so, in hidden windows, gave no `Resized`; asked inside the loop, one), so that a
+        /// caller would never be asked for its buttons again.
+        to_toggle_full_screen: Option<Retained<NSWindow>>,
     }
 
     impl ApplicationHandler for Windows {
@@ -547,6 +554,9 @@ mod apple {
 
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             self.to_close = None;
+            if let Some(window) = self.to_toggle_full_screen.take() {
+                window.toggleFullScreen(None);
+            }
             if let Some(attributes) = self.asked.take() {
                 self.made = Some(
                     event_loop
@@ -693,8 +703,9 @@ mod apple {
         }
 
         /// The window taken to full screen (`true`) or out of it by AppKit, as the green button
-        /// does, its animation done. A change AppKit gives up (another animation under way, such
-        /// as the change of space of a window just shown) is asked again; the delay bounds a fault.
+        /// does, inside the loop of events ([`Windows::to_toggle_full_screen`]), its animation done.
+        /// A change AppKit gives up (another animation under way, such as the change of space of a
+        /// window just shown) is asked again; the delay bounds a fault.
         fn full_screen(&mut self, made: &Made, on: bool) -> Result<(), String> {
             self.full_screen_each_turn(made, on, &mut |_| Ok(()))
         }
@@ -709,16 +720,11 @@ mod apple {
         ) -> Result<(), String> {
             let start = Instant::now();
             let mut asked = 0;
-            while made
-                .appkit
-                .styleMask()
-                .contains(NSWindowStyleMask::FullScreen)
-                != on
-            {
+            while in_full_screen(&made.appkit) != on {
                 if start.elapsed() > FAULT_DELAY {
                     return Err(format!("never: full screen {on}, asked {asked} times"));
                 }
-                made.appkit.toggleFullScreen(None);
+                self.windows.to_toggle_full_screen = Some(made.appkit.clone());
                 asked += 1;
                 self.still_for_each_turn(&made.appkit, FULL_SCREEN_STILL_TURNS, each_turn)?;
             }
@@ -853,42 +859,125 @@ mod apple {
             )
         }
 
-        /// A moment of a caller (presentation.md 16.6) on the window of `made`: the band read; out
-        /// of full screen, the head given back first, then the buttons placed on the row (F35); in
-        /// full screen, the head held on the row. What it saw, for the notes.
-        fn moment(&self, made: &Made, head: &mut Option<FullScreenHead>) -> Result<String, String> {
+        /// A moment of a caller (presentation.md 16.6) on the window of `made`, asked for by
+        /// `cause`: the band read; out of full screen, the head given back first, then the buttons
+        /// placed on the row (F35); in full screen, the head held on the row.
+        fn moment(
+            &self,
+            made: &Made,
+            head: &mut Option<FullScreenHead>,
+            cause: &'static str,
+        ) -> Result<Moment, String> {
             let band = read_menu_band(&handle_of(&made.window)?, self.main)
                 .map_err(|error| format!("read_menu_band refused: {error}"))?;
             if band.full_screen {
-                return Ok(format!("in full screen: {:?}", self.hold(made, head)?));
+                let answer = self.hold(made, head)?;
+                return Ok(Moment {
+                    cause,
+                    full_screen: true,
+                    held: head.is_some(),
+                    gave_back: false,
+                    said: format!("{answer:?}"),
+                });
             }
             let given = head.take().map(|head| self.release(head));
             let placed = self.place(made, &ROW)?;
-            Ok(format!(
-                "out of full screen: given back {given:?}, placed {placed:?}"
-            ))
+            Ok(Moment {
+                cause,
+                full_screen: false,
+                held: false,
+                gave_back: given.is_some(),
+                said: format!("given back {given:?}, placed {placed:?}"),
+            })
         }
 
         /// The window taken to full screen (`on`) or out of it by AppKit, as the green button
-        /// does, a moment run at each event at which a caller asks for the buttons again, and at
-        /// those only (presentation.md 15.4, 16.6), until the frame stands still; each moment
-        /// noted in `moments`.
+        /// does, a moment run at each event at which a caller asks for the buttons again
+        /// (presentation.md 15.4, 16.6), and at each change of the window's mask between full
+        /// screen and not, until the frame stands still; each moment noted in `moments`.
         fn full_screen_with_moments(
             &mut self,
             made: &Made,
             on: bool,
             head: &mut Option<FullScreenHead>,
-            moments: &mut Vec<String>,
+            moments: &mut Vec<Moment>,
         ) -> Result<(), String> {
-            let mut seen = self.windows.layout_events;
+            let mut events = self.windows.layout_events;
+            let mut mask = in_full_screen(&made.appkit);
             self.full_screen_each_turn(made, on, &mut |session| {
-                if session.windows.layout_events != seen {
-                    seen = session.windows.layout_events;
-                    moments.push(session.moment(made, head)?);
+                let events_now = session.windows.layout_events;
+                let mask_now = in_full_screen(&made.appkit);
+                let cause = if events_now != events {
+                    Some(MOMENT_AT_AN_EVENT)
+                } else if mask_now != mask {
+                    Some(MOMENT_AT_THE_MASK)
+                } else {
+                    None
+                };
+                events = events_now;
+                mask = mask_now;
+                if let Some(cause) = cause {
+                    moments.push(session.moment(made, head, cause)?);
                 }
                 Ok(())
             })
         }
+    }
+
+    /// What asks for a moment: an event at which a caller asks for the buttons again
+    /// (presentation.md 15.4), a change of the window's mask between full screen and not, or the
+    /// window just shown.
+    const MOMENT_AT_AN_EVENT: &str = "an event";
+    const MOMENT_AT_THE_MASK: &str = "the mask";
+    const MOMENT_AT_THE_START: &str = "the window shown";
+
+    /// What a moment of a caller saw and did (presentation.md 16.6), for the judgment and the
+    /// notes.
+    struct Moment {
+        /// What asked for it (`MOMENT_AT_…`).
+        cause: &'static str,
+        /// Whether the band read said full screen.
+        full_screen: bool,
+        /// In full screen: whether a head is held after the call.
+        held: bool,
+        /// Out of full screen: whether a head was given back before the buttons were placed.
+        gave_back: bool,
+        /// What the calls answered.
+        said: String,
+    }
+
+    impl core::fmt::Display for Moment {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            let place = if self.full_screen {
+                "in full screen"
+            } else {
+                "out of full screen"
+            };
+            write!(f, "(at {}) {place}: {}", self.cause, self.said)
+        }
+    }
+
+    /// The moments of a pass through full screen judged: one in full screen held the head, then
+    /// one out of it gave the head back before placing the buttons (presentation.md 16.6). Red,
+    /// naming the first that never came: without them, the judgment of the buttons left after the
+    /// full screen would hold whatever the calls do.
+    fn through_full_screen_judged(moments: &[Moment]) -> Result<(), String> {
+        let held = moments
+            .iter()
+            .position(|moment| moment.full_screen && moment.held)
+            .ok_or("never: a moment in full screen that held the head")?;
+        check(
+            moments
+                .iter()
+                .skip(held + 1)
+                .any(|moment| !moment.full_screen && moment.gave_back),
+            || "never: a moment back out of full screen that gave the head back".to_owned(),
+        )
+    }
+
+    /// Whether the window's mask says full screen.
+    fn in_full_screen(window: &NSWindow) -> bool {
+        window.styleMask().contains(NSWindowStyleMask::FullScreen)
     }
 
     /// The attributes of a window of the editor's options (a transparent title bar, the title
@@ -2382,24 +2471,26 @@ mod apple {
 
     /// Two sets of buttons on a window back from full screen (the fault seen in the window of the
     /// editor). The window placed on the row, taken to full screen and back as the green button
-    /// does, the head held and given back by the calls a caller makes at each event that asks for
-    /// the buttons again, and at those only (presentation.md 15.4, 16.6). Red if, the window back
+    /// does, inside the loop of events, the head held and given back by the calls a caller makes
+    /// at each event that asks for the buttons again (presentation.md 15.4, 16.6), and at each
+    /// change of the window's mask between full screen and not. Red if no moment in full screen
+    /// held the head, or none after it, out of full screen, gave it back before placing the
+    /// buttons (the judgment below would then hold whatever the calls do); red if, the window back
     /// and still, a button made by AppKit is left in its content view beside the buttons of the
-    /// window, or a head is still held. Notes give each moment (in full screen or not, and the
-    /// answer): a last moment that still read the full screen says that no such event came once
-    /// the window had left it, so that nothing gave the head back.
+    /// window, or a head is still held. Notes give each moment (what asked for it, in full screen
+    /// or not, and the answers): one at an event says winit gave it to the loop.
     fn full_screen_head_one_set_of_buttons_after_the_full_screen(session: &mut Session) -> Ran {
         if !session.shown {
             return Ok(Outcome::Skipped(NEEDS_SHOWN));
         }
         let made = session.editor_window(SIZE)?;
         let mut head = None;
-        let mut moments = vec![session.moment(&made, &mut head)?];
+        let mut moments = vec![session.moment(&made, &mut head, MOMENT_AT_THE_START)?];
         let ran = session
             .full_screen_with_moments(&made, true, &mut head, &mut moments)
             .and_then(|()| session.full_screen_with_moments(&made, false, &mut head, &mut moments));
         for (index, moment) in moments.iter().enumerate() {
-            println!("    note: moment {index}: {moment}");
+            println!("    note: moment {index} {moment}");
         }
         let left_made = buttons_in_content(&made.appkit).map(|found| found.len());
         let still_held = head.is_some();
@@ -2409,6 +2500,7 @@ mod apple {
         let out = session.full_screen(&made, false);
         ran?;
         out?;
+        through_full_screen_judged(&moments)?;
         let left_made = left_made?;
         check(left_made == 0 && !still_held, || {
             format!(
