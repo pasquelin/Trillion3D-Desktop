@@ -1301,16 +1301,12 @@ mod set {
     /// call, never a promise.
     #[plan]
     fn gpu_memory_trim_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let (bytes, blocks, ring) = ctx
-            .with_module_state::<GpuState, _>(|state| {
-                on_device(state, |device| {
-                    let bytes = device.trim(true).given_back_bytes;
-                    let block = device.objects.blocks.block_bytes();
-                    let blocks = bytes.checked_div(block).unwrap_or(0);
-                    (bytes, blocks, device.upload_ring().trimmable_bytes())
-                })
-            })
-            .map_err(|missing| refusal_without_state(ctx.registry(), missing))??;
+        let (bytes, blocks, ring) = observe_device(ctx, |device| {
+            let bytes = device.trim(true).given_back_bytes;
+            let block = device.objects.blocks.block_bytes();
+            let blocks = bytes.checked_div(block).unwrap_or(0);
+            Ok((bytes, blocks, device.upload_ring().trimmable_bytes()))
+        })?;
         Ok(Plan {
             summary: format!(
                 "{bytes} bytes in {blocks} empty blocks would be given back now, and {ring} bytes of the grown upload ring at the service point that brings it back to the size of its setting; a refusal is known only at the call"
