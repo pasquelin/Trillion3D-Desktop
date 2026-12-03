@@ -988,6 +988,9 @@ impl FrameConductor {
     }
 
     /// The input of `track`'s lots, when it is home.
+    ///
+    /// An accessor for the host, not for a use at each image: each call makes the next cycle
+    /// count the lists of returns of every track and stage again, by a walk at its head.
     pub fn track_lot(&mut self, track: TrackId) -> Option<&mut TrackLot> {
         // What is done with it is not known here: the lists of returns are counted again.
         self.returns_recount = true;
@@ -995,6 +998,9 @@ impl FrameConductor {
     }
 
     /// The input of `output`'s images, when it is home.
+    ///
+    /// An accessor for the host, not for a use at each image: each call makes the next cycle
+    /// count the lists of returns of every track and stage again, by a walk at its head.
     pub fn image_input(&mut self, output: OutputId) -> Option<&mut ImageInput> {
         self.returns_recount = true;
         image_input(&mut self.stages.get_mut(usize::from(output.0))?.carrier)
