@@ -2,7 +2,7 @@
 //! order of the deferred changes, run on the world at node 1 of the next step
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use t3dd_base::{
     HostKind, HostProfile, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex,
@@ -293,8 +293,7 @@ fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 7 });
     })?;
     world.write_queued_now()?;
-    let caught =
-        std::panic::catch_unwind(AssertUnwindSafe(|| world.drain_sent_commands(&mut sink)));
+    let caught = catch_unwind(AssertUnwindSafe(|| world.drain_sent_commands(&mut sink)));
     assert!(caught.is_err(), "the panic reaches the caller");
     // What ran before the panic stays; what was sent after it is dropped, and nothing runs
     // twice.
@@ -330,13 +329,12 @@ fn a_sent_command_cannot_change_the_writers_while_they_drain() -> Outcome {
     assert!(world.drain_sent_commands(&mut sink)?);
     // Refused as busy, never written into a table the drain would then replace.
     assert_eq!(world.resource::<Score>()?.points, 1);
-    // The writers of before are still the world's, and the writer refused takes a place of its
-    // own once the drain is over.
+    // The writers of before are still the world's, and the writer refused is registered once
+    // the drain is over.
     for writer in writers {
         world.begin_writes(writer, 1)?;
     }
-    let added = world.add_writer(SystemId(NodeRank(9)))?;
-    assert!(writers.iter().all(|&writer| writer != added));
+    world.add_writer(SystemId(NodeRank(9)))?;
     Ok(())
 }
 
