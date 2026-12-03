@@ -1485,6 +1485,24 @@ impl Running {
         self.follow_picked(owner, intent);
     }
 
+    /// The window of the picker got the focus back: the field of a channel that held the keys
+    /// keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    fn picker_focus_back(&mut self) {
+        let Some(window) = self.picker.as_mut() else {
+            return;
+        };
+        window.pane.stale = true;
+        let owner = window.owner;
+        let field = colour_field(
+            (&mut self.inputs, self.config.as_mut()),
+            owner,
+            self.language,
+        );
+        if let Some((field, _)) = field {
+            field.focus_back();
+        }
+    }
+
     /// Draws the window of the picker, if one is open; then presents it.
     fn draw_picker(&mut self) -> Result<(), String> {
         let words = self.picker_words();
@@ -7154,6 +7172,8 @@ impl App {
                 }
                 running.give_picker(widgets::Event::FocusLost);
             }
+            // The focus back: the field of a channel typed in takes the keys again (18.15).
+            WindowEvent::Focused(true) => running.picker_focus_back(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.stale = true;

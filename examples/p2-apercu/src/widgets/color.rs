@@ -388,6 +388,14 @@ impl ColorField {
         self.picker_event(event, (text, look), picker)
     }
 
+    /// The window of its picker got the focus back: the field of a channel that held the keys
+    /// keeps them, all its text selected (`docs/specs/editeur.md`, 18.15).
+    pub(crate) fn focus_back(&mut self) {
+        for channel in &mut self.channels {
+            channel.focus_back();
+        }
+    }
+
     /// Closes the picker keeping the color: its window was closed by its button, or what it sets
     /// went away. Gives [`ColorIntent::Committed`] if the color changed while it was open,
     /// [`ColorIntent::Closed`] if not, nothing if it was not open.
@@ -556,9 +564,12 @@ impl ColorField {
         picker: Picker,
     ) -> ColorIntent {
         // Every field sees the event: the press that ends the typing of one is the press that
-        // starts another. The last change carries the color with every channel set.
+        // starts another. The last change carries the color with every channel set. The loss of
+        // the focus of the window is not theirs: the field typed in keeps the keys, taken back
+        // with all its text selected when the window comes back ([`Self::focus_back`]).
         let mut typed = ColorIntent::None;
-        for (index, field_rect) in picker.channels.iter().enumerate() {
+        let fields = event != Event::FocusLost;
+        for (index, field_rect) in picker.channels.iter().enumerate().filter(|_| fields) {
             let spec = channel_spec(index);
             if let Intent::Changed(value) | Intent::Cancelled(value) | Intent::Committed(value) =
                 self.channels[index].event(event, *field_rect, &spec, look, text)
@@ -1012,6 +1023,35 @@ mod tests {
         assert_eq!(field.color(), rgb(7, 20, 30));
         assert!(!field.channels[0].is_editing(), "red validated");
         assert!(field.channels[1].is_editing(), "green typed at once");
+    }
+
+    #[test]
+    fn a_channel_typed_keeps_the_keys_over_a_loss_of_the_focus_and_is_typed_over_whole_after() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 220, look.control);
+        let mut field = ColorField::new(rgb(10, 20, 30), None);
+        let (swatch, _, _) = field.parts(&look, rect);
+        for event in test_kit::click(test_kit::center(swatch)) {
+            field.event_field(event, rect, &look, &text);
+        }
+        let words = ("Valider", "Annuler");
+        let size = ColorField::window_size(&look);
+        let frame = Rect::new(0, 0, size.0, size.1);
+        let (picker, _) = ColorField::window_parts((&text, &look), frame, words);
+        let in_picker = |field: &mut ColorField, event| {
+            field.event_window(event, (&text, &look), (size, words))
+        };
+        for event in test_kit::click(test_kit::center(picker.channels[0])) {
+            in_picker(&mut field, event);
+        }
+        in_picker(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
+        in_picker(&mut field, Event::Text("7"));
+        // Another application in front, then this window again.
+        in_picker(&mut field, Event::FocusLost);
+        assert!(field.channels[0].is_editing(), "red still typed");
+        field.focus_back();
+        in_picker(&mut field, Event::Text("9"));
+        assert_eq!(field.color(), rgb(9, 20, 30), "all its text typed over");
     }
 
     #[test]
