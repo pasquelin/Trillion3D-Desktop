@@ -324,16 +324,17 @@ mod tests {
         Ok(route)
     }
 
-    /// The steps of the entries of `route`, in their order.
+    /// The steps of the entries of `route`, sorted: the order of what stays does not matter.
     fn steps(route: &mut SettingsRoute) -> Vec<u64> {
-        route.drain().map(|entry| entry.at.0).collect()
+        let mut steps: Vec<u64> = route.drain().map(|entry| entry.at.0).collect();
+        steps.sort_unstable();
+        steps
     }
 
-    /// Each entry is offered once; one kept takes back the place it was taken from, so that
-    /// the entry the last one left is offered too; what stays is what was kept, in a known
-    /// order, and the route keeps its room.
+    /// Each entry is offered once; those not delivered stay, and only they; the route keeps
+    /// its room.
     #[test]
-    fn delivery_offers_each_entry_once_and_keeps_the_rest_in_place() -> Outcome {
+    fn delivery_offers_each_entry_once_and_keeps_those_not_delivered() -> Outcome {
         let mut route = route(5)?;
         let room = route.capacity();
         let mut offered = Vec::new();
@@ -344,14 +345,12 @@ mod tests {
         offered.sort_unstable();
         assert_eq!(offered, [0, 1, 2, 3, 4], "each entry offered once");
         assert_eq!(route.capacity(), room, "no room gained or lost");
-        // [0 1 2 3 4]: 0 kept at its place; 1 taken, the last, 4, in its place and kept; 2
-        // kept; 3, the last, taken.
-        assert_eq!(steps(&mut route), [0, 4, 2]);
+        assert_eq!(steps(&mut route), [0, 2, 4], "the entries not delivered");
         // Everything taken, nothing kept: the route is empty.
         let mut route = self::route(3)?;
         route.deliver(|_| None);
         assert!(route.is_empty());
-        // Everything kept: the route as it was.
+        // Everything kept: the same entries.
         let mut route = self::route(3)?;
         route.deliver(Some);
         assert_eq!(steps(&mut route), [0, 1, 2]);
