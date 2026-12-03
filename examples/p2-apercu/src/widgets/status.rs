@@ -39,6 +39,12 @@ impl StatusFlyout {
         self.anchor.is_some()
     }
 
+    /// Whether the bar of its lines still shows a moment after a scroll: the host then gives it
+    /// the clock when the bars hide.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroller.lingers()
+    }
+
     /// Takes `event` of the window for the face at `face`: a press on it opens the flyout, or
     /// closes it when it is open from there. Gives [`Intent::Opened`] or [`Intent::Closed`].
     pub(crate) fn event_face(&mut self, event: Event<'_>, face: Rect) -> Intent {

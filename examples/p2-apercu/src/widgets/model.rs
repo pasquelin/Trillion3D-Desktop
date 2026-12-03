@@ -76,6 +76,12 @@ impl ModelChoice {
         self.open
     }
 
+    /// Whether the bar of its open list still shows a moment after a scroll: the host then gives
+    /// it the clock when the bars hide.
+    pub(crate) fn lingers(&self) -> bool {
+        self.scroll.lingers()
+    }
+
     /// What the pointer looks like over its control: the hand, a click opening its list.
     pub(crate) fn cursor(&self) -> super::Cursor {
         self.button.cursor()

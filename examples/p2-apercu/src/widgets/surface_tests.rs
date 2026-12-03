@@ -1049,6 +1049,25 @@ fn a_list_of_models_opened_again_allocates_nothing() {
 const GENERATIONS: [StatusLine<'static>; 2] = [("Rocher", Some(0.4)), ("Ciel du soir", None)];
 
 #[test]
+fn the_bar_of_a_flyout_scrolled_shows_a_moment_then_hides_on_the_clock_of_the_host() {
+    let look = Look::chart(1.0);
+    let face = Rect::new(300, 380, 80, 20);
+    let mut flyout = StatusFlyout::default();
+    flyout.event_face(down_at(face), face);
+    // Lower than its lines: they scroll.
+    let size = (look.flyout_width, 2 * look.control);
+    let lines: [StatusLine<'_>; 20] = [("Une tâche", None); 20];
+    let over = (30.0, (look.control / 2) as f32);
+    for event in [Event::Tick(1000), Event::Wheel(over, 30.0)] {
+        flyout.event_surface(event, &look, &lines, size);
+    }
+    assert!(flyout.lingers(), "a moment after the scroll");
+    let later = Event::Tick(1000 + look.scroll_linger);
+    flyout.event_surface(later, &look, &lines, size);
+    assert!(!flyout.lingers(), "then hidden");
+}
+
+#[test]
 fn a_face_of_the_status_bar_opens_its_flyout_above_it_in_a_surface_of_its_own() {
     let (text, look) = (text(1.0), Look::chart(1.0));
     // The face of a task: its bar the width of the status bar, its words muted.

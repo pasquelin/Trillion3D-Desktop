@@ -4766,6 +4766,20 @@ impl Running {
             || self.inputs.shelves.lingers()
     }
 
+    /// Whether the bar of the list in the surface of `level` still shows a moment after a scroll
+    /// (the lists with a bar: the models, the flyouts of the status bar).
+    fn surface_lingers(&mut self, level: widgets::Level) -> bool {
+        match self.host(level).owner() {
+            Some(Owner::Model) => self.inputs.model.lingers(),
+            Some(Owner::Status(place)) => self
+                .inputs
+                .status
+                .get(usize::from(place))
+                .is_some_and(widgets::StatusFlyout::lingers),
+            _ => false,
+        }
+    }
+
     /// A view scrolled: where the bars show only while scrolling, they are due to hide a moment
     /// after, when the clock is given to them again ([`Self::hide_bars`]).
     fn scrolled(&mut self) {
@@ -4805,6 +4819,12 @@ impl Running {
         self.give_settings(tick);
         for index in 0..self.windows.len() {
             self.give_window(index, tick);
+        }
+        // A list open in a surface of its own, its bar still showing: drawn again as it hides.
+        for level in [widgets::Level::List, widgets::Level::Sub] {
+            if self.surface_lingers(level) {
+                self.give_surface(level, tick);
+            }
         }
     }
 
@@ -6791,13 +6811,21 @@ impl App {
                 ..
             } => {
                 if let Some(point) = at {
+                    // The clock first: a bar pressed or dragged shows from now.
+                    running.give_surface(level, running.tick());
+                    let down = state == ElementState::Pressed;
                     running.give_surface(
                         level,
-                        match state {
-                            ElementState::Pressed => widgets::Event::Down(point, mods),
-                            ElementState::Released => widgets::Event::Up(point, mods),
+                        if down {
+                            widgets::Event::Down(point, mods)
+                        } else {
+                            widgets::Event::Up(point, mods)
                         },
                     );
+                    // Its thumb let go or its track pressed, the bar hides a moment after.
+                    if !down && running.surface_lingers(level) {
+                        running.scrolled();
+                    }
                 }
             }
             WindowEvent::MouseInput {
@@ -6822,7 +6850,10 @@ impl App {
                         MouseScrollDelta::LineDelta(_, lines) => -lines * control as f32,
                         MouseScrollDelta::PixelDelta(position) => -position.y as f32,
                     };
+                    // The clock first: the bar shows from now, and hides a moment after.
+                    running.give_surface(level, running.tick());
                     running.give_surface(level, widgets::Event::Wheel(point, down));
+                    running.scrolled();
                 }
             }
             // A surface that takes the keys (a picker whose values are typed) hears them.
