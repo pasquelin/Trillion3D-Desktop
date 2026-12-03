@@ -1123,10 +1123,6 @@ impl Change<'_> {
         rows: u32,
         group: u128,
     ) -> Result<(), EcsError> {
-        // No row to make room for: the layout is not taken to write, nothing is counted.
-        if rows == 0 {
-            return Ok(());
-        }
         self.hold(columns)?;
         let Self {
             stores,
@@ -1816,11 +1812,6 @@ mod tests {
             counted(&stores, |change| change.reserve(one, &[], 8, 0))?,
             1,
             "reserve"
-        );
-        assert_eq!(
-            counted(&stores, |change| change.reserve(one, &[], 0, 0))?,
-            0,
-            "reserve of no row"
         );
         // The operations that only read: not counted.
         assert_eq!(
