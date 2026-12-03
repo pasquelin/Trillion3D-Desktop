@@ -199,13 +199,43 @@ fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> 
 #[cfg(feature = "author-files")]
 const WEIGHTS: usize = 1_000;
 
-/// A file of the author that gives `items` to the weights, one per line from the line
+/// A file of the author that gives `items` to the setting `name`, one per line from the line
 /// `FIRST_NOTE_LINE`.
 #[cfg(feature = "author-files")]
-fn weights_file(items: &[&str]) -> String {
+fn list_file(name: &str, items: &[&str]) -> String {
     format!(
-        "format = \"t3dd.settings.v1\"\n[values]\n\"pick.weights\" = [\n{}\n]\n",
+        "format = \"t3dd.settings.v1\"\n[values]\n\"{name}\" = [\n{}\n]\n",
         items.join(",\n")
+    )
+}
+
+/// A file of the author that gives `items` to the weights.
+#[cfg(feature = "author-files")]
+fn weights_file(items: &[&str]) -> String {
+    list_file("pick.weights", items)
+}
+
+/// The name of a setting of `water`, a module known and never taken: its entry is kept, its
+/// value never read.
+#[cfg(feature = "author-files")]
+const UNREAD_WEIGHTS: &str = "water.weights";
+
+/// The allocations the reading of the weights `items` makes past those of the same text where
+/// the entry names a setting of a module absent: the same reading of the TOML, the value not
+/// read. With the file read.
+#[cfg(feature = "author-files")]
+fn reading_cost(items: &[&str], index: &DeclIndex) -> (ParsedSettingsFile, i128) {
+    let (read, read_allocations) = read_counted(&weights_file(items), index);
+    let (unread, unread_allocations) = read_counted(&list_file(UNREAD_WEIGHTS, items), index);
+    assert!(unread.errors.is_empty(), "{:?}", unread.errors);
+    assert_eq!(
+        unread.kept.len(),
+        1,
+        "the entry of the module absent is kept"
+    );
+    (
+        read,
+        i128::from(read_allocations) - i128::from(unread_allocations),
     )
 }
 
@@ -279,10 +309,25 @@ fn every_fault_of_a_long_list_keeps_its_place_without_a_text() {
     }
     // A text and a number past its bounds, in turn: two sorts, an error each, the further
     // faults of each beside it.
-    let items: Vec<_> = (0..WEIGHTS)
-        .map(|item| if item % 2 == 0 { "\"t\"" } else { "99" })
-        .collect();
-    let mixed = crate::common::project(&weights_file(&items), &index);
+    const SORTS: usize = 2;
+    let alternate = |count: usize| -> Vec<&str> {
+        (0..count)
+            .map(|item| if item % 2 == 0 { "\"t\"" } else { "99" })
+            .collect()
+    };
+    let (mixed, long_cost) = reading_cost(&alternate(WEIGHTS), &index);
+    let (_, base_cost) = reading_cost(&alternate(SORTS), &index);
+    // Only what grows with the count of items, against one item of each sort: the room of the
+    // further faults of each sort, and the stack of the check of the depth of the value read,
+    // each doubling. What a reading costs whatever the count is bounded apart (the warm reader
+    // of values); no text is written for a further fault.
+    let rise = long_cost - base_cost;
+    let rise_bound =
+        i128::from(u32::try_from(SORTS + 1).unwrap_or(u32::MAX)) * i128::from(WEIGHTS.ilog2() + 2);
+    assert!(
+        rise <= rise_bound,
+        "{rise} allocations more at {WEIGHTS} items than at {SORTS}, {rise_bound} at most"
+    );
     let kept: Vec<_> = mixed
         .errors
         .iter()
