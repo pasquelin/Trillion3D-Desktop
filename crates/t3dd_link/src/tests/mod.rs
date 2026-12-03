@@ -1230,6 +1230,101 @@ fn the_scopes_of_a_connection_follow_the_settings() {
     assert!(agent.admin() && agent.grants(Effect::Destroy) && !agent.approve());
 }
 
+/// Each scope and each class, alone in its list, makes the round trip of the word of the scopes
+/// — its bit set from the settings, the word carried as its bits as the loop reads it — to the
+/// scopes of the connection it is meant for, and of no other; the eight scopes of a terminal
+/// together, every bit of their list, too.
+#[test]
+fn each_scope_alone_makes_the_round_trip_of_the_word() {
+    use t3dd_command::{Effect, Grants};
+    use t3dd_settings::SettingList;
+
+    use crate::settings::ScopeWord;
+    use crate::{LinkClass, LinkScope, TerminalScope};
+
+    let none = LinkSettings {
+        grants: SettingList::of(&[]),
+        terminal_grants: SettingList::of(&[]),
+        confirm_classes: SettingList::of(&[]),
+        ..LinkSettings::default()
+    };
+    let carried = |settings: &LinkSettings, terminal: bool| {
+        ScopeWord::from_bits(ScopeWord::of(settings).bits()).grants(terminal)
+    };
+    assert_eq!(carried(&none, false), Grants::NONE);
+    assert_eq!(carried(&none, true), Grants::NONE);
+    let link_scopes = [
+        (LinkScope::Observe, Grants::NONE.grant(Effect::Observe)),
+        (LinkScope::Control, Grants::NONE.grant(Effect::Control)),
+        (LinkScope::Edit, Grants::NONE.grant(Effect::Edit)),
+        (LinkScope::Persist, Grants::NONE.grant(Effect::Persist)),
+        (LinkScope::Destroy, Grants::NONE.grant(Effect::Destroy)),
+        (LinkScope::External, Grants::NONE.grant(Effect::External)),
+        (LinkScope::Admin, Grants::NONE.grant_admin()),
+    ];
+    for (scope, granted) in link_scopes {
+        let settings = LinkSettings {
+            grants: SettingList::of(&[scope]),
+            ..none.clone()
+        };
+        assert_eq!(carried(&settings, false), granted, "{scope:?}");
+        assert_eq!(carried(&settings, true), Grants::NONE, "{scope:?}");
+    }
+    let terminal_scopes = [
+        (TerminalScope::Observe, Grants::NONE.grant(Effect::Observe)),
+        (TerminalScope::Control, Grants::NONE.grant(Effect::Control)),
+        (TerminalScope::Edit, Grants::NONE.grant(Effect::Edit)),
+        (TerminalScope::Persist, Grants::NONE.grant(Effect::Persist)),
+        (TerminalScope::Destroy, Grants::NONE.grant(Effect::Destroy)),
+        (
+            TerminalScope::External,
+            Grants::NONE.grant(Effect::External),
+        ),
+        (TerminalScope::Admin, Grants::NONE.grant_admin()),
+        (TerminalScope::Approve, Grants::NONE.grant_approve()),
+    ];
+    for (scope, granted) in terminal_scopes {
+        let settings = LinkSettings {
+            terminal_grants: SettingList::of(&[scope]),
+            ..none.clone()
+        };
+        assert_eq!(carried(&settings, true), granted, "{scope:?}");
+        assert_eq!(carried(&settings, false), Grants::NONE, "{scope:?}");
+    }
+    let every_terminal_scope = LinkSettings {
+        terminal_grants: SettingList::of(&terminal_scopes.map(|(scope, _)| scope)),
+        ..none.clone()
+    };
+    let everything = Grants::NONE
+        .grant(Effect::Observe)
+        .grant(Effect::Control)
+        .grant(Effect::Edit)
+        .grant(Effect::Persist)
+        .grant(Effect::Destroy)
+        .grant(Effect::External)
+        .grant_admin()
+        .grant_approve();
+    assert_eq!(carried(&every_terminal_scope, true), everything);
+    assert_eq!(carried(&every_terminal_scope, false), Grants::NONE);
+    let classes = [
+        (LinkClass::Observe, Effect::Observe),
+        (LinkClass::Control, Effect::Control),
+        (LinkClass::Edit, Effect::Edit),
+        (LinkClass::Persist, Effect::Persist),
+        (LinkClass::Destroy, Effect::Destroy),
+        (LinkClass::External, Effect::External),
+    ];
+    for (class, effect) in classes {
+        let settings = LinkSettings {
+            confirm_classes: SettingList::of(&[class]),
+            ..none.clone()
+        };
+        let confirmed = Grants::NONE.under_confirmation(effect);
+        assert_eq!(carried(&settings, false), confirmed, "{class:?}");
+        assert_eq!(carried(&settings, true), confirmed, "{class:?}");
+    }
+}
+
 #[test]
 fn link_settings_are_declared_whole() -> Outcome {
     use t3dd_settings::{
