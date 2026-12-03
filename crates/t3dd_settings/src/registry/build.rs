@@ -20,7 +20,7 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
-use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
+use crate::own::{LIST_ITEMS_MOST, RegistrySettings, entry_past_cap};
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
@@ -1197,7 +1197,7 @@ impl SettingsRegistry {
             };
             if slot
                 .as_ref()
-                .is_some_and(|entry| entry_past_cap(entry, cap))
+                .is_some_and(|entry| entry_past_cap(&entry.value, cap))
                 && let Some(entry) = slot.take()
             {
                 let error = list_refusal(index, list.key, &entry);
@@ -1587,20 +1587,6 @@ struct DenseList {
     path: Box<str>,
 }
 
-/// Whether `entry` holds a list past `cap` items, or a list of lists one of which is.
-fn entry_past_cap(entry: &SourceEntry, cap: u32) -> bool {
-    fn past(value: &SettingValue, cap: u32) -> bool {
-        match value {
-            SettingValue::List(items) => {
-                u32::try_from(items.len()).map_or(true, |len| len > cap)
-                    || items.iter().any(|item| past(item, cap))
-            }
-            _ => false,
-        }
-    }
-    matches!(&entry.value, EntryValue::Value(value) if past(value, cap))
-}
-
 /// Removes from `snapshot` each list past `cap`, an error of its file each.
 fn refuse_in_snapshot(
     index: &DeclIndex,
@@ -1611,7 +1597,7 @@ fn refuse_in_snapshot(
     if !snapshot
         .values
         .iter()
-        .any(|(_, entry)| entry_past_cap(entry, cap))
+        .any(|(_, entry)| entry_past_cap(&entry.value, cap))
     {
         return;
     }
@@ -1620,7 +1606,7 @@ fn refuse_in_snapshot(
         .as_ref()
         .map_or_else(Box::default, |origin| origin.path.clone());
     snapshot.values.retain(|(key, entry)| {
-        let past = entry_past_cap(entry, cap);
+        let past = entry_past_cap(&entry.value, cap);
         if past {
             report
                 .file_errors

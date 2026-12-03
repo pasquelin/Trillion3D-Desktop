@@ -2475,25 +2475,16 @@ impl SettingsRegistry {
     /// `setting.max_list_items`, judged first, or the default when it has none or it is
     /// refused.
     fn arriving_list_cap(&mut self, snapshot: &mut SourceSnapshot) -> u32 {
-        let fallback = RegistrySettings::default().max_list_items;
-        let Some(key) = self.key_of(RegistrySettings::MAX_LIST_ITEMS) else {
-            return fallback;
+        let key = self.key_of(RegistrySettings::MAX_LIST_ITEMS);
+        let entry = key.and_then(|key| snapshot.values.iter_mut().find(|(held, _)| *held == key));
+        let admitted = match entry {
+            Some((key, entry)) => self
+                .check_entry(*key, Source::Project, &mut entry.value)
+                .is_none()
+                .then_some(&entry.value),
+            None => None,
         };
-        let Some((_, entry)) = snapshot.values.iter_mut().find(|(held, _)| *held == key) else {
-            return fallback;
-        };
-        if self
-            .check_entry(key, Source::Project, &mut entry.value)
-            .is_some()
-        {
-            return fallback;
-        }
-        match entry.value {
-            EntryValue::Value(SettingValue::Unsigned(cap)) => {
-                u32::try_from(cap).unwrap_or(fallback)
-            }
-            _ => fallback,
-        }
+        RegistrySettings::list_cap_brought(admitted)
     }
 
     /// Swaps a prepared source in; the former one leaves to be freed off the frame.

@@ -33,16 +33,16 @@ use crate::commands::session::{facts_of, internal};
 use crate::commands::work::{merge_files, schema_file};
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, KeptEntries, SettingsFileError, SettingsFileFormat, UserFilePlace,
+    FileLimits, KeptEntries, ListCapText, SettingsFileError, SettingsFileFormat, UserFilePlace,
     parse_player_file, read_settings_text, settings_file_format, write_player_file,
 };
 use crate::index::{DeclIndex, SettingKey};
-use crate::own::RegistrySettings;
+use crate::own::{RegistrySettings, entry_past_cap};
 use crate::registry::types::{Position, ReplyOutcome, SettingsEntry, WriteStatus};
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PreparedSource,
-    SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
+    EntryValue, FileEntry, FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile,
+    PreparedSource, SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
 
 /// The findings of an error of a file into `out`, each at its place: its own, then one per
@@ -761,6 +761,50 @@ type ReadText = Option<crate::file::SettingsText>;
 /// The values of a side compared, by name, as text.
 type SideValues = Vec<(String, String)>;
 
+/// Judges each list of `parsed`, a file of `layer` read at the most the cap of every list
+/// admits, at the cap its source would have: for the file of the project, the cap it brings;
+/// for another, the cap in force in `own`. A list past it leaves the values, an error of the
+/// file at its entry with the text of the cap: what the registry would refuse it with.
+fn judge_list_caps(
+    layer: FileLayer,
+    parsed: &mut ParsedSettingsFile,
+    index: &DeclIndex,
+    own: &RegistrySettings,
+) {
+    let cap = if layer == FileLayer::Project {
+        let key = RegistrySettings::MAX_LIST_ITEMS.decl().and_then(|decl| {
+            match index.lookup(decl.name) {
+                crate::index::Lookup::Found { key, .. } => Some(key),
+                _ => None,
+            }
+        });
+        let brought = key.and_then(|key| parsed.values.iter().find(|entry| entry.key == key));
+        RegistrySettings::list_cap_brought(brought.map(|entry| &entry.value))
+    } else {
+        own.max_list_items
+    };
+    let errors = &mut parsed.errors;
+    let mut kept = |entry: &FileEntry| {
+        let past = entry_past_cap(&entry.value, cap);
+        if past {
+            errors.push(FileError {
+                code: codes::LIST_TOO_LONG,
+                at: entry.at,
+                message: format!("{}: {}", index.name(entry.key), ListCapText { max: cap })
+                    .into_boxed_str(),
+                key: Some(entry.key),
+                element: None,
+                further: Vec::new(),
+            });
+        }
+        !past
+    };
+    parsed.values.retain(&mut kept);
+    for profile in &mut parsed.profiles {
+        profile.values.retain(&mut kept);
+    }
+}
+
 /// The values of a file read, by name, as text, and the entries its reading refused.
 fn file_values(
     layer: FileLayer,
@@ -769,13 +813,14 @@ fn file_values(
     read: &FileRead,
     index: &DeclIndex,
 ) -> Result<(SideValues, Vec<RefusedEntry>), CommandError> {
-    let parsed = parse_file(
+    let mut parsed = parse_file(
         path,
         layer,
         &text.text,
         text.content,
         (index, &read.own, &read.limits),
     )?;
+    judge_list_caps(layer, &mut parsed, index, &read.own);
     let mut refused = Vec::new();
     for error in &parsed.errors {
         push_refused_entries(index, error, &mut refused);
@@ -944,13 +989,14 @@ pub(crate) fn check_run(
         .handed()
         .and_then(|handed| handed.downcast_ref::<FileRead>())
         .ok_or_else(internal)?;
-    let parsed = parse_file(
+    let mut parsed = parse_file(
         &path,
         layer,
         &text.text,
         text.content,
         (index, &read.own, &read.limits),
     )?;
+    judge_list_caps(layer, &mut parsed, index, &read.own);
     result.findings.clear();
     for error in &parsed.errors {
         push_findings(&file, error, &mut result.findings);

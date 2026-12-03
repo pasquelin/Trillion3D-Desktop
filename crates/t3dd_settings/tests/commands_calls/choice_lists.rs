@@ -202,6 +202,73 @@ fn raising_project(count: usize, cap: u32) -> String {
 
 #[cfg(feature = "author-files")]
 #[test]
+fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
+    use crate::host::{PROJECT_FILE, project_path};
+    use t3dd_settings::commands::forms::{CheckResult, DiffResult};
+
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        choices: true,
+        ..Start::default()
+    });
+    // A file of the project without an entry of the cap, read at the most the cap admits, holds
+    // a list past the cap it would have: the default.
+    let text = format!(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.notes\" = [{}]\n",
+        vec!["\"n\""; 1_500].join(", ")
+    );
+    host.put(&project_path(PROJECT_FILE), &text);
+    let file = format!("project:{PROJECT_FILE}");
+    let check = host.run("setting.file.check", &json!({ "path": file }).to_string());
+    let findings = &check
+        .result_as::<CheckResult>()
+        .ok_or(format!("the findings: {check:?}"))?
+        .findings;
+    let found: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.line))
+        .collect();
+    assert_eq!(found, [("setting.list_too_long", 4)], "{findings:?}");
+    assert!(
+        findings[0]
+            .message
+            .contains("a list past 1024 items (setting.max_list_items)"),
+        "{findings:?}"
+    );
+    // Compared, the list is an entry refused under the same code, in no side.
+    let diff = host.run(
+        "setting.diff",
+        &json!({ "a": { "file": file }, "b": { "source": "session" } }).to_string(),
+    );
+    let diff = diff
+        .result_as::<DiffResult>()
+        .ok_or(format!("the differences: {diff:?}"))?;
+    let refused: Vec<_> = diff
+        .refused
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.code.as_str()))
+        .collect();
+    assert_eq!(refused, [(NOTES, "setting.list_too_long")]);
+    assert!(
+        diff.differences
+            .iter()
+            .all(|difference| difference.name != NOTES),
+        "{:?}",
+        diff.differences
+    );
+    // A file of the project that raises the cap is judged at the cap it brings: nothing found.
+    host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
+    let check = host.run("setting.file.check", &json!({ "path": file }).to_string());
+    let findings = &check
+        .result_as::<CheckResult>()
+        .ok_or(format!("the findings: {check:?}"))?
+        .findings;
+    assert!(findings.is_empty(), "{findings:?}");
+    Ok(())
+}
+
+#[cfg(feature = "author-files")]
+#[test]
 fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outcome {
     use crate::host::{PROJECT_FILE, project_path, value};
 
