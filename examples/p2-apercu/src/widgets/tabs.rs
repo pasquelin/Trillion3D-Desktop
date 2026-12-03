@@ -618,6 +618,13 @@ impl NavList {
         }
     }
 
+    /// The page under `point` of the lines `rows`: only the line at the point is measured, never
+    /// every page of a long list.
+    fn under(rows: &Rows, look: &Look, point: (f32, f32)) -> Option<usize> {
+        rows.at(point)
+            .filter(|index| Self::line(rows, look, *index).contains(point))
+    }
+
     /// Where the page at `index` of the list at `rect` of `count` pages lies, scrolled as it is.
     pub(crate) fn line_rect(
         &self,
@@ -637,12 +644,7 @@ impl NavList {
         count: usize,
         point: (f32, f32),
     ) -> super::Cursor {
-        // Only the line under the point is measured, never every page of a long list.
-        let rows = self.rows(look, rect, count);
-        let over = rows
-            .at(point)
-            .is_some_and(|index| Self::line(&rows, look, index).contains(point));
-        if over {
+        if Self::under(&self.rows(look, rect, count), look, point).is_some() {
             super::Cursor::hand(false)
         } else {
             super::Cursor::Default
@@ -673,7 +675,7 @@ impl NavList {
             return NavIntent::None;
         }
         let rows = self.rows(look, rect, count);
-        let place = |index| Self::line(&rows, look, index);
+        let under = |point| Self::under(&rows, look, point);
         let seen = |point: (f32, f32)| rows.view.contains(point);
         // A click released on the chevron it went down on shows or folds the pages under it.
         if let Event::Up(point, _) = event
@@ -683,11 +685,13 @@ impl NavList {
         {
             let page = pages.page(index);
             if let Some(open) = page.fold
-                && self.chevron(look, place(index), &page).contains(point)
+                && self
+                    .chevron(look, Self::line(&rows, look, index), &page)
+                    .contains(point)
             {
-                self.choice.event(
+                self.choice.event_under(
                     Event::FocusLost,
-                    (count, place),
+                    (count, under),
                     chosen,
                     (Key::Down, Key::Up),
                 );
@@ -708,7 +712,7 @@ impl NavList {
         };
         match self
             .choice
-            .event(event, (count, place), chosen, (Key::Down, Key::Up))
+            .event_under(event, (count, under), chosen, (Key::Down, Key::Up))
         {
             Intent::Chosen(index) => {
                 if matches!(event, Event::Key(..)) {
@@ -845,5 +849,44 @@ impl NavList {
         canvas.restore(before);
         self.scroll
             .draw(canvas, look, Self::view(look, rect), rows.content());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::NONE;
+    use super::*;
+
+    /// As many pages as can be counted, each the same.
+    struct Endless;
+
+    impl Pages for Endless {
+        fn count(&self) -> usize {
+            usize::MAX
+        }
+
+        fn page(&self, _: usize) -> NavPage<'_> {
+            NavPage {
+                answer: (None, "Page"),
+                depth: 0,
+                fold: None,
+            }
+        }
+    }
+
+    #[test]
+    fn the_pointer_over_a_list_of_pages_measures_the_line_under_it_only() {
+        // Walking every page to find the one under the pointer would never end here.
+        let look = Look::chart(1.0);
+        let rect = Rect::new(0, 0, 224, 400);
+        let mut nav = NavList::default();
+        let pitch = look.control + look.menu_gap;
+        let far = 1_000_000_000_000;
+        nav.scroll.offset = far * pitch;
+        let point = (40.0, (NavList::view(&look, rect).y + 2) as f32);
+        nav.play(Event::Move(point, NONE), &look, rect, (&Endless, 0));
+        assert_eq!(nav.choice.hover(), usize::try_from(far).ok());
+        let cursor = nav.cursor_at(&look, rect, Endless.count(), point);
+        assert_eq!(cursor, super::super::Cursor::hand(false));
     }
 }
