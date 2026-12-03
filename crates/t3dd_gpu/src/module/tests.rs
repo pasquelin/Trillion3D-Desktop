@@ -2463,7 +2463,15 @@ mod objects_served {
         let wait = WatchOptions::default()
             .close_wait_ms()
             .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-        let deadline = Instant::now() + wait;
+        ends_by(log, count, Instant::now() + wait)
+    }
+
+    /// The ends `log` notes, `count` of them, read until `deadline`.
+    fn ends_by(
+        log: &EndLog,
+        count: usize,
+        deadline: Instant,
+    ) -> Vec<(&'static str, std::thread::ThreadId)> {
         let mut ends = log.taken_with_threads();
         while ends.len() < count && Instant::now() < deadline {
             std::thread::sleep(END_PAUSE);
@@ -2507,20 +2515,17 @@ mod objects_served {
         let weak = weak_device(ctx.world)?;
         let close_wait = WatchOptions::default().close_wait_ms()?;
         // The stop gives the device to its watcher, which closes it on its own thread, drops the
-        // system after it, and ends, within the closing wait.
+        // system after it, and ends, within the closing wait from the stop: ends noted later are
+        // not read.
         let stopped = Instant::now();
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let ends = ends_in_time(&CLOSED_ENDS, 2);
-        let took = stopped.elapsed();
+        let within = stopped + Duration::from_millis(u64::from(close_wait));
+        let ends = ends_by(&CLOSED_ENDS, 2, within);
         let here = std::thread::current().id();
         let on = ends.first().map(|(_, thread)| *thread);
         let on = on.ok_or("the device closed within the closing wait")?;
         assert_ne!(on, here, "not on the node of the stop");
         assert_eq!(ends, [(DEVICE_ENDED, on), (SYSTEM_ENDED, on)]);
-        assert!(
-            took <= Duration::from_millis(u64::from(close_wait)),
-            "{took:?}"
-        );
         assert!(weak.upgrade().is_none());
         closed_with_work_in_flight(&scheduler, &commands)?;
         scheduler.stop();
@@ -2558,11 +2563,7 @@ mod objects_served {
         let weak = Arc::downgrade(&device);
         drop(device);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
-        let mut ends = CLOSED_ENDS.taken_with_threads();
-        while ends.len() < 2 && Instant::now() < deadline {
-            std::thread::sleep(END_PAUSE);
-            ends.extend(CLOSED_ENDS.taken_with_threads());
-        }
+        let ends = ends_by(&CLOSED_ENDS, 2, deadline);
         let on = ends.first().map(|(_, thread)| *thread);
         let on = on.ok_or("the device closed within the closing wait")?;
         assert_ne!(
@@ -4044,9 +4045,10 @@ mod objects_served {
     static P_HELD_ENDING: PresentModule = present(&HELD_ENDING);
 
     /// Fixed (test): how long the wait of `gpu.queue.wait` lasts while the module stops, far past
-    /// what the stop and the end of the watcher take, so that the wait still holds the device
-    /// once they are over.
-    const HELD_WAIT_MS: u32 = 1_000;
+    /// what the stop and the end of the watcher take, even on a loaded machine, so that the wait
+    /// still holds the device once they are over: the longest `gpu.wait.max_ms` admits by
+    /// default.
+    const HELD_WAIT_MS: u32 = 10_000;
 
     /// A strong reference to a device, held on a thread of its own until `let_go`.
     struct HeldElsewhere {
@@ -4180,7 +4182,8 @@ mod objects_served {
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");
         assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");
-        let ends = ends_in_time(&HELD_ENDS, 2);
+        // The step ends at the deadline of its wait.
+        let ends = ends_by(&HELD_ENDS, 2, Instant::now() + WAIT_LIMIT);
         let on = ends.first().map(|(_, thread)| *thread);
         let on = on.ok_or("the device ended with the step")?;
         assert_ne!(on, std::thread::current().id(), "on the thread of the step");

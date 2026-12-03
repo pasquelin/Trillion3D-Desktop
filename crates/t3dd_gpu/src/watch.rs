@@ -148,6 +148,10 @@ struct WatchShared {
     /// For the tests: the watcher stopped there.
     #[cfg(test)]
     held_before_done: AtomicBool,
+    /// For the tests: the times the watcher found nothing armed and went to sleep without a
+    /// deadline; past this count, it reads nothing until a wake.
+    #[cfg(test)]
+    idle_parks: AtomicU64,
 }
 
 impl WatchShared {
@@ -291,6 +295,8 @@ impl DeviceWatch {
                 hold_before_done: AtomicBool::new(false),
                 #[cfg(test)]
                 held_before_done: AtomicBool::new(false),
+                #[cfg(test)]
+                idle_parks: AtomicU64::new(0),
             }),
             thread: OnceLock::new(),
             class,
@@ -838,6 +844,8 @@ fn watch(
         if armed.is_empty() {
             shared.idle.store(true, Ordering::SeqCst);
             if !anything_armed(shared, backend) {
+                #[cfg(test)]
+                shared.idle_parks.fetch_add(1, Ordering::SeqCst);
                 thread::park();
             }
             shared.idle.store(false, Ordering::SeqCst);
@@ -1391,7 +1399,12 @@ mod tests {
         let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
         let main = device.queues().native(QueueRole::Main);
         let value = reference(&device).simulate_submission(main);
-        // Noted as submitted without arming the watcher: it sleeps until the wait arms it.
+        // Noted as submitted without arming the watcher, once it sleeps without a deadline,
+        // past its last look: it sleeps until the wait arms it.
+        assert!(
+            until(|| device.watch.shared.idle_parks.load(Ordering::SeqCst) > 0),
+            "the watcher sleeps without a deadline"
+        );
         if let Some(noted) = device.watch.shared.submitted.get(widen(main.0)) {
             noted.store(value, Ordering::SeqCst);
         }
