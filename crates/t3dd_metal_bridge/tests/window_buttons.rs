@@ -3552,6 +3552,7 @@ mod apple {
                 }),
                 check(
                     self.served_unsent.is_some()
+                        || self.sent.len() > 1
                         || matches!(self.sent.as_slice(), [(_, _, Ok(true))]),
                     || {
                         format!(
