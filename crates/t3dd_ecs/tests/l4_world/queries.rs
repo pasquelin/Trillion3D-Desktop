@@ -3,13 +3,14 @@
 //! groups, the rows changed; and the walks of a frame allocate nothing.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
     AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowAccess, RowFilter, RowsChanged,
     With, Without,
 };
-use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
+use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, StorageShare, World};
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
@@ -212,48 +213,131 @@ fn an_option_reads_the_type_where_it_is() -> Outcome {
     Ok(())
 }
 
+/// The entities of each chunk `state` walks in the range `blocks`, chunk by chunk: a walk
+/// without a filter gives each chunk whole, in one run.
+fn chunks_walked(
+    share: &StorageShare,
+    state: &QueryState<&'static Position>,
+    version: WorldVersion,
+    blocks: Range<u32>,
+) -> Result<Vec<Vec<EntityHandle>>, EcsError> {
+    let mut chunks = Vec::new();
+    share
+        .query(
+            state,
+            QueryRun {
+                version,
+                since: WorldVersion(0),
+                blocks,
+            },
+        )?
+        .for_each_chunk(|view| chunks.push(view.entities().to_vec()))?;
+    Ok(chunks)
+}
+
+/// Each range of chunks a scheduler could cut, and those past the last chunk, walked by
+/// `state`: the chunks of `whole` at the same ranks, in the same order, and nothing else.
+fn every_range_walks_its_chunks(
+    share: &StorageShare,
+    state: &QueryState<&'static Position>,
+    version: WorldVersion,
+    whole: &[Vec<EntityHandle>],
+) -> Outcome {
+    let blocks = u32::try_from(whole.len())?;
+    for start in 0..=blocks + 1 {
+        for end in start..=blocks + 1 {
+            let kept = usize::try_from(start.min(blocks))?..usize::try_from(end.min(blocks))?;
+            let walked = chunks_walked(share, state, version, start..end)?;
+            assert_eq!(
+                walked.as_slice(),
+                whole.get(kept).unwrap_or_default(),
+                "{start}..{end}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     let mut world = world(4096)?;
-    let mut created = Vec::new();
-    for rank in 0..4000_u16 {
-        let mut bundle = Bundle::at(f32::from(rank));
-        if rank % 3 == 0 {
-            bundle = bundle.velocity(1.0);
-        }
-        if rank % 5 == 0 {
-            bundle = bundle.frozen();
-        }
-        created.push(world.create_now(&mut bundle)?);
+    // The archetypes of the query, in their order of creation: one of many chunks, one left
+    // empty, one of a single chunk, one of many chunks.
+    let mut moving = Vec::new();
+    for rank in 0..2000_u16 {
+        moving.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0))?);
+    }
+    let gone = world.create_now(&mut Bundle::at(0.0).frozen())?;
+    world.destroy_now(gone)?;
+    let mut still = vec![world.create_now(&mut Bundle::at(1.0))?];
+    let mut headed = Vec::new();
+    for rank in 0..1500_u16 {
+        headed.push(world.create_now(&mut Bundle::at(f32::from(rank)).heading(0.0))?);
     }
     let version = world.version();
     let mut state = QueryState::<&Position>::new(world.types())?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
+    let share = share_of(&world)?;
     let blocks = state.plan(&share)?.blocks;
-    assert!(blocks > 8, "{blocks} chunks");
-    let run = |blocks| QueryRun {
-        version,
-        since: WorldVersion(0),
-        blocks,
-    };
-    let mut whole = Vec::new();
-    share
-        .query(&state, run(0..blocks))?
-        .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
-    // Three tasks, cut where the scheduler would cut: every row once, in the order of the
-    // query.
-    let mut seen = Vec::new();
-    for range in [0..3, 3..blocks / 2, blocks / 2..blocks] {
-        share
-            .query(&state, run(range))?
-            .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
+    let whole = chunks_walked(&share, &state, version, 0..blocks)?;
+    assert_eq!(whole.len(), usize::try_from(blocks)?);
+    // The chunks of each archetype matched: none, one and many among them.
+    let mut chunks_of = Vec::new();
+    for archetype in state.matched_archetypes() {
+        let mut count = 0;
+        for chunk in &whole {
+            if world
+                .place(*chunk.first().ok_or("an empty chunk")?)?
+                .archetype
+                == archetype
+            {
+                count += 1;
+            }
+        }
+        chunks_of.push(count);
     }
-    assert_eq!(seen, whole);
+    assert!(
+        chunks_of.contains(&0) && chunks_of.contains(&1) && chunks_of.iter().any(|&c| c > 2),
+        "{chunks_of:?}"
+    );
     // The whole range: every entity created, each once.
-    whole.sort_unstable();
+    let mut every: Vec<EntityHandle> = whole.concat();
+    every.sort_unstable();
+    let mut created: Vec<EntityHandle> = [moving.as_slice(), &still, &headed].concat();
     created.sort_unstable();
-    assert_eq!(whole, created);
+    assert_eq!(every, created);
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
+    // The layouts change after the plan, no archetype made: a walk of the plan before them
+    // walks what a plan after them walks.
+    for rank in 0..700_u16 {
+        still.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
+    }
+    for entity in moving.drain(..1200) {
+        world.destroy_now(entity)?;
+    }
+    let version = world.version();
+    let mut after = QueryState::<&Position>::new(world.types())?;
+    let planned = blocks;
+    let blocks = after.plan(&share)?.blocks;
+    let whole = chunks_walked(&share, &after, version, 0..blocks)?;
+    assert_ne!(blocks, planned);
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
+    // An archetype made between two plans, and the chunks of the others changed: the walks of
+    // the second plan.
+    for rank in 0..900_u32 {
+        world.create_now(&mut Bundle::at(0.0).cell(rank % 3))?;
+    }
+    for entity in headed.drain(..1000) {
+        world.destroy_now(entity)?;
+    }
+    for rank in 0..500_u16 {
+        moving.push(world.create_now(&mut Bundle::at(f32::from(rank)).velocity(1.0))?);
+    }
+    let version = world.version();
+    state.plan(&share)?;
+    let mut fresh = QueryState::<&Position>::new(world.types())?;
+    let blocks = fresh.plan(&share)?.blocks;
+    let whole = chunks_walked(&share, &fresh, version, 0..blocks)?;
+    every_range_walks_its_chunks(&share, &state, version, &whole)?;
     Ok(())
 }
 

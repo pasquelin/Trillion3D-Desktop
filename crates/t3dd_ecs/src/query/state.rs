@@ -96,6 +96,14 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     pub(crate) matched: Vec<Matched>,
     /// The archetypes tested so far.
     checked: usize,
+    /// At the last plan, the rank past the last chunk of each archetype matched, in the order
+    /// of the query: where the walk of a range of chunks finds its first archetype, by halves.
+    /// Its room grows with `matched` only.
+    ends: Vec<u32>,
+    /// The count of changes of structure the layouts had at the last plan
+    /// (`Stores::layout_changes`): `ends` holds for a walk while the count is the same.
+    /// `None` before a plan, or after one that failed.
+    planned_layouts: Option<u64>,
     /// The switch `Predicted` and where the query holds its store, for a query that keeps the
     /// rows of the entities predicted only (`predicted_only`, a query that writes): what a
     /// write by handle reads, without a second borrow.
@@ -273,6 +281,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             world: None,
             matched: Vec::new(),
             checked: 0,
+            ends: Vec::new(),
+            planned_layouts: None,
             predicted_switch,
             types: PhantomData,
         })
@@ -434,18 +444,40 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
 
     /// The plan on the world of `cells`.
     fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
+        self.planned_layouts = None;
         self.update(cells)?;
         let layouts = cells.stores.read_layouts()?;
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
+        self.ends.clear();
         for matched in &self.matched {
             blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
+            self.ends.push(blocks);
         }
+        self.planned_layouts = Some(cells.stores.layout_changes());
         Ok(WorkPlan {
             blocks,
             rows: Some(rows),
         })
+    }
+
+    /// Where the walk of the chunks from the rank `first` in the order of the query starts:
+    /// the place, among the archetypes matched, of the first that holds a chunk at or after
+    /// `first`, and the rank of its first chunk. Found by halves in the ranks of the last plan
+    /// when the layouts had `layout_changes` changes then too; from the first archetype
+    /// otherwise, the walk counting their chunks again.
+    pub(crate) fn walk_start(&self, first: u32, layout_changes: u64) -> (usize, u32) {
+        if self.planned_layouts != Some(layout_changes) {
+            return (0, 0);
+        }
+        let at = self.ends.partition_point(|&end| end <= first);
+        let start = at
+            .checked_sub(1)
+            .and_then(|before| self.ends.get(before))
+            .copied()
+            .unwrap_or(0);
+        (at, start)
     }
 
     /// The archetypes that match, in their order of creation.

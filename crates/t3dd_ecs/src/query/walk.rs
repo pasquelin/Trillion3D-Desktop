@@ -462,6 +462,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         if !self.types_moved(walk) {
             return Ok(());
         }
+        let layout_changes = self.cells.stores.layout_changes();
         let Self {
             state,
             layouts,
@@ -484,8 +485,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             since: *since,
             walk,
         };
-        let mut first = 0_u32;
-        for matched in &state.matched {
+        // The archetypes wholly before the range are passed over by halves in the ranks of the
+        // plan, when the layouts did not change since it.
+        let (from, mut first) = state.walk_start(blocks.start, layout_changes);
+        for matched in state.matched.get(from..).unwrap_or_default() {
             let archetype = matched.archetype;
             let count = layouts.used_chunks(archetype)?;
             let start = first;

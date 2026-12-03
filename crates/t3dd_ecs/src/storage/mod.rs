@@ -214,6 +214,10 @@ pub(crate) struct Stores {
     /// hierarchy, which makes the room of the plan of the propagation again only when it moved
     /// (docs/design/ecs.md amendment 29 point 8, amendment 31 point 7).
     chunks_made: AtomicU64,
+    /// The changes of structure begun, counted while each holds the layouts in exclusive mode:
+    /// what a plan of a query read of the layouts still holds while the count has not moved,
+    /// read in one load by each walk of the query.
+    layout_changes: AtomicU64,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
     /// point 1).
@@ -251,6 +255,7 @@ impl Stores {
             account,
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
+            layout_changes: AtomicU64::new(0),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
             #[cfg(test)]
@@ -303,6 +308,8 @@ impl Stores {
         // The flag is seen by any share before the stores are found free.
         fence(Ordering::SeqCst);
         let layouts = self.layouts.exclusive()?;
+        // Counted while the layouts are held: a share that borrows them after sees the count.
+        self.layout_changes.fetch_add(1, Ordering::Relaxed);
         // The room of the guards of the last change, kept: a change allocates nothing.
         let room = self
             .room
@@ -405,6 +412,12 @@ impl Stores {
     /// structure and is read out of one: the weakest order suffices.
     pub(crate) fn chunks_made(&self) -> u64 {
         self.chunks_made.load(Ordering::Relaxed)
+    }
+
+    /// The changes of structure begun, ever. Read while the layouts are borrowed (`read_layouts`),
+    /// which orders it after the last change: the weakest order suffices.
+    pub(crate) fn layout_changes(&self) -> u64 {
+        self.layout_changes.load(Ordering::Relaxed)
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
