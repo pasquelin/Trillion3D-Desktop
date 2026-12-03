@@ -104,6 +104,20 @@ impl FolderColumns {
         kept.min(Self::most(look, inner, count))
     }
 
+    /// The folders of a column of `count` scrolled by `offset` whose lines show, wholly or in
+    /// part, in `inner`: worked out from the pitch, so that only they are drawn and hit, however
+    /// many folders the column holds.
+    fn shown(look: &Look, inner: Rect, count: usize, offset: i64) -> std::ops::Range<usize> {
+        let pitch = Self::pitch(look).max(1);
+        let inset = look.row_padding;
+        // A line shows from where its bottom reaches the top of the column to where its top
+        // reaches the bottom.
+        let first = (offset - inset - look.control + pitch - 1).div_euclid(pitch);
+        let last = (inner.h + offset - inset).div_euclid(pitch);
+        let index = |line: i64| usize::try_from(line).unwrap_or(0).min(count);
+        index(first)..index(last + 1)
+    }
+
     /// The folder under `point` in the columns at `inner`, by its column and its index.
     fn hit<F: FolderTree + ?Sized>(
         &self,
@@ -123,7 +137,7 @@ impl FolderColumns {
             }
             let count = folders.count(column);
             let offset = self.offset(look, inner, (column, count));
-            (0..count)
+            Self::shown(look, inner, count, offset)
                 .find(|index| Self::line(look, rect, *index, offset).contains(point))
                 .map(|index| (column, index))
         })
@@ -302,15 +316,11 @@ impl FolderColumns {
             }
             let offset = self.offset(look, inner, (column, count));
             let chosen = folders.chosen(column);
-            for index in 0..count {
-                let line = Self::line(look, rect, index, offset);
-                if line.bottom() < inner.y || line.y > inner.bottom() {
-                    continue;
-                }
+            for index in Self::shown(look, inner, count, offset) {
                 Self::draw_folder(
                     canvas,
                     (text, look),
-                    line,
+                    Self::line(look, rect, index, offset),
                     folders.folder(column, index),
                     chosen == Some(index),
                 );
@@ -434,5 +444,28 @@ mod tests {
             second: 2,
         };
         assert_eq!(at(&folders, &short, (1, 0)).y, top, "two folders fit");
+    }
+
+    #[test]
+    fn a_column_walks_only_the_folders_it_shows_however_many_it_holds() {
+        let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
+        let rect = Rect::new(0, 0, 586, 288);
+        let (_, frame) = FolderColumns::split(&text, &look, rect);
+        let inner = FolderColumns::inner(&look, frame);
+        let column = FolderColumns::column(&look, inner, (0, 1));
+        let count = 10_000;
+        let most = FolderColumns::most(&look, inner, count);
+        let fit = usize::try_from(inner.h / FolderColumns::pitch(&look)).unwrap_or(0) + 2;
+        for offset in [0, 1, look.row_padding, 37, 4_321, most - 1, most] {
+            let shown = FolderColumns::shown(&look, inner, count, offset);
+            assert!(shown.len() <= fit, "{offset}: {shown:?}");
+            // The very lines whose rectangles reach the column, none missed.
+            let near = shown.start.saturating_sub(3)..(shown.end + 3).min(count);
+            for index in near {
+                let line = FolderColumns::line(&look, column, index, offset);
+                let seen = line.bottom() >= inner.y && line.y <= inner.bottom();
+                assert_eq!(shown.contains(&index), seen, "{offset}: {index}");
+            }
+        }
     }
 }
