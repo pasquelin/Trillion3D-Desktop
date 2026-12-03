@@ -9,7 +9,9 @@
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
+use std::sync::Arc;
 
+use atomic_refcell::AtomicRefMut;
 use t3dd_command::{SentCommandSink, SystemSendable, run_sent};
 
 use crate::deferred::lanes::{Op, WriterTable, round};
@@ -126,42 +128,35 @@ impl World {
     /// Whether it ran one. When no system sent any, the borrow of the table and one read of the
     /// mark of each writer: the point of application already put those writers at rest.
     /// Allocates nothing of its own.
+    ///
+    /// The table of the writers stays in the world, borrowed, while the commands run: a command
+    /// that would change the writers (`add_writer`, `set_lanes`, a preparation of the systems)
+    /// is refused as `Busy`. Whatever way the drain ends, a command that panics included, the
+    /// marks of the round are cleared and the lanes applied emptied: the commands not run yet
+    /// are dropped, none runs twice, and every writer starts its next round.
     pub fn drain_sent_commands(
         &mut self,
         sink: &mut dyn SentCommandSink,
     ) -> Result<bool, EcsError> {
         // One borrow of the table, an atomic exchange no one contends: the table is shared with
-        // the nodes bound to the world, so `&mut self` does not reach it without one. Read, and
-        // taken out only when a system sent a command.
-        let mut table: WriterTable = {
-            let mut held = self
-                .cells
+        // the nodes bound to the world, so `&mut self` does not reach it without one.
+        match self.cells.deferred.writers.try_borrow() {
+            Ok(table) if !any_sent(&table) => return Ok(false),
+            Ok(_) => {}
+            Err(_) => return Err(EcsError::Busy),
+        }
+        // A command reaches the whole world: the table, left in place, is borrowed through a
+        // second handle of the cells, which leaves `&mut self` to the commands; the round ends
+        // when the guard drops.
+        let cells = Arc::clone(&self.cells);
+        let held = SentRound(
+            cells
                 .deferred
                 .writers
                 .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?;
-            if !any_sent(&held) {
-                return Ok(false);
-            }
-            // The table leaves the world while its commands run on it: a command reaches the
-            // whole world, and the lanes are read meanwhile.
-            core::mem::take(&mut *held)
-        };
-        let outcome = self.run_sent_commands(&table, sink);
-        for writer in &mut table.writers {
-            writer.sent.store(false, Ordering::Release);
-            if writer.state.load(Ordering::Acquire) == round::APPLIED {
-                for lane in &mut writer.lanes {
-                    lane.log.get_mut().clear();
-                }
-                writer.state.store(round::IDLE, Ordering::Release);
-            }
-        }
-        match self.cells.deferred.writers.try_borrow_mut() {
-            Ok(mut cell) => *cell = table,
-            Err(_) => return Err(EcsError::Busy),
-        }
-        outcome.map(|()| true)
+                .map_err(|_| EcsError::Busy)?,
+        );
+        self.run_sent_commands(&held.0, sink).map(|()| true)
     }
 
     /// Runs the commands of `table` in the order of the key.
@@ -208,6 +203,25 @@ impl World {
             }
         }
         Ok(())
+    }
+}
+
+/// The table of the writers held while their commands run. Dropped on every way out of the
+/// drain, an unwinding panic included: it clears the marks of the round and empties the lanes
+/// of the writers whose changes are applied, their capacity kept, then gives the table back.
+struct SentRound<'t>(AtomicRefMut<'t, WriterTable>);
+
+impl Drop for SentRound<'_> {
+    fn drop(&mut self) {
+        for writer in &mut self.0.writers {
+            writer.sent.store(false, Ordering::Release);
+            if writer.state.load(Ordering::Acquire) == round::APPLIED {
+                for lane in &mut writer.lanes {
+                    lane.log.get_mut().clear();
+                }
+                writer.state.store(round::IDLE, Ordering::Release);
+            }
+        }
     }
 }
 

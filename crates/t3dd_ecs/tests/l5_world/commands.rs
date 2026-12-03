@@ -2,6 +2,8 @@
 //! order of the deferred changes, run on the world at node 1 of the next step
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
+use std::panic::AssertUnwindSafe;
+
 use t3dd_base::{
     HostKind, HostProfile, HostSet, IdSource, KnownModule, ModuleName, SessionSeed, TickIndex,
     TrackId,
@@ -13,7 +15,7 @@ use t3dd_command::{
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Outcome, Score, world};
+use crate::support::{Bundle, Outcome, Score, world};
 
 /// The digit a system adds to the score.
 #[command_args]
@@ -28,10 +30,9 @@ pub struct DigitArgs {
 /// The commands of the module `game`.
 #[t3dd_command::command_set(module = "game")]
 pub mod game {
-    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
-
     use super::DigitArgs;
     use crate::support::Score;
+    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
 
     /// Append a digit to the score: the order of the calls is read in its value.
     #[command(name = "game.digit.add", play = input, rate = 30 per second, alloc_free,
@@ -46,6 +47,22 @@ pub mod game {
     /// What `game.digit.add` would change.
     #[plan]
     pub fn add_digit_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Panic: a fault in the code of a project.
+    #[command(name = "game.fault.run", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"digit": 0}"#))]
+    pub fn panic_digit(_args: DigitArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        panic!("a command sent by a system of the test panics");
+    }
+
+    /// What `game.fault.run` would change.
+    #[plan]
+    pub fn panic_digit_plan(
+        _args: &DigitArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 }
@@ -229,6 +246,47 @@ fn drain_sent_commands_allocates_nothing() -> Outcome {
     outcome?;
     assert_eq!(allocations, 0);
     assert_eq!(world.resource::<Score>()?.points, 12_478);
+    Ok(())
+}
+
+#[test]
+fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    let (mut world, writers) = scored()?;
+    // The system of rank 3 sends 1, a command that panics, then 2; the system of rank 5 sends 7.
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 1 });
+        deferred.send::<game::PanicDigitCommand>(DigitArgs { digit: 0 });
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
+    })?;
+    world.begin_writes(writers[1], 1)?;
+    world.write_deferred(writers[1], 0, 0, &mut |deferred| {
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 7 });
+    })?;
+    world.write_queued_now()?;
+    let caught =
+        std::panic::catch_unwind(AssertUnwindSafe(|| world.drain_sent_commands(&mut sink)));
+    assert!(caught.is_err(), "the panic reaches the caller");
+    // What ran before the panic stays; what was sent after it is dropped, and nothing runs
+    // twice.
+    assert_eq!(world.resource::<Score>()?.points, 1);
+    assert!(!world.sent_commands_pending());
+    assert!(!world.drain_sent_commands(&mut sink)?);
+    assert_eq!(world.resource::<Score>()?.points, 1);
+    // The world serves on: both systems open a round, one writes a change and sends a command,
+    // the point applies the change, the next boundary runs the command.
+    for writer in writers {
+        world.begin_writes(writer, 1)?;
+    }
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(5.0));
+        deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 3 });
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    assert!(world.drain_sent_commands(&mut sink)?);
+    assert_eq!(world.resource::<Score>()?.points, 13);
     Ok(())
 }
 
