@@ -763,13 +763,32 @@ struct Layout {
     buttons: [Rect; 3],
 }
 
-/// What the places of the parts of a window follow: its size, its language, its zoom and its page.
+/// What the places of the parts of a window follow: its size, its language, its zoom, the height
+/// of the system's bar its head takes, and its page.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LaidFor {
     size: (i64, i64),
     language: Language,
     scale: f64,
+    bar: i64,
     page: usize,
+}
+
+impl LaidFor {
+    /// What a window of `size` in `language`, at `look`, holding `content`, is laid out for.
+    fn of(size: (i64, i64), language: Language, look: &Look, content: &Content) -> Self {
+        let page = match content {
+            Content::NewDocument { kind, .. } => *kind,
+            _ => 0,
+        };
+        Self {
+            size,
+            language,
+            scale: look.scale,
+            bar: look.window_bar,
+            page,
+        }
+    }
 }
 
 /// The places of the parts of a window and the heights of the lines of the modules, kept for
@@ -1029,20 +1048,11 @@ impl EditorWindow {
     }
 
     /// The places of its parts in its window, and the height of the line of each module (none
-    /// but in the modules'): laid out again only when what they follow changed (its size, its
-    /// language, its zoom, its page), never at an event or an image otherwise.
+    /// but in the modules'): laid out again only when what they follow changed ([`LaidFor`]),
+    /// never at an event or an image otherwise.
     fn laid(&self, text: &Text, look: &Look) -> (Layout, [i64; MODULE_COUNT]) {
         let bounds = self.pane.bounds();
-        let page = match &self.content {
-            Content::NewDocument { kind, .. } => *kind,
-            _ => 0,
-        };
-        let key = LaidFor {
-            size: (bounds.w, bounds.h),
-            language: self.language,
-            scale: look.scale,
-            page,
-        };
+        let key = LaidFor::of((bounds.w, bounds.h), self.language, look, &self.content);
         self.laid.get(key, || {
             let layout = self.layout(text, look);
             let width = layout.list.w;
@@ -2260,17 +2270,23 @@ mod tests {
     }
 
     /// A window lays its parts out again only when what they follow changed: the same size,
-    /// language, zoom and page give back what was laid out, without measuring a word.
+    /// language, zoom, bar of the system and page give back what was laid out, without measuring
+    /// a word.
     #[test]
     fn a_window_lays_out_again_only_when_what_it_follows_changed() {
-        use super::{Laid, LaidFor, Layout, MODULE_COUNT};
+        use super::{ButtonState, Content, Laid, LaidFor, Layout, MODULE_COUNT};
         let laid = Laid::default();
-        let key = LaidFor {
-            size: (800, 600),
-            language: Language::French,
-            scale: 2.0,
-            page: 0,
+        let about = Content::About {
+            licences: ButtonState::default(),
+            version: String::new(),
         };
+        let mut look = crate::widgets::Look::chart(2.0);
+        look.window_bar = 56;
+        let key = LaidFor::of((800, 600), Language::French, &look, &about);
+        // Another screen, its bar of the system higher at the same zoom: laid out again.
+        look.window_bar = 112;
+        let taller = LaidFor::of((800, 600), Language::French, &look, &about);
+        assert_ne!(key, taller, "the head as high as the system's bar");
         let mut works = 0;
         let mut lay = |height| {
             works += 1;
