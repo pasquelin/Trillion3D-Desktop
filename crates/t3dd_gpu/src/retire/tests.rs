@@ -37,7 +37,7 @@ use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::{GpuError, codes};
-use crate::model::handles::{AdapterId, BindIndex, HeapId};
+use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
 use crate::queue::timeline::TimelinePoint;
 use crate::queue::{QueueRole, QueueService};
@@ -696,10 +696,8 @@ impl Probe {
 /// A device of the reference backend with the default options whose budget is read from
 /// `budget`, which a test moves.
 pub(crate) fn device_with_budget(budget: &'static AtomicU64) -> GpuDevice {
-    device_on(
-        Box::new(budget_read_from(budget)),
-        &DeviceOptions::default(),
-    )
+    // Footprints of one byte pages: those of the bytes asked.
+    device_with_budget_in_pages(budget, 1)
 }
 
 /// A device of the reference backend with the default options whose budget is read from
@@ -893,6 +891,19 @@ pub(crate) fn buffer_desc(bytes: u64) -> BufferDesc {
         account: test_account(),
         name: test_name(),
     }
+}
+
+/// A buffer of `bytes` bytes on `device` (`buffer_desc`), a source and a target of copies, of
+/// `usage` too.
+pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) -> BufferId {
+    let desc = buffer_desc(bytes);
+    let desc = BufferDesc {
+        usage: desc.usage.with(BufferUsage::COPY_SOURCE).with(usage),
+        ..desc
+    };
+    device
+        .create_buffer(&desc, None)
+        .unwrap_or_else(|error| panic!("a buffer: {error}"))
 }
 
 /// A texture of `side` × `side` texels.
@@ -1380,8 +1391,7 @@ fn budget_unread_is_said_unread() {
         .create_buffer(&buffer_desc(4_096), None)
         .unwrap_or_else(|error| panic!("a buffer in a block: {error}"));
     let ring = device.upload_ring();
-    let ring_desc =
-        buffer_desc(ring.region_bytes() * u64::from(ring.regions() + ring.background_regions()));
+    let ring_desc = buffer_desc(ring.region_bytes() * ring.region_count());
     let ring_bytes = footprint(&ring_desc);
     assert_ne!(ring_bytes, ring_desc.bytes, "the probe pads the ring");
     let taken = device.memory_status().taken_bytes;
@@ -1929,6 +1939,19 @@ fn upload_offsets_follow_the_profile_alignment() {
 /// A writer that writes nothing: the slice lent is left as it was.
 fn no_write(_: &mut UploadBytes<'_>) {}
 
+/// A background region of `device` leased refuses a slice of `past` bytes, for want of room:
+/// the ring wants to grow. Its lease dropped after.
+pub(crate) fn refuse_past(device: &GpuDevice, past: u64) {
+    let lease = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a background region leased: {error}"));
+    let (index, expected) = lease.pass_region().parts();
+    assert!(matches!(
+        device.take_upload_slice(index, expected, past, past, &mut no_write),
+        Err(GpuError::UploadFull { .. })
+    ));
+}
+
 #[test]
 fn a_full_region_refuses_and_keeps_its_position() {
     let device = device(&DeviceOptions::default());
@@ -1987,19 +2010,8 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     );
     let ring = device.upload_ring();
     device.serve_upload_ring(false);
-    // A background region refuses a slice of `past` bytes: the ring wants to grow.
-    let refuse = |past: u64| {
-        let lease = device
-            .begin_background_region()
-            .unwrap_or_else(|error| panic!("a background region leased: {error}"));
-        let (index, expected) = lease.pass_region().parts();
-        assert!(matches!(
-            device.take_upload_slice(index, expected, past, past, &mut no_write),
-            Err(GpuError::UploadFull { .. })
-        ));
-    };
     let past = ring.region_bytes().saturating_mul(2);
-    refuse(past);
+    refuse_past(&device, past);
     // The ring wants to grow; its new buffer refused at two service points in a row: both
     // counted, said once.
     REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
@@ -2027,7 +2039,7 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     // first.
     device.serve_upload_ring(false);
     let grown = ring.region_bytes();
-    refuse(grown.saturating_mul(2));
+    refuse_past(&device, grown.saturating_mul(2));
     REFUSED.store(RING_NOT_MEASURED, Ordering::SeqCst);
     let before = t3dd_journal::newest_sequence();
     device.serve_upload_ring(false);
@@ -2059,7 +2071,6 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     assert_eq!(device.memory_status().taken_bytes, taken, "nothing taken");
     assert_eq!(ring.background_ready(), ready, "the regions put back");
     assert_eq!(lines(), 1);
-    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
 }
 
 /// Fixed (test): the threads that take slices of one region at once.

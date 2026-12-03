@@ -27,7 +27,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, Thread};
 use std::time::Instant;
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
@@ -50,14 +50,11 @@ use crate::system::GpuSystem;
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
 
-/// Fixed (format): the nanoseconds of a millisecond, the unit of `gpu.watch.hang_ms`.
-const NANOS_PER_MS: u64 = 1_000_000;
-
 /// The delay a setting of milliseconds held in `millis` says now.
 fn delay_of(millis: &AtomicU32) -> NanoDuration {
     // Relaxed: a value of a setting, read once per wait.
     let millis = u64::from(millis.load(Ordering::Relaxed));
-    NanoDuration(millis.saturating_mul(NANOS_PER_MS))
+    NanoDuration(millis.saturating_mul(NS_PER_MS))
 }
 
 /// A handle armed by `arm_wake`: woken once its value is reached on its queue.
@@ -613,6 +610,15 @@ impl GpuDevice {
             shared.nudge();
         }
         armed
+    }
+
+    /// Arms the service on the values submitted, or asks it at once when the card reached every
+    /// one: what a path calls whose request waits for the card and may find nothing in flight
+    /// to wait for. Off the frame.
+    pub(crate) fn arm_or_ask_service(&self) {
+        if !self.arm_service_on_submitted() {
+            self.objects.ask_service();
+        }
     }
 
     /// Waits, asleep, until the card reached `point`, at most `timeout`: for the tools, the
@@ -1376,7 +1382,7 @@ mod tests {
         );
         // A delay past `gpu.wait.max_ms` is refused, nothing waited for.
         let max_ms = WatchOptions::default().wait_max_ms()?;
-        let past = NanoDuration(u64::from(max_ms) * NANOS_PER_MS + 1);
+        let past = NanoDuration(u64::from(max_ms) * NS_PER_MS + 1);
         assert_eq!(
             refusal(device.wait_until(later, past)).map(|(code, _)| code),
             Some(codes::OUT_OF_BOUNDS)

@@ -3084,7 +3084,7 @@ mod objects_served {
         let set = grow_ring(&mut running)?;
         let grown = ring.region_bytes();
         let grown_buffer = ring.native();
-        let regions = u64::from(ring.regions() + ring.background_regions());
+        let regions = ring.region_count();
         // A value in flight on the main queue, held at the change: the grown buffer waits for it.
         reference.hold_queue(main, true);
         let value = reference.simulate_submission(main);
@@ -3169,7 +3169,7 @@ mod objects_served {
         let ring = device.upload_ring();
         let set = grow_ring(&mut running)?;
         let grown = ring.region_bytes();
-        let regions = u64::from(ring.regions() + ring.background_regions());
+        let regions = ring.region_count();
         heard.trimmed(&running.registry);
         // Its return refused by the realization: the answer counts no ring, the lot announces
         // nothing, the refusal is counted, and the ring keeps its size.

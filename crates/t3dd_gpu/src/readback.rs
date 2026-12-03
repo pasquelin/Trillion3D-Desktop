@@ -398,9 +398,7 @@ impl GpuDevice {
                 let _ = self.releasing.push((ring.id, ring.slots));
                 // The service point that gives it back comes once the card moves; with nothing
                 // in flight to wait for, at once.
-                if !self.arm_service_on_submitted() {
-                    self.objects.ask_service();
-                }
+                self.arm_or_ask_service();
                 Ok(())
             }
             given => given,
@@ -444,10 +442,10 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::commands::memory::memory_status_of;
-    use crate::memory::kinds::{BufferDesc, BufferUsage};
+    use crate::memory::kinds::BufferUsage;
     use crate::model::handles::BufferId;
     use crate::queue::QueueRole;
-    use crate::retire::tests::{buffer_desc, device, reference};
+    use crate::retire::tests::{buffer_with, device, reference};
     use crate::settings::tape::{CHUNK_BYTES_LOWEST, CHUNKS_LOWEST};
     use crate::settings::watch::WatchOptions;
     use crate::submit::BackgroundSubmit;
@@ -461,17 +459,6 @@ mod tests {
         region: PassRegion::without(),
         accesses: &[],
     };
-
-    /// A buffer of `device` these tests read back from.
-    fn readable(device: &GpuDevice) -> BufferId {
-        let desc = BufferDesc {
-            usage: buffer_desc(64).usage.with(BufferUsage::COPY_SOURCE),
-            ..buffer_desc(64)
-        };
-        device
-            .create_buffer(&desc, None)
-            .unwrap_or_else(|error| panic!("a buffer: {error}"))
-    }
 
     /// What these tests read back.
     fn source(from: BufferId) -> ReadSource {
@@ -506,7 +493,7 @@ mod tests {
         let ring = device
             .create_readback_ring(1, 64)
             .unwrap_or_else(|error| panic!("a ring of one case: {error}"));
-        let from = readable(&device);
+        let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
         let mut called = false;
         // A tape refused at `finish`, the reservoir emptied on its way: read unwritten, the
         // reader never called; the case is taken again, and the next read back finds none.
@@ -608,7 +595,7 @@ mod tests {
     fn a_busy_ring_is_given_back_later() {
         let device = device(&DeviceOptions::default());
         let main = device.queues().native(QueueRole::Main);
-        let from = readable(&device);
+        let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
         // A copy running into its case: given back, later; refused from now on.
         let (ring, value) = copied_into(&device, from, true);
         assert_eq!(device.service_armed(main), 0);

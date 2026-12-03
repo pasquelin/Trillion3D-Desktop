@@ -11,7 +11,7 @@ use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
-use crate::retire::tests::{buffer_desc, device, heap_desc, reference, texture_desc};
+use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
@@ -39,18 +39,6 @@ const HEADER: PassHeader<'static> = PassHeader {
 /// A buffer of `bytes` bytes on `device`, a source and a target of copies.
 fn buffer(device: &GpuDevice, bytes: u64) -> BufferId {
     buffer_with(device, bytes, BufferUsage::COPY_SOURCE)
-}
-
-/// A buffer of `bytes` bytes on `device`, a source and a target of copies, of `usage` too.
-fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) -> BufferId {
-    let desc = buffer_desc(bytes);
-    let desc = BufferDesc {
-        usage: desc.usage.with(BufferUsage::COPY_SOURCE).with(usage),
-        ..desc
-    };
-    device
-        .create_buffer(&desc, None)
-        .unwrap_or_else(|error| panic!("a buffer: {error}"))
 }
 
 /// The native object of `word` on `device`.

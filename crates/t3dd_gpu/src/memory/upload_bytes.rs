@@ -202,7 +202,7 @@ mod tests {
         let desc = BufferDesc {
             kind: MemoryKind::Upload,
             usage: BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ),
-            ..buffer_desc(grown * u64::from(ring.regions() + ring.background_regions()))
+            ..buffer_desc(grown * ring.region_count())
         };
         let made = backend.create(&CreateRequest::Buffer {
             desc: &desc,

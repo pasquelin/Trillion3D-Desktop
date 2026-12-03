@@ -1274,10 +1274,13 @@ mod set {
             .with_module_state::<GpuState, _>(|state| {
                 // The grown upload ring goes back to the size of its setting at the service
                 // point: its bytes are said by the event of that point, once given back.
-                let (report, ring) = on_device(state, |device| {
-                    (device.trim(false), device.upload_ring().trimmable_bytes())
+                let (report, grown) = on_device(state, |device| {
+                    (
+                        device.trim(false),
+                        device.upload_ring().trimmable_bytes() != 0,
+                    )
                 })?;
-                state.asked.ring_trim |= ring != 0;
+                state.asked.ring_trim |= grown;
                 // Deposited for the service point: the bytes added, the refusals replaced, each
                 // trim taking again the blocks refused before it.
                 let trims = &mut state.asked.trims;
@@ -1285,7 +1288,7 @@ mod set {
                     .given_back_bytes
                     .saturating_add(report.given_back_bytes);
                 trims.refused_blocks = report.refused_blocks;
-                if (report != TrimReport::default() || ring != 0)
+                if (report != TrimReport::default() || grown)
                     && let Some(requester) = &state.asked.requester
                 {
                     requester.request();

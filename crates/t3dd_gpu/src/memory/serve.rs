@@ -96,9 +96,10 @@ impl ObjectService {
             // The buffer the ring left waits for the card: the next service point comes when the
             // card moves, without an image. Left at this point on a card that reached every
             // value submitted, nothing is armed: the service is asked again, once for it.
-            let armed = device.arm_service_on_submitted();
-            if ring.just_left && !armed {
-                device.objects.ask_service();
+            if ring.just_left {
+                device.arm_or_ask_service();
+            } else {
+                device.arm_service_on_submitted();
             }
         }
         device.reread_every_queue();

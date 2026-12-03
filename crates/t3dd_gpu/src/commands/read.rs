@@ -38,9 +38,6 @@ const READ_PASS: u32 = 0;
 /// bits for each of red, green, blue and alpha.
 const PNG_TEXEL_BYTES: usize = 4;
 
-/// Fixed (format): the nanoseconds of a millisecond, the unit of the delay of `gpu.queue.wait`.
-const NANOS_PER_MS: u64 = 1_000_000;
-
 /// Fixed (format): the bytes of red and of blue in a texel of `bgra8_unorm`, swapped into the
 /// order of a PNG file.
 const SWAPPED_CHANNELS: (usize, usize) = (0, 2);
@@ -620,9 +617,11 @@ mod set {
         StoragePath, StorageRoot,
     };
 
+    use t3dd_base::{NS_PER_MS, NanoDuration};
+
     use super::{
-        DeviceObject, NANOS_PER_MS, ReadPart, deadline_of, device_of_job, gpu_refusal,
-        hand_the_device, named, read_of, read_tight, role_named, texture_png,
+        DeviceObject, ReadPart, deadline_of, device_of_job, gpu_refusal, hand_the_device, named,
+        read_of, read_tight, role_named, texture_png,
     };
     use crate::model::error::GpuError;
     use crate::queue::timeline::TimelinePoint;
@@ -678,8 +677,7 @@ mod set {
         let role = role_named(&args.queue)?;
         let native = device.queues().native(role);
         let value = args.value.unwrap_or_else(|| device.last_submitted(native));
-        let timeout =
-            t3dd_base::NanoDuration(u64::from(args.timeout_ms).saturating_mul(NANOS_PER_MS));
+        let timeout = NanoDuration(u64::from(args.timeout_ms).saturating_mul(NS_PER_MS));
         result.reached = match device.wait_until(TimelinePoint { role, value }, timeout) {
             Ok(()) => true,
             Err(GpuError::WaitTimedOut { .. }) => false,
