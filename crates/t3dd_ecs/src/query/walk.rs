@@ -161,7 +161,9 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         cells.run_versions.check(run.version, run.since)?;
         let source = Source { cells };
         let layouts = cells.stores.read_layouts()?;
-        // Only the stores of the query written: nothing to fill nor to empty past them.
+        // The stores of the data in an inline list, one per type the query reads or writes:
+        // only those places are written now and emptied when the query ends, never the room
+        // past them (the stores of the filter below sit in a fixed array, filled whole).
         let mut stores = InlineVec::default();
         for wanted in &state.data {
             stores
