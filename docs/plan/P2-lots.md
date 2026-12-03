@@ -59,9 +59,9 @@ Demande du mainteneur du 2026-12-03 ; design : `docs/design/mires.md`, amendemen
 | `calibreur-apercu`, temps 0 | le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, toutes les mires grisées, un volet vide qui décrit la mire choisie ; **rien ne joue** ; la fenêtre Réglages qui applique chaque valeur aussitôt | l'accord du mainteneur ; les trois composants ; une place | pas lancé |
 | `calibreur-apercu`, temps 1 | l'image d'essai du moteur (backend de référence) dans un volet ; ce n'est pas une mire ; les ensembles `gpu.*`, `input.*`, `link.*` dans la fenêtre Réglages ; tout réglage écrit depuis la fenêtre | le temps 0 ; la fusion de `gpu-L3` | pas lancé |
 | `calibreur-apercu`, temps 2 | la même image rendue par Metal, à côté de la référence | le temps 1 ; `metal-L1` | pas lancé |
-| `calibreur-apercu`, temps 3 et 4 (**seulement si l'aperçu est gardé**) | les premières vraies mires (comptes) dans l'éditeur, puis les mires de la fenêtre lancées dans leur fenêtre | `mires-L3` et le second temps de `commandes-L3` ; puis `mires-L5` à `mires-L7` | pas lancé |
+| `calibreur-apercu`, temps 3 et 4 (l'éditeur est gardé, décision du 2026-12-03) | les premières vraies mires (comptes) dans l'éditeur, puis les mires de la fenêtre lancées dans leur fenêtre | `mires-L3` et le second temps de `commandes-L3` ; puis `mires-L5` à `mires-L7` | pas lancé |
 | ajouts à `mires-L1a` et `mires-L3` | le champ `concerns`, `show` avec un défaut volontaire, `test_scenes.readings`, `t3dd-test-scenes --show`, l'arrêt quand le lien de l'éditeur se ferme | ces lots (`P1-lots.md`, à y inscrire avec le design des mires) | dans ces lots |
-| le calibreur du vrai éditeur | les mires de comptes, de la fenêtre et de l'image dans l'éditeur | `editeur.md` (P3b) | à concevoir en P3b |
+| la suite du calibreur dans l'éditeur | les mires de l'image dans l'éditeur, quand sa vue 3D est branchée sur le rendu | `editeur.md` (design de l'éditeur, en cours d'écriture) | à concevoir dans `editeur.md` |
 
 ## Ce qui peut partir, et quand
 

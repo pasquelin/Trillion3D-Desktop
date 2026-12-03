@@ -148,7 +148,10 @@ d'un pas, dans un moment neuf où une commande peut s'appliquer, `ui_stage` (pla
 `commandes.md`) ; et le banc de la caméra qui gagne deux cas. Le menu de l'application et le menu du clic droit sont
 ceux du système : c'est le système qui traite la touche suivante.
 
-**Ce que devient l'aperçu.** Pour chaque petit composant de l'aperçu, ce qu'il fait (ce qu'il répond
+**Ce que devient le code de l'éditeur (l'aperçu d'alors).** *(Accord du 2026-12-03, §15 : l'aperçu n'est plus
+jetable, il est devenu l'éditeur du moteur, avec son design `editeur.md`.)* Le rapport entre ses composants et
+ceux de ce design se tranche dans `editeur.md` ; ce qui suit est ce que ce design proposait quand l'aperçu
+devait être remplacé, et le §3.16 en garde la table. Pour chaque petit composant de l'aperçu, ce qu'il fait (ce qu'il répond
 à un clic ou à une touche, ce qu'il retient, ses essais) passe tel quel ; **son dessin et sa place sont
 réécrits** : ici la carte graphique dessine, et seulement ce qui a changé. Le code de dessin de
 l'aperçu n'est pas jeté : il devient le dessin de référence qui sert aux essais et aux captures sans
@@ -1867,7 +1870,8 @@ composée avec son opacité (exact toujours, une couche de plus).
 
 **Le dessinateur de référence, sur le processeur** (EX-15). Les mêmes huit genres, tracés en pixels
 par le processeur à partir des mêmes enregistrements : le code de dessin de l'aperçu (formes par
-distance signée, couverture des glyphes, ombres) en devient la base (§3.16). Il sert : aux captures
+distance signée, couverture des glyphes, ombres) en devient la base (§3.16 ; proposé : le rapport entre le
+code de l'éditeur, l'aperçu d'alors, et ce design se tranche dans `editeur.md`, accord du 2026-12-03, §15). Il sert : aux captures
 sans carte graphique (`ui.capture`, CI, agents) ; aux essais d'or, qui comparent la carte au
 dessinateur de référence à une tolérance près (`gpu_matches_reference_within_tolerance`) ; et, si le
 mainteneur le choisit (question 4), à montrer l'éditeur avant que nos shaders se compilent. Il ne
@@ -2646,7 +2650,14 @@ fenêtre : la capacité `[file_dialog]` est absente et dite ; un chemin se donne
 **Aucune question au mainteneur sur ce point** : il a déjà tranché (ce que le système offre ne se
 redessine pas) ; ce qui reste est technique et appartient à `presentation.md`.
 
-### 3.16 La frontière avec `editeur.md`, et ce que devient le code de l'aperçu
+### 3.16 La frontière avec `editeur.md`, et le code de l'éditeur (l'aperçu d'alors)
+
+*(Accord du 2026-12-03, §15.)* Le code de l'aperçu (`examples/p2-apercu`) n'est plus jetable : il est devenu
+l'éditeur du moteur, qui reçoit son design `editeur.md` et se fusionne par lots relus (décision du mainteneur,
+questionnaire du 2026-12-03). **Le rapport entre les composants de l'éditeur et ceux de ce design se tranche
+dans `editeur.md`**, pas ici. La table « Ce que devient le code de l'aperçu », plus bas, a été écrite quand
+l'aperçu devait être remplacé : elle reste l'inventaire relu à `ef428199` et la proposition de ce design, que
+`editeur.md` prend ou écarte.
 
 **Ce que ce design fixe, ce qu'il laisse.**
 
@@ -3836,6 +3847,10 @@ encore écrits), que voyez-vous ?** Ce que ça change : quand vous voyez le nouv
 2. Attendre le dessin par la carte graphique. Coût : l'éditeur visible plus tard.
 3. Garder l'aperçu jusque-là. Coût : deux interfaces à tenir en même temps.
 
+*(Accord du 2026-12-03, §15.)* La question est répondue (DEC-276 (1), §13.11). Elle supposait un aperçu
+remplacé par un nouvel éditeur ; ce n'est plus le cas : l'aperçu est devenu l'éditeur. Ce que le dessin de
+référence change au dessin de l'éditeur se tranche dans `editeur.md` (§3.16).
+
 **Question 5. Les boutons, champs et listes de l'éditeur : un jeu peut-il s'en servir tels quels, et
 où les range-t-on ?** Ce que ça change : un jeu a les mêmes boutons que l'éditeur, écrits une seule
 fois, sans rien de l'éditeur.
@@ -4283,8 +4298,9 @@ droit, en données (jamais une barre dessinée) ; écrire le composé `window.he
 les fenêtres de l'éditeur, avec ses zones (§3.15.6) ; faire de la fenêtre de réglages, des dialogues et
 des fenêtres flottantes des fenêtres du système à notre en-tête (DEC-275), et dire lesquelles sont
 modales ; une ligne d'état qui garde le dernier avis ; la mémoire des fenêtres (EX-22) ; écrire le jeu
-d'icônes, les thèmes à fort contraste, les raccourcis par défaut, la disposition ; reprendre de
-l'aperçu ce que la table du §3.16 garde.
+d'icônes, les thèmes à fort contraste, les raccourcis par défaut, la disposition ; trancher le rapport
+entre les composants de l'éditeur (l'aperçu d'alors) et ceux de ce design, la table du §3.16 servant
+d'inventaire (accord du 2026-12-03, §15).
 
 29. **À `editeur.md` (à écrire) : les pièces de base et ce qu'elles doivent tenir** (M8 et m7 de la
    seconde conformité ciblée ; spec `editeur.md` §18 ; DEC-277), texte à reprendre tel quel : « (1)
@@ -4934,8 +4950,8 @@ fenêtres (DEC-275), puis les mécanismes des grands composants, puis le dessin 
 shaders se compilent, puis le reste. **DEC-269** : les sept grands composants de l'éditeur (G1 à G7)
 attendent la validation de ce design et la fusion des lots de leurs mécanismes (`ui-rangees`,
 `ui-surface-libre`, `ui-saisie-texte`, `ui-glisser-deposer`, `ui-surfaces`, et `ui-surfaces-systeme`
-pour G2 et G3, qui s'ouvrent par-dessus le contenu dans l'éditeur) ; d'ici là, l'aperçu ne leur donne
-que leur emplacement. **Les lots de `presentation.md`** que ce design attend sont ceux de son point
+pour G2 et G3, qui s'ouvrent par-dessus le contenu dans l'éditeur) ; d'ici là, l'éditeur (l'aperçu d'alors)
+ne leur donne que leur emplacement. **Les lots de `presentation.md`** que ce design attend sont ceux de son point
 14.12, **retenus** (accord, 14.16 (8)) : `entrees-porte`, `fenetre-accessibilite`, `fenetre-systeme`,
 `win32-pont-L2`, `apple-pont-L2`, `fenetre-en-tete`, `fenetre-surfaces`, `fenetre-menu-natif`,
 `fenetre-alertes-notifications`, `fenetre-boites-fichiers`, `fenetre-glisser-systeme`,
@@ -4983,7 +4999,33 @@ l'état du jeu, avec `code-de-jeu.md`) ; `ui-lecteur-console` (T-UI-8) ; `ui-sou
 
 ## 15. Amendements
 
-Aucun : ce design est un brouillon.
+Aucun amendement : ce design est un brouillon. L'accord qui suit est noté ici parce qu'il suit une décision du
+mainteneur prise après son écriture.
+
+**Accord du 2026-12-03 — l'aperçu devient l'éditeur (décision du mainteneur, questionnaire du 2026-12-03).**
+Écrit par l'architecte ; aucun bloc « Validation » n'est touché. La décision, dans ses mots : « on le jete pas
+on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement
+et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les
+modules ensuite step by step », puis « et vire les spec de l'apercu vu qu'on a remplacé l'apercu directement
+par l'interface editor ». Elle est écrite au plan (`P2-lots.md`, « L'éditeur » ; `P3b-premier-editeur.md`,
+« L'éditeur existe déjà » ; `plan-action.md` ; `ETAT.md`, entrée du 2026-12-03). `examples/p2-apercu` n'est plus
+un aperçu jetable : c'est l'éditeur du moteur, qui reçoit son design `editeur.md` et se fusionne par lots relus.
+Ce design en tire, sans rien trancher à la place d'`editeur.md` :
+
+1. **Résumé pour le mainteneur (« Ce que devient le code de l'éditeur »), §3.16** : le rapport entre les composants de l'éditeur et
+   ceux de ce design se tranche dans `editeur.md` ; la table du §3.16 reste l'inventaire relu à `ef428199` et
+   la proposition de ce design ;
+2. **§3.10** : que le code de dessin de l'éditeur devienne la base du dessinateur de référence est une
+   proposition, tranchée avec ce rapport ;
+3. **§13.4, question 4** : répondue par DEC-276 (1) ; une note dit que son troisième choix supposait un aperçu
+   remplacé ;
+4. **§13.5, demande 22 à `editeur.md`, et §14** : la demande à `editeur.md` devient « trancher ce rapport », au lieu de
+   « reprendre de l'aperçu ce que la table garde » ; « l'aperçu » y est nommé l'éditeur ;
+5. **ailleurs** (le résumé, §1, §3.5, §3.8, §3.10, §3.15, §3.19, §8, §9 et ses réglages, §10, §11, §13.3, §13.8,
+   §13.11) : « l'aperçu » désigne
+   le code de l'éditeur tel qu'il était lu à la date de chaque passage ; il s'y lit « l'éditeur » ; ces passages
+   restent tels quels, comme les branches `apercu/*`, qui sont des noms de branches réels ;
+6. **rien d'autre n'est retiré** (DEC-264).
 
 ## 16. Validation
 
