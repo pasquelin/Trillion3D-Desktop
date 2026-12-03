@@ -479,7 +479,6 @@ enum Content {
         table: Table,
         /// The rows in the order of the sort chosen.
         order: Vec<usize>,
-        offset: i64,
     },
     About {
         /// The button to the licences.
@@ -977,7 +976,6 @@ impl EditorWindow {
             WindowKind::Licences => Content::Licences {
                 table: Table::default(),
                 order: (0..LICENCES.len()).collect(),
-                offset: 0,
             },
             WindowKind::About => Content::About {
                 licences: ButtonState::default(),
@@ -1384,27 +1382,13 @@ impl EditorWindow {
                 }
                 None
             }
-            Content::Licences {
-                table,
-                order,
-                offset,
-            } => {
-                let view = layout.list;
+            Content::Licences { table, order } => {
                 let rows = Licences(order);
-                let intent = table.event(event, look, (view, *offset), (&columns, &rows));
-                // A line chosen by an arrow is brought into view.
-                if let (TableIntent::Choose(_), Event::Key(..)) = (intent, event) {
-                    *offset = table.revealed(look, (view, *offset), LICENCES.len());
-                }
-                if let TableIntent::Sort(sort) = intent {
+                if let TableIntent::Sort(sort) =
+                    table.event(event, look, layout.list, (&columns, &rows))
+                {
                     table.head.sort = sort;
                     sort_licences(order, &mut table.chosen, sort);
-                }
-                if let Event::Wheel(point, down) = event
-                    && view.contains(point)
-                {
-                    let place = (view, *offset);
-                    *offset = Table::scrolled(look, place, LICENCES.len(), down as i64);
                 }
                 None
             }
@@ -1770,11 +1754,7 @@ impl EditorWindow {
                     Button::draw_with(canvas, (text, look), rect, words, state);
                 }
             }
-            Content::Licences {
-                table,
-                order,
-                offset,
-            } => {
+            Content::Licences { table, order } => {
                 let words = Label::LicencesIntro.text(language);
                 widgets::draw_legend(
                     canvas,
@@ -1787,7 +1767,7 @@ impl EditorWindow {
                     canvas,
                     text,
                     look,
-                    (layout.list, *offset),
+                    layout.list,
                     (&columns, &Licences(order)),
                 );
             }

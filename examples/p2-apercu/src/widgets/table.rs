@@ -1,14 +1,15 @@
 //! A table with columns: a head that sorts (a click sorts up, a second down, a third back to the
 //! order of the data when the table allows it), its rows the height of a control, the row chosen
 //! on the soft accent and no ground under the pointer (a list does not take a hover); only the
-//! rows in view are drawn. A narrow table lets go of columns in the order they give, the first
-//! column always kept.
+//! rows in view are drawn. Its rows scroll under the head as every list does, by the one
+//! [`Scroller`] and its bar, in the room kept at their end. A narrow table lets go of columns in
+//! the order they give, the first column always kept.
 //!
 //! The head of the columns is its own component ([`ColumnHead`]): the titles, the order shown by
 //! a chevron, the columns let go when narrow; it stays out of what scrolls, over a table or over a
 //! tree with columns, and gives both one geometry ([`ColumnHead::spans`]).
 
-use super::scroll::Rows;
+use super::scroll::{Rows, Scroller};
 use super::{Event, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
@@ -69,12 +70,14 @@ pub(crate) struct ColumnHead {
 }
 
 /// The state of a table, kept by the caller with its rows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Table {
     /// Its head.
     pub(crate) head: ColumnHead,
     /// The row chosen.
     pub(crate) chosen: Option<usize>,
+    /// The place of its rows under the head, and their bar.
+    scroll: Scroller,
 }
 
 impl ColumnHead {
@@ -261,57 +264,64 @@ impl Table {
         super::Cursor::hand(false)
     }
 
-    /// The head of the table at `rect`, its first line, and the rows of `count` under it
-    /// scrolled down by `offset` pixels.
-    fn parts(look: &Look, (rect, offset): (Rect, i64), count: usize) -> (Rect, Rows) {
-        let head = Rect::new(rect.x, rect.y, rect.w, look.control);
+    /// The table at `rect` of `count` rows: its head, its first line; the view under it, where its
+    /// rows scroll and its bar lies; and its rows, scrolled as they are, the room of the bar kept
+    /// at their end, which the head shares.
+    fn parts(&self, look: &Look, rect: Rect, count: usize) -> (Rect, Rect, Rows) {
+        let width = (rect.w - look.scroll_room).max(0);
+        let head = Rect::new(rect.x, rect.y, width, look.control);
+        let body = Rect::new(rect.x, head.bottom(), rect.w, (rect.h - head.h).max(0));
         let rows = Rows {
-            view: Rect::new(rect.x, head.bottom(), rect.w, rect.h - head.h),
+            view: Rect { w: width, ..body },
             pitch: look.control,
             count,
-            offset,
+            offset: self.scroll.offset,
         };
-        (head, rows)
+        let rows = Rows {
+            offset: rows.within(),
+            ..rows
+        };
+        (head, body, rows)
     }
 
-    /// The offset that brings the row chosen wholly into view, the table at `rect` of `rows`
-    /// scrolled down by `offset`, moving as little as it can: the caller's offset after a key
-    /// chose a row.
-    pub(crate) fn revealed(&self, look: &Look, place: (Rect, i64), rows: usize) -> i64 {
-        let (_, lines) = Self::parts(look, place, rows);
-        match self.chosen.filter(|row| *row < rows) {
-            Some(row) => lines.reveal(row),
-            None => lines.within(),
-        }
+    /// The pixels its rows are scrolled down (read by the tests).
+    #[cfg(test)]
+    pub(crate) fn offset(&self) -> i64 {
+        self.scroll.offset
     }
 
-    /// The offset of the table at `rect` of `rows`, scrolled down by `offset` then by `down` pixels
-    /// more (the wheel), kept between its first row and its last.
-    pub(crate) fn scrolled(
-        look: &Look,
-        (rect, offset): (Rect, i64),
-        rows: usize,
-        down: i64,
-    ) -> i64 {
-        let (_, lines) = Self::parts(look, (rect, offset.saturating_add(down)), rows);
-        lines.within()
-    }
-
-    /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`,
-    /// scrolled down by `offset` pixels.
+    /// Takes `event` for the table at `rect` (its head the first line) of `columns` and `cells`:
+    /// the wheel and the bar scroll its rows, a row chosen by a key is brought into view.
     pub(crate) fn event<C: Cells + ?Sized>(
         &mut self,
         event: Event<'_>,
         look: &Look,
-        place: (Rect, i64),
+        rect: Rect,
         (columns, cells): (&[Column<'_>], &C),
     ) -> TableIntent {
-        let (head, rows) = Self::parts(look, place, cells.rows());
+        let (head, body, rows) = self.parts(look, rect, cells.rows());
         // A source that shrank: no row past its end stays chosen.
         self.chosen = self.chosen.filter(|row| *row < rows.count);
+        if self.scroll.event(event, look, body, rows.content()) {
+            return TableIntent::None;
+        }
+        // The bar bounded the place within the same content and height.
+        let rows = Rows {
+            offset: self.scroll.offset,
+            ..rows
+        };
         if let Some(sort) = self.head.event(event, head, columns) {
             return TableIntent::Sort(sort);
         }
+        let intent = self.play(event, rows);
+        if let (TableIntent::Choose(row), Event::Key(..)) = (intent, event) {
+            self.scroll.offset = rows.reveal(row);
+        }
+        intent
+    }
+
+    /// Takes `event`, not the head's nor the bar's, for the rows `rows`.
+    fn play(&mut self, event: Event<'_>, rows: Rows) -> TableIntent {
         match event {
             Event::Down(point, _) => match rows.at(point) {
                 Some(row) if self.chosen == Some(row) => TableIntent::Open(row),
@@ -336,19 +346,18 @@ impl Table {
         }
     }
 
-    /// Draws the table at `rect` of `columns` and `cells`, scrolled down by `offset` pixels: only
-    /// the rows in view.
+    /// Draws the table at `rect` of `columns` and `cells`: only the rows in view, then their bar.
     pub(crate) fn draw<C: Cells + ?Sized>(
         &self,
         canvas: &mut Canvas,
         text: &Text,
         look: &Look,
-        (rect, offset): (Rect, i64),
+        rect: Rect,
         (columns, cells): (&[Column<'_>], &C),
     ) {
+        let (head, body, rows) = self.parts(look, rect, cells.rows());
         // The head stands across the same width as the rows: one lay of the columns for both.
-        let spans = ColumnHead::spans(columns, rect);
-        let (head, rows) = Self::parts(look, (rect, offset), cells.rows());
+        let spans = ColumnHead::spans(columns, head);
         self.head
             .draw_spans(canvas, (text, look), head, (columns, &spans));
         let before = paint::clip(canvas, rows.view);
@@ -376,6 +385,7 @@ impl Table {
             }
         }
         canvas.restore(before);
+        self.scroll.draw(canvas, look, body, rows.content());
     }
 }
 

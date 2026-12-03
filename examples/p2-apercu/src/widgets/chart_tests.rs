@@ -1145,9 +1145,8 @@ fn a_table_sorts_by_its_heads_chooses_opens_and_lets_go_of_columns_when_narrow()
     let mut table = Table::default();
     table.head.back_to_data = true;
     let wide = Rect::new(0, 0, 400, 200);
-    let play = |table: &mut Table, rect: Rect, event| {
-        table.event(event, &look, (rect, 0), (&COLUMNS, &Files))
-    };
+    let play =
+        |table: &mut Table, rect: Rect, event| table.event(event, &look, rect, (&COLUMNS, &Files));
     let size_head = (280.0, 10.0);
     let mut sorts = Vec::new();
     for _ in 0..3 {
@@ -1210,35 +1209,89 @@ impl Cells for OneFile {
     }
 }
 
+/// Ten rows of [`FILES`], over and over.
+struct TenFiles;
+
+impl Cells for TenFiles {
+    fn rows(&self) -> usize {
+        10
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        FILES[row % FILES.len()][column]
+    }
+}
+
 /// The wheel scrolls a table from its first row to its last seen at the foot of its view, its head
-/// standing over them: the table says how far, nobody works out its height for it.
+/// standing over them, to the fraction of a pixel a slow touchpad gives; its bar shows over the
+/// rows, in the room kept at their end, as every list that scrolls.
 #[test]
-fn a_table_scrolled_by_the_wheel_stops_at_its_first_row_and_at_its_last() {
+fn a_table_scrolls_by_the_wheel_between_its_first_row_and_its_last_and_shows_its_bar() {
     let look = Look::chart(1.0);
     // A view of the head and four rows, of ten rows.
-    let view = Rect::new(0, 0, 400, 5 * look.control);
+    let rect = Rect::new(0, 0, 400, 5 * look.control);
     let last = 10 * look.control - 4 * look.control;
-    assert_eq!(Table::scrolled(&look, (view, 0), 10, 1_000_000), last);
-    assert_eq!(Table::scrolled(&look, (view, last), 10, 1), last);
-    assert_eq!(Table::scrolled(&look, (view, 3), 10, 7), 10);
-    assert_eq!(Table::scrolled(&look, (view, 30), 10, -1_000_000), 0);
+    let over_rows = (50.0, (2 * look.control) as f32);
+    let mut table = Table::default();
+    let wheel = |table: &mut Table, down| {
+        let event = Event::Wheel(over_rows, down);
+        assert_eq!(
+            table.event(event, &look, rect, (&COLUMNS, &TenFiles)),
+            TableIntent::None
+        );
+        table.offset()
+    };
+    // A slow touchpad: less than a pixel each time, kept to the fraction.
+    for _ in 0..3 {
+        wheel(&mut table, 0.4);
+    }
+    assert_eq!(table.offset(), 1, "1.2 pixels scrolled");
+    assert_eq!(wheel(&mut table, 1_000_000.0), last);
+    assert_eq!(wheel(&mut table, 1.0), last);
+    assert_eq!(wheel(&mut table, -1_000_000.0), 0);
     // Fewer rows than the view holds: nothing to scroll.
-    assert_eq!(Table::scrolled(&look, (view, 0), 2, 50), 0);
+    let mut short = Table::default();
+    short.event(
+        Event::Wheel(over_rows, 50.0),
+        &look,
+        rect,
+        (&COLUMNS, &OneFile),
+    );
+    assert_eq!(short.offset(), 0);
+    // Its bar, at the end of the rows, in the room they leave.
+    let (text, ground) = (text(1.0), look.panel);
+    let mut drawn = canvas(400, rect.h as u32);
+    drawn.fill(0, 0, 400, rect.h, ground);
+    table.draw(&mut drawn, &text, &look, rect, (&COLUMNS, &TenFiles));
+    let thumb = (
+        rect.right() - look.scroll_inset - 2,
+        look.control + 2 * look.scroll_inset,
+    );
+    assert_ne!(drawn.pixel(thumb.0, thumb.1), Some(ground), "its thumb");
 }
 
 #[test]
 fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into_view() {
     let look = Look::chart(1.0);
     let mut table = Table::default();
-    // A view of the head and one row: the third row chosen lies below it.
+    // A view of the head and one row: the third row chosen by a key lies below it.
     let short = Rect::new(0, 0, 400, 2 * look.control);
-    table.chosen = Some(2);
-    assert_eq!(table.revealed(&look, (short, 0), 3), 2 * look.control);
+    table.chosen = Some(1);
+    assert_eq!(
+        table.event(
+            Event::Key(Key::Down, NONE),
+            &look,
+            short,
+            (&COLUMNS, &Files)
+        ),
+        TableIntent::Choose(2)
+    );
+    assert_eq!(table.offset(), 2 * look.control, "brought into view");
     assert_eq!(
         table.event(
             Event::Key(Key::Enter, NONE),
             &look,
-            (short, 0),
+            short,
             (&COLUMNS, &OneFile)
         ),
         TableIntent::None,
@@ -1249,7 +1302,7 @@ fn a_table_that_shrank_never_gives_a_row_past_its_end_and_brings_the_choice_into
         table.event(
             Event::Key(Key::Up, NONE),
             &look,
-            (short, 0),
+            short,
             (&COLUMNS, &OneFile)
         ),
         TableIntent::Choose(0)
@@ -1816,7 +1869,7 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
     let columns = columns_for(look);
     state
         .table
-        .draw(canvas, text, look, (table, 0), (&columns, &Files));
+        .draw(canvas, text, look, table, (&columns, &Files));
     let tree = Rect::new(left, table.bottom() + unit / 2, 10 * unit, unit);
     state.row.draw(canvas, (text, look), tree, &ROW, None);
     let asset = Rect::new(left, tree.bottom() + unit / 2, 14 * unit, unit);

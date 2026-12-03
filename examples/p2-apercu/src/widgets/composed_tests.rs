@@ -2578,13 +2578,11 @@ struct ManyFiles;
 fn the_row_chosen_of_a_table_keeps_a_point_clear_and_lifts_its_quiet_columns() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let rect = Rect::new(0, 0, 300, 4 * look.control);
-    let table = Table {
-        chosen: Some(0),
-        ..Table::default()
-    };
+    let mut table = Table::default();
+    table.chosen = Some(0);
     let mut canvas = canvas(300, 4 * look.control as u32);
     canvas.fill(0, 0, 300, 4 * look.control, look.panel);
-    table.draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
+    table.draw(&mut canvas, &text, &look, rect, (&HEADS, &ManyFiles));
     let top = look.control;
     assert_eq!(
         canvas.pixel(150, top + look.row_clear - 1),
@@ -2638,7 +2636,7 @@ fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
         canvas
     };
     let mut canvas = fresh();
-    Table::default().draw(&mut canvas, &text, &look, (rect, 0), (&HEADS, &ManyFiles));
+    Table::default().draw(&mut canvas, &text, &look, rect, (&HEADS, &ManyFiles));
     assert!(!spills(&canvas, rect, band, ground), "the table");
     let mut canvas = fresh();
     let tall = Rect::new(0, 0, 300, 3 * look.tile_row + look.tile_row / 2);
