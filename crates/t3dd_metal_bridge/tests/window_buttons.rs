@@ -84,7 +84,7 @@ mod apple {
     };
     use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
-    use winit::window::{Window, WindowAttributes, WindowId};
+    use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
     use super::fault_delay::FAULT_DELAY;
     use super::main_thread_runner::{self, Outcome, Ran, Test, check};
@@ -175,7 +175,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 37] = [
+    const TESTS: [Test<Body>; 39] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
@@ -320,6 +320,16 @@ mod apple {
             name: "full_screen_head_dropped_after_the_exit_puts_nothing_away",
             allocation: false,
             body: Body::WithSession(full_screen_head_dropped_after_the_exit_puts_nothing_away),
+        },
+        Test {
+            name: "full_screen_exit_asked_during_the_entry_is_kept",
+            allocation: false,
+            body: Body::WithSession(full_screen_exit_asked_during_the_entry_is_kept),
+        },
+        Test {
+            name: "leave_full_screen_never_enters",
+            allocation: false,
+            body: Body::WithSession(leave_full_screen_never_enters),
         },
         Test {
             name: "window_closed_by_the_loop_destroyed_and_freed",
@@ -687,6 +697,22 @@ mod apple {
             self.turn_calling(|| {})
         }
 
+        /// `leave_full_screen` on `handle`, called once inside the loop, at the wait of one turn:
+        /// its answer.
+        fn leave_once(
+            &mut self,
+            handle: &WindowHandle<'_>,
+        ) -> Result<Result<bool, BridgeError>, String> {
+            let main = self.main;
+            let mut answer = None;
+            self.turn_calling(|| {
+                if answer.is_none() {
+                    answer = Some(leave_full_screen(handle, main));
+                }
+            })?;
+            answer.ok_or_else(|| "the loop never reached its wait".to_owned())
+        }
+
         /// One slice of the loop of events, `call` run inside it, at its wait, after the windows
         /// are handled ([`Calling`]): where a service calls the bridge from.
         fn turn_calling(&mut self, call: impl FnMut()) -> Result<(), String> {
@@ -1024,19 +1050,21 @@ mod apple {
             exit: Exit,
             before_giving_back: &mut dyn FnMut(),
         ) -> Result<ExitSeen, String> {
+            let start = Instant::now();
             match exit {
                 Exit::Click => {
                     let [_, _, zoom] = made_buttons(&made.appkit, seen(&made.appkit)?.side())?;
                     self.click(made, &zoom)?;
                 }
                 Exit::Toggle => self.windows.to_toggle_full_screen = Some(made.appkit.clone()),
-                Exit::Command => {}
+                Exit::Command => match self.leave_once(&handle_of(&made.window)?)? {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Err("leave_full_screen sent nothing: not in full screen".to_owned());
+                    }
+                    Err(error) => return Err(format!("leave_full_screen refused: {error}")),
+                },
             }
-            let handle = handle_of(&made.window)?;
-            let main = self.main;
-            let mut command = exit == Exit::Command;
-            let mut commanded = None;
-            let start = Instant::now();
             let mut exit_seen = ExitSeen::default();
             let mut events = self.windows.layout_events;
             let mut last_frame = made.appkit.frame();
@@ -1050,19 +1078,7 @@ mod apple {
                         format!("never settled: the exit by {exit:?}")
                     });
                 }
-                self.turn_calling(|| {
-                    if command {
-                        command = false;
-                        commanded = Some(leave_full_screen(&handle, main));
-                    }
-                })?;
-                match commanded.take() {
-                    None | Some(Ok(true)) => {}
-                    Some(Ok(false)) => {
-                        return Err("leave_full_screen sent nothing: not in full screen".to_owned());
-                    }
-                    Some(Err(error)) => return Err(format!("leave_full_screen refused: {error}")),
-                }
+                self.turn()?;
                 turn += 1;
                 let now = start.elapsed();
                 let winit_full = made.window.fullscreen().is_some();
@@ -3258,6 +3274,183 @@ mod apple {
         check(still_shown, || {
             "the drop of the head took the window of the bar off the screen".to_owned()
         })?;
+        Ok(Outcome::Passed)
+    }
+
+    /// presentation.md 16.17 (f) 8: an exit asked during an entry is kept, then done. For each
+    /// start ([`Start`]): the entry asked by `set_fullscreen(Some(Borderless(None)))`, as the
+    /// command does, inside the loop; at the first turn that follows, an exit asked; the binary,
+    /// as the caller, keeps it while the window is in the transition (winit says full screen, the
+    /// mask not yet) and sends it by `leave_full_screen` at the first turn winit and the mask both
+    /// say full screen ((d), « Une sortie demandée pendant une transition »); a kept request is
+    /// served without sending if winit says the window out first. Red if the window is not out of
+    /// the full screen (the « out » of winit, then the frame still for
+    /// [`FULL_SCREEN_STILL_TURNS`] turns) within [`FULL_SCREEN_SETTLE_LIMIT`] (if AppKit ignored
+    /// the exit sent, the stop of 16.17 (h) (9)), if `leave_full_screen` is called in the
+    /// transition, or if more than one request is kept or sent. Notes: the turn the mask took the
+    /// full screen, the turn of each sending and its answer, the turn of the « out ».
+    fn full_screen_exit_asked_during_the_entry_is_kept(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let mut faults = Vec::new();
+        for start in [Start::Smaller, Start::Maximized] {
+            if let Err(fault) = exit_kept_case(session, start) {
+                faults.push(format!("{start:?}: {fault}"));
+            }
+        }
+        check(faults.is_empty(), || faults.join("; "))?;
+        Ok(Outcome::Passed)
+    }
+
+    /// One case of [`full_screen_exit_asked_during_the_entry_is_kept`]; the window taken out of
+    /// the full screen whatever failed.
+    fn exit_kept_case(session: &mut Session, start: Start) -> Result<(), String> {
+        let made = session.started(start)?;
+        let handle = handle_of(&made.window)?;
+        let main = session.main;
+        let mut caller = KeptExit::default();
+        let begun = Instant::now();
+        let mut last_frame = made.appkit.frame();
+        let mut still = 0;
+        let mut settled = Ok(());
+        while still < FULL_SCREEN_STILL_TURNS {
+            if begun.elapsed() > FULL_SCREEN_SETTLE_LIMIT {
+                settled = Err(if caller.out.is_none() {
+                    "never: the exit asked during the entry (if AppKit ignored the exit sent, the \
+                     stop (h) (9))"
+                } else {
+                    "never settled: the exit asked during the entry"
+                });
+                break;
+            }
+            session.turn_calling(|| caller.turn(&made, &handle, main))?;
+            let frame = made.appkit.frame();
+            still = if caller.out.is_some() && frame == last_frame {
+                still + 1
+            } else {
+                0
+            };
+            last_frame = frame;
+        }
+        let out = session.full_screen(&made, false);
+        println!(
+            "    note: {start:?}: the mask took the full screen at turn {:?}; sent (turn, in the \
+             transition, answer) {:?}; the « out » of winit at turn {:?}; requests kept {}",
+            caller.mask_took, caller.sent, caller.out, caller.kept
+        );
+        settled?;
+        out?;
+        let in_transition: Vec<u32> = caller
+            .sent
+            .iter()
+            .filter(|(_, in_transition, _)| *in_transition)
+            .map(|(turn, _, _)| *turn)
+            .collect();
+        check(in_transition.is_empty(), || {
+            format!("leave_full_screen called in the transition, at the turns {in_transition:?}")
+        })?;
+        check(caller.kept <= 1 && caller.sent.len() <= 1, || {
+            format!(
+                "more than one request kept ({}) or sent ({})",
+                caller.kept,
+                caller.sent.len()
+            )
+        })
+    }
+
+    /// The caller of [`full_screen_exit_asked_during_the_entry_is_kept`], at the wait of each turn
+    /// of the loop, as a service: the entry asked at the first turn, the exit at the second, kept
+    /// through the transition and sent once winit and the mask both say full screen.
+    #[derive(Debug, Default)]
+    struct KeptExit {
+        /// The turns run.
+        turn: u32,
+        /// Winit has said the window in full screen.
+        was_full: bool,
+        /// An exit asked and kept, not yet sent nor served.
+        pending: bool,
+        /// The requests kept.
+        kept: u32,
+        /// Each sending: its turn, whether that turn was in the transition, the answer.
+        sent: Vec<(u32, bool, Result<bool, BridgeError>)>,
+        /// The turn the mask took the full screen.
+        mask_took: Option<u32>,
+        /// The « out » of winit: the turn it said the window out after saying it in.
+        out: Option<u32>,
+    }
+
+    impl KeptExit {
+        /// One turn of the caller: the state of winit and the mask read, then what it asks.
+        fn turn(&mut self, made: &Made, handle: &WindowHandle<'_>, main: MainThreadMarker) {
+            self.turn += 1;
+            if self.turn == 1 {
+                made.window
+                    .set_fullscreen(Some(Fullscreen::Borderless(None)));
+                return;
+            }
+            let winit_full = made.window.fullscreen().is_some();
+            let mask_full = in_full_screen(&made.appkit);
+            self.was_full |= winit_full;
+            if mask_full && self.mask_took.is_none() {
+                self.mask_took = Some(self.turn);
+            }
+            if self.was_full && !winit_full && self.out.is_none() {
+                self.out = Some(self.turn);
+            }
+            let in_transition = winit_full && !mask_full;
+            if self.turn == 2 && !self.pending {
+                self.pending = true;
+                self.kept += 1;
+            }
+            if self.pending && winit_full && mask_full {
+                self.pending = false;
+                self.sent
+                    .push((self.turn, in_transition, leave_full_screen(handle, main)));
+            } else if self.pending && self.was_full && !winit_full {
+                self.pending = false;
+            }
+        }
+    }
+
+    /// presentation.md 16.17 (f) 9, its part on the real AppKit: `leave_full_screen` never enters
+    /// the full screen. Out of it, it answers `false`, and after [`FULL_SCREEN_STILL_TURNS`] turns
+    /// neither the mask nor winit says the window in full screen; in it, it answers `true`, and
+    /// the window leaves it (winit and the mask out within [`FULL_SCREEN_SETTLE_LIMIT`]). Each call
+    /// inside the loop. The window taken out of the full screen whatever failed.
+    fn leave_full_screen_never_enters(session: &mut Session) -> Ran {
+        if !session.shown {
+            return Ok(Outcome::Skipped(NEEDS_SHOWN));
+        }
+        let made = session.started(Start::Smaller)?;
+        let handle = handle_of(&made.window)?;
+        let out_of_it = session.leave_once(&handle);
+        let waited = session.still_for(&made.appkit, FULL_SCREEN_STILL_TURNS);
+        let entered = in_full_screen(&made.appkit) || made.window.fullscreen().is_some();
+        let back = session.full_screen(&made, false);
+        println!("    note: out of the full screen: {out_of_it:?}, entered {entered}");
+        check(matches!(out_of_it, Ok(Ok(false))), || {
+            format!("out of the full screen, {out_of_it:?} where false was due")
+        })?;
+        check(!entered, || {
+            "leave_full_screen took the window into the full screen".to_owned()
+        })?;
+        waited?;
+        back?;
+        session.full_screen(&made, true)?;
+        let in_it = session.leave_once(&handle);
+        let left = session.until_within(
+            "the exit by leave_full_screen",
+            FULL_SCREEN_SETTLE_LIMIT,
+            |_| made.window.fullscreen().is_none() && !in_full_screen(&made.appkit),
+        );
+        let back = session.full_screen(&made, false);
+        println!("    note: in the full screen: {in_it:?}");
+        check(matches!(in_it, Ok(Ok(true))), || {
+            format!("in the full screen, {in_it:?} where true was due")
+        })?;
+        left?;
+        back?;
         Ok(Outcome::Passed)
     }
 
