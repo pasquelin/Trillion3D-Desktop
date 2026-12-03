@@ -1842,7 +1842,8 @@ pub(crate) const fn panel_title(panel: PanelId) -> Label {
 enum KeyMatch {
     /// A key of this name, under any layout of the keyboard.
     Named(NamedKey),
-    /// A key that gives this sign, under the layout of the keyboard.
+    /// A key that gives this sign, under the layout of the keyboard, without Command, Control
+    /// nor Option (Shift may be what types it): a chord of those is another shortcut.
     Sign(&'static str),
     /// The key at this place of the keyboard, without Command, Control nor Option: a chord of
     /// those is another shortcut.
@@ -1859,15 +1860,13 @@ impl KeyMatch {
     /// Whether the key `logical`, at `physical`, pressed with `modifiers`, is this one.
     fn matches(self, logical: &Key, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
         let command = modifiers.super_key();
+        let chord = command || modifiers.control_key() || modifiers.alt_key();
         match self {
             Self::Named(name) => *logical == Key::Named(name),
-            Self::Sign(sign) => matches!(logical, Key::Character(text) if text.as_str() == sign),
-            Self::Place(code) => {
-                !command
-                    && !modifiers.control_key()
-                    && !modifiers.alt_key()
-                    && physical == PhysicalKey::Code(code)
+            Self::Sign(sign) => {
+                !chord && matches!(logical, Key::Character(text) if text.as_str() == sign)
             }
+            Self::Place(code) => !chord && physical == PhysicalKey::Code(code),
             Self::CommandPlace(code) => {
                 command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
@@ -1875,11 +1874,7 @@ impl KeyMatch {
                 command && modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
             Self::ShiftPlace(code) => {
-                modifiers.shift_key()
-                    && !command
-                    && !modifiers.control_key()
-                    && !modifiers.alt_key()
-                    && physical == PhysicalKey::Code(code)
+                modifiers.shift_key() && !chord && physical == PhysicalKey::Code(code)
             }
         }
     }
@@ -2483,6 +2478,37 @@ mod tests {
             key_action(&z, z_place, none),
             Some(Action::Camera(0.0, 0.0, KEY_STEPS))
         );
+    }
+
+    /// A sign that makes more or fewer boxes plays alone or with Shift; with Command, Control or
+    /// Option it is another shortcut (the zoom of an application), never a world made again.
+    #[test]
+    fn a_sign_held_with_command_control_or_option_makes_no_world() {
+        let sign = |text: &str, code| (Key::Character(text.into()), PhysicalKey::Code(code));
+        let (minus, minus_place) = sign("-", KeyCode::Minus);
+        let (plus, plus_place) = sign("+", KeyCode::Equal);
+        let (equal, equal_place) = sign("=", KeyCode::Equal);
+        assert_eq!(
+            key_action(&minus, minus_place, ModifiersState::empty()),
+            Some(Action::FewerBoxes)
+        );
+        assert_eq!(
+            key_action(&plus, plus_place, ModifiersState::SHIFT),
+            Some(Action::MoreBoxes)
+        );
+        for held in [
+            ModifiersState::SUPER,
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+        ] {
+            assert_eq!(key_action(&minus, minus_place, held), None, "{held:?}");
+            assert_eq!(key_action(&equal, equal_place, held), None, "{held:?}");
+            assert_eq!(
+                key_action(&plus, plus_place, held | ModifiersState::SHIFT),
+                None,
+                "{held:?}"
+            );
+        }
     }
 
     /// The menu of a row of the tree writes a shortcut beside each line: those of its live lines
