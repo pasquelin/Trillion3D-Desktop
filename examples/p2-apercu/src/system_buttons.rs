@@ -388,8 +388,9 @@ enum Answer {
     Unplaced(bool),
     /// In full screen, the head held: the rectangle of the three, the detached bar, the band.
     Held([f64; 4], BarState, Band),
-    /// In full screen, the head not held: whatever the call wrote is undone.
-    Unheld,
+    /// In full screen, the head not held, and why (the window's own buttons let go by the system
+    /// among the reasons): whatever the call wrote is undone.
+    Unheld(UnheldWhy),
     /// The call failed: the editor goes on, the buttons stay where they are.
     Failed(&'static str),
 }
@@ -571,9 +572,9 @@ impl Follow {
                 self.bar_hidden = bar == BarState::Hidden;
                 Answer::Held(group_pt, bar, self.band)
             }
-            Ok(HeadAnswer::Unheld { .. }) => {
+            Ok(HeadAnswer::Unheld { why }) => {
                 self.held_out = Some(scale);
-                Answer::Unheld
+                Answer::Unheld(why)
             }
             Ok(HeadAnswer::NotFullScreen | HeadAnswer::NoButtons) => Answer::None,
             Err(code) => {
@@ -1165,6 +1166,7 @@ mod tests {
         bar: Option<BarState>,
         refuse: bool,
         no_buttons: bool,
+        unheld: Option<UnheldWhy>,
         places: usize,
         holds: Vec<SystemButtonsRow>,
         releases: usize,
@@ -1223,6 +1225,9 @@ mod tests {
             }
             if self.no_buttons {
                 return Ok(HeadAnswer::NoButtons);
+            }
+            if let Some(why) = self.unheld {
+                return Ok(HeadAnswer::Unheld { why });
             }
             self.holding = true;
             Ok(HeadAnswer::Held {
@@ -1447,6 +1452,35 @@ mod tests {
         assert_eq!(bridge.holds.len(), 1);
         refused.moment(&mut bridge, 1.0, &mut events);
         assert_eq!(bridge.holds.len(), 2, "a new row");
+    }
+
+    /// In full screen, a head held then not held because the system let the window's own buttons
+    /// go (16.16 (a), the original buttons kept by the head): the head given back, no band kept,
+    /// the answer told with its reason, nothing asked again at that row; asked at a new one.
+    #[test]
+    fn a_head_unheld_for_the_window_buttons_gone_is_given_back_and_told_with_its_reason() {
+        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            ..Double::default()
+        };
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert!(follow.held && follow.band().pt > 0.0);
+        bridge.unheld = Some(UnheldWhy::SystemButtonsGone);
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(
+            follow.told,
+            Some(Answer::Unheld(UnheldWhy::SystemButtonsGone))
+        );
+        assert!(!follow.held && !bridge.holding, "the head given back");
+        assert_eq!(bridge.releases, 1);
+        assert_eq!(follow.band(), Band::NONE);
+        let holds = bridge.holds.len();
+        follow.moment(&mut bridge, 2.0, &mut events);
+        assert_eq!(bridge.holds.len(), holds, "not asked again at that row");
+        follow.moment(&mut bridge, 1.0, &mut events);
+        assert_eq!(bridge.holds.len(), holds + 1, "asked at a new row");
     }
 
     /// In full screen, the system answering « no buttons » (its animation going on): no band kept,
