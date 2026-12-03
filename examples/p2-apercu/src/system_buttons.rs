@@ -789,10 +789,10 @@ impl Follow {
         self.last_bar_pt = self.band.and_then(|band| band.bar_pt).or(self.last_bar_pt);
         self.asked_band = self.band;
         // The buttons AppKit makes for the full screen are moved by the inset the maintainer
-        // chose, they alone and to the starting side only (in full screen their top stays on the line, « en full screen top +4 »): the real ones of the window keep the line of the header.
+        // chose, they alone: the real ones of the window keep the line of the header.
         let line = row(scale, self.left_pt);
         let moved = SystemButtonsRow {
-            top_pt: line.top_pt + band_height(self.band),
+            top_pt: line.top_pt + band_height(self.band) + theme::SYSTEM_BUTTONS_INSET,
             left_pt: line.left_pt + theme::SYSTEM_BUTTONS_INSET,
             ..line
         };
@@ -1355,7 +1355,7 @@ mod tests {
         assert_eq!(off.band(), None);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(row(2.0, off.left_pt).top_pt)
+            Some(row(2.0, off.left_pt).top_pt + theme::SYSTEM_BUTTONS_INSET)
         );
     }
 
@@ -1748,7 +1748,7 @@ mod tests {
         let line = row(2.0, follow.left_pt);
         assert_eq!(
             bridge.holds.last().map(|row| row.top_pt),
-            Some(line.top_pt + 37.0)
+            Some(line.top_pt + 37.0 + theme::SYSTEM_BUTTONS_INSET)
         );
         assert_eq!(
             follow.band().map(|band| band.source),
