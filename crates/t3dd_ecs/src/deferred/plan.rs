@@ -877,7 +877,9 @@ impl Planner<'_> {
             }
             // Every record of the round counted, with those refused when they were written.
             for lane in &writer.lanes {
-                if let Ok(log) = lane.log.try_borrow() {
+                if let Ok(log) = lane.log.try_borrow()
+                    && log.refused > 0
+                {
                     self.refused_n(log.refused);
                 }
             }
