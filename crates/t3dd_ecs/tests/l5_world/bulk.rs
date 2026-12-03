@@ -265,9 +265,10 @@ fn bulk_filter_reads_every_term_outside_the_archetypes() -> Outcome {
 }
 
 #[test]
-fn bulk_passes_archetypes_without_rows() -> Outcome {
+fn bulk_destroy_neither_takes_nor_empties_an_archetype_without_rows() -> Outcome {
     let (mut world, census, writer) = heavy_and_light(10, 10)?;
-    // A heavy archetype left without a row.
+    // A heavy archetype left without a row: the filter matches it, but it is not taken, so
+    // that only the archetype that holds the heavy rows is emptied at once.
     let frozen = world.create_now(&mut Bundle {
         heavy: Some(Heavy::default()),
         frozen: Some(Frozen),
