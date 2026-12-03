@@ -79,17 +79,6 @@ fn texture_content(device: &GpuDevice, texture: TextureId) -> Vec<u8> {
     content_of(device, HandleWord::of(HandleKind::Texture, texture.raw()))
 }
 
-/// The texel at the corner of the first level of the first layer of `texture`.
-fn origin(texture: TextureId) -> TextureRegion {
-    TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
-    }
-}
-
 /// The whole of `buffer`, `bytes` long.
 fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
     BufferRange {
@@ -311,7 +300,7 @@ fn a_texture_copy_follows_the_shape_its_creation_gave() {
     // Rows of 16 bytes in the buffer read back, 12 of texels each.
     let target = buffer(&device, 32);
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
-    let at_origin = origin(texture);
+    let at_origin = TextureRegion::corner(texture);
     let copy = tape(&device, |pass| {
         let from = pass
             .upload(texels.len(), &mut |bytes| {
@@ -353,7 +342,7 @@ fn a_transient_target_lives_through_its_pass() {
     let texture = device
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a transient texture: {error}"));
-    let target = origin(texture);
+    let target = TextureRegion::corner(texture);
     let pass = |load, store| {
         let colors = [ColorAttachment {
             target,
@@ -405,7 +394,7 @@ fn indirect_batch_count_from_gpu() {
         )
         .unwrap_or_else(|error| panic!("a target: {error}"));
     let colors = [ColorAttachment {
-        target: origin(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::DontCare,
         store: StoreAction::DontCare,
     }];
@@ -638,7 +627,7 @@ fn a_pass_whose_target_is_released_after_encoding_clears_none() {
     };
     let (kept, released) = (target(), target());
     let clear = |texture| ColorAttachment {
-        target: origin(texture),
+        target: TextureRegion::corner(texture),
         load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
         store: StoreAction::Store,
     };
@@ -745,7 +734,7 @@ fn a_multisampled_target_is_a_path_the_reference_blocks() {
         )
         .unwrap_or_else(|error| panic!("a multisampled target: {error}"));
     let colors = [ColorAttachment {
-        target: origin(target),
+        target: TextureRegion::corner(target),
         load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
         store: StoreAction::Store,
     }];
@@ -885,13 +874,13 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
                     range: from,
                     row_bytes: 16,
                 },
-                to: origin(sealed),
+                to: TextureRegion::corner(sealed),
                 extent: [4, 1],
             });
         }),
         tape(&device, |pass| {
             pass.copy_texture(&TextureCopy::TextureToBuffer {
-                from: origin(unreadable),
+                from: TextureRegion::corner(unreadable),
                 to: BufferTexels {
                     range: whole(target, 16),
                     row_bytes: 16,
@@ -946,7 +935,7 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
-    let from = origin(texture);
+    let from = TextureRegion::corner(texture);
     let align = device.upload_align();
     let row = 12_u64.next_multiple_of(align);
     // A case holds the rows of the wider format too: the read declared wrong is recorded.
@@ -1896,7 +1885,7 @@ fn usage_mismatch_is_refused() {
     let attached = |usage| {
         let texture = texture(&device, usage);
         let colors = [ColorAttachment {
-            target: origin(texture),
+            target: TextureRegion::corner(texture),
             load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
             store: StoreAction::Store,
         }];
@@ -1987,7 +1976,7 @@ fn usage_mismatch_is_refused() {
 fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
     let target = texture(device, TextureUsage::RENDER_TARGET);
     let colors = [ColorAttachment {
-        target: origin(target),
+        target: TextureRegion::corner(target),
         load: LoadAction::DontCare,
         store: StoreAction::DontCare,
     }];

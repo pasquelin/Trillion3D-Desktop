@@ -2550,13 +2550,7 @@ pub(crate) mod tests {
                 range,
                 row_bytes: 12,
             },
-            to: TextureRegion {
-                texture,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            to: TextureRegion::corner(texture),
             extent: [3, 2],
         });
         let tape = pass

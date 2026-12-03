@@ -1910,13 +1910,7 @@ pub(crate) mod tests {
             )
             .unwrap_or_else(|error| panic!("a target: {error}"));
         let colors = [ColorAttachment {
-            target: TextureRegion {
-                texture,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            target: TextureRegion::corner(texture),
             load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
             store: StoreAction::Store,
         }];

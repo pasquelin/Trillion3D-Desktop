@@ -1,16 +1,14 @@
 //! The cases of copies, fills, clears and uploads.
 
 use crate::conformance::cuts::{AFTER_COLOUR, AFTER_COPY, layout};
-use crate::conformance::{
-    CaseFailure, CaseOutcome, Stage, corner, every_word_is, footprint, holds, whole,
-};
+use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
 use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::tape::cut::Layout;
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferTexels, ColorAttachment, LoadAction, RenderPassDesc,
-    StoreAction, TextureCopy,
+    StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::recorder::PassRecorder;
 
@@ -136,7 +134,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
         place[..each.len()].copy_from_slice(each);
     }
     let source = ReadSource::Texture {
-        from: corner(to),
+        from: TextureRegion::corner(to),
         extent: TEXTURE_EXTENT,
         format,
     };
@@ -151,7 +149,7 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
                 range,
                 row_bytes: u32::try_from(pitch).unwrap_or(u32::MAX),
             },
-            to: corner(from),
+            to: TextureRegion::corner(from),
             extent: TEXTURE_EXTENT,
         });
         pass.cuts(&[
@@ -159,8 +157,8 @@ pub(super) fn texture_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFai
             layout(from, Layout::CopyDestination, Layout::CopySource),
         ]);
         pass.copy_texture(&TextureCopy::TextureToTexture {
-            from: corner(from),
-            to: corner(to),
+            from: TextureRegion::corner(from),
+            to: TextureRegion::corner(to),
             extent: TEXTURE_EXTENT,
         });
         pass.cuts(&[
@@ -227,7 +225,7 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
         TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
     )?;
     let colors = [ColorAttachment {
-        target: corner(target),
+        target: TextureRegion::corner(target),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::Store,
     }];
@@ -244,7 +242,7 @@ pub(super) fn texture_clear(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
     })?;
     let clear = stage.render(&pass, |_| {})?;
     let source = ReadSource::Texture {
-        from: corner(target),
+        from: TextureRegion::corner(target),
         extent: CLEARED_EXTENT,
         format,
     };

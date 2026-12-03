@@ -319,6 +319,17 @@ pub struct TextureRegion {
 }
 
 impl TextureRegion {
+    /// The corner of the first level of the first layer of `texture`.
+    pub const fn corner(texture: TextureId) -> Self {
+        Self {
+            texture,
+            mip: 0,
+            layer: 0,
+            x: 0,
+            y: 0,
+        }
+    }
+
     /// Its handle word and its place, `[mip, layer, x, y]`.
     const fn place(&self) -> (HandleWord, [u32; PLACE_FIELDS]) {
         (

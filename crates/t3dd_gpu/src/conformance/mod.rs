@@ -49,7 +49,7 @@ use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceDevice};
 use crate::system::GpuSystem;
-use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, RenderPassDesc, TextureRegion};
+use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, RenderPassDesc};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRecorder, PassRegion};
 
 /// A case of the suite.
@@ -667,17 +667,6 @@ const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
         buffer: BufferRef::Buffer(buffer),
         offset: 0,
         bytes,
-    }
-}
-
-/// The corner of the first level and layer of `texture`.
-const fn corner(texture: TextureId) -> TextureRegion {
-    TextureRegion {
-        texture,
-        mip: 0,
-        layer: 0,
-        x: 0,
-        y: 0,
     }
 }
 

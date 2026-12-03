@@ -68,13 +68,7 @@ pub(crate) fn texture_sent(
             range,
             row_bytes: width * 4,
         },
-        to: TextureRegion {
-            texture,
-            mip: 0,
-            layer: 0,
-            x: 0,
-            y: 0,
-        },
+        to: TextureRegion::corner(texture),
         extent: [width, height],
     });
     let tape = pass

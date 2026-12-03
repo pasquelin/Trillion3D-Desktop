@@ -3,16 +3,14 @@
 
 use crate::backend::submit::SkipReason;
 use crate::conformance::cuts::{AFTER_COPY, layout};
-use crate::conformance::{
-    CaseFailure, CaseOutcome, Stage, corner, every_word_is, footprint, holds, whole,
-};
+use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::tape::format::{
-    ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction,
+    ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
 use crate::tape::recorder::CommandTape;
 
@@ -66,7 +64,7 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         TextureUsage::RENDER_TARGET,
     )?;
     let colors = [ColorAttachment {
-        target: corner(target),
+        target: TextureRegion::corner(target),
         load: LoadAction::Clear(CLEAR_COLOUR),
         store: StoreAction::DontCare,
     }];

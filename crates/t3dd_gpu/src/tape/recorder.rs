@@ -1871,13 +1871,7 @@ mod tests {
         );
         // A pass that stores it: skipped and counted at its encoding, nothing recorded.
         let colors = [ColorAttachment {
-            target: TextureRegion {
-                texture: made,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            target: TextureRegion::corner(made),
             load: LoadAction::DontCare,
             store: StoreAction::Store,
         }];
@@ -1943,13 +1937,7 @@ mod tests {
             .create_texture(&desc, None)
             .unwrap_or_else(|error| panic!("a target: {error}"));
         let color = ColorAttachment {
-            target: TextureRegion {
-                texture: target,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            target: TextureRegion::corner(target),
             load: LoadAction::DontCare,
             store: StoreAction::Store,
         };
@@ -2084,13 +2072,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("a target: {error}"));
         let colors = [crate::tape::format::ColorAttachment {
-            target: crate::tape::format::TextureRegion {
-                texture: target,
-                mip: 0,
-                layer: 0,
-                x: 0,
-                y: 0,
-            },
+            target: crate::tape::format::TextureRegion::corner(target),
             load: crate::tape::format::LoadAction::DontCare,
             store: crate::tape::format::StoreAction::DontCare,
         }];
