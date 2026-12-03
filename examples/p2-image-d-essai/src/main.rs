@@ -78,11 +78,6 @@ const DEFAULT_FILE: &str = "captures/test-pattern.png";
 /// nothing in it, and two launches, or two people sharing the temporary folder, never write
 /// into the same folder.
 const DEFAULT_PROJECT: &str = "p2-image-d-essai-capture";
-
-/// The folder of the project of this launch when `--project` is not given.
-fn default_project() -> PathBuf {
-    std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id()))
-}
 /// Fixed (structure): the default bound of each wait, in milliseconds, under the default of
 /// `gpu.wait.max_ms`.
 const DEFAULT_WAIT_MS: u64 = 5_000;
@@ -171,6 +166,11 @@ of the process> in the temporary folder of the system)\n  \
 (default: 8)\n  \
 --look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: 1)\n  \
 --prepare-warn-ms <ms>   past this, a preparation is said slow in the journal (default: 100)";
+
+/// The folder of the project of this launch when `--project` is not given.
+fn default_project() -> PathBuf {
+    std::env::temp_dir().join(format!("{DEFAULT_PROJECT}-{}", std::process::id()))
+}
 
 /// `value`, the number `option` takes, read.
 fn number_of<T: core::str::FromStr>(option: &str, value: &str) -> Result<T, String> {
