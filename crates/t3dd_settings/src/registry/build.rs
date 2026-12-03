@@ -1248,6 +1248,8 @@ impl SettingsRegistry {
             },
             message: Box::from(self.name(key)),
             key: Some(key),
+            element: None,
+            further: Vec::new(),
         }
     }
 

@@ -172,6 +172,8 @@ pub fn parse_player_file(
                 at: FilePosition { line: 1, column: 1 },
                 message: Box::from(TOO_NEW),
                 key: None,
+                element: None,
+                further: Vec::new(),
             });
             kept.too_new = true;
             return (parsed, kept);
@@ -432,11 +434,13 @@ impl Reading<'_, '_> {
             is_empty_table: false,
             emit: &emit,
         };
-        let mut errors = Vec::new();
-        match self
-            .values
-            .read(setting, &syntax, &mut errors, self.own.max_list_items)
-        {
+        let before = parsed.errors.len();
+        match self.values.read(
+            setting,
+            &syntax,
+            (&mut parsed.errors, self.lines),
+            self.own.max_list_items,
+        ) {
             Some(entry) => {
                 parsed.values.push(FileEntry {
                     key: setting,
@@ -448,15 +452,10 @@ impl Reading<'_, '_> {
                 }
             }
             None => {
-                let code = errors.first().map_or(codes::WRONG_TYPE, |error| error.code);
-                for error in errors {
-                    parsed.errors.push(self.lines.entry_error(
-                        setting,
-                        error.code,
-                        error.span,
-                        error.message,
-                    ));
-                }
+                let code = parsed
+                    .errors
+                    .get(before)
+                    .map_or(codes::WRONG_TYPE, |error| error.code);
                 keep(KeptReason::Refused(code), Some(setting));
             }
         }

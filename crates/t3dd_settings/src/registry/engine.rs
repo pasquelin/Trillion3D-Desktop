@@ -1111,6 +1111,8 @@ impl SettingsRegistry {
                 at,
                 message: message.into_boxed_str(),
                 key: Some(key),
+                element: None,
+                further: Vec::new(),
             },
         ));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
@@ -1278,6 +1280,8 @@ impl SettingsRegistry {
                 )
                 .into_boxed_str(),
                 key: Some(key),
+                element: None,
+                further: Vec::new(),
             },
         ));
         Some(Removed {
@@ -2672,6 +2676,8 @@ impl SettingsRegistry {
                     at: Default::default(),
                     message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
                     key: None,
+                    element: None,
+                    further: Vec::new(),
                 });
             }
             None => {}
@@ -2782,6 +2788,8 @@ impl SettingsRegistry {
                     at: place,
                     message: Box::from(self.name(key)),
                     key: Some(key),
+                    element: None,
+                    further: Vec::new(),
                 }),
                 None => {
                     snapshot.values.swap(kept, at);
@@ -4220,6 +4228,8 @@ impl SettingsRegistry {
                         at: Default::default(),
                         message,
                         key: None,
+                        element: None,
+                        further: Vec::new(),
                     },
                 ));
             }

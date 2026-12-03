@@ -143,17 +143,18 @@ pub enum ValueEvent<'t> {
 
 impl ValueEvent<'_> {
     /// Whether the event opens a table or a list.
-    fn opens(self) -> bool {
+    pub fn opens(self) -> bool {
         matches!(self, Self::TableStart | Self::ListStart)
     }
 
     /// Whether the event closes a table or a list.
-    fn closes(self) -> bool {
+    pub fn closes(self) -> bool {
         matches!(self, Self::TableEnd | Self::ListEnd)
     }
 
-    /// Whether the event can begin a value.
-    fn begins_value(self) -> bool {
+    /// Whether the event can begin a value: what a caller that follows the events counts the
+    /// items of a list by.
+    pub fn begins_value(self) -> bool {
         !self.closes() && !matches!(self, Self::Key(_))
     }
 }

@@ -121,6 +121,7 @@ const FIRST_NOTE_LINE: u32 = 4;
 const NOTES_LINE: u32 = 3;
 
 /// The most items the cap of every list admits: the cap a launch reads at.
+#[cfg(feature = "author-files")]
 fn most_items() -> u32 {
     t3dd_settings::RegistrySettings::reading_at_launch().max_list_items
 }
@@ -176,6 +177,116 @@ fn a_long_setting_list_is_refused_at_its_cap_while_read() -> Result<(), String> 
     );
     assert!(read.settings.is_empty());
     Ok(())
+}
+
+/// The weights of a long list: as many items as there are faults to keep.
+#[cfg(feature = "author-files")]
+const WEIGHTS: usize = 1_000;
+
+/// A file of the author that gives `items` to the weights, one per line from the line
+/// `FIRST_NOTE_LINE`.
+#[cfg(feature = "author-files")]
+fn weights_file(items: &[&str]) -> String {
+    format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"pick.weights\" = [\n{}\n]\n",
+        items.join(",\n")
+    )
+}
+
+/// The file of the project `text` read, and the allocations its reading made.
+#[cfg(feature = "author-files")]
+fn read_counted(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, u64) {
+    let mut parsed = None;
+    let counted =
+        allocation_counter::measure(|| parsed = Some(crate::common::project(text, index)));
+    match parsed {
+        Some(parsed) => (parsed, counted.count_total),
+        None => panic!("the file is read"),
+    }
+}
+
+/// Each fault `error` keeps, its own then its further ones: its item and its place.
+#[cfg(feature = "author-files")]
+fn places(error: &t3dd_settings::FileError) -> Vec<(Option<u32>, u32, u32)> {
+    let mut all = vec![(error.element, error.at.line, error.at.column)];
+    all.extend(
+        error
+            .further
+            .iter()
+            .map(|fault| (Some(fault.rank), fault.at.line, fault.at.column)),
+    );
+    all
+}
+
+/// The lines a report writes of `error`: its own, then one per further fault.
+#[cfg(feature = "author-files")]
+fn report_lines(error: &t3dd_settings::FileError) -> Vec<String> {
+    let mut lines = vec![format!("line {}: {}", error.at.line, error.message)];
+    error.write_further(&mut |at, text| lines.push(format!("line {}: {text}", at.line)));
+    lines
+}
+
+#[cfg(feature = "author-files")]
+#[test]
+fn every_fault_of_a_long_list_keeps_its_place_without_a_text() {
+    let index = index_with_choices();
+    // The bound of the allocations: the room of the further faults doubling, a few more.
+    let bound = u64::from(WEIGHTS.ilog2()) + 4;
+    let (admitted, admitted_allocations) = read_counted(&weights_file(&["1"; WEIGHTS]), &index);
+    assert!(admitted.errors.is_empty(), "{:?}", admitted.errors);
+    // Every item past its bounds: one error, its further faults beside it.
+    let (refused, allocations) = read_counted(&weights_file(&["99"; WEIGHTS]), &index);
+    assert!(
+        allocations <= admitted_allocations + bound,
+        "{allocations} allocations, {admitted_allocations} for the list admitted"
+    );
+    let [error] = refused.errors.as_slice() else {
+        panic!("one error: {:?}", refused.errors.len());
+    };
+    // Each fault at the line and the column of its item, in the text.
+    let expected: Vec<_> = (0..WEIGHTS)
+        .map(|item| {
+            let rank = u32::try_from(item).unwrap_or(u32::MAX);
+            (Some(rank), FIRST_NOTE_LINE + rank, 1)
+        })
+        .collect();
+    assert_eq!(places(error), expected);
+    // The report writes a line per fault, each naming its item.
+    let lines = report_lines(error);
+    assert_eq!(lines.len(), WEIGHTS);
+    assert!(lines[0].contains("weights/0"), "{}", lines[0]);
+    for (item, line) in (0_u32..).zip(&lines).skip(1) {
+        assert!(
+            line.starts_with(&format!("line {}: item {item},", FIRST_NOTE_LINE + item)),
+            "{line}"
+        );
+    }
+    // A text and a number past its bounds, in turn: two sorts, an error each, the further
+    // faults of each beside it.
+    let items: Vec<_> = (0..WEIGHTS)
+        .map(|item| if item % 2 == 0 { "\"t\"" } else { "99" })
+        .collect();
+    let mixed = crate::common::project(&weights_file(&items), &index);
+    let kept: Vec<_> = mixed
+        .errors
+        .iter()
+        .map(|error| (error.code.to_string(), error.element, error.further.len()))
+        .collect();
+    let half = WEIGHTS / 2 - 1;
+    assert_eq!(
+        kept,
+        [
+            (String::from("setting.wrong_type"), Some(0), half),
+            (String::from("setting.out_of_range"), Some(1), half),
+        ]
+    );
+    // The text of the first fault of a sort names its item by its rank in the list given, the
+    // item refused before it counted.
+    assert!(
+        mixed.errors[1].message.contains("weights/1"),
+        "{}",
+        mixed.errors[1].message
+    );
 }
 
 /// The registry frozen with the file of the project `text`, and what its freeze reports.

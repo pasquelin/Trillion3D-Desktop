@@ -249,6 +249,8 @@ impl FileLimits {
             )
             .into_boxed_str(),
             key: None,
+            element: None,
+            further: Vec::new(),
         })
     }
 
@@ -397,7 +399,7 @@ fn unknown_name_message(index: &DeclIndex, own: &RegistrySettings, name: &str) -
 /// is no column. The readers ask the places in the order of the text: a cursor takes the count
 /// up where the last place left it, so that a text written on one line is read in a time
 /// linear in its size (amendment 15, point 1).
-struct LineIndex<'t> {
+pub(crate) struct LineIndex<'t> {
     text: &'t str,
     starts: Vec<usize>,
     /// The last place given: its byte, its line (the rank of its start) and its column.
@@ -499,6 +501,8 @@ impl<'t> LineIndex<'t> {
             at: self.at(span),
             message: message.into(),
             key: None,
+            element: None,
+            further: Vec::new(),
         }
     }
 

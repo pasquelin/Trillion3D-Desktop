@@ -16,7 +16,7 @@ use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
-use crate::file::{AUTO, exact_fact_integer, unknown_name_message};
+use crate::file::{AUTO, LineIndex, exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -282,7 +282,8 @@ fn read_set(
         emit: &emit,
     };
     let mut errors = Vec::new();
-    match values.read(key, &syntax, &mut errors, own.max_list_items) {
+    let lines = LineIndex::new(text);
+    match values.read(key, &syntax, (&mut errors, &lines), own.max_list_items) {
         Some(value) => Ok(CommandLineSetting {
             target: Box::from(target),
             value,

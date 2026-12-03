@@ -278,14 +278,14 @@ impl AuthorReading<'_, '_> {
             is_empty_table: node.is_empty_table(),
             emit: &emit,
         };
-        let mut errors = Vec::new();
         // A file of the author may raise the cap of every list itself, or be read before it
         // is resolved: read at the most it admits; the registry judges at the cap resolved.
-        let read = self.values.read(key, &syntax, &mut errors, LIST_ITEMS_MOST);
-        for error in errors {
-            self.entry_error(key, error.code, error.span, error.message);
-        }
-        read
+        self.values.read(
+            key,
+            &syntax,
+            (&mut self.errors, &self.lines),
+            LIST_ITEMS_MOST,
+        )
     }
 
     /// The setting `name`: its key, or why there is none (an entry of an absent module is
@@ -1032,6 +1032,8 @@ fn section_table<'d>(
                     )
                     .into_boxed_str(),
                     key: None,
+                    element: None,
+                    further: Vec::new(),
                 }));
             }
         }

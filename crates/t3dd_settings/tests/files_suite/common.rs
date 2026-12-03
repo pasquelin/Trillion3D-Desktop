@@ -172,6 +172,12 @@ pub struct PickSettings {
     #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
               sources = "project, user, session", writer = player)]
     pub notes: SettingList<String>,
+
+    /// Weights, numbers without a length of their own: each item has its bounds.
+    #[reflect(range(0..=9), unit = "count(items)")]
+    #[setting(default = SettingList::new(), machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub weights: SettingList<u32>,
 }
 
 /// A builder of the three sets and of the lists of choices.

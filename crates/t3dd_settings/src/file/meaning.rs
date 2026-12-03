@@ -7,7 +7,7 @@
 
 use core::fmt::Write as _;
 
-use t3dd_base::ErrorCode;
+use t3dd_base::{ErrorCode, FieldPath};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{
     Admitted, FieldDesc, NameRule, ReadError, Reflect, ReflectError, ReflectReader, TextSpan,
@@ -16,12 +16,12 @@ use t3dd_reflect::{
 
 use crate::codes;
 use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
-use crate::file::AUTO;
 use crate::file::text::{Plain, PlainVisitor};
+use crate::file::{AUTO, LineIndex};
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::LIST_ITEMS_MOST;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
-use crate::source::EntryValue;
+use crate::source::{ElementFault, EntryValue, FileError};
 use crate::value::SettingValue;
 
 /// The index a rank of a path or a slot of a key gives: a `u32` holds in a `usize` on every
@@ -63,6 +63,9 @@ pub(crate) struct ValueReader<'i> {
     /// address of its static declaration: no lookup by name. Each with the defaults of the
     /// host, untouched: a value read starts from them, never from the value read before.
     sets: FastMap<usize, ReadingSet>,
+    /// The sorts of the faults at items of the value being read, kept from one value to the
+    /// next so that reading allocates them once.
+    sorts: Vec<(FaultSort, usize)>,
 }
 
 /// A set made for the reading, and the defaults of the host it starts each value from.
@@ -76,6 +79,7 @@ impl<'i> ValueReader<'i> {
         Self {
             index,
             sets: FastMap::default(),
+            sorts: Vec::new(),
         }
     }
 
@@ -195,14 +199,39 @@ impl<'i> ValueReader<'i> {
         }
     }
 
-    /// Reads the value of `key` from `syntax`: the entry, or its errors, each at its place. A
-    /// list of the value is refused at its first item past `max_list_items`
-    /// (`setting.max_list_items`), while it is read.
+    /// Reads the value of `key` from `syntax`, a part of the text `lines` indexes: the entry,
+    /// or its errors, each at its place, in `errors`. A list of the value is refused at its first
+    /// item past `max_list_items` (`setting.max_list_items`), while it is read. The faults of a
+    /// list are kept compact: the first of each sort with its text, each further one of the same
+    /// sort as its item and its place, beside it (`FileError::further`), without a text.
     pub(crate) fn read(
         &mut self,
         key: SettingKey,
         syntax: &ValueSyntax<'_>,
-        errors: &mut Vec<ValueError>,
+        (errors, lines): (&mut Vec<FileError>, &LineIndex<'_>),
+        max_list_items: u32,
+    ) -> Option<EntryValue> {
+        let mut sorts = core::mem::take(&mut self.sorts);
+        sorts.clear();
+        let faults = Faults {
+            before: errors.len(),
+            errors,
+            sorts: &mut sorts,
+            lines,
+            key,
+            reading: None,
+        };
+        let read = self.read_into(key, syntax, faults, max_list_items);
+        self.sorts = sorts;
+        read
+    }
+
+    /// `read`, its faults kept by `faults`.
+    fn read_into(
+        &mut self,
+        key: SettingKey,
+        syntax: &ValueSyntax<'_>,
+        mut faults: Faults<'_, '_>,
         max_list_items: u32,
     ) -> Option<EntryValue> {
         let (set, field, decl) = self.locate(key)?;
@@ -215,7 +244,6 @@ impl<'i> ValueReader<'i> {
         let path = decl.path;
         self.start_from_default(set, field, slot)?;
         let target = self.set_of(set)?;
-        let before = errors.len();
         // The value read: the set, entered by the path of the field; for a setting per key,
         // the item of its key, entered directly.
         let (reflected, root_desc, prefix): (&mut dyn Reflect, &'static TypeDesc, &[u32]) =
@@ -227,7 +255,7 @@ impl<'i> ValueReader<'i> {
                 }
                 Some(slot) => {
                     let Some(item) = keyed_item(target, path, as_index(slot)) else {
-                        errors.push(ValueError {
+                        faults.push(ValueError {
                             code: codes::WRONG_TYPE,
                             span: syntax.span,
                             message: String::from("a setting per key without its list of keys"),
@@ -238,13 +266,27 @@ impl<'i> ValueReader<'i> {
                     (item, item_desc, &[])
                 }
             };
+        // The rank of an item of a list is the step of the path after the field.
+        let item_step = kind
+            .is_some_and(|kind| kind.shape == Shape::List)
+            .then_some(prefix.len());
+        faults.reading = Some(Reading {
+            root: root_desc,
+            kind,
+            cap: max_list_items,
+            item_step,
+        });
         let mut reader = ReflectReader::new(reflected, UnknownFields::Refuse, NameRule::Intern)
             .with_list_cap(max_list_items);
-        let cap = Some(max_list_items);
         let span = syntax.span;
+        let mut items = ItemCount::inside(item_step);
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
+            let item = items.meet(event);
             if let Err(error) = reader.push(event, at) {
-                errors.push(value_error(&error, root_desc, kind, cap));
+                faults.keep(&error, item);
+                while let Some(error) = reader.next_error() {
+                    faults.keep(&error, item);
+                }
             }
         };
         let mut desc = root_desc;
@@ -267,16 +309,17 @@ impl<'i> ValueReader<'i> {
             feed(ValueEvent::TableEnd, span);
         }
         drop(feed);
-        drain(&mut reader, errors, root_desc, kind, cap);
-        if let Err(error) = reader.finish() {
-            let mut error = value_error(&error, root_desc, kind, cap);
+        while let Some(error) = reader.next_error() {
+            faults.keep(&error, None);
+        }
+        if let Err(mut error) = reader.finish() {
             // A value left incomplete has no place of its own: the place of the value.
             if error.span == TextSpan::NONE {
                 error.span = span;
             }
-            errors.push(error);
+            faults.keep(&error, None);
         }
-        if errors.len() > before {
+        if let Some(first) = faults.first_mut() {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
             // and how it is written (amendment 19, point 45 (c)).
             // Not for a text, where `auto` is a text like another (point 48 (d)).
@@ -284,12 +327,13 @@ impl<'i> ValueReader<'i> {
                 && kind.is_some_and(|kind| {
                     kind.shape == Shape::Optional && kind.scalar != ScalarKind::Text
                 })
-                && let Some(error) = errors.get_mut(before)
             {
-                error.message.push_str(
-                    "; `auto` is the rule of a derived default, which this setting has not: its \
-                     empty value is written `{}` in a file of the author, `null` in JSON",
-                );
+                first.message = format!(
+                    "{}; `auto` is the rule of a derived default, which this setting has not: \
+                     its empty value is written `{{}}` in a file of the author, `null` in JSON",
+                    first.message
+                )
+                .into_boxed_str();
             }
             return None;
         }
@@ -300,7 +344,7 @@ impl<'i> ValueReader<'i> {
             && let Some(error) =
                 self.keyed_bounds((set, key, decl), (as_index(at), kind), span, root_desc)
         {
-            errors.push(error);
+            faults.push(error);
             self.start_from_default(set, field, slot);
             return None;
         }
@@ -382,16 +426,160 @@ impl core::fmt::Display for ListCapText {
     }
 }
 
-/// The further errors the reader holds after one it gave.
-fn drain(
-    reader: &mut ReflectReader<'_>,
-    errors: &mut Vec<ValueError>,
+/// The sort of a fault at an item of a list: its error, what is admitted, and the path under
+/// the item. Two faults of one sort differ by their item and their place alone.
+#[derive(Clone, Copy, PartialEq)]
+struct FaultSort {
+    error: ReflectError,
+    admitted: Admitted,
+    under: FieldPath,
+}
+
+/// What the faults of a value are read against, once the value is entered.
+#[derive(Clone, Copy)]
+struct Reading {
+    /// The type the paths start from.
     root: &'static TypeDesc,
+    /// What the setting holds.
     kind: Option<SettingKind>,
-    cap: Option<u32>,
-) {
-    while let Some(error) = reader.next_error() {
-        errors.push(value_error(&error, root, kind, cap));
+    /// The cap of every list of the reading.
+    cap: u32,
+    /// The step of a path that is the rank of an item, for a setting that holds a list.
+    item_step: Option<usize>,
+}
+
+/// The faults of the value of one entry, kept compact (`docs/design/reglages.md` §3.11): the
+/// first fault of each sort in a `FileError` of its own, its text written; each further fault of
+/// the same sort, at another item, only its item and its place, in the `further` of that first
+/// one. An entry has at most one `FileError` per sort, a count its declaration bounds, never the
+/// count of its items; no text is written for a further fault while the value is read.
+struct Faults<'f, 'l> {
+    errors: &'f mut Vec<FileError>,
+    /// The first error of this entry in `errors`.
+    before: usize,
+    /// Each sort met at an item, with the rank of its `FileError` in `errors`.
+    sorts: &'f mut Vec<(FaultSort, usize)>,
+    lines: &'f LineIndex<'l>,
+    key: SettingKey,
+    reading: Option<Reading>,
+}
+
+impl Faults<'_, '_> {
+    /// The first error of the entry, when it has one.
+    fn first_mut(&mut self) -> Option<&mut FileError> {
+        self.errors.get_mut(self.before)
+    }
+
+    /// Keeps `error`, a fault in its own `FileError`, at no item.
+    fn push(&mut self, error: ValueError) {
+        let kept = self
+            .lines
+            .entry_error(self.key, error.code, error.span, error.message);
+        self.errors.push(kept);
+    }
+
+    /// Keeps the fault of the reader `error`, met while reading the item of rank `item` of the
+    /// list of the setting when it is one: beside the first fault of its sort when it is at that
+    /// item and one was kept, in a `FileError` of its own otherwise.
+    fn keep(&mut self, error: &ReadError, item: Option<u32>) {
+        let Some(reading) = self.reading else {
+            return;
+        };
+        // At an item when its path goes into it: the cap of every list is refused at the
+        // list, not at an item.
+        let mut steps = error.path.steps();
+        let item = reading
+            .item_step
+            .and_then(|step| steps.nth(step))
+            .and(item)
+            .map(|rank| (rank, path_of(steps)));
+        let mut named = *error;
+        if let Some((rank, under)) = item {
+            let sort = FaultSort {
+                error: error.error,
+                admitted: error.admitted,
+                under,
+            };
+            if let Some(&(_, at)) = self.sorts.iter().find(|(held, _)| *held == sort)
+                && let Some(first) = self.errors.get_mut(at)
+            {
+                first.further.push(ElementFault {
+                    rank,
+                    at: self.lines.at(error.span),
+                });
+                return;
+            }
+            self.sorts.push((sort, self.errors.len()));
+            // The path names the item by its rank in the list given: the reader names the
+            // place the item would take, which refused items before it leave lower.
+            if let Some(step) = reading.item_step {
+                named.path = path_of(
+                    error
+                        .path
+                        .steps()
+                        .take(step)
+                        .chain([rank])
+                        .chain(under.steps()),
+                );
+            }
+        }
+        self.push(value_error(
+            &named,
+            reading.root,
+            reading.kind,
+            Some(reading.cap),
+        ));
+        if let (Some((rank, _)), Some(kept)) = (item, self.errors.last_mut()) {
+            kept.element = Some(rank);
+        }
+    }
+}
+
+/// The path of the ranks `steps` gives, marked truncated past what a path holds.
+fn path_of(steps: impl Iterator<Item = u32>) -> FieldPath {
+    let mut path = FieldPath::EMPTY;
+    for step in steps {
+        if path.push(step).is_err() {
+            path.mark_truncated();
+            break;
+        }
+    }
+    path
+}
+
+/// The rank, in the list of a setting, of the item each event of its value is in: the list
+/// read is entered at `inside` levels of tables and lists; each value that begins there is an
+/// item.
+struct ItemCount {
+    inside: Option<usize>,
+    depth: usize,
+    next: u32,
+}
+
+impl ItemCount {
+    /// The count of the items of a list entered at `inside` levels; none counted without it.
+    fn inside(item_step: Option<usize>) -> Self {
+        Self {
+            inside: item_step.map(|step| step + 1),
+            depth: 0,
+            next: 0,
+        }
+    }
+
+    /// The rank of the item `event` is in, if it is in one.
+    fn meet(&mut self, event: ValueEvent<'_>) -> Option<u32> {
+        let inside = self.inside?;
+        let at = self.depth;
+        if event.opens() {
+            self.depth += 1;
+        } else if event.closes() {
+            self.depth = self.depth.saturating_sub(1);
+        }
+        if at == inside && event.begins_value() {
+            self.next = self.next.saturating_add(1);
+        }
+        // The end of the list itself is no item's.
+        (at > inside || (at == inside && event.begins_value())).then(|| self.next.saturating_sub(1))
     }
 }
 
@@ -478,9 +666,10 @@ mod tests {
             emit: &emit,
         };
         let mut errors = Vec::new();
+        let lines = LineIndex::new("100");
         let max_list_items = crate::own::RegistrySettings::default().max_list_items;
         assert_eq!(
-            reader.read(key, &syntax, &mut errors, max_list_items),
+            reader.read(key, &syntax, (&mut errors, &lines), max_list_items),
             Some(EntryValue::Value(SettingValue::Unsigned(100)))
         );
         // The next reading of the field starts from the default of this host, 4096.

@@ -549,6 +549,8 @@ fn at_start(code: ErrorCode, message: String) -> FileError {
         at: FilePosition { line: 1, column: 1 },
         message: message.into_boxed_str(),
         key: None,
+        element: None,
+        further: Vec::new(),
     }
 }
 
@@ -688,12 +690,9 @@ fn run_work(
             // The same text, every line held already: nothing to swap. The faults of its
             // reading are said all the same, as a swap would say them.
             if same_text && source.changed.is_empty() {
-                refused.extend(
-                    source
-                        .errors
-                        .iter()
-                        .map(|error| crate::commands::files::refused_entry(index, error)),
-                );
+                for error in &source.errors {
+                    crate::commands::files::push_refused_entries(index, error, &mut refused);
+                }
                 prepared.push(None);
                 continue;
             }
@@ -884,12 +883,9 @@ fn pose(
             return Err(crate::commands::session::internal());
         };
         let index = service.registry().decl_index();
-        result.refused.extend(
-            swapped
-                .errors
-                .iter()
-                .map(|error| crate::commands::files::refused_entry(index, error)),
-        );
+        for error in &swapped.errors {
+            crate::commands::files::push_refused_entries(index, error, &mut result.refused);
+        }
         result.refused.extend(
             swapped
                 .refused

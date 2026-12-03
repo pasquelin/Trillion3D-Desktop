@@ -41,19 +41,25 @@ use crate::own::RegistrySettings;
 use crate::registry::types::{Position, ReplyOutcome, SettingsEntry, WriteStatus};
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FileOrigin, ParsedSettingsFile, PreparedSource, SourceEntry,
-    SourceSnapshot, ValueOrigin, prepare_source,
+    EntryValue, FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PreparedSource,
+    SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
 
-/// The finding of an error of a file, at its place.
-fn finding(file: &str, error: &FileError) -> Finding {
-    Finding {
-        code: error.code.to_string(),
-        file: String::from(file),
-        line: error.at.line,
-        column: error.at.column,
-        message: String::from(&*error.message),
-    }
+/// The findings of an error of a file into `out`, each at its place: its own, then one per
+/// further fault of the same sort.
+fn push_findings(file: &str, error: &FileError, out: &mut Vec<Finding>) {
+    let code = error.code.to_string();
+    let mut found = |at: FilePosition, message: &str| {
+        out.push(Finding {
+            code: code.clone(),
+            file: String::from(file),
+            line: at.line,
+            column: at.column,
+            message: String::from(message),
+        });
+    };
+    found(error.at, &error.message);
+    error.write_further(&mut found);
 }
 
 /// A file of settings read from its text, by its format (`file_format`): a file of the player
@@ -513,20 +519,27 @@ pub(crate) fn import_run(
     Ok(JobStep::Done)
 }
 
-/// An entry refused, from the error of a file: the setting it names (an entry the registry
-/// refused names its setting; another error names none), its code, its place.
-pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntry {
+/// The entries refused from the error of a file, into `out`: the setting it names (an entry the
+/// registry refused names its setting; another error names none), its code, its place; then one
+/// per further fault of the same sort, at its own place.
+pub(crate) fn push_refused_entries(
+    index: &DeclIndex,
+    error: &FileError,
+    out: &mut Vec<RefusedEntry>,
+) {
     let name = error
         .key
         .map_or_else(String::new, |key| String::from(index.name(key)));
-    RefusedEntry {
-        name,
-        code: error.code.to_string(),
-        message: format!(
-            "line {}, column {}: {}",
-            error.at.line, error.at.column, error.message
-        ),
-    }
+    let code = error.code.to_string();
+    let mut refused = |at: FilePosition, message: &str| {
+        out.push(RefusedEntry {
+            name: name.clone(),
+            code: code.clone(),
+            message: format!("line {}, column {}: {message}", at.line, at.column),
+        });
+    };
+    refused(error.at, &error.message);
+    error.write_further(&mut refused);
 }
 
 /// A line the judgment of a change refused, from any file, as an entry refused: its setting,
@@ -571,12 +584,9 @@ pub(crate) fn import_apply(
         };
         let index = service.registry().decl_index();
         result.posed = swapped.posed;
-        result.refused.extend(
-            swapped
-                .errors
-                .iter()
-                .map(|error| refused_entry(index, error)),
-        );
+        for error in &swapped.errors {
+            push_refused_entries(index, error, &mut result.refused);
+        }
         result
             .refused
             .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
@@ -766,11 +776,10 @@ fn file_values(
         text.content,
         (index, &read.own, &read.limits),
     )?;
-    let refused = parsed
-        .errors
-        .iter()
-        .map(|error| refused_entry(index, error))
-        .collect();
+    let mut refused = Vec::new();
+    for error in &parsed.errors {
+        push_refused_entries(index, error, &mut refused);
+    }
     let mut texts = ValueTexts::new(index);
     let values = parsed
         .values
@@ -942,11 +951,10 @@ pub(crate) fn check_run(
         text.content,
         (index, &read.own, &read.limits),
     )?;
-    result.findings = parsed
-        .errors
-        .iter()
-        .map(|error| finding(&file, error))
-        .collect();
+    result.findings.clear();
+    for error in &parsed.errors {
+        push_findings(&file, error, &mut result.findings);
+    }
     result
         .findings
         .extend(parsed.kept.iter().map(|kept| Finding {
@@ -1496,12 +1504,9 @@ pub(crate) fn machine_run(
                         row.clamped.push(String::from(registry.name(key)));
                     }
                 }
-                row.errors.extend(
-                    report
-                        .file_errors
-                        .iter()
-                        .map(|(file, error)| finding(file, error)),
-                );
+                for (file, error) in &report.file_errors {
+                    push_findings(file, error, &mut row.errors);
+                }
                 row.errors.extend(report.notes.iter().map(|note| Finding {
                     code: note.code.to_string(),
                     file: String::new(),
