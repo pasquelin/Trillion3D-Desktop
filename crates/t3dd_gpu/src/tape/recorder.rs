@@ -793,7 +793,10 @@ impl<'d> PassRecorder<'d> {
 
     /// Copies `from` into a free case of `ring`, which the processor reads once the copy is
     /// done (`ReadbackRing::try_take`): the ticket of the case. The case is taken now; it comes
-    /// back to the free ones once read or abandoned.
+    /// back to the free ones once read or abandoned. A tape that ends without reaching the
+    /// realization (refused at `finish`, its recorder or itself dropped before its encoding)
+    /// leaves its tickets to be read `ReadOutcome::Unwritten` or abandoned: their case comes
+    /// back.
     ///
     /// # Errors
     ///
@@ -865,7 +868,13 @@ impl<'d> PassRecorder<'d> {
             });
         }
         self.writes_readback = true;
-        Ok(ReadTicket::new(id, slot, bytes, row_bytes))
+        let first = self.writing.as_ref().map_or(0, |writing| writing.first);
+        Ok(ReadTicket::new(
+            id,
+            slot,
+            (bytes, row_bytes),
+            (first, self.pool.generation(first)),
+        ))
     }
 
     /// Opens a range of timing.
@@ -880,7 +889,8 @@ impl<'d> PassRecorder<'d> {
 
     /// Ends the pass: its tape, or, when the reservoir was empty on the way or a command was
     /// longer than a chunk, `gpu.tape_full` with the commands lost and its chunks given back: a
-    /// pass is never half submitted.
+    /// pass is never half submitted. The tickets of a tape refused are read
+    /// `ReadOutcome::Unwritten` or abandoned.
     ///
     /// # Errors
     ///
@@ -894,6 +904,9 @@ impl<'d> PassRecorder<'d> {
         }
         let Some(writing) = self.writing.take() else {
             if let Some(first) = self.refused_first.take() {
+                if self.writes_readback {
+                    self.pool.raise_generation(first);
+                }
                 self.pool.give_tape(first);
             }
             return Err(GpuError::TapeFull {
@@ -929,6 +942,10 @@ impl Drop for PassRecorder<'_> {
             .map(|writing| writing.first)
             .or_else(|| self.refused_first.take());
         if let Some(first) = first {
+            if self.writes_readback {
+                // Its tickets read a case no encoding reached as given back.
+                self.pool.raise_generation(first);
+            }
             self.pool.give_tape(first);
         }
     }
@@ -1179,6 +1196,10 @@ impl Iterator for DeclaredAccesses<'_> {
 impl Drop for CommandTape {
     fn drop(&mut self) {
         if self.owns_chunks {
+            if self.shape.writes_readback {
+                // Its tickets read a case no encoding reached as given back.
+                self.pool.raise_generation(self.shape.first);
+            }
             self.pool.give_tape(self.shape.first);
         }
     }

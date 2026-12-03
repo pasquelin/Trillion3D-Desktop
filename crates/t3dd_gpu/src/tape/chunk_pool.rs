@@ -72,9 +72,12 @@ impl Tapes {
     }
 }
 
-/// The words of a segment of `chunks` chunks of `chunk_words` words, all zero.
+/// The words of a segment of `chunks` chunks of `chunk_words` words, then the generation of
+/// read back of each of its chunks, all zero.
 fn segment_words(chunks: u32, chunk_words: u32) -> Box<[AtomicU32]> {
-    (0..widen(chunks).saturating_mul(widen(chunk_words)))
+    (0..widen(chunks)
+        .saturating_mul(widen(chunk_words))
+        .saturating_add(widen(chunks)))
         .map(|_| AtomicU32::new(0))
         .collect()
 }
@@ -214,6 +217,16 @@ impl ChunkPool {
     /// acquire load of its place. Empty for a chunk the reservoir has not.
     #[inline]
     pub(crate) fn chunk(&self, chunk: u32) -> &[AtomicU32] {
+        let (words, at) = self.segment_of(chunk);
+        let start = widen(at) * widen(self.chunk_words);
+        words
+            .and_then(|words| words.get(start..start + widen(self.chunk_words)))
+            .unwrap_or(&[])
+    }
+
+    /// The words of the segment of `chunk`, when it is set, and the place of the chunk in it.
+    #[inline]
+    fn segment_of(&self, chunk: u32) -> (Option<&[AtomicU32]>, u32) {
         let segment = chunk / self.segment_chunks;
         let at = chunk % self.segment_chunks;
         let words = if segment == 0 {
@@ -224,10 +237,32 @@ impl ChunkPool {
                 .and_then(OnceLock::get)
                 .map(|words| &**words)
         };
-        let start = widen(at) * widen(self.chunk_words);
-        words
-            .and_then(|words| words.get(start..start + widen(self.chunk_words)))
-            .unwrap_or(&[])
+        (words, at)
+    }
+
+    /// The generation of read back of `chunk`, the first chunk of a tape that reads back: the
+    /// end of such a tape raises it before its chunks are given back. Set with its segment,
+    /// after the words of its chunks.
+    fn generation_cell(&self, chunk: u32) -> Option<&AtomicU32> {
+        let (words, at) = self.segment_of(chunk);
+        let place = widen(self.segment_chunks) * widen(self.chunk_words) + widen(at);
+        words.and_then(|words| words.get(place))
+    }
+
+    /// The generation of read back of `chunk` now; 0 for a chunk the reservoir has not.
+    pub(crate) fn generation(&self, chunk: u32) -> u32 {
+        // Acquire: a generation raised (release) shows every encoding of its tape before it.
+        self.generation_cell(chunk)
+            .map_or(0, |cell| cell.load(Ordering::Acquire))
+    }
+
+    /// Raises the generation of read back of `chunk`, the first chunk of a tape that reads back
+    /// and ends: before its chunks are given back. One atomic addition.
+    pub(crate) fn raise_generation(&self, chunk: u32) {
+        if let Some(cell) = self.generation_cell(chunk) {
+            // Release: a reading of the ticket that sees it raised sees the encodings before.
+            cell.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Writes `word` at `at` of `chunk`, a chunk the caller took.

@@ -72,17 +72,36 @@ pub struct ReadTicket {
     slot: u32,
     bytes: u64,
     row_bytes: u64,
+    /// The first chunk of the tape that reads its case back.
+    chunk: u32,
+    /// The generation of read back of that chunk when the ticket was given: moved, the tape
+    /// ended.
+    generation: u32,
 }
 
 impl ReadTicket {
-    /// The ticket of the case `slot` of `ring`, `bytes` read, rows of `row_bytes`.
-    pub(crate) const fn new(ring: ReadRingId, slot: u32, bytes: u64, row_bytes: u64) -> Self {
+    /// The ticket of the case `slot` of `ring`, `bytes` read in rows of `row_bytes`, written by
+    /// the tape whose first chunk `chunk` held the generation `generation`.
+    pub(crate) const fn new(
+        ring: ReadRingId,
+        slot: u32,
+        (bytes, row_bytes): (u64, u64),
+        (chunk, generation): (u32, u32),
+    ) -> Self {
         Self {
             ring,
             slot,
             bytes,
             row_bytes,
+            chunk,
+            generation,
         }
+    }
+
+    /// Whether the tape of its case ended without reaching the realization, as `device` reads
+    /// the generation of its first chunk; read before the realization is asked.
+    fn tape_ended(&self, device: &GpuDevice) -> bool {
+        device.tapes.pool.generation(self.chunk) != self.generation
     }
 
     /// The ring of its case.
@@ -245,6 +264,9 @@ impl ReadbackRing {
         if let Err(error) = self.check(device, &ticket) {
             return Err(ReadRefused { error, ticket });
         }
+        // Before the realization: a generation moved says every encoding of the tape came
+        // before, which the answer read after shows.
+        let ended = ticket.tape_ended(device);
         let bytes = usize::try_from(ticket.bytes).unwrap_or(usize::MAX);
         let mut give_back = GiveBack {
             free: &self.free,
@@ -263,6 +285,11 @@ impl ReadbackRing {
             Ok(SlotRead::Unwritten) => Ok(ReadOutcome::Unwritten),
             Ok(SlotRead::NotYet) => Ok(ReadOutcome::NotYet(ticket)),
             Ok(SlotRead::Lost) => Ok(ReadOutcome::Lost),
+            // Its tape ended without reaching the realization: the case comes back.
+            Err(GpuError::ReadbackNotRequested) if ended => {
+                self.put_back(ticket.slot);
+                Ok(ReadOutcome::Unwritten)
+            }
             Err(error) => Err(ReadRefused { error, ticket }),
         }
     }
@@ -277,11 +304,16 @@ impl ReadbackRing {
     /// ring; what the realization refused (`gpu.readback_not_requested`,
     /// `gpu.readback_in_use`).
     pub fn abandon(&self, device: &GpuDevice, ticket: ReadTicket) -> Result<(), ReadRefused> {
-        let refused = self
-            .check(device, &ticket)
-            .and_then(|()| device.backend_ref().abandon_slot(self.id, ticket.slot));
-        if let Err(error) = refused {
+        if let Err(error) = self.check(device, &ticket) {
             return Err(ReadRefused { error, ticket });
+        }
+        // Before the realization, as `try_take` reads it.
+        let ended = ticket.tape_ended(device);
+        match device.backend_ref().abandon_slot(self.id, ticket.slot) {
+            Ok(()) => {}
+            // Its tape ended without reaching the realization: the case comes back.
+            Err(GpuError::ReadbackNotRequested) if ended => {}
+            Err(error) => return Err(ReadRefused { error, ticket }),
         }
         self.put_back(ticket.slot);
         Ok(())
@@ -331,5 +363,135 @@ impl GpuDevice {
             });
         }
         self.backend_ref().release_readback_ring(ring.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceOptions;
+    use crate::queue::QueueRole;
+    use crate::retire::tests::{buffer_desc, device};
+    use crate::settings::tape::{CHUNK_BYTES_LOWEST, CHUNKS_LOWEST};
+    use crate::submit::BackgroundSubmit;
+    use crate::tape::format::BufferRef;
+    use crate::tape::recorder::{PassHeader, PassRecorder, PassRegion};
+
+    /// The header of the passes of these tests.
+    const HEADER: PassHeader<'static> = PassHeader {
+        pass: 1,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+
+    /// A pass of copies of `device` that reads `from` back into a case of `ring`, and its ticket.
+    fn reading<'d>(
+        device: &'d GpuDevice,
+        ring: &ReadbackRing,
+        from: crate::model::handles::BufferId,
+    ) -> (PassRecorder<'d>, ReadTicket) {
+        let mut pass = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let source = ReadSource::Buffer(BufferRange {
+            buffer: BufferRef::Buffer(from),
+            offset: 0,
+            bytes: 16,
+        });
+        let ticket = pass
+            .read_back(ring, source)
+            .unwrap_or_else(|error| panic!("a read back: {error}"));
+        (pass, ticket)
+    }
+
+    #[test]
+    fn a_case_of_a_tape_never_encoded_comes_back() {
+        let mut options = DeviceOptions::default();
+        options.tapes.tape.chunk_bytes = CHUNK_BYTES_LOWEST;
+        options.tapes.tape.chunks = CHUNKS_LOWEST;
+        let device = device(&options);
+        let ring = device
+            .create_readback_ring(1, 64)
+            .unwrap_or_else(|error| panic!("a ring of one case: {error}"));
+        let readable = crate::memory::kinds::BufferDesc {
+            usage: buffer_desc(64)
+                .usage
+                .with(crate::memory::kinds::BufferUsage::COPY_SOURCE),
+            ..buffer_desc(64)
+        };
+        let from = device
+            .create_buffer(&readable, None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        let mut called = false;
+        // A tape refused at `finish`, the reservoir emptied on its way: read unwritten, the
+        // reader never called; the case is taken again, and the next read back finds none.
+        let held: Vec<_> = (1..device.tape_chunks().free)
+            .map(|_| device.begin_copy(&HEADER))
+            .collect();
+        let (mut pass, ticket) = reading(&device, &ring, from);
+        for value in 0..CHUNK_BYTES_LOWEST {
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(from),
+                    offset: 0,
+                    bytes: 4,
+                },
+                value,
+            );
+        }
+        assert!(matches!(pass.finish(), Err(GpuError::TapeFull { .. })));
+        drop(held);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| called = true),
+            Ok(ReadOutcome::Unwritten)
+        );
+        assert!(!called, "the reader is never called");
+        let (pass, ticket) = reading(&device, &ring, from);
+        let mut next = device
+            .begin_copy(&HEADER)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let source = ReadSource::Buffer(BufferRange {
+            buffer: BufferRef::Buffer(from),
+            offset: 0,
+            bytes: 16,
+        });
+        assert!(matches!(
+            next.read_back(&ring, source),
+            Err(GpuError::ReadbackFull { .. })
+        ));
+        drop(next);
+        // Its recorder dropped: abandoned, the case back.
+        drop(pass);
+        assert_eq!(ring.abandon(&device, ticket), Ok(()));
+        // The tape dropped before its encoding: read unwritten.
+        let (pass, ticket) = reading(&device, &ring, from);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        drop(tape);
+        assert_eq!(
+            ring.try_take(&device, ticket, &mut |_| called = true),
+            Ok(ReadOutcome::Unwritten)
+        );
+        // A live tape not encoded yet: its ticket abandoned is refused and given back; the tape
+        // encoded and submitted, the ticket reads its bytes.
+        let (pass, ticket) = reading(&device, &ring, from);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let Err(refused) = ring.abandon(&device, ticket) else {
+            panic!("a ticket of a live tape is not abandoned before its encoding");
+        };
+        assert_eq!(refused.error, GpuError::ReadbackNotRequested);
+        assert!(matches!(
+            device.submit_background(QueueRole::Main, &[&tape], &[], None),
+            Ok(BackgroundSubmit::Submitted(_))
+        ));
+        assert_eq!(
+            ring.try_take(&device, refused.ticket, &mut |_| called = true),
+            Ok(ReadOutcome::Ready)
+        );
+        assert!(called, "the bytes of its own tape");
     }
 }
