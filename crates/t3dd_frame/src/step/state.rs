@@ -405,9 +405,10 @@ impl TrackBoundary {
 
     /// Node 1, after step (b): the deadline of the reads written for node 2
     /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
-    /// before left in the table still wait; whether reads wait. A step without reads writes
-    /// nothing: one test of a flag, and one read of the length of the table on the step after
-    /// one that wrote it.
+    /// before left in the table still wait; whether reads wait. A lot without a step writes it
+    /// too, and plays those reads itself by the deadline of its report. A step without reads
+    /// writes nothing: one test of a flag, and one read of the length of the table on the step
+    /// after one that wrote it.
     #[inline]
     pub(super) fn hand_deadline(
         &mut self,
