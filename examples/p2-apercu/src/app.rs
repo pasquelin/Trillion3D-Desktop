@@ -6841,8 +6841,11 @@ impl App {
                 ..
             } => {
                 if let Some(point) = at {
-                    // The clock first: a bar pressed or dragged shows from now.
-                    running.give_surface(level, running.tick());
+                    // The clock first, to a list with a bar: pressed or dragged, it shows from now.
+                    let barred = running.host(level).owner().is_some_and(Owner::has_bar);
+                    if barred {
+                        running.give_surface(level, running.tick());
+                    }
                     let down = state == ElementState::Pressed;
                     running.give_surface(
                         level,
@@ -6880,10 +6883,16 @@ impl App {
                         MouseScrollDelta::LineDelta(_, lines) => -lines * control as f32,
                         MouseScrollDelta::PixelDelta(position) => -position.y as f32,
                     };
-                    // The clock first: the bar shows from now, and hides a moment after.
-                    running.give_surface(level, running.tick());
+                    // The clock first, to a list with a bar: it shows from now, and hides a
+                    // moment after.
+                    let barred = running.host(level).owner().is_some_and(Owner::has_bar);
+                    if barred {
+                        running.give_surface(level, running.tick());
+                    }
                     running.give_surface(level, widgets::Event::Wheel(point, down));
-                    running.scrolled();
+                    if barred {
+                        running.scrolled();
+                    }
                 }
             }
             // A surface that takes the keys (a picker whose values are typed) hears them.

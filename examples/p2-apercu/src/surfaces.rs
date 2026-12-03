@@ -71,6 +71,13 @@ impl Owner {
         )
     }
 
+    /// Whether its list has a bar of scrolling, which reads the clock to hide a moment after a
+    /// scroll: the list of the models and the flyouts of the status bar. The others are not
+    /// given the clock before a press or the wheel: nothing of them reads it there.
+    pub(crate) fn has_bar(self) -> bool {
+        matches!(self, Self::Model | Self::Status(_))
+    }
+
     /// Whether it is the menu of a button (of a bar of tools, of the bar of the log, of a bar of
     /// a collection, of the overflow of the tabs, of the chooser of the project): it hears where
     /// the pointer is over its window.
@@ -465,6 +472,30 @@ mod tests {
     use super::{Focus, Followed, Frame, Owner, Shown, SurfaceHost, move_to, show_over};
 
     use crate::widgets::Rect;
+
+    /// The wheel over each sort of surface gives the clock only to the lists with a bar: one pass
+    /// of the clock for each of those two, none for a menu.
+    #[test]
+    fn only_a_list_with_a_bar_is_given_the_clock_before_the_wheel_or_a_press() {
+        let owners = [
+            Owner::Settings,
+            Owner::List(0),
+            Owner::Model,
+            Owner::Asset(0),
+            Owner::Shelves,
+            Owner::Bar(0),
+            Owner::LogBar,
+            Owner::Project,
+            Owner::SceneMenu,
+            Owner::PanelMenu,
+            Owner::Tabs,
+            Owner::Status(0),
+            Owner::Tip,
+        ];
+        let passes = owners.into_iter().filter(|owner| owner.has_bar()).count();
+        assert_eq!(passes, 2, "the models and a flyout of the status bar");
+        assert!(Owner::Model.has_bar() && Owner::Status(1).has_bar());
+    }
 
     /// A kept window given another surface reads its events at that surface's size until it is
     /// drawn, never at the size the one before was drawn at.
