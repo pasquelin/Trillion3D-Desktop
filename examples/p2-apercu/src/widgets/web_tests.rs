@@ -1218,7 +1218,7 @@ fn a_list_of_pages_of_the_settings_writes_12_in_a_new_document_8_and_its_rule_is
     let items: [Answer<'_>; 1] = [(None, "Général")];
     let first_ink = |nav: NavList| {
         let mut drawn = canvas(224, 100);
-        nav.draw(&mut drawn, &text, &look, rect, (&items, 1));
+        nav.draw_tinted(&mut drawn, (&text, &look), rect, (&items, 1), (&[], &[]));
         let x = (0..rect.w).find(|&x| (0..rect.h).any(|y| drawn.pixel(x, y) == Some(look.text)));
         (x, drawn.pixel(rect.right() - 1, 50))
     };

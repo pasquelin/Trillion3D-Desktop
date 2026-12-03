@@ -2012,6 +2012,15 @@ pub(crate) fn library_kinds(language: Language) -> [Answer<'static>; LIBRARY_KIN
     })
 }
 
+/// What the column of the library shows of each kind besides its glyph and its name: the color of
+/// the kind, and how many templates it holds.
+pub(crate) fn library_marks() -> ([Pixel; LIBRARY_KIND_COUNT], [usize; LIBRARY_KIND_COUNT]) {
+    (
+        std::array::from_fn(|index| NEW_KINDS[index].tint),
+        std::array::from_fn(|index| NEW_KINDS[index].templates.len()),
+    )
+}
+
 /// The templates of the kind of place `kind` of the library whose name holds `searched`, as
 /// tiles in the glyph and the tint of their kind, in `language`, and their count: no list is built
 /// for them.
@@ -2131,12 +2140,13 @@ pub(crate) fn library_browser(
         .min(LIBRARY_KIND_COUNT - 1);
     let column = Rect::new(area.x, area.y, kinds_width, area.height);
     paint.note(column, Hit::LibraryKinds(place));
-    paint.inputs.library_at(place).kinds.draw(
+    let (tints, counts) = library_marks();
+    paint.inputs.library_at(place).kinds.draw_tinted(
         paint.canvas,
-        paint.text,
-        &look,
+        (paint.text, &look),
         column.control(),
         (&kinds, kind),
+        (&tints, &counts),
     );
     // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
     // and two tiles, it gives way to the tiles.

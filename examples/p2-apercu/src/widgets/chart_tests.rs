@@ -884,7 +884,7 @@ fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_co
         (&text, &look),
         rect,
         (&items, 0),
-        &[tint, tint],
+        (&[tint, tint], &[]),
     );
     let (x, y) = (look.nav.1, look.nav.1);
     // The line chosen on the soft accent, at the small radius.
@@ -902,6 +902,62 @@ fn a_list_of_a_window_shows_its_choice_soft_and_the_glyph_of_each_kind_in_its_co
         canvas.pixel(x + look.nav.0 - 3 * look.nav.1, second + look.control / 2),
         Some(look.panel),
         "under the pointer"
+    );
+}
+
+/// A line given its count shows it at its end, in figures and the muted ink, its name cut before
+/// it; a line given none lets its name run to the end.
+#[test]
+fn a_list_of_a_window_shows_the_count_of_each_line_at_its_end_its_name_cut_before_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = Rect::new(0, 0, look.nav.0, 200);
+    let long = "Système de particules et de fumées en volume";
+    let items: [(Option<Icon>, &str); 2] = [(Some(Icon::Sparkle), long), (None, "Scène")];
+    let drawn = |counts: &[usize]| {
+        let mut canvas = canvas(look.nav.0 as u32, 200);
+        canvas.fill(0, 0, look.nav.0, 200, look.chassis);
+        NavList::default().draw_tinted(
+            &mut canvas,
+            (&text, &look),
+            rect,
+            (&items, 1),
+            (&[], counts),
+        );
+        canvas
+    };
+    let line = NavList::default().line_rect(&look, rect, (2, 0));
+    let end = line.right() - look.field_padding;
+    let width = text.width(crate::text::Style::Figures, "758");
+    let inked = |canvas: &Canvas, (from, to): (i64, i64)| {
+        (from..to)
+            .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
+            .filter_map(|(x, y)| canvas.pixel(x, y))
+            .filter(|pixel| *pixel != look.chassis)
+            .collect::<Vec<_>>()
+    };
+    let counted = drawn(&[758, 7]);
+    let figures = inked(&counted, (end - width, end));
+    assert!(
+        !figures.is_empty(),
+        "the count drawn at the end of its line"
+    );
+    // On the dark ground, no pixel of the count lighter than the muted ink.
+    let light =
+        |pixel: &crate::canvas::Pixel| pixel[..3].iter().map(|one| u32::from(*one)).sum::<u32>();
+    assert!(
+        figures
+            .iter()
+            .all(|pixel| light(pixel) <= light(&look.muted)),
+        "the count in the muted ink"
+    );
+    assert!(
+        inked(&counted, (end - width - look.gap, end - width)).is_empty(),
+        "the name cut before the count"
+    );
+    let bare = drawn(&[]);
+    assert!(
+        !inked(&bare, (end - width, end)).is_empty(),
+        "with no count, the name runs to the end"
     );
 }
 
@@ -1669,7 +1725,9 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
         (Some(Icon::Controls), "Clavier"),
         (Some(Icon::Cube), "Modules"),
     ];
-    state.nav.draw(canvas, text, look, nav, (&items, 0));
+    state
+        .nav
+        .draw_tinted(canvas, (text, look), nav, (&items, 0), (&[], &[]));
     state.sash.draw(
         canvas,
         look,

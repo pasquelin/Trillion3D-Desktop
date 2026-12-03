@@ -424,7 +424,7 @@ mod tests {
     use crate::icons::Icon;
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
-    fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) {
+    fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) -> Canvas {
         let scale = 2.0;
         let mut canvas = Canvas::with_capacity(2400 * 1600);
         canvas.resize(2400, 1600);
@@ -438,6 +438,53 @@ mod tests {
         };
         let centre = Rect::new(100, 100, 2000, 1400);
         paint(&mut painter, (centre, centre));
+        canvas
+    }
+
+    /// The column of the library lists each kind in its color, with how many templates it holds
+    /// at the end of its line.
+    #[test]
+    fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
+        let text = crate::widgets::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = Look::chart(2.0);
+        inputs.documents.close(0);
+        let canvas = painted(&mut inputs, &mut ui, &text);
+        let look = inputs.look;
+        let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
+            panic!("the welcome shows the library");
+        };
+        let kinds = &inputs.documents.start.kinds;
+        for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
+            let line = kinds.line_rect(&look, column.control(), (NEW_KINDS.len(), index));
+            let pixels = |(from, to): (i64, i64)| {
+                (from..to)
+                    .flat_map(|x| (line.y..line.bottom()).map(move |y| (x, y)))
+                    .filter_map(|(x, y)| canvas.pixel(x, y))
+                    .collect::<Vec<_>>()
+            };
+            let glyph = pixels((line.x, line.x + line.w / 4));
+            assert!(
+                glyph.contains(&kind.tint),
+                "the glyph of line {index} in its color"
+            );
+            let written = widgets::Small::of(kind.templates.len());
+            let end = line.right() - look.field_padding;
+            let width = text.width(Style::Figures, written.as_str());
+            let ground = canvas.pixel(line.right() - 1, line.y + line.h / 2);
+            let count = pixels((end - width, end));
+            assert!(
+                count.iter().any(|pixel| Some(*pixel) != ground),
+                "the count of line {index} at its end"
+            );
+            assert!(
+                pixels((end - width - look.gap, end - width))
+                    .iter()
+                    .all(|pixel| Some(*pixel) == ground),
+                "nothing between the name of line {index} and its count"
+            );
+        }
     }
 
     #[test]

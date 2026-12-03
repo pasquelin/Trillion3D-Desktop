@@ -1581,7 +1581,13 @@ impl EditorWindow {
                     project,
                 );
                 let tints: [Pixel; NEW_KIND_COUNT] = std::array::from_fn(|one| page_of(one).tint);
-                nav.draw_tinted(canvas, (text, look), layout.nav, (&kinds, *kind), &tints);
+                nav.draw_tinted(
+                    canvas,
+                    (text, look),
+                    layout.nav,
+                    (&kinds, *kind),
+                    (&tints, &[]),
+                );
                 let page_rect = layout.body;
                 widgets::draw_page_title(
                     canvas,

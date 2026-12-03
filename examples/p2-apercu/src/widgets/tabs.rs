@@ -542,7 +542,8 @@ pub(crate) enum NavIntent {
 }
 
 /// A list of categories at the start of a window (its navigation): lines the height of a control,
-/// a glyph and a name each, the chosen one filled with the accent, the others taking the surface
+/// a glyph and a name each, and at its end, if given, how many things it holds (the families of
+/// the library); the chosen one filled with the accent, the others taking the surface
 /// under the pointer; the arrows move the choice when it has the focus (the one engine of
 /// [`Choice`]). Its pages may hold pages under them, shown or folded by the chevron before them
 /// (Right and Left too); a list longer than its room scrolls, the page walked to kept in view.
@@ -743,29 +744,18 @@ impl NavList {
     }
 
     /// Draws the list at `rect` of `items` (a glyph and a name each), `chosen` chosen: its ground,
-    /// the rule at its end, its lines in view.
-    pub(crate) fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        rect: Rect,
-        (items, chosen): (&[Answer<'_>], usize),
-    ) {
-        self.paint(canvas, (text, look), rect, (items, chosen), &[]);
-    }
-
-    /// Draws the list at `rect` of `items`, `chosen` chosen, the glyph of each in its color of
-    /// `tints` (the color of its kind of document; the color of text past their end).
+    /// the rule at its end, its lines in view; the glyph of each in its color of `tints` (the
+    /// color of its kind of document; the color of text past their end) and, at the end of each
+    /// line, its count of `counts`, how many things it holds (none past their end).
     pub(crate) fn draw_tinted(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         (items, chosen): (&[Answer<'_>], usize),
-        tints: &[Pixel],
+        (tints, counts): (&[Pixel], &[usize]),
     ) {
-        self.paint(canvas, (text, look), rect, (items, chosen), tints);
+        self.paint(canvas, (text, look), rect, (items, chosen), (tints, counts));
     }
 
     /// Draws the list at `rect` of `pages`, `chosen` chosen.
@@ -777,19 +767,20 @@ impl NavList {
         rect: Rect,
         (pages, chosen): (&[NavPage<'_>], usize),
     ) {
-        self.paint(canvas, (text, look), rect, (pages, chosen), &[]);
+        self.paint(canvas, (text, look), rect, (pages, chosen), (&[], &[]));
     }
 
     /// Draws the list at `rect` of `pages`, `chosen` chosen, the glyphs in `tints` (the color of
-    /// text past their end). The line chosen is on the soft accent, small corners: it says what
-    /// is shown, not what is pressed.
+    /// text past their end), the count of `counts` at the end of each line, in figures, muted (no
+    /// count past their end), the name cut before it. The line chosen is on the soft accent,
+    /// small corners: it says what is shown, not what is pressed.
     fn paint<P: Pages + ?Sized>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         (pages, chosen): (&P, usize),
-        tints: &[Pixel],
+        (tints, counts): (&[Pixel], &[usize]),
     ) {
         canvas.fill(
             rect.right() - look.edge,
@@ -832,8 +823,23 @@ impl NavList {
                 text.icon(canvas, icon, x, line.y + (line.h - side) / 2, side, tint);
                 x += side + look.gap;
             }
+            let mut end = line.right() - self.line_padding(look);
+            if let Some(count) = counts.get(index) {
+                let written = super::Small::of(count);
+                let figures = Style::Figures;
+                let width = text.width(figures, written.as_str());
+                let top = text.centred(figures, line.y, line.h);
+                text.draw(
+                    canvas,
+                    (end - width, top),
+                    figures,
+                    look.muted,
+                    written.as_str(),
+                );
+                end -= width + look.gap;
+            }
             let top = text.centred(Style::Row, line.y, line.h);
-            let room = (line.right() - self.line_padding(look) - x).max(0);
+            let room = (end - x).max(0);
             text.draw_within(canvas, (x, top), Style::Row, ink, label, room, Cut::End);
         }
         canvas.restore(before);
