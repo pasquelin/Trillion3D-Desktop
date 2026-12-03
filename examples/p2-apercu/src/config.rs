@@ -1652,8 +1652,12 @@ impl Config {
             }
         }
         if let Event::Down(point, _) = event {
+            // A field of a line takes the keys only by a press in the view: what of a line cut by
+            // its edge passes under the foot is not its.
             let focus = if layout.search.contains(point) {
                 Some(Focus::Search)
+            } else if !layout.view.contains(point) {
+                None
             } else {
                 self.visible.iter().find_map(|(item, rect)| match *item {
                     Item::Row(index)
@@ -3658,6 +3662,48 @@ mod tests {
         let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
         assert!(!config.row_edited(index), "validated");
         assert!(config.rows[index].staged.is_some(), "the digit typed waits");
+    }
+
+    #[test]
+    fn a_press_under_the_view_never_gives_the_keys_to_a_line_it_cuts() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        // A height at which the view cuts a field at its bottom: a press on what of the field
+        // passes under the view.
+        let cut = (200..900).find_map(|height| {
+            config.resize(Rect::new(0, 0, 1520, height), &text, &look);
+            let layout = config.layout(&text, &look);
+            config.place(&layout, &text, &look);
+            let view = layout.view;
+            config.visible.iter().find_map(|(item, rect)| match *item {
+                Item::Row(index)
+                    if matches!(
+                        config.rows[index].control,
+                        Control::Text(_) | Control::Number(..)
+                    ) =>
+                {
+                    let control = config.own_control(index, setup, *rect);
+                    (control.y < view.bottom() && control.bottom() > view.bottom() + 1).then(|| {
+                        let x = (control.x + control.w / 2) as f32;
+                        (index, (x, (view.bottom() + 1) as f32))
+                    })
+                }
+                _ => None,
+            })
+        });
+        let Some((index, under)) = cut else {
+            panic!("a field cut by the bottom of the view");
+        };
+        let _ = click(&mut config, under, setup, &session);
+        assert_ne!(
+            config.focus,
+            Some(Focus::Row(index)),
+            "the cut line has no keys"
+        );
+        assert!(!config.row_edited(index));
     }
 
     #[test]
