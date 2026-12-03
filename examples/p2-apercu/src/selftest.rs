@@ -164,7 +164,8 @@ pub(crate) enum Gesture {
     /// Applies this value to the setting of this name (none: its default), as OK in the window
     /// of settings does.
     Setting(&'static str, Option<&'static str>),
-    /// Clicks the first line of the form of this place, types these words, presses Enter.
+    /// Clicks the control of the first field of the form of this place, types these words,
+    /// leaves it by Tab.
     Form(u8, &'static str),
     /// Clicks the kind of this place in the library, then its first template.
     LibraryTile(usize),

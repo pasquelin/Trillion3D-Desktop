@@ -204,6 +204,12 @@ impl TextField {
         self.editing
     }
 
+    /// Whether Enter breaks a line in it now: of several lines, and edited. The edit then goes
+    /// on after Enter, where any other field ends it.
+    pub(crate) fn breaks_lines(&self) -> bool {
+        self.editing && self.kind == FieldKind::Lines
+    }
+
     /// What is seen of it besides its text (whether edited, its caret and selection, the pointer
     /// over its button): two equal faces draw the same, for a control that says when it changed.
     pub(crate) fn face(&self) -> (bool, bool, bool, (usize, usize, usize)) {

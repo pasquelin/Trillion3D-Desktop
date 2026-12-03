@@ -443,6 +443,27 @@ impl Form {
             .map(|(_, top, _)| Self::line(look, lay, (top, fields[index].kind)))
     }
 
+    /// The control of the field at `index` of the form at `rect` scrolled by `offset` of
+    /// `fields`, where a press plays it, if the field has one.
+    pub(crate) fn control_of(
+        &self,
+        (text, look): (&Text, &Look),
+        view: (Rect, i64),
+        (fields, index): (&[FormField<'_>], usize),
+    ) -> Option<Rect> {
+        let lay = Self::lay((text, look), view);
+        self.line_of((look, lay), fields, index)
+            .map(|line| line.control)
+    }
+
+    /// Whether Enter breaks a line in the field with the focus: a box of several lines, edited.
+    /// The edit goes on after it, where Enter ends any other.
+    pub(crate) fn breaks_lines(&self) -> bool {
+        self.focus
+            .and_then(|index| self.controls.get(index))
+            .is_some_and(|control| matches!(control, Control::Text(field) if field.breaks_lines()))
+    }
+
     /// The line of a field of `kind` whose top lies `top` under the top of the first: a control
     /// high, or its name over its box.
     fn line(look: &Look, lay: Lay, (top, kind): (i64, FormKind)) -> PropertyLine {

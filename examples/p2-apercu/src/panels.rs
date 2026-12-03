@@ -1234,10 +1234,12 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
 }
 
 /// The panel and the section the form of place `place` lies in, and whether the preview cannot
-/// apply its fields yet (`unbuilt`): none of the forms of example acts on the preview today.
+/// apply its fields yet (`unbuilt`). The parameters of the generation are typed and kept in their
+/// form, as a person writes a prompt before generating; the other forms of example act on
+/// nothing the preview has yet.
 fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     Some(match place {
-        FORM_GENERATION => (PanelId::Generation, Label::GenParameters, true),
+        FORM_GENERATION => (PanelId::Generation, Label::GenParameters, false),
         FORM_RESOLUTION => (PanelId::Quality, Label::QualityResolution, true),
         FORM_DIAGNOSTIC => (PanelId::Quality, Label::QualityDebug, true),
         FORM_WORLD..=FORM_HLOD => {
@@ -1472,6 +1474,54 @@ pub(crate) fn form_fields(
         )
     });
     (fields, rows.len().min(FORM_FIELDS_MOST))
+}
+
+/// The form of place `place` as [`form`] last laid it: its fields named in `language`, their
+/// count, and the pixels its lines were scrolled up.
+pub(crate) fn form_laid(
+    inputs: &crate::ui::Inputs,
+    place: u8,
+    language: Language,
+) -> ([FormField<'static>; FORM_FIELDS_MOST], usize, i64) {
+    let (fields, count) = form_fields(place, language);
+    let offset = inputs
+        .form_offsets
+        .get(usize::from(place))
+        .copied()
+        .unwrap_or_default();
+    (fields, count, offset)
+}
+
+/// Plays `event` on the form of place `place` noted at `rect`, its fields named in `language`:
+/// what is typed or dragged stays in the form, which the layer shows again. Nothing is sent: the
+/// button that would send the generation is greyed.
+pub(crate) fn give_form(
+    inputs: &mut crate::ui::Inputs,
+    text: &crate::text::Text,
+    (place, language): (u8, Language),
+    (event, rect): (crate::widgets::Event<'_>, crate::widgets::Rect),
+) {
+    let (fields, count, offset) = form_laid(inputs, place, language);
+    let crate::ui::Inputs { forms, look, .. } = inputs;
+    if let Some(form) = forms.get_mut(usize::from(place)) {
+        let _ = form.event_form(event, (text, look), (rect, offset), &fields[..count]);
+    }
+}
+
+/// The control of the field at `index` of the form of place `place` noted at `rect`, its fields
+/// named in `language`: where a press plays it.
+pub(crate) fn form_control(
+    inputs: &crate::ui::Inputs,
+    text: &crate::text::Text,
+    (place, language): (u8, Language),
+    (rect, index): (crate::widgets::Rect, usize),
+) -> Option<crate::widgets::Rect> {
+    let (fields, count, offset) = form_laid(inputs, place, language);
+    inputs.forms.get(usize::from(place))?.control_of(
+        (text, &inputs.look),
+        (rect, offset),
+        (&fields[..count], index),
+    )
 }
 
 /// The height of the form of place `place`, its fields `fields` ([`form_fields`]): a line per
@@ -5624,7 +5674,9 @@ mod tests {
     #[test]
     fn every_field_not_developed_yet_is_listed_and_takes_nothing() {
         let listed: Vec<_> = unbuilt_fields(Language::French).collect();
+        // Every form but the parameters of the generation, which are typed.
         let forms: usize = (0..u8::try_from(crate::ui::FORMS).unwrap_or(u8::MAX))
+            .filter(|place| *place != FORM_GENERATION)
             .map(|place| form_rows(place).len())
             .sum();
         let groups: usize = SKY_GROUPS
@@ -5980,6 +6032,59 @@ mod tests {
         let hlod = &FoldBench::new().inputs.forms[usize::from(FORM_HLOD)];
         assert_eq!(hlod.value(1), Some(FormValue::Span(0.0, 256.0)));
         assert_eq!(hlod.value(5), Some(FormValue::Span(2048.0, 4096.0)));
+    }
+
+    /// The form of the parameters of the generation takes the pointer where it lays its prompt,
+    /// and what is typed there arrives in it: Enter breaks a line and the edit goes on, Tab ends
+    /// it.
+    #[test]
+    fn the_prompt_of_the_generation_takes_what_is_typed_where_its_form_lays_it() {
+        use crate::widgets::{Event, Key, Mods};
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Generation);
+        let hit = Hit::Form(FORM_GENERATION);
+        let Some(rect) = bench.ui.rect_of(hit) else {
+            panic!("the form of the generation noted");
+        };
+        let place = (FORM_GENERATION, Language::French);
+        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect.control(), 0))
+        else {
+            panic!("the prompt laid");
+        };
+        let point = (
+            (prompt.x + prompt.w / 2) as f32,
+            (prompt.y + prompt.h / 2) as f32,
+        );
+        assert_eq!(
+            bench.ui.at((f64::from(point.0), f64::from(point.1))),
+            Some(hit)
+        );
+        let none = Mods::default();
+        let mut give = |event| {
+            give_form(
+                &mut bench.inputs,
+                &bench.text,
+                place,
+                (event, rect.control()),
+            );
+        };
+        give(Event::Down(point, none));
+        give(Event::Up(point, none));
+        give(Event::Text("roc"));
+        give(Event::Text("her"));
+        give(Event::Key(Key::Enter, none));
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.value(0), Some(FormValue::Text("rocher\n")));
+        assert!(form.breaks_lines(), "Enter broke a line, the edit goes on");
+        give_form(
+            &mut bench.inputs,
+            &bench.text,
+            place,
+            (Event::Key(Key::Tab, none), rect.control()),
+        );
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.value(0), Some(FormValue::Text("rocher\n")));
+        assert!(!form.breaks_lines(), "Tab ended the edit");
     }
 
     /// The button that generates fills the foot of the panel of generation, from one inset of its

@@ -4300,6 +4300,19 @@ impl Running {
         }
     }
 
+    /// Whether Enter breaks a line in the control with the focus (the prompt of a form, edited),
+    /// so that the edit goes on after it.
+    fn focus_breaks_lines(&self) -> bool {
+        match self.focus {
+            Some(Hit::Form(place)) => self
+                .inputs
+                .forms
+                .get(usize::from(place))
+                .is_some_and(widgets::Form::breaks_lines),
+            _ => false,
+        }
+    }
+
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
     /// commands: a line of the transform moves its actor ([`Self::give_vector`]); a search keeps
     /// its words. Whether a control took it.
@@ -4397,23 +4410,12 @@ impl Running {
                 return true;
             }
             Hit::Form(place) => {
-                // The forms of the panels hold values of example: what is typed or dragged
-                // stays in the form, which the layer shows again.
-                let (fields, count) = panels::form_fields(place, self.language);
-                let offset = self
-                    .inputs
-                    .form_offsets
-                    .get(usize::from(place))
-                    .copied()
-                    .unwrap_or_default();
-                if let Some(form) = self.inputs.forms.get_mut(usize::from(place)) {
-                    let _ = form.event_form(
-                        event,
-                        (&self.text, &self.inputs.look),
-                        (rect, offset),
-                        &fields[..count],
-                    );
-                }
+                panels::give_form(
+                    &mut self.inputs,
+                    &self.text,
+                    (place, self.language),
+                    (event, rect),
+                );
                 self.layer_stale = true;
                 self.woken = true;
                 return true;
@@ -4863,12 +4865,7 @@ impl Running {
             Hit::Crumbs => inputs.crumbs.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
             Hit::Form(place) => {
-                let (fields, count) = panels::form_fields(place, self.language);
-                let offset = inputs
-                    .form_offsets
-                    .get(usize::from(place))
-                    .copied()
-                    .unwrap_or_default();
+                let (fields, count, offset) = panels::form_laid(inputs, place, self.language);
                 inputs
                     .forms
                     .get(usize::from(place))
@@ -5887,6 +5884,7 @@ impl App {
         }
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
+            let breaks_line = running.focus_breaks_lines();
             let taken = match control_key(logical, mods) {
                 Some(key) => running.give_focused(widgets::Event::Key(key, mods)),
                 None => match typed.filter(|text| !mods.command && !text.is_empty()) {
@@ -5894,15 +5892,7 @@ impl App {
                     None => false,
                 },
             };
-            // Escape, Enter and Tab end the edit: the field gives the focus back.
-            if matches!(
-                logical,
-                Key::Named(
-                    winit::keyboard::NamedKey::Escape
-                        | winit::keyboard::NamedKey::Enter
-                        | winit::keyboard::NamedKey::Tab
-                )
-            ) {
+            if ends_edit(logical, breaks_line) {
                 running.give_focused(widgets::Event::FocusLost);
                 running.focus = None;
             }
@@ -7172,7 +7162,7 @@ impl App {
                         )
                     })
                     .ok_or_else(|| format!("no search of the bar {place} drawn"))?;
-                self.type_at(Hit::Bar(place), point, words, true)
+                self.type_at((Hit::Bar(place), point), (words, true), ENTER)
             }
             Gesture::Categories => {
                 let running = self.running.as_ref().ok_or("no window")?;
@@ -7590,7 +7580,7 @@ impl App {
             .and_then(|running| running.ui.rect_of(hit))
             .map(|rect| rect.middle())
             .ok_or_else(|| format!("no control {hit:?} drawn"))?;
-        self.type_at(hit, point, words, replace)
+        self.type_at((hit, point), (words, replace), ENTER)
     }
 
     /// Clicks the value of the axis `axis` of the position of the actor chosen, chooses all its
@@ -7614,27 +7604,29 @@ impl App {
                 ))
             })
             .ok_or("no position drawn")?;
-        self.type_at(hit, point, words, true)
+        self.type_at((hit, point), (words, true), ENTER)
     }
 
-    /// Clicks the first line of the form of place `place` at its control, types `words`, then
-    /// presses Enter: as a person would.
+    /// Clicks the control of the first field of the form of place `place` where the form lays
+    /// it, types `words`, then leaves it by Tab (Enter would break a line in a prompt): as a
+    /// person would.
     fn type_into_form(&mut self, place: u8, words: &str) -> Result<(), String> {
         let hit = Hit::Form(place);
         let point = self
             .running
             .as_ref()
             .and_then(|running| {
-                let rect = running.ui.rect_of(hit)?;
-                let line = Rect::new(rect.x, rect.y, rect.width, running.inputs.look.control);
-                let control = widgets::PropertyLine::at(&running.inputs.look, line.control());
+                let rect = running.ui.rect_of(hit)?.control();
+                let place = (place, running.language);
+                let control =
+                    panels::form_control(&running.inputs, &running.text, place, (rect, 0))?;
                 Some((
-                    (control.control.x + control.control.w / 2) as f64,
-                    (control.control.y + control.control.h / 2) as f64,
+                    (control.x + control.w / 2) as f64,
+                    (control.y + control.h / 2) as f64,
                 ))
             })
             .ok_or_else(|| format!("no form {place} drawn"))?;
-        self.type_at(hit, point, words, false)
+        self.type_at((hit, point), (words, false), TAB)
     }
 
     /// Closes the tab of the scene, then opens the recent document of place `document` from the
@@ -7717,13 +7709,12 @@ impl App {
     }
 
     /// Clicks the control `hit` at `point`, chooses all its words when `replace`, types `words`,
-    /// then presses Enter.
+    /// then presses `leave` ([`ENTER`], or [`TAB`] out of a box where Enter breaks a line).
     fn type_at(
         &mut self,
-        hit: Hit,
-        point: (f64, f64),
-        words: &str,
-        replace: bool,
+        (hit, point): (Hit, (f64, f64)),
+        (words, replace): (&str, bool),
+        leave: (winit::keyboard::NamedKey, winit::keyboard::KeyCode),
     ) -> Result<(), String> {
         self.cursor_moved(Some(point));
         self.left_button(ElementState::Pressed);
@@ -7747,8 +7738,8 @@ impl App {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
         self.key(
-            &Key::Named(winit::keyboard::NamedKey::Enter),
-            PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+            &Key::Named(leave.0),
+            PhysicalKey::Code(leave.1),
             None,
             KeysTo::Main,
         );
@@ -8933,6 +8924,30 @@ fn mods_of(modifiers: ModifiersState) -> widgets::Mods {
         .with_alt(modifiers.alt_key())
 }
 
+/// Enter, as the keyboard gives it: a line of text typed by the self-test is left by it.
+const ENTER: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
+    winit::keyboard::NamedKey::Enter,
+    winit::keyboard::KeyCode::Enter,
+);
+
+/// Tab, as the keyboard gives it: a box where Enter breaks a line is left by it.
+const TAB: (winit::keyboard::NamedKey, winit::keyboard::KeyCode) = (
+    winit::keyboard::NamedKey::Tab,
+    winit::keyboard::KeyCode::Tab,
+);
+
+/// Whether the key `logical` ends the edit of the control with the focus, which gives the focus
+/// back: Escape and Tab always; Enter unless it breaks a line in the control (`breaks_line`, a box
+/// of several lines), where the edit goes on.
+fn ends_edit(logical: &Key, breaks_line: bool) -> bool {
+    use winit::keyboard::NamedKey;
+    match logical {
+        Key::Named(NamedKey::Escape | NamedKey::Tab) => true,
+        Key::Named(NamedKey::Enter) => !breaks_line,
+        _ => false,
+    }
+}
+
 /// The key `logical` as a control reads it, if it is one it reads.
 fn control_key(logical: &Key, mods: widgets::Mods) -> Option<widgets::Key> {
     use winit::keyboard::NamedKey;
@@ -9938,6 +9953,18 @@ mod tests {
             assert_eq!(applied, woken, "woken {woken}, showing {showing}");
         }
         assert!(!applies_without_image(true, true), "the image applies them");
+    }
+
+    #[test]
+    fn enter_ends_an_edit_except_in_a_box_where_it_breaks_a_line() {
+        use winit::keyboard::NamedKey;
+        let enter = Key::Named(NamedKey::Enter);
+        assert!(ends_edit(&enter, false), "a line of text");
+        assert!(!ends_edit(&enter, true), "a prompt goes on");
+        for key in [NamedKey::Escape, NamedKey::Tab] {
+            assert!(ends_edit(&Key::Named(key), true), "{key:?}");
+        }
+        assert!(!ends_edit(&Key::Named(NamedKey::ArrowDown), false));
     }
 
     #[test]
