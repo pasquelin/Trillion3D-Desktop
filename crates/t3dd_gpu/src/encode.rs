@@ -440,7 +440,7 @@ impl ImageWork {
         journal!(
             warn,
             GPU_CHANNEL,
-            "an image refused by {}: none of its batches submitted ({} images refused since the opening)",
+            "an image refused by {}: its batches not submitted yet were discarded ({} images refused since the opening)",
             code,
             count
         );
