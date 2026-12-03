@@ -636,7 +636,9 @@ impl GpuDevice {
     /// of the conductor admits), or when the box of the arms is full; otherwise by the watcher,
     /// once, at its value: a value lower than the one the watcher waits for wakes its wait
     /// (§3.11). No lock, no allocation: a load of the counter and of the last value submitted,
-    /// a push, a load of the value the watcher awaits.
+    /// a push, a load of the value the watcher awaits, and, for a value lower than the one the
+    /// watcher awaits, a wake of its wait through the realization (`wake_wait`), on the thread
+    /// of the caller.
     pub fn arm_wake(&self, point: TimelinePoint, wake: &WakeHandle) {
         let queue = self.queues().native(point.role);
         if self.reached(point) || point.value > self.last_submitted(queue) || !self.watch.served() {
