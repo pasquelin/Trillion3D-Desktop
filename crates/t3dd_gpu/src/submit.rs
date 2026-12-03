@@ -383,8 +383,11 @@ impl GpuDevice {
     /// native queue: no wait, no allocation.
     pub(crate) fn submit_image(&self) {
         let work = &self.image;
+        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
+        let region = work.region.load(Ordering::Relaxed);
         let Ok(mut notes) = work.kept.try_borrow_mut() else {
             work.refuse(codes::USAGE_MISMATCH);
+            self.seal_thrown_region(region);
             return work.say_refused();
         };
         // First every list of the node: one refused, nothing is taken nor submitted, the
@@ -403,6 +406,7 @@ impl GpuDevice {
             drop(lists);
             work.refuse(codes::USAGE_MISMATCH);
             work.throw_kept(self, &mut notes);
+            self.seal_thrown_region(region);
             return work.say_refused();
         }
         // A list found filled: a panic between `push` and `submit`.
@@ -425,12 +429,11 @@ impl GpuDevice {
             }
             // The cell of the tapes borrowed: a fault of construction, counted and said.
             if work.is_refused() {
+                self.seal_thrown_region(region);
                 work.say_refused();
             }
             return;
         };
-        // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
-        let region = work.region.load(Ordering::Relaxed);
         let main = self.queues().native(QueueRole::Main);
         let mut values = [None; QueueRole::COUNT];
         // One bit per native queue whose list is deposited.
@@ -462,6 +465,11 @@ impl GpuDevice {
             self.seal_without_main(region, list, &values, deposited);
         }
         if work.is_refused() {
+            // A list of the main queue deposited is sealed by its drainer; one submitted is
+            // sealed already: only an open region, its list thrown, is sealed here.
+            if deposited & queue_bit(main) == 0 {
+                self.seal_thrown_region(region);
+            }
             work.say_refused();
         }
         if values.iter().any(Option::is_some) {
@@ -663,6 +671,15 @@ impl GpuDevice {
         } else {
             self.deposit_or_refuse(main, region, list, (waits, deposited), &[]);
         }
+    }
+
+    /// Seals the region of image `region`, open, whose list on the main queue was thrown or
+    /// never filled, at the highest value submitted on the main queue: the next turn opens it at
+    /// zero, as an image that sent nothing.
+    fn seal_thrown_region(&self, region: u32) {
+        let main = self.queues().native(QueueRole::Main);
+        self.upload_ring()
+            .seal_thrown(region, self.last_submitted(main));
     }
 
     /// Seals the region of image `region` at `value` when `queue` is the main queue: the
@@ -929,8 +946,12 @@ impl GpuDevice {
                 self.arm_submitted(queue, value);
                 value
             }
-            // The realization discarded the list.
+            // The realization discarded the list: on the main queue, the region of its image is
+            // sealed as a list thrown.
             Err(error) => {
+                if queue == self.queues().native(QueueRole::Main) {
+                    self.seal_thrown_region(index);
+                }
                 self.image.say_deposit_refused(error.code());
                 REFUSED
             }
@@ -1943,7 +1964,8 @@ pub(crate) mod tests {
         let target = buffer(&device, 1);
         reference(&device).hold_queue(main, true);
         assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
-        // The only tape of the image, on the copy queue, copies an upload of its region.
+        // The only tape of the image, on the copy queue, fills a buffer: a pass of an image off
+        // the main queue never reads the region of the image.
         let header = PassHeader {
             pass: 1,
             queue: QueueRole::Copy,
@@ -1953,16 +1975,14 @@ pub(crate) mod tests {
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
-        let sent = pass
-            .upload(4, &mut |bytes| {
-                assert!(bytes.write(0, &7_u32.to_le_bytes()).is_ok());
-            })
-            .unwrap_or_else(|error| panic!("an upload: {error}"));
-        pass.copy_buffer(&BufferCopy {
-            from: sent,
-            to: target,
-            to_offset: 0,
-        });
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(target),
+                offset: 0,
+                bytes: 4,
+            },
+            7,
+        );
         let tape = pass
             .finish()
             .unwrap_or_else(|error| panic!("a tape: {error}"));
@@ -2313,6 +2333,58 @@ pub(crate) mod tests {
         assert!(
             !deposits.resume.load(Ordering::SeqCst),
             "the mark served by the drain that emptied the queue"
+        );
+    }
+
+    /// An image on the region 0 of the upload ring that uploads `bytes` and copies them into
+    /// `to`, refused at the submission of its main list.
+    fn refused_image_uploading(device: &GpuDevice, images: &mut Images, bytes: u64, to: BufferId) {
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::image(0),
+            accesses: &[],
+        };
+        let mut pass = device
+            .begin_copy(&header)
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let asked = usize::try_from(bytes).unwrap_or(usize::MAX);
+        let from = pass
+            .upload(asked, &mut |_| {})
+            .unwrap_or_else(|error| panic!("the turn of the region holds the upload: {error}"));
+        pass.copy_buffer(&BufferCopy {
+            from: BufferRange { bytes: 8, ..from },
+            to,
+            to_offset: 0,
+        });
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        assert_eq!(device.claim_image_cases(0), Ok(()));
+        let mut tapes = device.new_image_tapes();
+        assert!(tapes.push(crate::encode::ImageTape::Recorded(tape)).is_ok());
+        assert!(device.lend_image_tapes(tapes).is_ok());
+        reference(device).refuse_next_submission(main_of(device));
+        images.run();
+        assert!(device.take_back_image_tapes().is_some());
+    }
+
+    #[test]
+    fn a_refused_image_seals_its_region() {
+        let (device, mut images) = opened();
+        let to = buffer(&device, 2);
+        let third = device.upload_ring().region_bytes() / 3;
+        // Ten images refused in a row, each taking a third of the region: each seals it at the
+        // highest value submitted on the main queue, reached, and the next opens it at zero.
+        for refused in 1..=10 {
+            refused_image_uploading(&device, &mut images, third, to);
+            assert_eq!(refused_images(&device), refused);
+        }
+        assert_eq!(
+            words(&device, to),
+            [0, 0],
+            "no batch of a refused image ran"
         );
     }
 

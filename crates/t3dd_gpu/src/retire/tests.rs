@@ -706,7 +706,7 @@ fn watched_device(watch: &Arc<Watch>) -> Arc<GpuDevice> {
 }
 
 /// Options whose compute queue is native: four native queues.
-fn every_queue_native() -> DeviceOptions {
+pub(crate) fn every_queue_native() -> DeviceOptions {
     let queue = GpuQueueSettings {
         compute: QueueChoice::Native,
         ..GpuQueueSettings::default()

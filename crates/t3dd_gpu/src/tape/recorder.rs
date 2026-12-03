@@ -25,7 +25,7 @@ use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
 use crate::memory::range_buffer::RangeBuffer;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::memory::upload_ring::{LEASED, NO_REGION, OPEN};
+use crate::memory::upload_ring::{IMAGE_OFF_MAIN, LEASED, NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId};
 use crate::queue::QueueRole;
@@ -150,9 +150,25 @@ impl PassRegion {
         }
     }
 
+    /// The region of an image named by a pass of a native queue other than the main one: it
+    /// expects what a pass without a region expects, so its upload is refused, and its tape is
+    /// refused at `finish` when a command names the upload ring. Only the list of the image on
+    /// the main queue reads the region of the image, which is sealed on that queue alone.
+    const fn image_off_main() -> Self {
+        Self {
+            index: IMAGE_OFF_MAIN,
+            expected: NO_REGION,
+        }
+    }
+
     /// Whether it is the region of an image.
     pub(crate) const fn is_image(self) -> bool {
         self.expected == OPEN
+    }
+
+    /// Whether it is the region of an image named off the main queue.
+    const fn is_image_off_main(self) -> bool {
+        self.index == IMAGE_OFF_MAIN && self.expected == NO_REGION
     }
 
     /// The background region of a lease it names, if any.
@@ -162,6 +178,19 @@ impl PassRegion {
         } else {
             None
         }
+    }
+}
+
+/// The region a pass of `header` on `device` keeps: the one of its header, but the region of an
+/// image on a native queue other than the main one, which becomes the region of an image off the
+/// main queue (a role folded on the main native queue is the main queue). Two loads of the
+/// table of the queues and a comparison, at the opening of a pass.
+fn region_of(device: &GpuDevice, header: &PassHeader<'_>) -> PassRegion {
+    let queues = device.queues();
+    if header.region.is_image() && queues.native(header.queue) != queues.native(QueueRole::Main) {
+        PassRegion::image_off_main()
+    } else {
+        header.region
     }
 }
 
@@ -310,6 +339,7 @@ impl<'d> PassRecorder<'d> {
             dropped: u32::from(first.is_none()),
             header: PassHeader {
                 accesses: &[],
+                region: region_of(device, header),
                 ..*header
             },
             kind,
@@ -852,6 +882,12 @@ impl<'d> PassRecorder<'d> {
     ///
     /// `gpu.tape_full`.
     pub fn finish(mut self) -> Result<CommandTape, GpuError> {
+        if self.names_upload_ring && self.header.region.is_image_off_main() {
+            // Its chunks given back as it drops.
+            return Err(GpuError::UsageMismatch {
+                what: "a tape of an image on a queue other than the main one that names the upload ring",
+            });
+        }
         let Some(writing) = self.writing.take() else {
             if let Some(first) = self.refused_first.take() {
                 self.pool.give_tape(first);
@@ -1212,6 +1248,79 @@ mod tests {
         region: PassRegion::image(0),
         accesses: &[],
     };
+
+    #[test]
+    fn an_image_pass_off_the_main_queue_reads_no_region() {
+        use crate::retire::tests::every_queue_native;
+
+        let device = device(&every_queue_native());
+        assert_eq!(
+            device.begin_upload_region(0),
+            Ok(crate::backend::objects::RegionOutcome::Opened)
+        );
+        let on = |queue| PassHeader { queue, ..HEADER };
+        let ring = BufferRange {
+            buffer: BufferRef::Upload,
+            offset: 0,
+            bytes: 16,
+        };
+        let target = device
+            .create_buffer(&buffer_desc(64), None)
+            .unwrap_or_else(|error| panic!("a buffer: {error}"));
+        // An upload of an image on the copy queue: refused at once, saying why.
+        let mut copy = device
+            .begin_copy(&on(QueueRole::Copy))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(matches!(
+            copy.upload(16, &mut |_| {}),
+            Err(GpuError::UsageMismatch {
+                what: "an upload of an image on a queue other than the main one"
+            })
+        ));
+        // A copy from the ring written by hand: the tape refused at its end.
+        copy.copy_buffer(&BufferCopy {
+            from: ring,
+            to: target,
+            to_offset: 0,
+        });
+        assert!(matches!(copy.finish(), Err(GpuError::UsageMismatch { .. })));
+        // Indirect arguments taken in the ring, on the compute queue: refused as well.
+        let mut compute = device
+            .begin_compute(&on(QueueRole::Compute))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        compute.dispatch_indirect(ring);
+        assert!(matches!(
+            compute.finish(),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        // A copy pass of the image that names no ring passes.
+        let mut quiet = device
+            .begin_copy(&on(QueueRole::Copy))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        quiet.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(target),
+                offset: 0,
+                bytes: 16,
+            },
+            1,
+        );
+        assert!(quiet.finish().is_ok());
+        // Every chunk given back by the refused tapes.
+        assert_eq!(device.tape_chunks().free, device.tape_chunks().chunks);
+        // A role folded on the main native queue is the main queue: it uploads.
+        let folded = device_of(CHUNKS_LOWEST);
+        assert_eq!(
+            folded.begin_upload_region(0),
+            Ok(crate::backend::objects::RegionOutcome::Opened)
+        );
+        let main = folded.queues().native(QueueRole::Main);
+        assert_eq!(folded.queues().native(QueueRole::Compute), main, "folded");
+        let mut pass = folded
+            .begin_compute(&on(QueueRole::Compute))
+            .unwrap_or_else(|error| panic!("a pass: {error}"));
+        assert!(pass.upload(16, &mut |_| {}).is_ok());
+    }
 
     /// The fills a chunk of the smallest size holds: its words less its link, cut in fills of
     /// a header, a range and a value.

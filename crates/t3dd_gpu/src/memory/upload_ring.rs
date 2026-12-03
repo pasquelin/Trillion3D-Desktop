@@ -71,6 +71,9 @@ const ON_MAIN: u32 = u32::MAX;
 const NO_BUFFER: u64 = u64::MAX;
 /// Fixed (structure): the state a pass without a region expects; no region is ever in it.
 pub(crate) const NO_REGION: u8 = u8::MAX;
+/// Fixed (structure): the index a pass of an image off the main queue names, outside every
+/// ring, so that its upload is refused and says why.
+pub(crate) const IMAGE_OFF_MAIN: u32 = u32::MAX - 1;
 
 /// A slice taken from a region: where it lies in the ring's buffer, and exactly the bytes
 /// asked.
@@ -483,6 +486,28 @@ impl UploadRing {
         Ok(())
     }
 
+    /// Seals the image region `region` whose list on the main queue was thrown or never filled
+    /// (its image refused), at `value` of the main queue, the highest submitted there: no batch
+    /// of the image read it. Only a region open: by a compare-exchange from open to sealed, so
+    /// that a region its image never opened keeps its seal before. By the thread that submits
+    /// the image, or the drainer of its deposit, the only ones that change an open region.
+    pub(crate) fn seal_thrown(&self, region: u32, value: u64) {
+        let Ok(held) = self.region(region) else {
+            return;
+        };
+        // Acquire: the opening stored the state with release.
+        if region >= self.images || held.state.load(Ordering::Acquire) != OPEN {
+            return;
+        }
+        // Relaxed: published by the release of the exchange below; no one else writes them
+        // while the region is open.
+        held.after.store(value, Ordering::Relaxed);
+        held.queue.store(ON_MAIN, Ordering::Relaxed);
+        let _ = held
+            .state
+            .compare_exchange(OPEN, SEALED, Ordering::AcqRel, Ordering::Acquire);
+    }
+
     /// Whether `bytes` at `offset` of the ring's buffer may be written again before the
     /// submission: they lie in the open region `region`. The realization keeps the position
     /// of its slices, so this layer checks the region, never what it gave.
@@ -597,15 +622,17 @@ impl GpuDevice {
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
-        let held = ring.region(region).map_err(|error| {
-            if expected == NO_REGION {
-                GpuError::UsageMismatch {
+        let held = ring
+            .region(region)
+            .map_err(|error| match (expected, region) {
+                (NO_REGION, IMAGE_OFF_MAIN) => GpuError::UsageMismatch {
+                    what: "an upload of an image on a queue other than the main one",
+                },
+                (NO_REGION, _) => GpuError::UsageMismatch {
                     what: "an upload in a pass without a region",
-                }
-            } else {
-                error
-            }
-        })?;
+                },
+                _ => error,
+            })?;
         // Acquire: a region read open here is open in the realization too (its opening was
         // stored with release after the realization opened it).
         if held.state.load(Ordering::Acquire) != expected {
