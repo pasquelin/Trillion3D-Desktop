@@ -470,8 +470,8 @@ pub struct FrameConductor {
     /// The tracks and stages out whose lot left with its list of returns over half full
     /// (`left_over_half`): what holds the main service lot back, with a route that waits.
     out_over_half: u32,
-    /// An input at home was lent out of the conductor (`track_lot`, `image_input`): the count
-    /// above is made again at the next cycle.
+    /// An input at home was lent out of the conductor (`track_lot`, `image_input`):
+    /// `returns_over_half` is made again at the next cycle.
     returns_recount: bool,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
@@ -3165,17 +3165,16 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         // Whether the main service lot is held back, as the cycle finds it before any lot of this
-        // loop leaves: a track or stage in flight left with its list of returns over half full
-        // (counted, read now: lots of the loop add to it), or a buffer of the route waits for a
-        // place (nothing in the loop changes it before the main track's turn). Read once, and
-        // only when the main track asks for its service.
+        // loop leaves (`main_held_back`): the lots out over half full read now, since lots of
+        // the loop add to them; the rest read once, and only when the main track asks for its
+        // service.
         let out_before = self.out_over_half != 0;
         let mut held_back = None;
         self.service_held = false;
         self.main_steps_held = false;
         if let Some(main) = self.main_track
             && self.lot_home(main).is_some_and(|lot| lot.asks_service())
-            && *held_back.get_or_insert_with(|| out_before || self.route_waits())
+            && self.main_held_back(out_before, &mut held_back)
         {
             // The main track plays no step until its service leaves:
             // a track that waits on its steps is asked again, or both would wait forever.
@@ -3260,8 +3259,7 @@ impl FrameConductor {
                 // only when it is the one reason.
                 let returns_half = !other && self.returns_over_half_at_home();
                 let asked = other || returns_half;
-                let held =
-                    asked && *held_back.get_or_insert_with(|| out_before || self.route_waits());
+                let held = asked && self.main_held_back(out_before, &mut held_back);
                 if held {
                     self.status.settings_held_back += 1;
                     self.service_held = true;
@@ -3298,6 +3296,16 @@ impl FrameConductor {
                 self.launch_steps(track, now, master_image, home, report);
             }
         }
+    }
+
+    /// Whether the main service lot is held back: a track or stage in flight left with its list
+    /// of returns over half full (`out_before`, read before the lots of the cycle leave), or a
+    /// buffer of the route waits for a place (nothing in the loop of `launch_tracks` changes it
+    /// before the main track's turn). `read` keeps what was read, so that the route is looked at
+    /// once at most per cycle.
+    #[inline]
+    fn main_held_back(&self, out_before: bool, read: &mut Option<bool>) -> bool {
+        *read.get_or_insert_with(|| out_before || self.route_waits())
     }
 
     /// Whether a track or stage at home, or a list gathered from the master, has its list of

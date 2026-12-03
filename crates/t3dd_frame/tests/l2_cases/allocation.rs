@@ -19,8 +19,8 @@ use t3dd_frame::track::TrackState;
 use super::lots::with_refused_track;
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    images_made, locked, main_service, service_lots, settle_but_held, within,
+    IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
+    image_graph, images_made, locked, main_service, service_lots, settle_but_held, within,
 };
 
 #[test]
@@ -193,7 +193,7 @@ fn host_driven_images_allocate_nothing() {
         let mut play = |rig: &mut Rig, count: u64| {
             for _ in 0..count {
                 // An image of 60 per second, at the host's time.
-                let host_time = Nanos(1_000_000_000 + image * 16_666_667);
+                let host_time = Nanos(1_000_000_000 + image * IMAGE_60);
                 image += 1;
                 if let Err(error) =
                     rig.conductor
