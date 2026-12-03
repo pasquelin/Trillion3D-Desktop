@@ -6763,6 +6763,10 @@ textes du système (17.4), sur toutes les plateformes.
 3. **Deux langues de plus** (portugais du Portugal, chinois traditionnel) traduites dans la table ; d'ici là,
    l'option 1.
 
+**Réponse du mainteneur au questionnaire (2026-12-03) : « La variante proche (Recommandé) » (option 1).**
+
+**Réponse du mainteneur au questionnaire (2026-12-03), téléchargement de `sys-locale` 0.3.2 (crates.io, 15 Ko, MIT OR Apache-2.0, pour la seule cible Windows, 17.9) : « Oui, l'autoriser (Recommandé) »** ; téléchargée au lot qui la prend.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
