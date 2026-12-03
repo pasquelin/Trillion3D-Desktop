@@ -73,7 +73,7 @@ const STATE_BITS: u32 = u8::BITS;
 const GROWTH_TRIES: u32 = 2;
 
 /// The word of a region in `state` under the lease `number`; 0 for a region never leased.
-pub(crate) fn region_word(state: u8, number: u64) -> u64 {
+fn region_word(state: u8, number: u64) -> u64 {
     (number << STATE_BITS) | u64::from(state)
 }
 
@@ -699,9 +699,8 @@ impl GpuDevice {
     /// `expected`, the word the header of the pass says (an image region open, a background
     /// region leased under the number of its lease, so that a lease spent takes nothing from
     /// the lease after it); the same load and the same comparison for every kind of region. A
-    /// pass
-    /// without a region names an index outside the ring: the bounds check refuses it, and the
-    /// refusal says so, on the path of the refusal only. A refusal for want of room counts
+    /// pass without a region names an index outside the ring: the bounds check refuses it, and
+    /// the refusal says so, on the path of the refusal only. A refusal for want of room counts
     /// `counted` bytes refused to the region: `bytes`, unless the caller counts its refusals
     /// itself (a send of a buffer of ranges, which counts what still waits once).
     ///
