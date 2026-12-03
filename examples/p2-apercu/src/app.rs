@@ -6339,7 +6339,7 @@ impl App {
         let Some(cursor) = running.cursor else {
             return;
         };
-        let lines = wheel_lines(delta, running.screen());
+        let lines = lines_moved(delta, running.screen());
         let step = (lines * running.inputs.look.control as f32) as i64;
         let over = |zone: Option<crate::ui::Rect>| {
             zone.is_some_and(|rect| rect.contains(cursor.0, cursor.1))
@@ -9200,7 +9200,7 @@ fn settings_closing(intent: &ConfigIntent, source: Source) -> Option<Source> {
 /// The lines `delta` moves the wheel by, upward positive: its notches, or the move of two fingers
 /// on a trackpad, a line each [`WHEEL_POINTS_PER_STEP`] points of a screen of `scale` pixels a
 /// point.
-fn wheel_lines(delta: MouseScrollDelta, scale: f64) -> f32 {
+fn lines_moved(delta: MouseScrollDelta, scale: f64) -> f32 {
     match delta {
         MouseScrollDelta::LineDelta(_, lines) => lines,
         MouseScrollDelta::PixelDelta(position) => {
@@ -10580,17 +10580,17 @@ mod tests {
     fn the_tree_scrolls_by_its_setting_for_a_wheel_and_follows_the_fingers_on_a_trackpad() {
         let (rows_per_line, scale) = (3.0, 2.0);
         let notch = MouseScrollDelta::LineDelta(0.0, 1.0);
-        assert_eq!(wheel_lines(notch, scale), 1.0, "a notch, a line");
+        assert_eq!(lines_moved(notch, scale), 1.0, "a notch, a line");
         assert_eq!(
-            tree_rows(notch, wheel_lines(notch, scale), rows_per_line),
+            tree_rows(notch, lines_moved(notch, scale), rows_per_line),
             -3.0
         );
         // The move of a line, in the pixels of a screen of two pixels a point.
         let position = winit::dpi::PhysicalPosition::new(0.0, WHEEL_POINTS_PER_STEP * scale);
         let fingers = MouseScrollDelta::PixelDelta(position);
-        assert_eq!(wheel_lines(fingers, scale), 1.0, "its points, a line");
+        assert_eq!(lines_moved(fingers, scale), 1.0, "its points, a line");
         assert_eq!(
-            tree_rows(fingers, wheel_lines(fingers, scale), rows_per_line),
+            tree_rows(fingers, lines_moved(fingers, scale), rows_per_line),
             -1.0
         );
     }

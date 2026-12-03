@@ -507,7 +507,11 @@ impl SystemMenu {
     fn write_played(&mut self, shortcuts: &Shortcuts) {
         self.shortcuts = shortcuts.version();
         for (line, item, shown) in &mut self.played {
-            let keys = held_accelerator(line, shortcuts);
+            // None held while a capture waits: its keys are not read for nothing.
+            let keys = self
+                .holding
+                .then(|| held_accelerator(line, shortcuts))
+                .flatten();
             if let Some(write) = keys_to_write(shown, keys, self.holding)
                 && let Err(error) = item.hold(write)
             {

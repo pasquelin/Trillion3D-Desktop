@@ -384,7 +384,7 @@ pub(crate) struct Config {
     /// The line whose capture of a shortcut waits for a combination, if one does: noted where a
     /// capture starts or ends ([`Config::capture_event`]), read for nothing at each pass of the
     /// loop ([`Config::capture_waits`]).
-    waiting: Option<usize>,
+    waiting_row: Option<usize>,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -575,7 +575,7 @@ impl Config {
             fixed: Label::SetFixedByProject.text(language),
             tip: None,
             conflict: None,
-            waiting: None,
+            waiting_row: None,
             colour_clicked: false,
             colour_before: None,
             typing: None,
@@ -1451,20 +1451,20 @@ impl Config {
     /// The row whose list is open, or whose capture waits, if one is (the picker of a colour is a
     /// window of its own, which leaves this one free).
     fn open_popup(&self) -> Option<usize> {
-        self.open_surface().or(self.waiting)
+        self.open_surface().or(self.waiting_row)
     }
 
     /// Whether a capture of a shortcut waits for a combination: it is to take every one, the bar
     /// of menus of the system holding none meanwhile.
     pub(crate) fn capture_waits(&self) -> bool {
-        self.waiting.is_some()
+        self.waiting_row.is_some()
     }
 
     /// Its window lost the keys to another window or application: a capture that waits ends, its
     /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
     /// with the focus (18.15). Whether one waited: the window shows it ended.
     pub(crate) fn keys_gone(&mut self, (text, look): (&Text, &Look)) -> bool {
-        let Some(index) = self.waiting else {
+        let Some(index) = self.waiting_row else {
             return false;
         };
         let rect = self.control_of(index, text, look).unwrap_or_default();
@@ -1637,9 +1637,9 @@ impl Config {
         {
             shortcut.captures = captures;
             if shortcut.waiting().is_some() {
-                self.waiting = Some(index);
-            } else if self.waiting == Some(index) {
-                self.waiting = None;
+                self.waiting_row = Some(index);
+            } else if self.waiting_row == Some(index) {
+                self.waiting_row = None;
             }
             // A combination its other place holds already: the capture ends, nothing changes. Its
             // own place showing it by default takes it given: the key that types it.
