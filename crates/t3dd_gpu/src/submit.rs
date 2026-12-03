@@ -833,6 +833,9 @@ impl GpuDevice {
             if taken.is_err() {
                 return;
             }
+            // A mark left before the flag was taken is served by this drain: cleared, so that a
+            // later token held does not cost one turn more.
+            deposits.resume.store(false, Ordering::SeqCst);
             let drained = self.empty_deposits(queue, deposits);
             #[cfg(test)]
             self.stop_before_release(queue, drained);
@@ -2289,6 +2292,28 @@ pub(crate) mod tests {
         );
         assert_eq!(words(&device, to), [0, 0], "its batch discarded");
         assert_eq!(device.background_pending(QueueRole::Main), 0);
+    }
+
+    #[test]
+    fn a_drain_that_empties_its_queue_serves_the_mark_of_resumption() {
+        let (device, _images) = opened();
+        let to = buffer(&device, 2);
+        let fill = fill_tape(&device, to, 7);
+        let main = main_of(&device);
+        reference(&device).hold_token(main, true);
+        let deposited = background(&device, &[&fill]);
+        assert_eq!(state_of(&device, deposited), Ok(BackgroundState::Pending));
+        reference(&device).hold_token(main, false);
+        device.reread_after_token(main);
+        assert_eq!(words(&device, to), [7, 7], "drained");
+        let deposits = device
+            .background
+            .queue(main)
+            .unwrap_or_else(|| panic!("its deposits"));
+        assert!(
+            !deposits.resume.load(Ordering::SeqCst),
+            "the mark served by the drain that emptied the queue"
+        );
     }
 
     #[test]
