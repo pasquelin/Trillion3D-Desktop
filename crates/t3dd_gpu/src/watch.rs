@@ -1007,13 +1007,13 @@ fn watch(
         read_card(backend, &mut completed);
         refill(&shared.wakes, &mut wakes);
         wakes.retain(|arm| {
-            let reached = reached_of(backend, &completed, arm.wait.queue) >= arm.wait.value;
+            let reached = reached_of(&completed, arm.wait.queue) >= arm.wait.value;
             if reached {
                 arm.wake.wake();
             }
             !reached
         });
-        let nearest = serve_tools(shared, backend, &completed, &mut tools);
+        let nearest = serve_tools(shared, &completed, &mut tools);
         if collect(shared, (&wakes, &tools), &mut armed, &completed)
             && let Some(requester) = requester
         {
@@ -1115,7 +1115,6 @@ fn refill<T>(from: &BoundedQueue<T>, into: &mut Vec<T>) {
 /// nearest deadline of those left.
 fn serve_tools(
     shared: &WatchShared,
-    backend: &dyn DeviceBackend,
     completed: &[u64],
     tools: &mut Vec<ValueWaiter>,
 ) -> Option<Instant> {
@@ -1123,8 +1122,8 @@ fn serve_tools(
     let now = Instant::now();
     let mut nearest: Option<Instant> = None;
     tools.retain(|waiter| {
-        let done = reached_of(backend, completed, waiter.wait.queue) >= waiter.wait.value
-            || waiter.until <= now;
+        let done =
+            reached_of(completed, waiter.wait.queue) >= waiter.wait.value || waiter.until <= now;
         if done {
             shared.tools.give_back(waiter);
         } else {
@@ -1143,13 +1142,11 @@ fn read_card(backend: &dyn DeviceBackend, completed: &mut [u64]) {
     }
 }
 
-/// The value the card reached on `queue`, as `completed` read it at this turn; read now for a
-/// queue it does not hold.
-fn reached_of(backend: &dyn DeviceBackend, completed: &[u64], queue: NativeQueue) -> u64 {
-    completed
-        .get(widen(queue.0))
-        .copied()
-        .unwrap_or_else(|| backend.completed(queue))
+/// The value the card reached on `queue`, as `completed` read it at this turn. A queue it does
+/// not hold (none is armed: a wait on one is refused or woken before) counts as reached: its
+/// wait is woken without cause, which every wait admits.
+fn reached_of(completed: &[u64], queue: NativeQueue) -> u64 {
+    completed.get(widen(queue.0)).copied().unwrap_or(u64::MAX)
 }
 
 /// Asks the service once for each value armed by a service point that is reached, and writes
@@ -2007,6 +2004,14 @@ pub(crate) mod tests {
         drop(device);
         scheduler.stop();
         Ok(())
+    }
+
+    #[test]
+    fn a_queue_out_of_the_reading_counts_as_reached() {
+        let completed = [3, 5];
+        assert_eq!(reached_of(&completed, queue_at(1)), 5, "a queue read");
+        // A wait on it is woken without cause, never left waiting.
+        assert_eq!(reached_of(&completed, queue_at(completed.len())), u64::MAX);
     }
 
     #[test]
