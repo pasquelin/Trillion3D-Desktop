@@ -187,11 +187,13 @@ pub struct LayerDesc {
     /// ground, rounded corners and a shadow; the system then composes the layer with a
     /// **premultiplied** alpha, so the pass that writes its images writes premultiplied colors.
     pub opaque: bool,
-    /// The number of images of its chain (`setMaximumDrawableCount`): `None`, the layer's own;
-    /// `Some(2)` or `Some(3)`, set at the making of the surface, before the surface reads the
-    /// number that sizes its ways back. Any other number is refused
-    /// (`gpu.invalid_description`). Fixed for the life of the surface: [`BridgeSurface::configure`]
-    /// with another value is refused the same way (the surface is made again).
+    /// The number of images of its chain in service (`setMaximumDrawableCount`): `None`, the
+    /// layer's own; `Some(2)` or `Some(3)`, set at the making of the surface, before the surface
+    /// reads the number that sizes its ways back: that number read is **the number of the
+    /// making**. Any other number is refused (`gpu.invalid_description`).
+    /// [`BridgeSurface::configure`] sets a number up to the number of the making on the layer,
+    /// without a new chain, and refuses a larger one the same way (the surface is made again to
+    /// pass it); `None` there keeps the number in service. `recreate` keeps it too.
     pub images: Option<NonZeroU32>,
     /// Whether the layer waits for the display to show an image (`setDisplaySyncEnabled`): `true`,
     /// the layer's default, is the mode `Fifo`; `false` is the mode `Immediate`, under macOS only,
@@ -953,9 +955,13 @@ pub struct BridgeSurface {
     /// The rank of its entry in the table of the main thread.
     entry: u32,
     shared: Arc<SurfaceShared>,
-    /// The generation of its chain: moved on by `recreate` and `configure`.
+    /// The generation of its chain: moved on by `recreate`, and by a `configure` that changes
+    /// more than the number of images.
     generation: u64,
     desc: LayerDesc,
+    /// The number of images of the layer read at the making, after its number was set: the
+    /// size of the ways back, and the bound of the number `configure` sets.
+    made_images: usize,
     extent: LayerExtent,
     largest_side: u32,
     /// Where an image acquired and not presented comes back to, held (P150), with its generation.
@@ -1085,6 +1091,7 @@ pub fn create_surface(
             shared,
             generation: 0,
             desc: *desc,
+            made_images: images,
             extent,
             largest_side,
             home,
@@ -1210,9 +1217,9 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
 /// Sets the layer to `desc`: its color space first (P191), then its format, `framebufferOnly` by
 /// the path (P84), its range, its opacity and, under macOS, its synchronisation with the display,
 /// either way. A color space the system does not make is refused before anything is set
-/// (`gpu.path_blocked`): the layer is as it was. Its number of images is not set here: only the
-/// making of the surface sets it. Off the image; the color space is made here, in the pool of the
-/// call (P181).
+/// (`gpu.path_blocked`): the layer is as it was. Its number of images is not set here: the making
+/// of the surface sets it before reading it, and `configure` within the number of the making.
+/// Off the image; the color space is made here, in the pool of the call (P181).
 fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError> {
     set_color_space(layer, desc.color_space)?;
     layer.setPixelFormat(desc.format.native());
@@ -1386,11 +1393,14 @@ impl BridgeSurface {
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
     /// the surface: its format, its path, its range, its color space, its opacity and its
-    /// synchronisation with the display. Its number of images is fixed for the life of the
-    /// surface: another `images` than the making's is refused, nothing changed
-    /// (`gpu.invalid_description`; the surface is made again to change it). The images
-    /// taken before belong to the chain before, and are refused at their presentation (the
-    /// generation moves on). A change of the color space or of the range takes off the metadata of
+    /// synchronisation with the display, and its number of images. A number up to the number of
+    /// the making ([`LayerDesc::images`]) is set on the layer (`setMaximumDrawableCount`, only when
+    /// it is not the number in service), without a new chain: an image taken before stays valid
+    /// and comes back to its place; a larger one is refused, nothing changed
+    /// (`gpu.invalid_description`; the surface is made again to pass it); `None` keeps the number
+    /// in service. The ways back keep the size of the making. Any other change makes a new chain:
+    /// the images taken before belong to the chain before, and are refused at their presentation
+    /// (the generation moves on). A change of the color space or of the range takes off the metadata of
     /// extended range set before (P112): none stays on a space it does not describe. A color space
     /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
     /// the metadata taken off go in one transaction of Core Animation, closed before the return:
@@ -1399,9 +1409,25 @@ impl BridgeSurface {
     /// its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
-        if desc.images != self.desc.images {
+        if desc
+            .images
+            .is_some_and(|images| images.get() as usize > self.made_images)
+        {
             return Err(BridgeError::InvalidDescription);
         }
+        let in_service = self
+            .desc
+            .images
+            .map_or(self.made_images, |images| images.get() as usize);
+        let images = desc
+            .images
+            .map(|images| images.get() as usize)
+            .filter(|&images| images != in_service);
+        // Only a change of more than the number of images makes a new chain.
+        let new_chain = LayerDesc {
+            images: self.desc.images,
+            ..*desc
+        } != self.desc;
         let layer = &self.layer.0;
         // Metadata of extended range describe one space: none stays on another (P112).
         let clears = desc.color_space != self.desc.color_space
@@ -1409,21 +1435,30 @@ impl BridgeSurface {
         crate::autorelease::per_call(|| {
             in_transaction(|| {
                 apply_desc(layer, desc)?;
+                if let Some(images) = images {
+                    layer.setMaximumDrawableCount(images);
+                }
                 if clears {
                     layer.setEDRMetadata(None);
                 }
                 Ok(())
             })
         })?;
-        self.desc = *desc;
-        self.next_generation();
+        self.desc = LayerDesc {
+            images: desc.images.or(self.desc.images),
+            ..*desc
+        };
+        if new_chain {
+            self.next_generation();
+        }
         Ok(())
     }
 
     /// Takes the size the layer has now, after `resize_layer` on the main thread (F21
     /// `recreate`; P89): the generation moves on, the images held of the chain before are let go,
-    /// and those still out are refused at their presentation. Never waits; the link, posed on the
-    /// layer, is not touched.
+    /// and those still out are refused at their presentation. The number of images in service is
+    /// kept: the layer's own is not touched. Never waits; the link, posed on the layer, is not
+    /// touched.
     pub fn recreate(&mut self) {
         let size = self.layer.0.drawableSize();
         self.extent = LayerExtent {

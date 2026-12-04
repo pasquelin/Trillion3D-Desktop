@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 34] = [
+    const TESTS: [Test<Body>; 35] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -254,6 +254,11 @@ mod apple {
             name: "layer_images_are_set_at_creation",
             allocation: false,
             body: layer_images_are_set_at_creation,
+        },
+        Test {
+            name: "layer_images_lower_and_rise_at_configure",
+            allocation: false,
+            body: layer_images_lower_and_rise_at_configure,
         },
         Test {
             name: "display_sync_off_is_immediate_on_macos",
@@ -1261,16 +1266,16 @@ mod apple {
     }
 
     /// `layer_images_are_set_at_creation` (F21): a surface made with two images, then one made
-    /// with three, has a layer of that many images, whatever the layer's own number is; the number
-    /// is fixed for the life of the surface, so `configure` with another one, or with none, is
-    /// refused (`gpu.invalid_description`), the layer as it was; a number the layer does not take
-    /// is refused at the making. On each path.
+    /// with three, has a layer of that many images, whatever the layer's own number is, and
+    /// `configure` with the same number keeps it; a number the layer does not take is refused at
+    /// the making. What `configure` does with another number is shown by
+    /// `layer_images_lower_and_rise_at_configure`. On each path.
     fn layer_images_are_set_at_creation(main: MainThreadMarker) -> Ran {
         each_path(main, layer_images_on)
     }
 
     fn layer_images_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        for (count, other) in [(TWO_IMAGES, THREE_IMAGES), (THREE_IMAGES, TWO_IMAGES)] {
+        for count in [TWO_IMAGES, THREE_IMAGES] {
             let desc = LayerDesc {
                 images: Some(image_count(count)?),
                 ..COPY_LAYER
@@ -1284,16 +1289,6 @@ mod apple {
                 &format!("a layer made with {count} images has them"),
             )?;
             let surface = some(made.surface.as_mut(), "the surface")?;
-            for changed in [Some(image_count(other)?), None] {
-                let refused = surface.configure(&LayerDesc {
-                    images: changed,
-                    ..desc
-                });
-                check(
-                    refused == Err(BridgeError::InvalidDescription),
-                    "another number of images is refused by `configure`",
-                )?;
-            }
             must(surface.configure(&desc), "configure, the same number")?;
             check(
                 layer.maximumDrawableCount() == count as usize && surface.desc() == desc,
@@ -1326,6 +1321,88 @@ mod apple {
         check(
             subviews(&parent).is_empty(),
             "a surface refused leaves no view",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `layer_images_lower_and_rise_at_configure` (F21; `docs/design/gpu.md` amendment 17, lines 1
+    /// and 3): a layer made with three images, its three images taken; `configure` with two sets
+    /// two on the layer, without an exception and without a new chain: the three images taken
+    /// before are presented, then the acquisition goes on; `recreate`, then `configure` without a
+    /// number, keep two; `configure` with three sets three again. Then a layer made with two
+    /// refuses three at `configure` (`gpu.invalid_description`, the number of the making passed),
+    /// the layer as it was: the number of the making is the one read after it was set, so that a
+    /// reading before the setting (three, the layer's own) fails here. On each path.
+    fn layer_images_lower_and_rise_at_configure(main: MainThreadMarker) -> Ran {
+        each_path(main, images_at_configure_on)
+    }
+
+    fn images_at_configure_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let three = LayerDesc {
+            images: Some(image_count(THREE_IMAGES)?),
+            ..COPY_LAYER
+        };
+        let two = LayerDesc {
+            images: Some(image_count(TWO_IMAGES)?),
+            ..COPY_LAYER
+        };
+        let Some(mut made) = made_with(main, api, &three)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let mut taken = Vec::with_capacity(THREE_IMAGES as usize);
+        for _ in 0..THREE_IMAGES {
+            taken.push(some(
+                surface.acquire(),
+                "an image of the layer made with three",
+            )?);
+        }
+        must(surface.configure(&two), "configure, two images")?;
+        check(
+            layer.maximumDrawableCount() == TWO_IMAGES as usize,
+            "the layer has two images after `configure` with two",
+        )?;
+        for image in taken {
+            let presented = presenter.present(device, surface, image, None)?;
+            check(
+                presented == Ok(()),
+                "an image taken before the number was lowered is presented",
+            )?;
+        }
+        let image = some(surface.acquire(), "an image after the number was lowered")?;
+        must(
+            presenter.present(device, surface, image, None)?,
+            "the image after the number was lowered",
+        )?;
+        surface.recreate();
+        must(
+            surface.configure(&COPY_LAYER),
+            "configure, without a number",
+        )?;
+        check(
+            layer.maximumDrawableCount() == TWO_IMAGES as usize && surface.desc() == two,
+            "`recreate` and `configure` without a number keep two images",
+        )?;
+        must(surface.configure(&three), "configure, three images")?;
+        check(
+            layer.maximumDrawableCount() == THREE_IMAGES as usize && surface.desc() == three,
+            "the layer has three images again after `configure` with three",
+        )?;
+        let Some(made_two) = made_with(main, api, &two)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made_two.parent)?;
+        let mut surface = some(made_two.surface, "the surface made with two")?;
+        check(
+            surface.configure(&three) == Err(BridgeError::InvalidDescription),
+            "three images are refused by `configure` on a layer made with two",
+        )?;
+        check(
+            layer.maximumDrawableCount() == TWO_IMAGES as usize && surface.desc() == two,
+            "the layer made with two keeps them",
         )?;
         Ok(Outcome::Passed)
     }
