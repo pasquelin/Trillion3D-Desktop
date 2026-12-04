@@ -569,14 +569,13 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::Log, false)),
                 Expect::Panel(PanelId::Log, false),
             ),
-            // Held, then dragged off before the release: nothing.
+            // Held, then dragged off before the release: the icon is carried (its place left as
+            // its ghost), and let go over the view, off the rails, it goes back: no click, its
+            // panel stays closed, the button at rest.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
-            step(
-                Gesture::Point(Target::Away),
-                Expect::Look(log_open, Look::Resting),
-            ),
-            step(Gesture::Release, Expect::Calm),
+            step(Gesture::Point(Target::Away), Expect::Calm),
+            step(Gesture::Release, Expect::Look(log_open, Look::Resting)),
             step(
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),

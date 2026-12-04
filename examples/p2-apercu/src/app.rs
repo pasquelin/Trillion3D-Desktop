@@ -6662,6 +6662,8 @@ impl App {
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
+                    // No piece was lit while it was carried: the one under the pointer now is.
+                    running.hover();
                     return;
                 }
                 if let Some(Drag::Edge(edge)) = drag {
@@ -7681,8 +7683,10 @@ impl App {
             Gesture::Click(action) => {
                 self.point_at(Target::Button(action))?;
                 self.left_button(ElementState::Pressed);
-                let held = self.running.as_ref().and_then(|running| running.ui.pressed);
-                if held != Some(Hit::Act(action)) {
+                let (held, button) = self.running.as_ref().map_or((None, None), |running| {
+                    (running.ui.pressed, button_of(&running.ui, action))
+                });
+                if held.is_none() || held != button {
                     return Err(format!("{action:?} not held once pressed ({held:?} held)"));
                 }
                 self.left_button(ElementState::Released);
@@ -8137,9 +8141,8 @@ impl App {
             return Ok(());
         };
         let point = match target {
-            Target::Button(action) => running
-                .ui
-                .rect_of(Hit::Act(action))
+            Target::Button(action) => button_of(&running.ui, action)
+                .and_then(|hit| running.ui.rect_of(hit))
                 .map(|rect| rect.middle())
                 .ok_or_else(|| format!("no button plays {action:?}"))?,
             Target::View => running.zones.viewport().middle(),
@@ -8601,6 +8604,21 @@ fn search_tip(place: u8, language: Language) -> widgets::Tip<'static> {
         name: Label::Search.text(language),
         shortcut: "",
         explains: panels::search_help(place).text(language),
+    }
+}
+
+/// The piece of the main window a click on plays `action`, for the self-test: its button, else
+/// for a panel the icon of its rail, which opens it or closes it.
+fn button_of(ui: &Ui, action: Action) -> Option<Hit> {
+    let button = Hit::Act(action);
+    if ui.rect_of(button).is_some() {
+        return Some(button);
+    }
+    match action {
+        Action::Panel(panel, _) => {
+            Some(Hit::Rail(panel)).filter(|rail| ui.rect_of(*rail).is_some())
+        }
+        _ => None,
     }
 }
 
