@@ -12,7 +12,7 @@ use crate::icons::Icon;
 use crate::text::{Cut, Text};
 
 /// The state of a select, kept by the caller with the index chosen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Select {
     /// The list, when open.
     list: Menu,

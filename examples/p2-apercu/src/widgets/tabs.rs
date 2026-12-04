@@ -50,7 +50,7 @@ pub(crate) enum TabIntent {
 }
 
 /// The state of a band of tabs, kept by the caller with the tab chosen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TabStrip {
     /// The tab under the pointer, and whether the pointer is over its button.
     hover: Option<(usize, bool)>,

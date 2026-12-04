@@ -2170,15 +2170,14 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
     // A click on a refused line does nothing; on another, takes it.
     play(&mut choice, down);
     play(&mut choice, up);
-    assert_eq!(
-        in_list(&mut choice, Event::Down(line(2), NONE)),
-        ModelIntent::None
-    );
+    let [on_refused, off_refused] = click(line(2));
+    in_list(&mut choice, on_refused);
+    assert_eq!(in_list(&mut choice, off_refused), ModelIntent::None);
     assert!(choice.is_open());
-    assert_eq!(
-        in_list(&mut choice, Event::Down(line(1), NONE)),
-        ModelIntent::Chosen(1)
-    );
+    // Taken at the release, as every line of a list.
+    let [press, release] = click(line(1));
+    assert_eq!(in_list(&mut choice, press), ModelIntent::None);
+    assert_eq!(in_list(&mut choice, release), ModelIntent::Chosen(1));
     // Escape, or a press in the window that opened it, closes.
     play(&mut choice, down);
     play(&mut choice, up);
@@ -2254,6 +2253,10 @@ fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press
     in_list(&mut choice, Event::Text("a"));
     let rows = (200 * look.tile_row) as f32;
     in_list(&mut choice, Event::Wheel(line(0), rows));
+    assert!(
+        choice.lingers(),
+        "the bar of the list shows a moment after the wheel"
+    );
     let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
     models.reads.set(0);
     choice.draw_surface(&mut list, (&text, &look), &models, "", size);

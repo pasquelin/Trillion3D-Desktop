@@ -89,7 +89,8 @@
 //! of text, which the number, the value of a color and a renamed name use bare); the pointer over
 //! a part (`pointer`); one answer out of several (`choice`); the frame of a field and the surface
 //! of what floats (`paint`); the floating list (`menu`: the context menu, a submenu, the list of
-//! a select, the list of a file, the proposals of a field); the filter of a list by the words
+//! a select, the list of a file, the list of pictures of a model, the flyout of the status bar);
+//! the clipboard of the system (`clipboard`); the filter of a list by the words
 //! typed (`found::Found`); the lines in view of a list, a table, a tree, a grid (`scroll::Rows`).
 //!
 //! Drawing a control already seen allocates nothing; the text a field edits lives in storage
