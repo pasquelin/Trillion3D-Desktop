@@ -350,7 +350,7 @@ impl Ui {
     /// turning round at the ends; none when the layer shows no other. No allocation.
     pub(crate) fn field_after(&self, from: Hit, backward: bool) -> Option<Hit> {
         let place = |rect: &Rect| (rect.y, rect.x);
-        let here = self.rect_of(from).map(|rect| place(&rect))?;
+        let here = place(&self.rect_of(from)?);
         let fields = self
             .under
             .iter()
@@ -559,7 +559,6 @@ impl Inputs {
     /// Begins the typing of the field `hit`, all its text selected, reached by Tab (by Shift and
     /// Tab, `backward`: a vector from its last axis); the values of a vector of `spec`.
     pub(crate) fn start_typing(&mut self, hit: Hit, backward: bool, spec: &widgets::NumberSpec) {
-        let look = self.look;
         match hit {
             Hit::Search(place) => {
                 if let Some(field) = self.searches.get_mut(usize::from(place)) {
@@ -568,7 +567,7 @@ impl Inputs {
             }
             Hit::Vector(place) => {
                 if let Some(field) = self.vectors.get_mut(usize::from(place)) {
-                    field.start_typing(backward, spec, &look);
+                    field.start_typing(backward, spec, &self.look);
                 }
             }
             Hit::Colour(place) => {

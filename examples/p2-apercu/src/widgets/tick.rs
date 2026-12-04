@@ -9,12 +9,19 @@ use crate::canvas::Canvas;
 use crate::icons::Icon;
 use crate::text::Text;
 
-/// Takes `event` for a control that turns at `rect`: whether it turns (a click on it, or Space
-/// when the caller gives it the key).
-fn turns(pointer: &mut Pointer, event: Event<'_>, rect: Rect) -> bool {
-    match event {
-        Event::Key(Key::Space, _) => true,
-        _ => pointer.click(event, rect),
+/// Takes `event` for a control that turns at `rect`, on if `on`, unless `disabled`: gives
+/// [`Intent::Toggled`] with its new state when it turns (a click on it, or Space when the caller
+/// gives it the key).
+fn turned(pointer: &mut Pointer, disabled: bool, event: Event<'_>, rect: Rect, on: bool) -> Intent {
+    let turns = !disabled
+        && match event {
+            Event::Key(Key::Space, _) => true,
+            _ => pointer.click(event, rect),
+        };
+    if turns {
+        Intent::Toggled(!on)
+    } else {
+        Intent::None
     }
 }
 
@@ -39,11 +46,7 @@ impl Toggle {
     /// Takes `event` for the switch at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
     /// state when it turns.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        if !self.disabled && turns(&mut self.pointer, event, rect) {
-            Intent::Toggled(!on)
-        } else {
-            Intent::None
-        }
+        turned(&mut self.pointer, self.disabled, event, rect, on)
     }
 
     /// What the pointer looks like over it.
@@ -108,11 +111,7 @@ impl Checkbox {
     /// Takes `event` for the box at `rect`, ticked if `on`; gives [`Intent::Toggled`] with its new
     /// state when it turns.
     pub(crate) fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        if !self.disabled && turns(&mut self.pointer, event, rect) {
-            Intent::Toggled(!on)
-        } else {
-            Intent::None
-        }
+        turned(&mut self.pointer, self.disabled, event, rect, on)
     }
 
     /// What the pointer looks like over it: the hand, not allowed when it cannot be played.
@@ -199,10 +198,8 @@ mod tests {
                 ..Checkbox::new()
             };
             box_.draw(&mut canvas, (&text, &look), rect, on);
-            let middle = (rect.x + rect.w / 2 - 3..rect.x + rect.w / 2 + 3)
-                .flat_map(|x| (rect.y + 2..rect.bottom() - 2).map(move |y| (x, y)));
-            let marked = middle
-                .clone()
+            let marked = (rect.x + rect.w / 2 - 3..rect.x + rect.w / 2 + 3)
+                .flat_map(|x| (rect.y + 2..rect.bottom() - 2).map(move |y| (x, y)))
                 .any(|(x, y)| canvas.pixel(x, y) == Some(look.text));
             let edge = canvas.pixel(rect.x + rect.w / 2, rect.y);
             (marked, edge)

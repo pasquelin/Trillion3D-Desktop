@@ -224,7 +224,7 @@ struct Row {
     name: Cow<'static, str>,
     title: Cow<'static, str>,
     help: &'static str,
-    /// Its title and name in small letters, for the search.
+    /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
     control: Control,
@@ -702,7 +702,7 @@ impl Config {
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
                 help: row.help.map_or("", |help| help.text(language)),
-                words: format!("{} {}", title.to_lowercase(), row.name),
+                words: format!("{title} {}", row.name),
                 source: Source::Sample(rank),
                 control,
                 staged: None,
@@ -719,7 +719,7 @@ impl Config {
     fn add_specials(&mut self) {
         let language = self.language;
         let mut shown = |page, title: Cow<'static, str>, help: &'static str, control| {
-            let words = title.to_lowercase();
+            let words = title.to_string();
             self.rows.push(Row {
                 page,
                 section: None,
@@ -881,7 +881,7 @@ impl Config {
             self.rows.push(Row {
                 page,
                 section: Some(section),
-                words: name.to_lowercase(),
+                words: name.to_owned(),
                 title: Cow::Owned(name.to_owned()),
                 name: Cow::Owned(name.to_owned()),
                 help,

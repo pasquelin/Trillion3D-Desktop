@@ -85,9 +85,14 @@ fn found(source: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every source file under `folder`, its path from `src/` with `/`, outside `widgets/` and the
-/// files set aside.
-fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
+/// Every source file under `folder`, its path from `src/` with `/`, but the files and folders
+/// `skip` leaves out (by that path).
+fn sources(
+    folder: &Path,
+    from: &str,
+    skip: fn(&str) -> bool,
+    out: &mut Vec<(String, std::path::PathBuf)>,
+) {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) => panic!("{}: {error}", folder.display()),
@@ -98,11 +103,11 @@ fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)
             continue;
         };
         let named = format!("{from}{name}");
-        if named == "widgets" || ASIDE.iter().any(|(aside, _)| *aside == named) {
+        if skip(&named) {
             continue;
         }
         if path.is_dir() {
-            sources(&path, &format!("{named}/"), out);
+            sources(&path, &format!("{named}/"), skip, out);
         } else if name.ends_with(".rs") {
             out.push((named, path));
         }
@@ -113,7 +118,10 @@ fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)
 fn no_file_outside_the_components_draws_anything_itself() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    sources(&folder, "", &mut files);
+    // Outside `widgets/` and the files set aside.
+    let set_aside =
+        |named: &str| named == "widgets" || ASIDE.iter().any(|(aside, _)| *aside == named);
+    sources(&folder, "", set_aside, &mut files);
     assert!(files.len() > 10, "the sources are read: {files:?}");
     let mut drawn = Vec::new();
     for (name, path) in files {
@@ -175,15 +183,19 @@ const SECOND: [(&str, &str, &str); 1] = [(
      lines of a menu; which list it lays is still to be decided",
 )];
 
+impl Once {
+    /// Whether the source `read` (as [`read`] gives it) holds a set of its signs.
+    fn written_in(&self, read: &str) -> bool {
+        self.signs
+            .iter()
+            .any(|set| set.iter().all(|sign| read.contains(sign)))
+    }
+}
+
 /// The components of [`ONCE`] the file `name`, read as `read`, writes outside their home.
 fn written_again(name: &str, read: &str) -> Vec<&'static str> {
     ONCE.iter()
-        .filter(|once| once.home != name)
-        .filter(|once| {
-            once.signs
-                .iter()
-                .any(|set| set.iter().all(|sign| read.contains(sign)))
-        })
+        .filter(|once| once.home != name && once.written_in(read))
         .filter(|once| {
             !SECOND
                 .iter()
@@ -193,35 +205,15 @@ fn written_again(name: &str, read: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every source file under `folder`, its path from `src/` with `/`, the files of tests left out.
-fn every_source(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) => panic!("{}: {error}", folder.display()),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let named = format!("{from}{name}");
-        if path.is_dir() {
-            every_source(&path, &format!("{named}/"), out);
-        } else if name.ends_with(".rs")
-            && !name.ends_with("tests.rs")
-            && name != "test_kit.rs"
-            && name != "guard.rs"
-        {
-            out.push((named, path));
-        }
-    }
-}
-
 #[test]
 fn no_component_is_written_twice() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    every_source(&folder, "", &mut files);
+    // The files of tests left out, and this guard, which names the signs.
+    let tests = |named: &str| {
+        named.ends_with("tests.rs") || named.ends_with("test_kit.rs") || named == "guard.rs"
+    };
+    sources(&folder, "", tests, &mut files);
     assert!(
         files.iter().any(|(name, _)| name == "widgets/menu.rs"),
         "the components are read: {files:?}"
@@ -247,13 +239,9 @@ fn no_component_is_written_twice() {
         let path = folder.join(file);
         let source = std::fs::read_to_string(&path).unwrap_or_default();
         let read = read(&source);
-        let still = ONCE.iter().any(|once| {
-            once.what == what
-                && once
-                    .signs
-                    .iter()
-                    .any(|set| set.iter().all(|sign| read.contains(sign)))
-        });
+        let still = ONCE
+            .iter()
+            .any(|once| once.what == what && once.written_in(&read));
         assert!(
             still,
             "{file} no longer writes {what}: take it off the debts"

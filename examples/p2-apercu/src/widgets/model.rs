@@ -8,6 +8,7 @@
 
 use std::cell::Ref;
 
+use super::empty::Align;
 use super::found::{Finds, holds};
 use super::menu::{Lines, Menu, MenuEntry, MenuItem};
 use super::surface::{Closes, Side, Surface};
@@ -172,7 +173,7 @@ impl ModelChoice {
         Surface {
             anchor: rect,
             side: Side::Below,
-            align: super::empty::Align::Start,
+            align: Align::Start,
             gap: look.menu_gap,
             size: (width, height),
             least: (width, height.min(head + look.tile_row)),
@@ -313,12 +314,6 @@ impl ModelChoice {
                 self.close();
                 return ModelIntent::Closed;
             }
-            Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _) => {
-                let listed = Self::listed(&self.finds, self.search.text(), models);
-                let intent = self.list.event_opener(event, &listed);
-                drop(listed);
-                return self.meant(intent, models);
-            }
             // Tab, or a press in the margin of the frame, would validate the search and leave
             // the typing nowhere while the list stays open: the search keeps the keys.
             Event::Key(Key::Tab, _) => return ModelIntent::None,
@@ -327,16 +322,19 @@ impl ModelChoice {
                 return ModelIntent::Closed;
             }
             Event::Down(point, _) if search.contains(point) => {}
-            Event::Down(..)
+            Event::Down(point, _) if !list.contains(point) => return ModelIntent::None,
+            Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _)
+            | Event::Down(..)
             | Event::Move(..)
             | Event::Up(..)
             | Event::Wheel(..)
             | Event::Tick(_) => {
-                if matches!(event, Event::Down(point, _) if !list.contains(point)) {
-                    return ModelIntent::None;
-                }
                 let listed = Self::listed(&self.finds, self.search.text(), models);
-                let intent = self.list.event_framed(event, look, &listed, list);
+                let intent = if matches!(event, Event::Key(..)) {
+                    self.list.event_opener(event, &listed)
+                } else {
+                    self.list.event_framed(event, look, &listed, list)
+                };
                 drop(listed);
                 return self.meant(intent, models);
             }

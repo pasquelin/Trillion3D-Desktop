@@ -479,8 +479,8 @@ mod tests {
         edit.place(4, false);
         edit.place(13, true);
         let mut pasted = None;
-        let typed = given(key_event(Key::Letter('v'), COMMAND, &mut pasted)).map(str::to_owned);
-        assert!(edit.insert(typed.as_deref().unwrap_or_default()));
+        let typed = given(key_event(Key::Letter('v'), COMMAND, &mut pasted));
+        assert!(edit.insert(typed.unwrap_or_default()));
         assert_eq!(edit.text(), "Sol Sol");
     }
 

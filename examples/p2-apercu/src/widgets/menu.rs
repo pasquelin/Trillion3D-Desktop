@@ -358,11 +358,12 @@ fn rows_from<'l, L: Lines + ?Sized>(
         menu.w - look.menu_padding - look.scroll_room,
     );
     let (pitch, gap) = even_pitch(look, lines);
-    let pictured = lines.pictured();
+    // Every line of an even list is a line of the pitch: none is measured.
+    let uniform = even(lines);
     let mut y = menu.y + even_top(look, (pitch, gap), first) - offset;
     (first..lines.count()).map(move |index| {
         let entry = lines.entry(index);
-        let height = if pictured {
+        let height = if uniform {
             pitch
         } else {
             entry_height(look, &entry)
