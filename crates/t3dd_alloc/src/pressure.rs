@@ -851,14 +851,21 @@ mod tests {
         let _alone = published_alone();
         simulate_pressure(None);
         let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
-        // Whatever the level published before, the poll publishes the one it read.
-        for before in [MemoryPressure::Critical, MemoryPressure::Normal] {
+        // Whatever the level published before, the poll publishes the one it read, and
+        // tells a change only away from it: every level, so that one of them is the level
+        // read and the others are not.
+        for before in [
+            MemoryPressure::Critical,
+            MemoryPressure::Warning,
+            MemoryPressure::Normal,
+        ] {
             publish_read(before);
             let mut watcher =
                 PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
             let poll = watcher.poll(false);
             assert_eq!(pressure_parts(), (poll.reading.level, None), "{before:?}");
             assert_eq!(poll.in_force, poll.reading.level);
+            assert_eq!(poll.changed, poll.in_force != before, "{before:?}");
         }
         publish_read(MemoryPressure::Normal);
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
