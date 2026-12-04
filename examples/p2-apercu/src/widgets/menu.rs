@@ -449,20 +449,57 @@ fn seen<'l, L: Lines + ?Sized>(
     placed.chain(measured)
 }
 
-/// The entry of a list of `lines` seen at `view` under `point`, and its index: only where the
-/// lines are seen ([`View::shown`]), never in the margin a line scrolls under.
+/// The line of an even list of `lines` seen at `view` under `point`, its index and its rectangle,
+/// found from where the point lies: no line is read. None in a gap between two lines, nor in a
+/// list that is not even.
+fn even_line_at<L: Lines + ?Sized>(
+    look: &Look,
+    lines: &L,
+    view: View,
+    point: (f32, f32),
+) -> Option<(usize, Rect)> {
+    if !even(lines) {
+        return None;
+    }
+    let (pitch, gap) = even_pitch(look, lines);
+    let top = view.rect.y - view.offset;
+    let below = point.1.floor() as i64 - top - look.menu_padding;
+    if below < 0 {
+        return None;
+    }
+    let index = usize::try_from(below / (pitch + gap).max(1)).ok()?;
+    let (x, w) = line_span(look, view.rect);
+    let row = Rect::new(x, top + even_top(look, (pitch, gap), index), w, pitch);
+    (index < lines.count() && row.contains(point)).then_some((index, row))
+}
+
+/// The entry of a list of `lines` seen at `view` under `point`, its index and its rectangle: only
+/// where the lines are seen ([`View::shown`]), never in the margin a line scrolls under. In an
+/// even list, only that entry is read.
+fn line_at<'l, L: Lines + ?Sized>(
+    look: &Look,
+    lines: &'l L,
+    view: View,
+    point: (f32, f32),
+) -> Option<(usize, MenuEntry<'l>, Rect)> {
+    if !view.shown(look).contains(point) {
+        return None;
+    }
+    if even(lines) {
+        return even_line_at(look, lines, view, point)
+            .map(|(index, row)| (index, lines.entry(index), row));
+    }
+    seen(look, lines, view).find(|(.., row)| row.contains(point))
+}
+
+/// The entry of a list of `lines` seen at `view` under `point`, and its index ([`line_at`]).
 fn entry_at<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>)> {
-    if !view.shown(look).contains(point) {
-        return None;
-    }
-    seen(look, lines, view)
-        .find(|(.., row)| row.contains(point))
-        .map(|(index, entry, _)| (index, entry))
+    line_at(look, lines, view, point).map(|(index, entry, _)| (index, entry))
 }
 
 /// The next playable entry of `lines` after `from` (before it when not `down`), turning round.
@@ -598,11 +635,7 @@ impl Menu {
         (size, point): ((i64, i64), (f32, f32)),
     ) -> Option<(usize, Rect)> {
         let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
-        if !view.shown(look).contains(point) {
-            return None;
-        }
-        seen(look, lines, view)
-            .find(|(.., row)| row.contains(point))
+        line_at(look, lines, view, point)
             .filter(|(_, entry, _)| !matches!(entry, MenuEntry::Separator))
             .map(|(index, _, row)| (index, row))
     }
@@ -747,11 +780,12 @@ impl Menu {
     /// the bar took it (the wheel scrolled the list, its thumb moved or is held, a press went down
     /// on it, or the release of that press). A list without its bar takes the wheel only.
     fn scroll_event(&mut self, event: Event<'_>, look: &Look, view: View) -> bool {
+        // From where the list is seen: the keys may have moved it to follow the line lit, and a
+        // move that lights a line stops the following, with or without a bar.
+        self.scroll.offset = view.offset;
         if !self.barred && !matches!(event, Event::Wheel(..)) {
             return false;
         }
-        // From where the list is seen: the keys may have moved it to follow the line lit.
-        self.scroll.offset = view.offset;
         let taken = self.scroll.event(event, look, view.rect, view.content);
         if taken {
             self.follow = false;

@@ -2263,6 +2263,21 @@ fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
     assert!(choice.is_open());
 }
 
+/// A move of the pointer over a long list of models reads the one model under it, not every line
+/// in view.
+#[test]
+fn a_move_over_the_models_reads_only_the_line_under_it() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    for place in [3, 4] {
+        models.reads.set(0);
+        choice.event_surface(Event::Move(line(place), NONE), (&text, &look), &models, size);
+        assert!(models.reads.get() <= 1, "{} read", models.reads.get());
+    }
+}
+
 #[test]
 fn the_thumb_of_the_models_is_let_go_with_the_focus() {
     let (look, text) = (Look::chart(1.0), text(1.0));
