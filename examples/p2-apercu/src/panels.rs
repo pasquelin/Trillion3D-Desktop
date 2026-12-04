@@ -635,8 +635,9 @@ fn history_clear(empty: bool) -> (Icon, Hit) {
 /// Paints the steps of undo at `rect` (§3 « Historique d'annulation »): in its head, the button
 /// that clears it; each edit a row of a list named by what it did, the oldest first, the step the
 /// scene stands on chosen, those undone muted, as the web editor's; the newest in view.
-pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::history::History) {
+pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session::Editor) {
     use crate::history::Edit;
+    let history = &editor.history;
     let (done, undone) = history.depths();
     let tool = history_clear(done + undone == 0);
     let (_, body, _) = band_card(
@@ -686,8 +687,11 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             greyed: !is_done,
         };
         let line = Rect::new(area.x, area.y + rank * row, area.width, row);
-        // A click on a row brings the scene back, or forward, to it.
-        if let Ok(step) = u32::try_from(step) {
+        // A click on a row brings the scene back, or forward, to it; not while a world is being
+        // made, which its command refuses.
+        if editor.making.is_some() {
+            paint.note(line, Hit::Refused(Label::RefusedMaking));
+        } else if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }
         crate::widgets::TreeRow::default().draw_with(
@@ -753,6 +757,11 @@ pub(crate) const COLOUR_LABELS: [Label; 2] = [Label::FieldColour, Label::FieldBa
 /// The default of each field of a colour of the details, by the same places, when it has one: the
 /// colour of an actor is its own and has none; the background's is the ground of the view.
 const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
+
+/// The places of the colour of the entity chosen and of that of the viewport among the fields of
+/// colour ([`COLOUR_LABELS`]).
+const ENTITY_COLOUR: u8 = 0;
+pub(crate) const VIEWPORT_COLOUR: u8 = 1;
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the
 /// quality, then the lists the engine does not hold yet.
@@ -3051,7 +3060,7 @@ pub(crate) fn details(
                         .map_or("", |label| paint.word(*label));
                     lines.list(paint, Label::FieldBackground, LIST_BACKGROUND, background);
                     lines.asset(paint, Label::FieldSky, ASSET_SKY);
-                    lines.colour(paint, theme::VIEWPORT, 1);
+                    lines.colour(paint, theme::VIEWPORT, (VIEWPORT_COLOUR, None));
                 }
                 _ => {}
             }
@@ -3061,6 +3070,16 @@ pub(crate) fn details(
     };
     let [name, hex] = &mut texts.values;
     write_name(name, values.naming, session.names.all());
+    // While a world is being made, what edits the entity is greyed, an edit under way undone:
+    // its command would refuse it.
+    let refused = session
+        .editor
+        .making
+        .is_some()
+        .then_some(Label::RefusedMaking);
+    if let Some(field) = paint.inputs.colours.get_mut(usize::from(ENTITY_COLOUR)) {
+        field.disabled = refused.is_some();
+    }
     let at = values.position.at;
     let step = values.velocity.per_step;
     let half = values.extent.half;
@@ -3081,22 +3100,22 @@ pub(crate) fn details(
         match section {
             0 => {
                 if let Some(row) = lines.next(paint, Label::FieldName) {
-                    paint.actor_name(row, name);
+                    paint.actor_name(row, name, refused);
                 }
                 // Only the position of an actor with a shape is moved by the engine.
                 let live = kind.has_shape();
-                hold_axes_of(paint, entity, live);
+                hold_axes_of(paint, entity, live && refused.is_none());
                 let decimals = theme::POSITION_DECIMALS;
                 let position = (Label::FieldPosition, VECTOR_POSITION);
-                lines.transform(paint, position, three(at, 1.0), (decimals, live));
+                lines.transform(paint, position, three(at, 1.0), (decimals, live, refused));
                 let rotation = (Label::FieldRotation, VECTOR_ROTATION);
-                lines.transform(paint, rotation, [0.0; 3], (0, false));
+                lines.transform(paint, rotation, [0.0; 3], (0, false, None));
                 let scale = (Label::FieldScale, VECTOR_SCALE);
-                lines.transform(paint, scale, three(half, 2.0), (decimals, false));
+                lines.transform(paint, scale, three(half, 2.0), (decimals, false, None));
             }
             1 => {
                 if kind.has_shape() {
-                    lines.colour(paint, tint.pixel(), 0);
+                    lines.colour(paint, tint.pixel(), (ENTITY_COLOUR, refused));
                 } else {
                     lines.text(paint, Label::FieldColour, hex, true);
                 }
@@ -3627,14 +3646,19 @@ impl Lines<'_> {
     }
 
     /// A line whose value is a colour: the field of the colour `place` of the controls, named by
-    /// [`COLOUR_LABELS`].
-    fn colour(&mut self, paint: &mut Paint<'_>, colour: Pixel, place: u8) {
+    /// [`COLOUR_LABELS`]; greyed, `refused` says why, if for now.
+    fn colour(
+        &mut self,
+        paint: &mut Paint<'_>,
+        colour: Pixel,
+        (place, refused): (u8, Option<Label>),
+    ) {
         let Some(name) = COLOUR_LABELS.get(usize::from(place)).copied() else {
             return;
         };
         let line = self.row_at(self.y, self.control);
         if let Some(row) = self.next(paint, name) {
-            paint.colour(row, place, colour);
+            paint.colour(row, place, colour, refused);
             // The button that puts back the default, at the end of the line, only where there is
             // a default: played only when the colour is not it.
             if let Some(default) = COLOUR_DEFAULTS.get(usize::from(place)).copied().flatten() {
@@ -3647,14 +3671,14 @@ impl Lines<'_> {
     /// A line of the transform of the actor chosen (§4.3): the vector of place `place` in
     /// [`crate::ui::Inputs::vectors`] named `name`, showing `values` with `decimals`; its name
     /// unfolds it into a line per axis under it, its buttons put back its defaults (and hold an
-    /// axis, unfolded). When the engine does not move it (not `live`), only its name plays; the
-    /// rest does nothing and its tooltip says why.
+    /// axis, unfolded). When the engine does not move it (not `live`), or the edit is `refused`
+    /// for now (why), only its name plays; the rest does nothing and its tooltip says why.
     fn transform(
         &mut self,
         paint: &mut Paint<'_>,
         (name, place): (Label, u8),
         values: [f64; 3],
-        (decimals, live): (usize, bool),
+        (decimals, live, refused): (usize, bool, Option<Label>),
     ) {
         let look = paint.inputs.look;
         let Some(height) = paint
@@ -3678,14 +3702,12 @@ impl Lines<'_> {
         let block = Rect::new(row.x, row.y, row.width + reach, height);
         let line = vector_line(&look, block);
         paint.note(block, Hit::Vector(place));
-        if !live {
-            let control = line.control.x;
-            paint.note_inert(Rect::new(
-                control,
-                block.y,
-                block.right() - control,
-                block.height,
-            ));
+        let control = line.control.x;
+        let controls = Rect::new(control, block.y, block.right() - control, block.height);
+        match (live, refused) {
+            (false, _) => paint.note_inert(controls),
+            (true, Some(why)) => paint.note(controls, Hit::Refused(why)),
+            (true, None) => {}
         }
         let spec = crate::widgets::NumberSpec::new(theme::POSITION_STEP, decimals);
         let words = paint.word(name);
@@ -5364,7 +5386,7 @@ mod tests {
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
                 PanelId::GameMode => game_mode(&mut paint, rect, &self.folds, &mut self.scroll),
-                PanelId::History => history(&mut paint, rect, &self.session.editor.history),
+                PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => details(
                     &mut paint,
                     rect,
@@ -6661,6 +6683,42 @@ mod tests {
         bench.inputs.actor_name.replace("Typed");
         bench.paint(PanelId::Properties);
         assert_eq!(bench.inputs.actor_name.text(), "Typed");
+    }
+
+    /// While a world is being made, the name, the position and the colour of the actor chosen
+    /// and the rows of the history are greyed, their tooltip saying why, and take no typing:
+    /// their commands would refuse them. Made, they play again.
+    #[test]
+    fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
+        let mut bench = FoldBench::new();
+        bench.choose_shaped();
+        let Some(entity) = bench.session.editor.chosen else {
+            panic!("an actor chosen");
+        };
+        bench
+            .session
+            .editor
+            .history
+            .record(crate::history::Edit::Shown(entity, true));
+        let refused = Hit::Refused(Label::RefusedMaking);
+        for making in [Some(1), None] {
+            bench.session.editor.making = making;
+            bench.paint(PanelId::Properties);
+            let waits = making.is_some();
+            assert_eq!(bench.ui.rect_of(Hit::ActorName).is_none(), waits);
+            assert_eq!(
+                bench.ui.rect_of(Hit::Colour(ENTITY_COLOUR)).is_none(),
+                waits
+            );
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            assert_eq!(bench.inputs.can_type(Hit::ActorName), !waits);
+            assert_eq!(bench.inputs.can_type(Hit::Colour(ENTITY_COLOUR)), !waits);
+            assert_eq!(bench.inputs.vector_live(VECTOR_POSITION), !waits);
+            bench.paint(PanelId::History);
+            let go = Hit::Act(Action::HistoryGo(0));
+            assert_eq!(bench.ui.rect_of(go).is_none(), waits, "{making:?}");
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+        }
     }
 
     /// The colour of an actor is its own, with no default: its line has no button that puts one

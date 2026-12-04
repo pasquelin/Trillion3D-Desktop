@@ -5591,7 +5591,7 @@ fn paint_panel(
             (PanelId::Problems, Label::PanelProblems),
             (crate::icons::Icon::Alert, Label::ProblemsEmpty),
         ),
-        PanelId::History => panels::history(paint, rect, &from.session.editor.history),
+        PanelId::History => panels::history(paint, rect, &from.session.editor),
         PanelId::Log => panels::log(paint, rect, from.log, &from.session.editor),
         PanelId::SceneTree => return panels::tree(paint, rect, from.session, from.tree_rows),
         PanelId::Quality => {

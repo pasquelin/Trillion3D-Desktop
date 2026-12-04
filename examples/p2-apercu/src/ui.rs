@@ -663,7 +663,7 @@ impl Inputs {
             ),
             colours: std::array::from_fn(|place| {
                 let mut field = widgets::ColorField::new(Pixel::default(), None);
-                field.disabled = place == 1;
+                field.disabled = place == usize::from(crate::panels::VIEWPORT_COLOUR);
                 field
             }),
             vectors: std::array::from_fn(crate::panels::vector_field),
@@ -996,10 +996,12 @@ impl Paint<'_> {
     }
 
     /// The name of the actor chosen at `rect`, showing `name` unless it is being typed in (§4.3):
-    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere.
-    pub(crate) fn actor_name(&mut self, rect: Rect, name: &str) {
-        self.note(rect, Hit::ActorName);
+    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere; greyed while it is
+    /// `refused` for now (why), an edit under way undone.
+    pub(crate) fn actor_name(&mut self, rect: Rect, name: &str, refused: Option<Label>) {
+        self.note(rect, refused.map_or(Hit::ActorName, Hit::Refused));
         let field = &mut self.inputs.actor_name;
+        field.disabled = refused.is_some();
         field.set(name);
         field.draw(
             self.canvas,
@@ -1011,15 +1013,16 @@ impl Paint<'_> {
     }
 
     /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
-    /// it is being used (§4.6): its swatch opens its picker, its value is typed.
-    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel) {
+    /// it is being used (§4.6): its swatch opens its picker, its value is typed. Greyed, `refused`
+    /// says why if it is for now; else the engine has it not yet.
+    pub(crate) fn colour(&mut self, rect: Rect, place: u8, colour: Pixel, refused: Option<Label>) {
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
             return;
         };
-        if field.disabled {
-            self.note_inert(rect);
-        } else {
-            self.note(rect, Hit::Colour(place));
+        match (field.disabled, refused) {
+            (false, _) => self.note(rect, Hit::Colour(place)),
+            (true, Some(why)) => self.note(rect, Hit::Refused(why)),
+            (true, None) => self.note_inert(rect),
         }
         let Some(field) = self.inputs.colours.get_mut(usize::from(place)) else {
             return;
