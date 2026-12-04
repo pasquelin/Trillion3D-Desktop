@@ -106,6 +106,14 @@ mod apple {
         opaque: true,
     };
 
+    /// Metadata of HDR10 with right values: no light at the least, a thousand nits at the most, an
+    /// output scale of a hundred.
+    const RIGHT_HDR10: HdrMetadata = HdrMetadata::Hdr10 {
+        min_nits: 0.0,
+        max_nits: 1000.0,
+        optical_output_scale: 100.0,
+    };
+
     /// A time already past in the clock of Core Animation: its start.
     const PAST: f64 = 0.0;
 
@@ -133,7 +141,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 29] = [
+    const TESTS: [Test<Body>; 30] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -203,6 +211,11 @@ mod apple {
             name: "color_space_change_clears_hdr_metadata",
             allocation: false,
             body: color_space_change_clears_hdr_metadata,
+        },
+        Test {
+            name: "layer_settings_off_the_main_thread_close_their_transaction",
+            allocation: false,
+            body: layer_settings_off_the_main_thread_close_their_transaction,
         },
         Test {
             name: "layer_takes_its_color_space",
@@ -308,6 +321,12 @@ mod apple {
         value.ok_or_else(|| what.to_owned())
     }
 
+    /// A failure of a test, with the fixed text `what`, unless the actions of the calling thread
+    /// are on: no transaction that took them off stays open.
+    fn transaction_closed(what: &str) -> Result<(), String> {
+        check(!CATransaction::disableActions(), what)
+    }
+
     /// The reason a test of a device is skipped on a machine without an adapter at the floor.
     const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
 
@@ -315,6 +334,9 @@ mod apple {
     /// system sees no screen, which would pace the link (§12): the other tests
     /// show no view in a window and need no graphic session.
     const NO_SCREEN: &str = "the system sees no screen to pace a display link";
+
+    /// The reason a test of the metadata of extended range is skipped on a system without them.
+    const NO_METADATA: &str = "no metadata of extended range on this system";
 
     /// Whether the system sees no screen (`NSScreen::screens`, safe, of `objc2-app-kit`).
     fn no_screen(main: MainThreadMarker) -> bool {
@@ -1100,13 +1122,8 @@ mod apple {
                 )?;
             }
         }
-        let hdr10 = HdrMetadata::Hdr10 {
-            min_nits: 0.0,
-            max_nits: 1000.0,
-            optical_output_scale: 100.0,
-        };
         for (metadata, space) in [
-            (hdr10, LayerColorSpace::Pq),
+            (RIGHT_HDR10, LayerColorSpace::Pq),
             (HdrMetadata::Hlg, LayerColorSpace::Hlg),
         ] {
             let without = LayerDesc {
@@ -1353,11 +1370,106 @@ mod apple {
             layer.animationKeys().is_none(),
             "no animation on the layer resized",
         )?;
-        check(
-            !CATransaction::disableActions(),
-            "the transaction of the resize is closed",
-        )?;
+        transaction_closed("the transaction of the resize is closed")?;
         Ok(Outcome::Passed)
+    }
+
+    /// `layer_settings_off_the_main_thread_close_their_transaction` (§3.20): a surface made on the
+    /// main thread is set, on a thread the test starts, without a run loop: `configure` to a space
+    /// of PQ, of extended range and not opaque; metadata of HDR10 with right values; metadata of
+    /// HDR10 refused (a largest luminance of zero); `configure` to a space of HLG, which changes the
+    /// space after the metadata. After each call, the actions of that thread are on again: the
+    /// transaction that took them off is closed. Then, on the main thread, the layer says the
+    /// opacity, the space, the range and the absence of metadata set. Where the system has no such
+    /// metadata, only the steps of the metadata are left out.
+    ///
+    /// What it holds: on the paths it runs, a `configure` that sets, a `set_hdr_metadata` that sets
+    /// and one refused before any write, no call leaves open a transaction it began (a `begin`
+    /// without its `commit` keeps the actions off, red). A refusal after the transaction is begun (a
+    /// color space the system does not make) and a panic inside it are not run: their commit holds
+    /// only by the guard that closes the transaction, read in the code. What it does not hold: that the settings reach the
+    /// compositor. A write left out of any explicit transaction opens an implicit one, which the
+    /// safe reads cannot tell from no transaction at all, and the layer read on the main thread is
+    /// the model, which carries the values with or without a commit; what the compositor received
+    /// is read only through `presentationLayer`, not safe in the binding. That every write of
+    /// `configure` and `set_hdr_metadata` goes through the one function of transaction is read in
+    /// the code, and the settings on screen are looked at by hand where the thread of presentation
+    /// first calls `configure` (`docs/design/gpu.md` §15, the transaction of the settings of the
+    /// layer; `docs/design/presentation.md` §14, the row of the first code that holds the thread of
+    /// presentation).
+    fn layer_settings_off_the_main_thread_close_their_transaction(main: MainThreadMarker) -> Ran {
+        let metadata = CAEDRMetadata::isAvailable();
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let off = std::thread::scope(|scope| {
+            scope
+                .spawn(|| settings_off_the_main_thread(surface, metadata))
+                .join()
+        });
+        must(
+            off.map_err(|_| "the thread panicked"),
+            "the settings off the main thread",
+        )??;
+        check(!layer.isOpaque(), "the layer is not opaque")?;
+        let posed = some(layer.colorspace(), "a color space on the layer")?;
+        check(posed.is_hlg_based(), "the space of HLG")?;
+        check(
+            layer.wantsExtendedDynamicRangeContent(),
+            "the extended range",
+        )?;
+        if metadata {
+            check(
+                layer.EDRMetadata().is_none(),
+                "no metadata stays on the space of HLG",
+            )?;
+        }
+        Ok(Outcome::Passed)
+    }
+
+    /// The calls of [`layer_settings_off_the_main_thread_close_their_transaction`], on a thread
+    /// without a run loop, each followed by a look at the actions of the thread; those of the
+    /// metadata only where the system has them (`metadata`).
+    fn settings_off_the_main_thread(
+        surface: &mut BridgeSurface,
+        metadata: bool,
+    ) -> Result<(), String> {
+        let pq = LayerDesc {
+            color_space: LayerColorSpace::Pq,
+            extended_range: true,
+            opaque: false,
+            ..WIDE_LAYER
+        };
+        must(surface.configure(&pq), "configure to PQ")?;
+        transaction_closed("the transaction of the configure to PQ is closed")?;
+        if metadata {
+            metadata_off_the_main_thread(surface)?;
+        }
+        let hlg = LayerDesc {
+            color_space: LayerColorSpace::Hlg,
+            ..pq
+        };
+        must(surface.configure(&hlg), "configure to HLG")?;
+        transaction_closed("the transaction of the configure to HLG is closed")
+    }
+
+    /// The steps of the metadata of [`settings_off_the_main_thread`]: right metadata of HDR10, then
+    /// metadata refused, each followed by a look at the actions of the thread.
+    fn metadata_off_the_main_thread(surface: &mut BridgeSurface) -> Result<(), String> {
+        must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata of HDR10")?;
+        transaction_closed("the transaction of the metadata is closed")?;
+        let unlit = HdrMetadata::Hdr10 {
+            min_nits: 0.0,
+            max_nits: 0.0,
+            optical_output_scale: 100.0,
+        };
+        check(
+            surface.set_hdr_metadata(&unlit) == Err(BridgeError::InvalidDescription),
+            "a largest luminance of zero is refused",
+        )?;
+        transaction_closed("no transaction stays after a refusal")
     }
 
     /// `layer_scale_follows_its_pixels` (§3.20): the scale of the layer is its pixels across the
@@ -1398,9 +1510,7 @@ mod apple {
 
     fn hdr_cleared_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         if !CAEDRMetadata::isAvailable() {
-            return Ok(Outcome::Skipped(
-                "no metadata of extended range on this system",
-            ));
+            return Ok(Outcome::Skipped(NO_METADATA));
         }
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -1423,12 +1533,7 @@ mod apple {
                 "a luminance or a scale of zero is refused",
             )?;
         }
-        let hdr10 = HdrMetadata::Hdr10 {
-            min_nits: 0.0,
-            max_nits: 1000.0,
-            optical_output_scale: 100.0,
-        };
-        must(surface.set_hdr_metadata(&hdr10), "metadata on PQ")?;
+        must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata on PQ")?;
         check(layer.EDRMetadata().is_some(), "the metadata set")?;
         let hlg = LayerDesc {
             color_space: LayerColorSpace::Hlg,
