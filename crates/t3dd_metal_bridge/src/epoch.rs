@@ -868,13 +868,15 @@ pub(crate) mod tests {
         assert_eq!(values.completed_reads.get(), queues);
     }
 
+    /// The submitted values of five epochs on three queues: queue 0 submits in every epoch,
+    /// queue 1 in some, queue 2 early and late.
+    const SUBMITTED: [[u64; 3]; 5] = [[1, 0, 1], [2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 4, 3]];
+
     /// The advance lets go of the same snapshots and leaves the same `K` as the former form, for
     /// every advance of the GPU on three queues: none reached, a part, all, one queue behind;
     /// with the ring turned past its end.
     #[test]
     fn the_advance_of_k_matches_the_former_form() {
-        // Queue 0 submits in every epoch, queue 1 in some, queue 2 early and late.
-        let submitted = [[1, 0, 1], [2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 4, 3]];
         for turned in [false, true] {
             for done in 0..6u64 * 6 * 6 {
                 let completed = [done % 6, done / 6 % 6, done / 36];
@@ -891,7 +893,7 @@ pub(crate) mod tests {
                     first += 3;
                 }
                 for side in &sides {
-                    fill(side, &values, first, &submitted);
+                    fill(side, &values, first, &SUBMITTED);
                 }
                 for (cell, &value) in values.completed.iter().zip(&completed) {
                     cell.set(value);
@@ -904,6 +906,37 @@ pub(crate) mod tests {
                     "GPU at {completed:?}, ring turned: {turned}"
                 );
             }
+        }
+    }
+
+    /// The advance on a ring turned past its end, against results written by hand: the ring
+    /// helpers are not judged by themselves.
+    #[test]
+    fn the_advance_of_k_on_a_turned_ring_gives_the_results_by_hand() {
+        // Three snapshots written and let go first: the snapshots of the epochs `first` to
+        // `first + 4` sit in the entries 3, 4, 5, 0 and 1 of a ring of 6.
+        let first = FIRST_EPOCH + 3;
+        let cases = [
+            // Every value reached.
+            ([5, 4, 3], (first + 4, Vec::new())),
+            // Queue 1 behind the last snapshot only.
+            ([5, 2, 3], (first + 3, vec![first + 4])),
+            // Queue 2 behind from the fourth snapshot.
+            ([5, 4, 1], (first + 2, vec![first + 3, first + 4])),
+            // Queue 0 behind the first snapshot: nothing let go, `K` from the first three.
+            ([0, 4, 3], (first - 1, (first..first + 5).collect())),
+        ];
+        for (completed, expected) in cases {
+            let epochs = epochs(3, 6);
+            let values = ScriptedValues::new(3);
+            fill(&epochs, &values, FIRST_EPOCH, &[[0; 3]; 3]);
+            epochs.advance_reached(&values);
+            fill(&epochs, &values, first, &SUBMITTED);
+            for (cell, &value) in values.completed.iter().zip(&completed) {
+                cell.set(value);
+            }
+            epochs.advance_reached(&values);
+            assert_eq!(left(&epochs), expected, "GPU at {completed:?}");
         }
     }
 
