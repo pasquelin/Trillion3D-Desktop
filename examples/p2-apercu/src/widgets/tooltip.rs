@@ -209,9 +209,10 @@ mod tests {
 
     #[test]
     fn the_look_of_a_bubble_is_the_web_editor_s() {
-        // `01-en-tete.md`: shown after about half a second, 4 8 inside, 291 at most, radius 6.
+        // Shown after a second (the chart §4.14, DEC-287); `01-en-tete.md`: 4 8 inside, 291 at
+        // most, radius 6.
         let look = Look::chart(1.0);
-        assert_eq!(look.tooltip_delay, 500);
+        assert_eq!(look.tooltip_delay, 1_000);
         assert_eq!(look.tooltip_padding, (8, 4));
         assert_eq!(look.tooltip_most, 291);
         assert_eq!(look.radius_middle, 6);
@@ -223,15 +224,15 @@ mod tests {
         let look = Look::chart(1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 1_000);
-        assert_eq!(tip.due(&look), Some(1_500));
-        tip.follow(Some(CONTROL), 1_499);
-        assert!(!tip.shown(1_499, &look), "not before the delay");
-        assert!(tip.shown(1_500, &look));
+        assert_eq!(tip.due(&look), Some(2_000));
+        tip.follow(Some(CONTROL), 1_999);
+        assert!(!tip.shown(1_999, &look), "not before the delay");
+        assert!(tip.shown(2_000, &look));
         let other = Rect::new(440, 10, 28, 28);
-        tip.follow(Some(other), 1_600);
-        assert!(!tip.shown(1_600, &look), "another control waits again");
-        assert!(tip.shown(2_100, &look));
-        tip.follow(None, 2_200);
+        tip.follow(Some(other), 2_100);
+        assert!(!tip.shown(2_100, &look), "another control waits again");
+        assert!(tip.shown(3_100, &look));
+        tip.follow(None, 3_200);
         assert!(!tip.shown(5_000, &look), "the pointer left: none");
         assert_eq!(tip.due(&look), None);
     }
@@ -241,14 +242,14 @@ mod tests {
         let look = Look::chart(1.0);
         let mut tip = Tooltip::new();
         tip.follow(Some(CONTROL), 0);
-        assert!(tip.shown(600, &look));
+        assert!(tip.shown(1_100, &look));
         tip.put_away();
         tip.follow(Some(CONTROL), 700);
         assert!(!tip.shown(5_000, &look), "gone while the pointer stays");
         assert_eq!(tip.due(&look), None, "nothing to wake for");
         tip.follow(None, 5_100);
         tip.follow(Some(CONTROL), 5_200);
-        assert!(tip.shown(5_700, &look), "back once the pointer came again");
+        assert!(tip.shown(6_200, &look), "back once the pointer came again");
     }
 
     #[test]

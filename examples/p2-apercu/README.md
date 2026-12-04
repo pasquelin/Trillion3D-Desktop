@@ -100,7 +100,7 @@ Without the option nothing is written and nothing allocated.
 - **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of actors.
-- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested half a second on
+- **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested a second on
   a control, a small window of the system without a frame, drawn by the preview and that the
   pointer goes through, says what the control does (else its name) and its shortcut in brackets;
   it goes when the pointer leaves, at a press, at a key.
