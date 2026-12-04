@@ -555,7 +555,7 @@ impl Drop for GpuSurface {
 pub(crate) mod tests {
     use core::num::NonZeroU32;
     use core::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
     use std::thread;
 
     use raw_window_handle::{
@@ -563,6 +563,7 @@ pub(crate) mod tests {
     };
     use t3dd_base::{FrameIndex, HasErrorCode, NS_PER_MS, NanoDuration, Nanos};
     use t3dd_collections::intern;
+    use t3dd_tasks::{Band, TaskTraits};
 
     use super::*;
     use crate::backend::DeviceOptions;
@@ -575,6 +576,8 @@ pub(crate) mod tests {
     use crate::queue::QueueRole;
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::submit::tests::service_point;
+    use crate::surface::present::tests::BOUND;
+    use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
     pub(crate) const SIDE: u32 = 4;
@@ -1001,31 +1004,64 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn swapchain_always_recreates_and_old_chain_is_released() {
-        let device = device(&DeviceOptions::default());
+    fn swapchain_always_recreates_and_old_chain_is_released() -> Outcome {
+        let scheduler = scheduler()?;
+        let (device, _) =
+            device_probing_surfaces(SurfaceProbe::FirstPresentLost, &DeviceOptions::default());
+        let device = Arc::new(device);
         let mut surface = surface(&device);
         let target = output(&device, 8);
-        // An image held, never submitted, and an image still taken.
         let held = acquired(&mut surface, &device);
-        drop(held);
+        let lost = acquired(&mut surface, &device);
         let taken = acquired(&mut surface, &device);
-        surface
-            .recreate(&device, [SIDE * 2, SIDE * 2])
-            .unwrap_or_else(|error| panic!("a recreation: {error}"));
-        assert_eq!(surface.extent(), [SIDE * 2, SIDE * 2]);
-        // The image of the former chain is retired: refused, never presented.
-        let refused = surface.present(&device, FrameIndex(1), target, taken, None, None);
+        // An image lost: the native call of its present fails.
+        let failed = surface.present(&device, FrameIndex(1), target, lost, None, None);
         assert_eq!(
-            refused.map_err(|error| error.code()),
+            failed.map(drop).map_err(|error| error.code()),
+            Err(codes::NATIVE_REFUSED)
+        );
+        // An image held: let go, its wait never submitted.
+        drop(held);
+        // Recreated at the same size, on a frame worker, where any wait of the layer is
+        // refused: nothing waits there.
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(&device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let mut surface = surface;
+                let recreated = surface.recreate(&on_worker, [SIDE, SIDE]);
+                let _ = sender.send((recreated.map_err(|error| error.code()), surface));
+            }),
+        )?;
+        let (recreated, mut surface) = receiver.recv_timeout(BOUND)?;
+        assert_eq!(recreated, Ok(()), "a recreation on a frame worker");
+        assert_eq!(surface.extent(), [SIDE, SIDE]);
+        // The image of the former chain still taken is retired: refused, never presented.
+        let refused = surface.present(&device, FrameIndex(2), target, taken, None, None);
+        assert_eq!(
+            refused.map(drop).map_err(|error| error.code()),
             Err(codes::STALE_HANDLE)
         );
-        // Both left the count: every case of the new chain is free.
+        // The held and the lost left the count: every case of the new chain is free.
         let mut images = Vec::new();
         while let Ok(Some(image)) = surface.acquire(&device, NO_WAIT) {
             images.push(image);
         }
         assert_eq!(images.len(), widen(surface.case_bound()));
         assert!(images.iter().all(|image| image.image.generation == 2));
+        // The new chain presents, at the number of its ticket.
+        let image = images.pop().ok_or("an image of the new chain")?;
+        let ticket = presented(&mut surface, &device, 3, target, image);
+        assert_eq!(ticket.frame, FrameIndex(3));
+        let _ = surface.link_update();
+        let time = surface.presented_times().last().map(|time| time.frame);
+        assert_eq!(time, Some(FrameIndex(3)));
+        drop((images, surface));
+        drop(device);
+        scheduler.stop();
+        Ok(())
     }
 
     #[test]

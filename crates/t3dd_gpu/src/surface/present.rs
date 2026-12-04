@@ -144,7 +144,7 @@ impl GpuSurface {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use core::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
@@ -164,7 +164,7 @@ mod tests {
     use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the bound of a step of a test.
-    const BOUND: Duration = Duration::from_secs(5);
+    pub(crate) const BOUND: Duration = Duration::from_secs(5);
 
     /// What a thread of the image gets of a surface: the codes of `acquire`,
     /// `wait_frame_latency` and `present`.

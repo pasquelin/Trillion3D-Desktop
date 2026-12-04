@@ -130,6 +130,9 @@ pub(crate) enum SurfaceProbe {
     BoundByTheLayer,
     /// Its surfaces refuse every acquisition: their window became unavailable.
     AcquireRefused,
+    /// The native call of the first present of each surface fails: its image is lost, never
+    /// at the system again, until a recreation retires it.
+    FirstPresentLost,
 }
 
 /// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
@@ -441,6 +444,7 @@ impl DeviceSurfaceBackend for ProbeDevice {
             inner,
             calls: Arc::clone(&self.surface_calls),
             probe: self.surfaces,
+            lost_one: false,
         }))
     }
 
@@ -453,8 +457,11 @@ impl DeviceSurfaceBackend for ProbeDevice {
 struct CountedSurface {
     inner: Box<dyn SurfaceBackend>,
     calls: Arc<AtomicU32>,
-    /// What it changes: no delay of acquisition taken, or every acquisition refused.
+    /// What it changes: no delay of acquisition taken, every acquisition refused, or its first
+    /// present lost.
     probe: SurfaceProbe,
+    /// Whether it lost a present already.
+    lost_one: bool,
 }
 
 impl CountedSurface {
@@ -521,6 +528,12 @@ impl SurfaceBackend for CountedSurface {
         target: Option<Nanos>,
     ) -> Result<TargetTime, GpuError> {
         self.called();
+        if self.probe == SurfaceProbe::FirstPresentLost && !self.lost_one {
+            self.lost_one = true;
+            return Err(GpuError::NativeRefused {
+                object: "the first present of a surface",
+            });
+        }
         self.inner
             .present(lent, batch, frame, image, output, target)
     }
