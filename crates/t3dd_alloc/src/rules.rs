@@ -38,9 +38,10 @@ pub const DEFAULT_NUDGE_DELAY_MARGIN_MS: u32 = 100;
 /// `memory.pressure.available_warning_bytes`).
 pub const DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION: f64 = 1.0 / 8.0;
 
-/// Setting default (memory.pressure.available_warning_cap_bytes): 1000 MiB, the warning level
-/// of a browser's watcher of memory pressure on a large machine, without a system signal
-/// (ceiling of `memory.pressure.available_warning_bytes`).
+/// Setting default (memory.pressure.available_warning_cap_bytes): 1000 MiB, taken as the
+/// warning level of a browser's watcher of memory pressure on a large machine under Windows,
+/// without a system signal, a source still to be checked (ceiling of
+/// `memory.pressure.available_warning_bytes`).
 pub const DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES: u64 = 1000 * MIB;
 
 /// Setting default (memory.pressure.available_critical_fraction): on a small machine, the
