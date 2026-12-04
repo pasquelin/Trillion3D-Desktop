@@ -22,14 +22,13 @@ use crate::swarm::{self, EntityKind, Seen};
 use crate::text::Style;
 use crate::theme;
 use crate::ui::{Fold, Hit, LibraryPlace, LibraryView, Paint, Rect, Tool};
+use crate::widgets::holds;
 use crate::widgets::{
     Answer, BarLay, BarPart, BarTool, BarView, BarWords, BrowserBar, Button, ButtonKind,
     ButtonState, Catalog, Column, ColumnHead, FACETS, Facet, FoldShown, FormField, FormKind,
     FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
     TileSpec, ToolHost, TreeSpec,
 };
-// The one filter of a list by the words typed, which the log of `command.rs` reads from here.
-pub(crate) use crate::widgets::holds;
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3068,7 +3067,9 @@ pub(crate) fn details(
         }
         match section {
             0 => {
-                lines.text(paint, Label::FieldName, name, false);
+                if let Some(row) = lines.next(paint, Label::FieldName) {
+                    paint.actor_name(row, name);
+                }
                 // Only the position of an actor with a shape is moved by the engine.
                 let live = kind.has_shape();
                 hold_axes_of(paint, entity, live);
@@ -6560,6 +6561,30 @@ mod tests {
                 assert!(!help.text(language).is_empty(), "{help:?} in {language:?}");
             }
         }
+    }
+
+    /// The name of the actor chosen is a field of text one types in, holding its name; a name
+    /// being typed is not put back by the name the actor still has.
+    #[test]
+    fn the_name_of_the_actor_chosen_is_a_field_that_holds_its_name() {
+        let mut bench = FoldBench::new();
+        bench.choose_shaped();
+        bench.paint(PanelId::Properties);
+        assert!(
+            bench.ui.rect_of(Hit::ActorName).is_some(),
+            "the name drawn as a field"
+        );
+        let name = bench.inputs.actor_name.text().to_owned();
+        assert!(!name.is_empty(), "it holds the name of the actor");
+        assert!(bench.inputs.can_type(Hit::ActorName));
+        bench.inputs.start_typing(
+            Hit::ActorName,
+            false,
+            &crate::widgets::NumberSpec::new(0.1, 2),
+        );
+        bench.inputs.actor_name.replace("Typed");
+        bench.paint(PanelId::Properties);
+        assert_eq!(bench.inputs.actor_name.text(), "Typed");
     }
 
     /// The colour of an actor is its own, with no default: its line has no button that puts one

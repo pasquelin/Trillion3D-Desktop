@@ -3113,7 +3113,7 @@ impl LogLine {
     pub(crate) fn shown(&self, (levels, topics): (u32, u32), searched: &str) -> bool {
         kept(levels, self.level as usize)
             && kept(topics, self.topic as usize)
-            && crate::panels::holds(&self.text, searched.trim())
+            && crate::widgets::holds(&self.text, searched.trim())
     }
 }
 

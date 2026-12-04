@@ -4371,17 +4371,22 @@ impl Running {
         };
         self.inputs.renaming = None;
         if let Some(name) = renamed {
-            let args = command::NameArgs {
-                entity: command::entity_args(entity),
-                name,
-            };
-            self.log.called(Source::Key);
-            if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
-                self.log
-                    .answered("preview.entity_name.set", &envelope, self.language);
-            }
+            self.name_entity(entity, name);
         }
         Self::rename_takes(event, field)
+    }
+
+    /// Names `entity` `name`, by its command (`preview.entity_name.set`), typed in a field.
+    fn name_entity(&mut self, entity: EntityHandle, name: String) {
+        let args = command::NameArgs {
+            entity: command::entity_args(entity),
+            name,
+        };
+        self.log.called(Source::Key);
+        if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
+            self.log
+                .answered("preview.entity_name.set", &envelope, self.language);
+        }
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -4571,6 +4576,22 @@ impl Running {
                     return false;
                 };
                 field.event(event, rect, &self.inputs.look, &self.text)
+            }
+            Hit::ActorName => {
+                let field = &mut self.inputs.actor_name;
+                let intent = field.event(event, rect, &self.inputs.look, &self.text);
+                self.layer_stale = true;
+                self.woken = true;
+                // The name kept names the actor again, by its command: one step of undo; an
+                // empty name is refused, and the field shows the name the actor keeps.
+                if intent == Intent::Submitted
+                    && field.changed()
+                    && let Some(entity) = self.session.editor.chosen
+                {
+                    let name = field.text().to_owned();
+                    self.name_entity(entity, name);
+                }
+                return true;
             }
             Hit::Colour(place) => {
                 // Its swatch opens its picker in a window of its own, or brings it to the front;
@@ -5243,6 +5264,7 @@ impl Running {
                 .searches
                 .get(usize::from(place))
                 .map_or(Cursor::Default, widgets::TextField::cursor),
+            Hit::ActorName => inputs.actor_name.cursor(),
             Hit::Colour(place) => inputs
                 .colours
                 .get(usize::from(place))
@@ -6598,6 +6620,7 @@ impl App {
                 if let Some(
                     hit @ (Hit::Vector(_)
                     | Hit::Search(_)
+                    | Hit::ActorName
                     | Hit::Colour(_)
                     | Hit::Shelves
                     | Hit::Tree
@@ -8818,6 +8841,7 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
             None,
         ),
         Hit::Colour(_) => (Label::FieldColour, None, None),
+        Hit::ActorName => (Label::FieldName, None, None),
         _ => return None,
     })
 }
@@ -8840,6 +8864,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::Edge(_)
         | Hit::Vector(_)
         | Hit::Search(_)
+        | Hit::ActorName
         | Hit::Colour(_)
         | Hit::Shelves
         | Hit::Tree

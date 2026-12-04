@@ -146,6 +146,8 @@ pub(crate) enum Hit {
     Model,
     /// A field of a file of a panel, by its place in [`Inputs::assets`].
     Asset(u8),
+    /// The name of the actor chosen, in the details ([`Inputs::actor_name`]).
+    ActorName,
     /// The bar of a collection, by its place in [`Inputs::bars`] (the content browser's, the tree
     /// of the scene's): its search, its order, its view, its sizes.
     Bar(u8),
@@ -474,6 +476,8 @@ impl LibraryView {
 pub(crate) struct Inputs {
     pub(crate) look: widgets::Look,
     pub(crate) searches: [widgets::TextField; crate::session::SEARCH_COUNT],
+    /// The name of the actor chosen, in the details: typed, it names the actor again.
+    pub(crate) actor_name: widgets::TextField,
     /// The colour of the actor chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
@@ -554,10 +558,13 @@ pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
-/// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, a line of a
-/// vector, the value of a colour.
+/// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, the name of the
+/// actor chosen, a line of a vector, the value of a colour.
 pub(crate) fn typed(hit: Hit) -> bool {
-    matches!(hit, Hit::Search(_) | Hit::Vector(_) | Hit::Colour(_))
+    matches!(
+        hit,
+        Hit::Search(_) | Hit::ActorName | Hit::Vector(_) | Hit::Colour(_)
+    )
 }
 
 impl Inputs {
@@ -575,6 +582,7 @@ impl Inputs {
                 .searches
                 .get(usize::from(place))
                 .is_some_and(|field| !field.disabled),
+            Hit::ActorName => !self.actor_name.disabled,
             Hit::Vector(place) => self.vector_live(place),
             Hit::Colour(place) => self
                 .colours
@@ -591,6 +599,7 @@ impl Inputs {
                 .searches
                 .get(usize::from(place))
                 .is_some_and(widgets::TextField::is_editing),
+            Hit::ActorName => self.actor_name.is_editing(),
             Hit::Vector(place) => self
                 .vectors
                 .get(usize::from(place))
@@ -612,6 +621,7 @@ impl Inputs {
                     field.start_selected();
                 }
             }
+            Hit::ActorName => self.actor_name.start_selected(),
             Hit::Vector(place) => {
                 if let Some(field) = self.vectors.get_mut(usize::from(place)) {
                     field.start_typing(backward, spec, &self.look);
@@ -649,6 +659,11 @@ impl Inputs {
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),
+            actor_name: widgets::TextField::new(
+                widgets::FieldKind::Text,
+                "",
+                crate::swarm::NAME_BYTES,
+            ),
             colours: std::array::from_fn(|place| {
                 let mut field = widgets::ColorField::new(Pixel::default(), None);
                 field.disabled = place == 1;
@@ -982,6 +997,21 @@ impl Paint<'_> {
                 placeholder,
             );
         }
+    }
+
+    /// The name of the actor chosen at `rect`, showing `name` unless it is being typed in (§4.3):
+    /// a field of text, its name typed kept by Enter, Tab or a press elsewhere.
+    pub(crate) fn actor_name(&mut self, rect: Rect, name: &str) {
+        self.note(rect, Hit::ActorName);
+        let field = &mut self.inputs.actor_name;
+        field.set(name);
+        field.draw(
+            self.canvas,
+            self.text,
+            &self.inputs.look,
+            rect.control(),
+            "",
+        );
     }
 
     /// The field of the colour `place` of [`Inputs::colours`] at `rect`, showing `colour` unless
