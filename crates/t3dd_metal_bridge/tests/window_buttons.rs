@@ -1326,6 +1326,14 @@ mod apple {
             })
         }
 
+        /// The fault of a part of (f) 8 about its states: a return to the full screen
+        /// ([`StatesSeen::back_in_fault`]), or else, once winit said the window out, the stop
+        /// (h) (5) ([`StatesSeen::out_after_the_mask`]).
+        fn back_in_or_stop_fault(&self) -> Option<String> {
+            self.back_in_fault()
+                .or_else(|| self.out.and_then(|_| self.out_after_the_mask()))
+        }
+
         /// The stop of presentation.md 16.17 (h) (5), one of its branches: red if winit never said
         /// the window out, if the mask had not lost the full screen by that « out », or if the
         /// « out » came at the turn the mask lost it (the « out » would no longer be the end).
@@ -3913,13 +3921,7 @@ mod apple {
             .into_iter()
             .filter_map(Result::err)
             .collect();
-            match self.states.back_in_fault() {
-                Some(back_in) => faults.push(back_in),
-                None if self.states.out.is_some() => {
-                    faults.extend(self.states.out_after_the_mask());
-                }
-                None => {}
-            }
+            faults.extend(self.states.back_in_or_stop_fault());
             if !settled && self.states.back_in.is_none() {
                 let lost_after_a_sending = self.states.mask_lost.is_some_and(|(lost, _)| {
                     self.sends.first().is_some_and(|sent| sent.pass < lost)
@@ -4054,13 +4056,7 @@ mod apple {
         /// [`FULL_SCREEN_SETTLE_LIMIT`]. A red here reads « possible, not proved on the way of the
         /// person », with the mask at the first pass after (presentation.md 16.17 (h) (9)).
         fn faults(&self, settled: bool) -> Vec<String> {
-            let mut faults: Vec<String> = match self.states.back_in_fault() {
-                Some(back_in) => vec![back_in],
-                None if self.states.out.is_some() => {
-                    self.states.out_after_the_mask().into_iter().collect()
-                }
-                None => Vec::new(),
-            };
+            let mut faults: Vec<String> = self.states.back_in_or_stop_fault().into_iter().collect();
             if !settled && self.states.back_in.is_none() {
                 faults
                     .push("never out and still: the exit launched by toggleFullScreen".to_owned());
@@ -4455,9 +4451,7 @@ mod apple {
                 "kern.osproductversion",
             ],
         )
-        .map_or_else(unknown, |machine| {
-            machine.lines().collect::<Vec<_>>().join(", ")
-        });
+        .map_or_else(unknown, |machine| machine.replace('\n', ", "));
         let command = std::env::args().collect::<Vec<_>>().join(" ");
         println!(
             "=== run: commit {commit}, {changed} files changed; machine {machine}; command \
