@@ -2645,10 +2645,11 @@ impl Shortcuts {
     /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
     /// keys, those a row the engine cannot play yet keeps), or one its action may not hold
     /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
-    /// default. With what was left out, each combination and the action that loses it,
-    /// for the log to say. Or what is wrong with the file: a head of another version, an action or
-    /// a place unknown, keys no press makes. Nothing is half read.
-    pub(crate) fn read(text: &str) -> Result<(Self, Vec<(Combination, Action)>), String> {
+    /// default. With what was left out, each combination, the action that loses it and why
+    /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
+    /// say. Or what is wrong with the file: a head of another version, an action or a place
+    /// unknown, keys no press makes. Nothing is half read.
+    pub(crate) fn read(text: &str) -> Result<(Self, Vec<LeftOut>), String> {
         let mut lines = text.lines();
         if lines.next() != Some(SHORTCUTS_HEAD) {
             return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
@@ -2676,12 +2677,16 @@ impl Shortcuts {
                 ),
             };
             // Put as it is read: a file wrong further down is dropped whole all the same.
-            if let Some(combination) = combination
-                && (crate::sysmenu::kept_by_bar(combination).is_some()
-                    || !may_hold(BOUND[rank], combination))
-            {
-                left_out.push((combination, BOUND[rank]));
-                continue;
+            if let Some(combination) = combination {
+                let why = if crate::sysmenu::kept_by_bar(combination).is_some() {
+                    Some(Label::ShortcutLeftOut)
+                } else {
+                    (!may_hold(BOUND[rank], combination)).then_some(Label::ShortcutKeyAlone)
+                };
+                if let Some(why) = why {
+                    left_out.push((combination, BOUND[rank], why));
+                    continue;
+                }
             }
             shortcuts.held[rank][slot] = Held::Given(combination);
         }
@@ -2690,7 +2695,7 @@ impl Shortcuts {
             for slot in 0..SLOTS {
                 if let given @ Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
                     shortcuts.give(BOUND[rank], slot, given, |holder| {
-                        left_out.push((combination, holder));
+                        left_out.push((combination, holder, Label::ShortcutLeftOut));
                     });
                 }
             }
@@ -2785,6 +2790,10 @@ impl Shortcuts {
     }
 }
 
+/// A combination of the file of the shortcuts left out at its reading, the action that loses it,
+/// and why ([`Shortcuts::read`]).
+pub(crate) type LeftOut = (Combination, Action, Label);
+
 /// The combination a key pressed makes, as a capture reads it: a key a control reads, or the
 /// space bar, with the keys held; else the sign it types, alone or with Shift. None with Control
 /// held, which no combination holds.
@@ -2804,9 +2813,11 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
 }
 
 /// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight a key
-/// alone, a letter or a key of a name (an arrow, Space). Shift (faster) and Option stay held while
-/// the camera flies, and Shift makes of a sign another (`1` types `!`): the key given would no
-/// longer be the key pressed, nor tell one way from another.
+/// alone, a letter that has a capital or a key of a name (an arrow, Space). Shift (faster) and
+/// Option stay held while the camera flies, and Shift makes of a sign without a capital another
+/// one no layout tells beforehand (`1` types `!` here, another sign elsewhere): the key given
+/// would no longer be the key pressed, nor tell one way from another. What the page and the log
+/// say of a key refused ([`Label::ShortcutKeyAlone`]) names that rule.
 pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
     action.context() != KeyContext::Flight
         || (mods == crate::widgets::Mods::NONE
@@ -5443,6 +5454,7 @@ mod capture_tests {
         Action, BOUND, BOUND_COUNT, Held, KEYS, SLOTS, Shortcuts, bound_rank, combination_words,
         control_key, defaults, mods_of, read_combination,
     };
+    use crate::labels::Label;
     use crate::widgets::{Key, Mods};
     use winit::keyboard::{Key as Logical, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
@@ -5666,8 +5678,8 @@ mod capture_tests {
         assert_eq!(
             left_out,
             [
-                (letter('r'), Action::TogglePause),
-                (letter('g'), Action::ToolMove)
+                (letter('r'), Action::TogglePause, Label::ShortcutLeftOut),
+                (letter('g'), Action::ToolMove, Label::ShortcutLeftOut)
             ]
         );
         let g = (
@@ -5712,7 +5724,7 @@ mod capture_tests {
     }
 
     /// A file that gives a way of the flight keys held with a key (Option and ↑) leaves them out,
-    /// the place keeping its keys by default, and says so.
+    /// the place keeping its keys by default, and says so: the flight takes a key alone.
     #[test]
     fn a_file_giving_the_flight_keys_held_with_a_key_leaves_them_out() {
         let back = super::FLY_WAYS[1].1;
@@ -5725,7 +5737,7 @@ mod capture_tests {
             Err(why) => panic!("{why}: {words}"),
         };
         let option_up = (Key::Up, Mods::NONE.with_alt(true));
-        assert_eq!(left_out, [(option_up, back)]);
+        assert_eq!(left_out, [(option_up, back, Label::ShortcutKeyAlone)]);
         assert_eq!(read.places(back), [Held::Default; SLOTS]);
     }
 

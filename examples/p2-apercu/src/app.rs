@@ -10220,13 +10220,14 @@ fn restore_shortcuts(
         return;
     };
     *shortcuts = kept;
-    // A combination of the file another row keeps, or taken from another action: said, with the
-    // action that loses it, as the window of the shortcuts would say it.
-    for (combination, action) in left_out {
+    // A combination of the file another row keeps, taken from another action, or one the flight
+    // may not hold: said, with why and the action that loses it, as the window of the shortcuts
+    // would say it.
+    for (combination, action, why) in left_out {
         let keys = command::combination_words(combination);
         log.noted(
             [
-                Label::ShortcutLeftOut.text(language),
+                why.text(language),
                 &keys,
                 action.label().text(language),
             ],
