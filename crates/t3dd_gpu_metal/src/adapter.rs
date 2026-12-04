@@ -90,14 +90,36 @@ fn adapter_info(read: &bridge::AdapterInfo) -> Result<GpuAdapterInfo, GpuError> 
     })
 }
 
-/// The verdict of an adapter against the floor, by name (§3.6): a Mac with an Intel processor,
-/// without an Apple family, is refused by the family it misses, with its reason.
+/// What an adapter without an Apple family is, by the system of the target.
+struct WithoutAppleFamily {
+    /// The name of its family, as `gpu.family` publishes it.
+    name: &'static str,
+    /// Why it is under the floor.
+    reason: &'static str,
+}
+
+/// Under macOS, a Mac with an Intel processor (family Mac2), or an Apple GPU under the floor.
+#[cfg(target_os = "macos")]
+const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
+    name: "mac2",
+    reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+};
+
+/// Under the other systems of Apple, whose GPUs are all of Apple: a family under the floor.
+#[cfg(not(target_os = "macos"))]
+const WITHOUT_APPLE_FAMILY: WithoutAppleFamily = WithoutAppleFamily {
+    name: "apple_under_apple7",
+    reason: "an Apple family under Apple7",
+};
+
+/// The verdict of an adapter against the floor, by name (§3.6): an adapter without an Apple
+/// family, from the floor up, is refused by the family it misses, with its reason.
 fn floor_of(read: &bridge::AdapterInfo) -> FloorVerdict {
     match (read.floor, read.family) {
         (bridge::FloorVerdict::Meets, _) => FloorVerdict::Meets,
         (bridge::FloorVerdict::Below { missing }, None) => FloorVerdict::Below {
             missing,
-            reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+            reason: WITHOUT_APPLE_FAMILY.reason,
         },
         (bridge::FloorVerdict::Below { missing }, Some(_)) => FloorVerdict::Below {
             missing,
@@ -113,7 +135,7 @@ fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
         Some(bridge::AppleFamily::Apple8) => "apple8",
         Some(bridge::AppleFamily::Apple9) => "apple9",
         Some(bridge::AppleFamily::Apple10) => "apple10",
-        None => "mac2",
+        None => WITHOUT_APPLE_FAMILY.name,
     }
 }
 
@@ -198,6 +220,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn mac_with_intel_processor_is_refused_by_name() {
         let intel = read(None, false);
         let listed = adapter_info(&intel);
@@ -212,6 +235,21 @@ mod tests {
             }
         );
         assert_eq!(listed.profile.family, "mac2");
+    }
+
+    #[test]
+    fn an_adapter_without_an_apple_family_is_named_by_its_system() {
+        let listed = adapter_info(&read(None, false));
+        let Ok(listed) = listed else {
+            panic!("the adapter is listed: {listed:?}");
+        };
+        let FloorVerdict::Below { reason, .. } = listed.floor else {
+            panic!("the adapter is below the floor: {:?}", listed.floor);
+        };
+        // A Mac is named only under macOS.
+        let macos = cfg!(target_os = "macos");
+        assert_eq!(reason.contains("Mac"), macos, "{reason}");
+        assert_eq!(listed.profile.family == "mac2", macos);
     }
 
     #[test]
