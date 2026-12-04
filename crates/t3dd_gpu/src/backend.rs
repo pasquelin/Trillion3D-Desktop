@@ -31,10 +31,11 @@ pub use submit::{
     SkipReason, SlotRead, SubmitBackend, WaitOutcome,
 };
 pub use surface::{
-    ChainImage, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    FinalPath, FrameRateRange, HdrMetadata, LinkUpdate, PresentMode, PresentedKind, PresentedTime,
-    RuntimeImages, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WindowKind,
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
+    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WindowKind,
 };
 
 /// What a runtime of a headset imposes on the device, as plain values read by the module

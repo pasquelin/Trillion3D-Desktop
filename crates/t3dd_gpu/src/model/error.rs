@@ -405,6 +405,12 @@ pub enum GpuError {
         /// Why.
         reason: &'static str,
     },
+    /// `gpu.invalid_description`: a configuration of a surface asks more images than the
+    /// surface was made with.
+    MoreImagesThanMade {
+        /// The images the surface was made with.
+        made: u32,
+    },
     /// `gpu.usage_mismatch`: a use the resource was not made for.
     UsageMismatch {
         /// The use asked.
@@ -510,9 +516,12 @@ pub enum GpuError {
     ReadbackAbandoned,
     /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
     KeptTapeWritesReadback,
-    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped.
+    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped; or, at
+    /// `create_surface`, the reserves of presentation at their bound (`present_reserves`),
+    /// nothing made.
     PoolExhausted {
-        /// The reservoir: `image_case`, the cases where an image deposits its batches.
+        /// The reservoir: `image_case`, the cases where an image deposits its batches;
+        /// `present_reserves`, the reserves of presentation of the main queue.
         reservoir: &'static str,
         /// Its places.
         size: u32,
@@ -601,7 +610,9 @@ impl HasErrorCode for GpuError {
             Self::AlreadyRetiring => codes::ALREADY_RETIRING,
             Self::UseAfterDestroy { .. } => codes::USE_AFTER_DESTROY,
             Self::OutOfBounds { .. } => codes::OUT_OF_BOUNDS,
-            Self::InvalidDescription { .. } => codes::INVALID_DESCRIPTION,
+            Self::InvalidDescription { .. } | Self::MoreImagesThanMade { .. } => {
+                codes::INVALID_DESCRIPTION
+            }
             Self::UsageMismatch { .. } => codes::USAGE_MISMATCH,
             Self::CaseTaken => codes::CASE_TAKEN,
             Self::UploadFull { .. } => codes::UPLOAD_FULL,
@@ -693,6 +704,10 @@ impl fmt::Display for GpuError {
             Self::InvalidDescription { reason } => {
                 write!(f, "{code}: the description is refused: {reason}")
             }
+            Self::MoreImagesThanMade { made } => write!(
+                f,
+                "{code}: the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
+            ),
             Self::UsageMismatch { what } => {
                 write!(f, "{code}: {what} asks a use the resource was not made for")
             }

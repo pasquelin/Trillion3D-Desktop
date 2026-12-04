@@ -81,14 +81,15 @@ mod test_support;
 mod watch;
 
 pub use backend::{
-    BackendOptions, BatchKind, BatchList, ChainImage, CreateRequest, DeviceBackend, DeviceOptions,
-    DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport,
-    FinalPath, Footprint, FrameRateRange, GpuBackend, HdrMetadata, KeptBatch, KeptEntry, KeptStale,
-    LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait,
-    NotYet, ObjectBackend, PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization,
-    RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead,
-    SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
+    BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
+    DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
+    EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
+    KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch, NativePlacement,
+    NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite, PresentMode,
+    PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released, ResourceDesc,
+    RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend, SurfaceBackend,
+    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

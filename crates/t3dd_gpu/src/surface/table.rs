@@ -25,8 +25,6 @@ use crate::tape::format::EXTENT_AXES;
 
 /// Fixed (format): the bit of a sequence set while its surface writes: the sequence is odd.
 const WRITING: u32 = 1;
-/// Fixed (format): the mode in service written while the realization chose it.
-const MODE_CHOSEN: u8 = u8::MAX;
 /// Fixed (format): the state of the bound of acquisition of a record before any acquisition.
 const ACQUIRE_NOT_YET: u8 = 0;
 /// Fixed (format): the state of the bound of acquisition of a record that holds a delay given.
@@ -75,11 +73,6 @@ impl AcquireBound {
     }
 }
 
-/// The byte of a mode in service in a record; `MODE_CHOSEN` while the realization chose it.
-fn mode_byte(mode: Option<PresentMode>) -> u8 {
-    mode.map_or(MODE_CHOSEN, |mode| mode as u8)
-}
-
 /// The words of one record.
 #[derive(Debug, Default)]
 struct SurfaceRecord {
@@ -100,6 +93,7 @@ struct SurfaceRecord {
     opaque: AtomicU8,
     path: AtomicU8,
     cases: AtomicU32,
+    images: AtomicU32,
     modes: AtomicU8,
     mode: AtomicU8,
     /// The state of its bound of acquisition: none yet, a delay given, or the layer's.
@@ -187,8 +181,12 @@ pub(crate) struct RecordShape {
     pub(crate) path: FinalPath,
     /// Its cases.
     pub(crate) cases: u32,
+    /// The images in service.
+    pub(crate) images: u32,
     /// The mask of the modes announced, a bit per rank of `PresentMode::ALL`.
     pub(crate) modes: u8,
+    /// The mode in service.
+    pub(crate) mode: PresentMode,
 }
 
 /// A record as a reader sees it.
@@ -218,10 +216,12 @@ pub(crate) struct SurfaceSnapshot {
     pub(crate) path: FinalPath,
     /// Its cases.
     pub(crate) cases: u32,
+    /// The images in service.
+    pub(crate) images: u32,
     /// The modes announced.
     pub(crate) modes: u8,
-    /// The mode in service; `None` while the realization chose it.
-    pub(crate) mode: Option<PresentMode>,
+    /// The mode in service.
+    pub(crate) mode: PresentMode,
     /// The bound of the last acquisition.
     pub(crate) acquire_bound: AcquireBound,
     /// The handle of the last output presented; `None` before any.
@@ -348,7 +348,7 @@ impl SurfaceTable {
     }
 
     /// Takes the record of rank `rank`, reserved, for a surface of `shape`: its generation
-    /// raised, its words written in one write, the mode its description asks among them.
+    /// raised, its words written in one write, the mode in service among them.
     pub(crate) fn fill(&self, rank: u32, shape: &RecordShape) -> RecordId {
         let generation = self.records.get(widen(rank)).map_or(1, |record| {
             record
@@ -362,8 +362,6 @@ impl SurfaceTable {
             record.taken.store(1, Ordering::Relaxed);
             record.output.store(0, Ordering::Relaxed);
             record.frame.store(0, Ordering::Relaxed);
-            // Chosen by the realization, unless the description asks one: written with the shape.
-            record.mode.store(MODE_CHOSEN, Ordering::Relaxed);
             write_acquire(record, AcquireBound::NotYet);
             for counter in &record.counters {
                 counter.store(0, Ordering::Relaxed);
@@ -406,9 +404,9 @@ impl SurfaceTable {
     }
 
     /// Writes the mode in service of the surface of `id`.
-    pub(crate) fn write_mode(&self, id: RecordId, mode: Option<PresentMode>) {
+    pub(crate) fn write_mode(&self, id: RecordId, mode: PresentMode) {
         self.write(id.rank, |record| {
-            record.mode.store(mode_byte(mode), Ordering::Relaxed);
+            record.mode.store(mode as u8, Ordering::Relaxed);
         });
     }
 
@@ -492,13 +490,9 @@ fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
         .store(u8::from(desc.opaque), Ordering::Relaxed);
     record.path.store(shape.path as u8, Ordering::Relaxed);
     record.cases.store(shape.cases, Ordering::Relaxed);
+    record.images.store(shape.images, Ordering::Relaxed);
     record.modes.store(shape.modes, Ordering::Relaxed);
-    // A mode asked is in service; none asked leaves the mode as it was.
-    if desc.present_mode.is_some() {
-        record
-            .mode
-            .store(mode_byte(desc.present_mode), Ordering::Relaxed);
-    }
+    record.mode.store(shape.mode as u8, Ordering::Relaxed);
 }
 
 /// Writes `bound` into `record`.
@@ -541,8 +535,9 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         opaque: record.opaque.load(Ordering::Relaxed) != 0,
         path: FinalPath::ALL.get(byte(&record.path)).copied()?,
         cases: record.cases.load(Ordering::Relaxed),
+        images: record.images.load(Ordering::Relaxed),
         modes: record.modes.load(Ordering::Relaxed),
-        mode: PresentMode::ALL.get(byte(&record.mode)).copied(),
+        mode: PresentMode::ALL.get(byte(&record.mode)).copied()?,
         acquire_bound,
         // A generation is never zero: a word of zero, none yet.
         output: u32::try_from(output >> u32::BITS)

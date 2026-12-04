@@ -25,7 +25,9 @@ does, the two commands that read it, and what a capture writes.
    (`gpu.surface.max` records); full, the making is refused by `gpu.table_full`.
 2. **Acquire** an image, then **present** it with the output image of the engine and the
    number of the image: the present is a small submission of its own on the main queue of the
-   device, after what the image left waiting there. Its ticket carries the number of the
+   device, after what the image left waiting there. On `copy`, the caller gives the last write
+   of the output image (its layout, stages and accesses): the copy waits for it, and the output
+   is given back in that layout. Its ticket carries the number of the
    image, the value of the main queue its submission signals, and what became of a time aimed
    at (`TargetTime::NotGiven`, `TargetTime::Kept`, or `TargetTime::Ignored`, when no way of the
    API carries it).
@@ -33,8 +35,15 @@ does, the two commands that read it, and what a capture writes.
    acquisition, before any other: the images taken never grow from one missed present to the
    next.
 4. **Recreate** the chain when the size changes: the images of the former chain, held or still
-   in hand, are retired with it, never presented.
-5. **Dropped**, the surface gives its record back. A surface outlives its device without
+   in hand, are retired with it, never presented. A recreation keeps the number of images in
+   service.
+5. **Configure** it to change its format, colour space, range, opacity, mode or number of
+   images. Under Metal and on the reference, the number of images in service is lowered or
+   raised again within the number the surface was made with, without a recreation; past it,
+   the configuration is refused (`gpu.invalid_description`): make the surface again. A
+   configuration that changes nothing the chain fixes at its making keeps the chain and the
+   images in hand.
+6. **Dropped**, the surface gives its record back. A surface outlives its device without
    waiting: the device is lent to the calls that reach the card (`acquire`, `present`,
    `configure`, `recreate`), never kept by the surface.
 
@@ -50,8 +59,8 @@ no time, the time of the submission is reported, said `estimated`, never the tim
 Lists the surfaces alive: their handle (`surface:<rank>v<generation>`), the name given at the
 making, `state`, the sort of target (`window`, `runtime`, `offscreen`), the kind of window
 (`appkit`, `win32`, `no_window`, …), size, format, colour space, range, opacity, the path taken,
-the images of the chain, the modes announced and the one in service (or that the realization
-chose it), the bound of the last acquisition (or that the layer of the API bounds it), the
+the images in service and the bound of the cases, the modes announced and the one in service,
+the bound of the last acquisition (or that the layer of the API bounds it), the
 output presented last, and the counts of the surface. Each entry reads whole; its counts may
 come from two turns side by side.
 

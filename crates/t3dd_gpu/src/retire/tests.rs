@@ -20,10 +20,10 @@ use crate::backend::submit::{
     SubmitBackend, WaitOutcome,
 };
 use crate::backend::surface::{
-    ChainImage, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    FinalPath, HdrMetadata, LinkUpdate, PresentMode, PresentedTime, SurfaceBackend,
-    SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget, TargetTime,
-    WindowKind,
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, HdrMetadata, LinkUpdate, PresentMode, PresentedTime,
+    SurfaceBackend, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
+    TargetTime, WindowKind,
 };
 use crate::backend::{DeviceBackend, DeviceOptions, GpuBackend};
 use crate::binding::{SamplerDesc, ViewDesc, ViewId, ViewResource};
@@ -114,6 +114,8 @@ pub(crate) struct Probe {
     surfaces: SurfaceProbe,
     /// The calls of their surfaces its devices received.
     surface_calls: Arc<AtomicU32>,
+    /// The calls of `completed` its devices received.
+    completed_calls: Arc<AtomicU32>,
 }
 
 /// What a `Probe` changes of the surfaces of its devices.
@@ -133,7 +135,13 @@ pub(crate) enum SurfaceProbe {
     /// The native call of the first present of each surface fails: its image is lost, never
     /// at the system again, until a recreation retires it.
     FirstPresentLost,
+    /// Its surfaces announce `Fifo` alone, yet pass every mode asked to the reference: a
+    /// realization that does not refuse a mode it does not announce.
+    FifoAnnouncedOnly,
 }
+
+/// Fixed (test): the modes a surface of `SurfaceProbe::FifoAnnouncedOnly` announces.
+const FIFO_ONLY: [PresentMode; 1] = [PresentMode::Fifo];
 
 /// Fixed (test): a `Probe` refuses no step of a change of the upload ring.
 pub(crate) const RING_CHANGES: u8 = 0;
@@ -391,6 +399,7 @@ impl GpuBackend for Probe {
             encodes: Arc::clone(&self.encodes),
             surfaces: self.surfaces,
             surface_calls: Arc::clone(&self.surface_calls),
+            completed_calls: Arc::clone(&self.completed_calls),
         }))
     }
 
@@ -415,6 +424,7 @@ struct ProbeDevice {
     encodes: Arc<AtomicU32>,
     surfaces: SurfaceProbe,
     surface_calls: Arc<AtomicU32>,
+    completed_calls: Arc<AtomicU32>,
 }
 
 impl DeviceSurfaceBackend for ProbeDevice {
@@ -485,6 +495,9 @@ impl SurfaceBackend for CountedSurface {
     }
     fn present_modes(&self) -> &[PresentMode] {
         self.called();
+        if self.probe == SurfaceProbe::FifoAnnouncedOnly {
+            return &FIFO_ONLY;
+        }
         self.inner.present_modes()
     }
     fn extent(&self) -> [u32; EXTENT_AXES] {
@@ -502,6 +515,14 @@ impl SurfaceBackend for CountedSurface {
     fn case_bound(&self) -> u32 {
         self.called();
         self.inner.case_bound()
+    }
+    fn images(&self) -> u32 {
+        self.called();
+        self.inner.images()
+    }
+    fn present_mode(&self) -> PresentMode {
+        self.called();
+        self.inner.present_mode()
     }
     fn acquire(
         &mut self,
@@ -524,7 +545,7 @@ impl SurfaceBackend for CountedSurface {
         batch: &mut NativeBatch,
         frame: FrameIndex,
         image: ChainImage,
-        output: Option<NativeSlot>,
+        output: Option<CopiedOutput>,
         target: Option<Nanos>,
     ) -> Result<TargetTime, GpuError> {
         self.called();
@@ -620,6 +641,20 @@ pub(crate) fn device_probing_surfaces(
         Box::new(Probe {
             surfaces,
             surface_calls: Arc::clone(&calls),
+            ..Probe::forwarding()
+        }),
+        options,
+    );
+    (device, calls)
+}
+
+/// A device of the reference backend opened with `options`, and the count of the calls of
+/// `completed` it receives.
+pub(crate) fn device_counting_completed(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let device = device_on(
+        Box::new(Probe {
+            completed_calls: Arc::clone(&calls),
             ..Probe::forwarding()
         }),
         options,
@@ -834,6 +869,7 @@ impl ObjectBackend for ProbeDevice {
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
+        self.completed_calls.fetch_add(1, Ordering::SeqCst);
         if self
             .ends
             .as_ref()
@@ -939,6 +975,7 @@ impl Probe {
             encodes: Arc::default(),
             surfaces: SurfaceProbe::Forward,
             surface_calls: Arc::default(),
+            completed_calls: Arc::default(),
         }
     }
 }
