@@ -313,6 +313,12 @@ mod apple {
         value.ok_or_else(|| what.to_owned())
     }
 
+    /// A failure of a test, with the fixed text `what`, unless the actions of the calling thread
+    /// are on: no transaction that took them off stays open.
+    fn transaction_closed(what: &str) -> Result<(), String> {
+        check(!CATransaction::disableActions(), what)
+    }
+
     /// The reason a test of a device is skipped on a machine without an adapter at the floor.
     const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
 
@@ -1361,10 +1367,7 @@ mod apple {
             layer.animationKeys().is_none(),
             "no animation on the layer resized",
         )?;
-        check(
-            !CATransaction::disableActions(),
-            "the transaction of the resize is closed",
-        )?;
+        transaction_closed("the transaction of the resize is closed")?;
         Ok(Outcome::Passed)
     }
 
@@ -1409,7 +1412,6 @@ mod apple {
     /// The calls of [`layer_settings_off_the_main_thread_close_their_transaction`], on a thread
     /// without a run loop, each followed by a look at the actions of the thread.
     fn settings_off_the_main_thread(surface: &mut BridgeSurface) -> Result<(), String> {
-        let closed = |what: &str| check(!CATransaction::disableActions(), what);
         let pq = LayerDesc {
             color_space: LayerColorSpace::Pq,
             extended_range: true,
@@ -1417,14 +1419,14 @@ mod apple {
             ..WIDE_LAYER
         };
         must(surface.configure(&pq), "configure to PQ")?;
-        closed("the transaction of the configure to PQ is closed")?;
+        transaction_closed("the transaction of the configure to PQ is closed")?;
         let hdr10 = HdrMetadata::Hdr10 {
             min_nits: 0.0,
             max_nits: 1000.0,
             optical_output_scale: 100.0,
         };
         must(surface.set_hdr_metadata(&hdr10), "metadata of HDR10")?;
-        closed("the transaction of the metadata is closed")?;
+        transaction_closed("the transaction of the metadata is closed")?;
         let unlit = HdrMetadata::Hdr10 {
             min_nits: 0.0,
             max_nits: 0.0,
@@ -1434,13 +1436,13 @@ mod apple {
             surface.set_hdr_metadata(&unlit) == Err(BridgeError::InvalidDescription),
             "a largest luminance of zero is refused",
         )?;
-        closed("no transaction stays after a refusal")?;
+        transaction_closed("no transaction stays after a refusal")?;
         let hlg = LayerDesc {
             color_space: LayerColorSpace::Hlg,
             ..pq
         };
         must(surface.configure(&hlg), "configure to HLG")?;
-        closed("the transaction of the configure to HLG is closed")
+        transaction_closed("the transaction of the configure to HLG is closed")
     }
 
     /// `layer_scale_follows_its_pixels` (§3.20): the scale of the layer is its pixels across the
