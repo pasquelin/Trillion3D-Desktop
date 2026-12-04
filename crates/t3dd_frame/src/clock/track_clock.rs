@@ -325,7 +325,7 @@ impl TrackClock {
     /// once the last burst of beats is settled.
     #[inline]
     fn last_due_external(&self) -> Option<TickIndex> {
-        self.external?.last_due_under(self.anchor)
+        self.external.as_ref()?.last_due_under(self.anchor)
     }
 
     /// When the next step is due.
@@ -374,8 +374,11 @@ impl TrackClock {
     /// came. A read before it computes the value itself, and keeps nothing.
     #[inline]
     pub fn settle_beats(&mut self) {
-        if self.external.is_some_and(|beats| beats.unsettled) {
-            self.refresh_external();
+        if self.step_mode == StepMode::Fixed
+            && let Some(beats) = &mut self.external
+            && beats.unsettled
+        {
+            beats.refresh(self.anchor);
         }
     }
 
@@ -423,6 +426,7 @@ impl TrackClock {
             ClockMode::External => {
                 self.settle_beats();
                 self.external
+                    .as_ref()
                     .map_or((None, None), |beats| (beats.last_due, beats.reached))
             }
         };
