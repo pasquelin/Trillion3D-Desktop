@@ -48,7 +48,7 @@ impl GpuBackend for MetalBackend {
             .ok_or(GpuError::AdapterNotFound {
                 asked: t3dd_gpu::AdapterAsked::Id(adapter),
             })?;
-        let device = crate::device::open(read.registry_id, adapter, capabilities, options)?;
+        let device = crate::device::open(read.registry_id, capabilities, options)?;
         Ok(Box::new(device))
     }
 

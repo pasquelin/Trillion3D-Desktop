@@ -8,13 +8,11 @@ use core::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
-use t3dd_gpu::{
-    AdapterId, DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, QueueMap,
-};
+use t3dd_gpu::{DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, QueueMap};
 use t3dd_metal_bridge as bridge;
 
 use crate::encode_base::{Batches, ReadRings};
-use crate::table::ObjectTable;
+use crate::table::{ObjectTable, widen};
 use crate::watch::Watch;
 
 /// The tag the next device opened carries in its slots: two devices never share one.
@@ -62,20 +60,6 @@ pub struct MetalDevice {
     pub(crate) queues: Box<[bridge::NativeQueue]>,
     /// The budget of the memory read at the listing of the adapter.
     pub(crate) budget_bytes: u64,
-    adapter: AdapterId,
-    capabilities: GpuCapabilities,
-}
-
-impl MetalDevice {
-    /// The adapter it was opened on.
-    pub fn adapter(&self) -> AdapterId {
-        self.adapter
-    }
-
-    /// The capabilities it opened with.
-    pub fn capabilities(&self) -> &GpuCapabilities {
-        &self.capabilities
-    }
 }
 
 impl DeviceBackend for MetalDevice {
@@ -84,25 +68,23 @@ impl DeviceBackend for MetalDevice {
     }
 }
 
-/// Opens the adapter `adapter`, of registry identity `registry`, as `capabilities` chose it, with
-/// `options` (F2). Off the image: it allocates.
+/// Opens the adapter of registry identity `registry`, as `capabilities` chose it, with `options`
+/// (F2). Off the image: it allocates.
 ///
 /// # Errors
 ///
 /// What an option or the boundary refused, by its code.
 pub(crate) fn open(
     registry: u64,
-    adapter: AdapterId,
     capabilities: &GpuCapabilities,
     options: &DeviceOptions,
 ) -> Result<MetalDevice, GpuError> {
     let profile = capabilities.profile();
     let sizes = options.objects.sizes(profile)?;
     let natives = QueueMap::of(capabilities).native_count();
-    let queue_count =
-        NonZeroUsize::new(crate::table::widen(natives)).ok_or(GpuError::InvalidDescription {
-            reason: "a device without a queue",
-        })?;
+    let queue_count = NonZeroUsize::new(widen(natives)).ok_or(GpuError::InvalidDescription {
+        reason: "a device without a queue",
+    })?;
     let pools = options.tapes.pool_counts()?;
     let max_rings = options.watch.max_rings()?;
     let api = match capabilities.api() {
@@ -113,24 +95,22 @@ pub(crate) fn open(
     let open_options = bridge::OpenOptions {
         api,
         queues: queue_count,
-        max_buffers: crate::table::widen(sizes.max_buffers),
-        max_textures: crate::table::widen(sizes.max_textures),
-        max_pipelines: crate::table::widen(sizes.max_pipelines),
-        max_accels: crate::table::widen(sizes.max_accels),
-        max_heaps: crate::table::widen(sizes.max_heaps),
+        max_buffers: widen(sizes.max_buffers),
+        max_textures: widen(sizes.max_textures),
+        max_pipelines: widen(sizes.max_pipelines),
+        max_accels: widen(sizes.max_accels),
+        max_heaps: widen(sizes.max_heaps),
         close_wait: Duration::from_millis(u64::from(options.watch.close_wait_ms()?)),
         close_step: Duration::from_micros(SLICE_US_UNTIL_DECLARED),
         // The rule of `gpu.epoch.snapshots` (§9): an epoch closes per service point, and the GPU
         // has at most the images in flight between two, twice for the margin.
-        snapshots: NonZeroUsize::new(
-            crate::table::widen(images.saturating_add(1)).saturating_mul(2),
-        )
-        .unwrap_or(NonZeroUsize::MIN),
-        table_cases: crate::table::widen(sizes.resource_slots),
+        snapshots: NonZeroUsize::new(widen(images.saturating_add(1)).saturating_mul(2))
+            .unwrap_or(NonZeroUsize::MIN),
+        table_cases: widen(sizes.resource_slots),
         neutral_buffer_bytes: u64::from(sizes.neutral_buffer_bytes),
         readback_slots: OPENING_RING_SLOTS,
         // The ring of the opening takes the rank 0 of the boundary: the layer's rings come after.
-        max_rings: crate::table::widen(max_rings.get()).saturating_add(OPENING_RINGS),
+        max_rings: widen(max_rings.get()).saturating_add(OPENING_RINGS),
         readback_slot_bytes: OPENING_RING_SLOT_BYTES,
         pools: bridge::PoolSizes {
             spare: nonzero(pools.spare),
@@ -170,14 +150,12 @@ pub(crate) fn open(
         bridge: device,
         queues,
         budget_bytes: profile.memory.budget_bytes,
-        adapter,
-        capabilities: *capabilities,
     })
 }
 
 /// A count of the settings, never zero, as the boundary takes it.
 fn nonzero(value: NonZeroU32) -> NonZeroUsize {
-    NonZeroUsize::new(crate::table::widen(value.get())).unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new(widen(value.get())).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// The refusal of the layer for a refusal of the boundary, by its code.

@@ -61,7 +61,7 @@ impl Native {
     }
 
     /// Whether its release goes in two calls, the first writing the neutral value into its case.
-    fn two_steps(&self) -> bool {
+    pub(crate) fn two_steps(&self) -> bool {
         matches!(self, Self::View { .. })
     }
 }
@@ -141,16 +141,15 @@ impl ObjectTable {
         if let Some(rank) = self.free.pop() {
             return Ok(rank);
         }
-        let full = GpuError::TableFull {
-            table: "native objects",
-            capacity: self.capacity,
-            setting: "gpu.objects.max_buffers",
-        };
         self.unused
             .try_update(Ordering::AcqRel, Ordering::Acquire, |next| {
                 (next < self.capacity).then_some(next + 1)
             })
-            .map_err(|_| full)
+            .map_err(|_| GpuError::TableFull {
+                table: "native objects",
+                capacity: self.capacity,
+                setting: "gpu.objects.max_buffers",
+            })
     }
 
     /// Gives back the cell `rank` taken by [`Self::reserve`] for an object the boundary refused.
@@ -241,11 +240,6 @@ impl ObjectTable {
     pub(crate) fn note_first_step(&self, slot: NativeSlot) -> bool {
         self.cell(slot)
             .is_ok_and(|cell| !cell.stepped.swap(true, Ordering::AcqRel))
-    }
-
-    /// Whether the object of `slot` is released in two calls.
-    pub(crate) fn two_steps(&self, slot: NativeSlot) -> bool {
-        matches!(self.find(slot), Found::Live(native) if native.as_deref().is_some_and(Native::two_steps))
     }
 
     /// Gives the cell of `slot` back: its object let go, its generation moved on, the cell free.

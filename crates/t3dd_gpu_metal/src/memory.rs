@@ -3,7 +3,7 @@
 //! their retirement and their release after the counters.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crossbeam_queue::ArrayQueue;
@@ -19,6 +19,11 @@ use crate::table::{Found, Native, widen};
 
 /// Fixed (structure): the reason a path the boundary does not carry yet is refused with.
 const LATER_LOT: &str = "not carried by the boundary of Metal yet";
+
+/// Fixed (structure): the refusal of a region asked before the device made its upload ring.
+const NO_RING: GpuError = GpuError::UsageMismatch {
+    what: "a region of an upload ring not made",
+};
 
 /// The kind of memory of the boundary for one of the layer.
 fn kind_of(kind: MemoryKind) -> bridge::MemoryKind {
@@ -237,15 +242,13 @@ impl MetalDevice {
         }
     }
 
-    /// The upload ring the slices come from now.
-    fn ring(&self) -> Result<arc_swap::Guard<Option<Arc<bridge::UploadRing>>>, GpuError> {
-        let ring = self.upload.load();
-        if ring.is_none() {
-            return Err(GpuError::UsageMismatch {
-                what: "a region of an upload ring not made",
-            });
-        }
-        Ok(ring)
+    /// The count of the bytes taken in the region `region` of the upload ring.
+    fn region_taken(&self, region: u32) -> Result<&AtomicU64, GpuError> {
+        self.upload_taken
+            .get(widen(region))
+            .ok_or(GpuError::OutOfBounds {
+                what: "a region of the upload ring",
+            })
     }
 }
 
@@ -306,10 +309,10 @@ impl ObjectBackend for MetalDevice {
                 None => Err(NotYet),
             },
             Some(native) => match native.bridge_slot() {
-                Some(native) => match service.release(&self.bridge, native) {
+                Some(bridge_slot) => match service.release(&self.bridge, bridge_slot) {
                     Ok(()) => Ok(Released::Gone),
                     Err(bridge::ReleaseRefusal::NotYet(bridge::NotYet::StepPoint))
-                        if self.objects.two_steps(slot) && self.objects.note_first_step(slot) =>
+                        if native.two_steps() && self.objects.note_first_step(slot) =>
                     {
                         Ok(Released::Nulled)
                     }
@@ -381,19 +384,12 @@ impl ObjectBackend for MetalDevice {
         region: u32,
         after: Option<NativeWait>,
     ) -> Result<RegionOutcome, GpuError> {
-        let taken = self
-            .upload_taken
-            .get(widen(region))
-            .ok_or(GpuError::OutOfBounds {
-                what: "a region of the upload ring",
-            })?;
-        let ring = self.ring()?;
-        let after = after.map(|wait| self.native_wait(wait)).transpose()?;
+        let taken = self.region_taken(region)?;
+        let ring = self.upload.load();
         let Some(ring) = ring.as_deref() else {
-            return Err(GpuError::UsageMismatch {
-                what: "a region of an upload ring not made",
-            });
+            return Err(NO_RING);
         };
+        let after = after.map(|wait| self.native_wait(wait)).transpose()?;
         // Read before the opening: the slices of the turn before ended before it, and the
         // service point, which alone opens, is the only one that moves the count back.
         let before = taken.load(Ordering::Acquire);
@@ -417,17 +413,10 @@ impl ObjectBackend for MetalDevice {
         bytes: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<u64, GpuError> {
-        let taken = self
-            .upload_taken
-            .get(widen(region))
-            .ok_or(GpuError::OutOfBounds {
-                what: "a region of the upload ring",
-            })?;
-        let ring = self.ring()?;
+        let taken = self.region_taken(region)?;
+        let ring = self.upload.load();
         let Some(ring) = ring.as_deref() else {
-            return Err(GpuError::UsageMismatch {
-                what: "a region of an upload ring not made",
-            });
+            return Err(NO_RING);
         };
         let asked = usize::try_from(bytes).map_err(|_| GpuError::UploadFull {
             asked: bytes,
@@ -448,12 +437,8 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
-        self.upload_taken
-            .get(widen(region))
+        self.region_taken(region)
             .map(|taken| taken.load(Ordering::Acquire))
-            .ok_or(GpuError::OutOfBounds {
-                what: "a region of the upload ring",
-            })
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
