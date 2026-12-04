@@ -520,12 +520,7 @@ pub mod preview {
     }
 
     /// A world is being made: no edit until it is ready.
-    fn not_making(session: &Session) -> Result<(), CommandError> {
-        world_ready(&session.editor)
-    }
-
-    /// [`not_making`], read on the editor alone, as [`history_ready`] reads it.
-    fn world_ready(editor: &crate::session::Editor) -> Result<(), CommandError> {
+    fn not_making(editor: &crate::session::Editor) -> Result<(), CommandError> {
         if editor.making.is_some() {
             return Err(refuse(
                 &codes::MAKING,
@@ -541,7 +536,7 @@ pub mod preview {
         session: &mut Session,
         args: &ColourArgs,
     ) -> Result<(EntityHandle, crate::swarm::Tint, crate::swarm::Tint), CommandError> {
-        not_making(session)?;
+        not_making(&session.editor)?;
         let entity = handle(&args.entity)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
         if !EntityKind::of(values.kind).has_shape() {
@@ -622,7 +617,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let PreviewSettings {
             most_boxes, growth, ..
         } = *session.settings.preview();
@@ -653,7 +648,7 @@ pub mod preview {
               example(args = "{}"))]
     fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let boxes = session.swarm.swarm();
         if boxes == 0 {
             return Err(refuse(
@@ -840,7 +835,24 @@ pub mod preview {
                 t3dd_base::message!("the document in front keeps no history"),
             ));
         }
-        world_ready(editor)
+        not_making(editor)
+    }
+
+    /// Undoes (`undo`) or redoes the next step of the history, played back on the scene: whether
+    /// there was one.
+    fn replay(session: &mut Session, undo: bool) -> Result<bool, CommandError> {
+        let history = &mut session.editor.history;
+        let Some(edit) = (if undo { history.undo() } else { history.redo() }) else {
+            return Ok(false);
+        };
+        let played = play_back(session, edit, undo)?;
+        let history = &mut session.editor.history;
+        if undo {
+            history.undone(played);
+        } else {
+            history.redone(played);
+        }
+        Ok(true)
     }
 
     /// Undo the last edit of the document in front.
@@ -852,14 +864,12 @@ pub mod preview {
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         history_ready(&session.editor)?;
-        let edit = session.editor.history.undo().ok_or_else(|| {
-            refuse(
+        if !replay(session, true)? {
+            return Err(refuse(
                 &codes::NOTHING_TO_UNDO,
                 t3dd_base::message!("nothing to undo"),
-            )
-        })?;
-        let undone = play_back(session, edit, true)?;
-        session.editor.history.undone(undone);
+            ));
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -876,14 +886,12 @@ pub mod preview {
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         history_ready(&session.editor)?;
-        let edit = session.editor.history.redo().ok_or_else(|| {
-            refuse(
+        if !replay(session, false)? {
+            return Err(refuse(
                 &codes::NOTHING_TO_REDO,
                 t3dd_base::message!("nothing to redo"),
-            )
-        })?;
-        let redone = play_back(session, edit, false)?;
-        session.editor.history.redone(redone);
+            ));
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -896,7 +904,7 @@ pub mod preview {
               example(args = "{}"))]
     fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         session.editor.made += 1;
         let values = EntityValues::newborn(session.editor.made + 1);
         let entity = session.swarm.create(&values).map_err(|_| {
@@ -920,7 +928,7 @@ pub mod preview {
               example(args = "{}"))]
     fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let entity = session
             .editor
             .chosen
@@ -1050,7 +1058,7 @@ pub mod preview {
     fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         if !session
             .swarm
             .place(entity, Vec3::new(args.x, args.y, args.z))
@@ -1071,7 +1079,7 @@ pub mod preview {
     fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let from = Vec3::new(args.from_x, args.from_y, args.from_z);
         if !session
             .swarm
@@ -1101,7 +1109,7 @@ pub mod preview {
     fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
         // As it stands already: no step, so that undoing never gives it the other state.
         if values.visibility.shown == args.shown {
@@ -1166,7 +1174,7 @@ pub mod preview {
     ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
-        not_making(session)?;
+        not_making(&session.editor)?;
         let words = cut_name(args.name.trim());
         if words.is_empty() {
             return Err(refuse(
@@ -1453,16 +1461,10 @@ pub mod preview {
                 )
             })?;
         for _ in wanted..done {
-            if let Some(edit) = session.editor.history.undo() {
-                let undone = play_back(session, edit, true)?;
-                session.editor.history.undone(undone);
-            }
+            replay(session, true)?;
         }
         for _ in done..wanted {
-            if let Some(edit) = session.editor.history.redo() {
-                let redone = play_back(session, edit, false)?;
-                session.editor.history.redone(redone);
-            }
+            replay(session, false)?;
         }
         Ok(NoResult::default())
     }
@@ -2493,13 +2495,8 @@ pub(crate) struct Shortcuts {
 impl Shortcuts {
     /// Every action with its keys by default.
     pub(crate) fn new() -> Self {
-        Self::holding([[Held::Default; SLOTS]; BOUND_COUNT])
-    }
-
-    /// Every action holding what `held` says, by its place among [`BOUND`], its words written.
-    fn holding(held: [[Held; SLOTS]; BOUND_COUNT]) -> Self {
         let mut shortcuts = Self {
-            held,
+            held: [[Held::Default; SLOTS]; BOUND_COUNT],
             words: [crate::widgets::Small::new(); BOUND_COUNT],
             version: 0,
         };
@@ -2603,7 +2600,8 @@ impl Shortcuts {
         if lines.next() != Some(SHORTCUTS_HEAD) {
             return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
         }
-        let mut given = Vec::new();
+        let mut shortcuts = Self::new();
+        let mut left_out = Vec::new();
         for line in lines {
             let mut words = line.split_whitespace();
             if words.next() != Some("place") {
@@ -2624,22 +2622,17 @@ impl Shortcuts {
                         .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
                 ),
             };
-            given.push((BOUND[rank], slot, combination));
-        }
-        let mut shortcuts = Self::new();
-        let mut left_out = Vec::new();
-        for (action, slot, combination) in given {
-            if let Some(combination) = combination {
-                if crate::sysmenu::kept_by_bar(combination).is_some() {
-                    left_out.push((combination, action));
-                    continue;
-                }
-                shortcuts.give(action, slot, Held::Given(Some(combination)), |holder| {
-                    left_out.push((combination, holder));
-                });
-            } else {
-                shortcuts.set(action, slot, Held::Given(None));
+            // Given as it is read: a file wrong further down is dropped whole all the same.
+            let action = BOUND[rank];
+            if let Some(combination) = combination
+                && crate::sysmenu::kept_by_bar(combination).is_some()
+            {
+                left_out.push((combination, action));
+                continue;
             }
+            shortcuts.give(action, slot, Held::Given(combination), |holder| {
+                left_out.extend(combination.map(|taken| (taken, holder)));
+            });
         }
         Ok((shortcuts, left_out))
     }

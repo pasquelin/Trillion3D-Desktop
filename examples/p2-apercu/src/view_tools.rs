@@ -357,23 +357,26 @@ pub(crate) fn speed_line(speed: f32) -> Option<usize> {
         .position(|value| (value - f64::from(speed)).abs() < theme::NUMBER_EPSILON)
 }
 
-/// The words of a speed of the camera no line of its list has (one a terminal gave), written
-/// again only when the speed or the language changes, never at an image.
+/// The line of the list of the speeds of the camera that has its speed ([`speed_line`]), and the
+/// words of a speed no line has (one a terminal gave): both found again only when the speed or the
+/// language changes, never at an image.
 #[derive(Debug, Default)]
 struct SpeedWord {
     written: Option<(f32, Language)>,
+    line: Option<usize>,
     word: String,
 }
 
 impl SpeedWord {
-    /// Its words for `speed` in `language`, written again only when either changed.
-    fn of(&mut self, speed: f32, language: Language) -> &str {
+    /// The line of `speed` and its words in `language`, found again only when either changed.
+    fn of(&mut self, speed: f32, language: Language) -> (Option<usize>, &str) {
         if self.written != Some((speed, language)) {
             self.written = Some((speed, language));
+            self.line = speed_line(speed);
             self.word.clear();
             write_value(&mut self.word, f64::from(speed), Unit::Speed, language);
         }
-        &self.word
+        (self.line, &self.word)
     }
 }
 
@@ -395,11 +398,11 @@ struct Chosen {
 }
 
 impl Chosen {
-    /// What the lists chose, the list of the speeds on the line of the camera's `speed` (none
+    /// What the lists chose, the list of the speeds on `line`, that of the camera's speed (none
     /// when no line has it).
-    fn with_speed(self, speed: f32) -> Self {
+    fn with_speed(self, line: Option<usize>) -> Self {
         let mut numbers = self.numbers;
-        numbers[SPEED_LIST] = speed_line(speed).unwrap_or(usize::MAX);
+        numbers[SPEED_LIST] = line.unwrap_or(usize::MAX);
         Self { numbers, ..self }
     }
 }
@@ -690,11 +693,8 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let lines = Lines::new(
-            words,
-            chosen.with_speed(held.speed),
-            (language, speed_word.of(held.speed, language)),
-        );
+        let (line, speed) = speed_word.of(held.speed, language);
+        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         let (items, count) = lines.items(bar, held, *keep);
         let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
         with(&mut bars[bar.index()], &items[..count], at)
@@ -928,11 +928,8 @@ impl ViewTools {
             keep,
             ..
         } = self;
-        let lines = Lines::new(
-            words,
-            chosen.with_speed(held.speed),
-            (language, speed_word.of(held.speed, language)),
-        );
+        let (line, speed) = speed_word.of(held.speed, language);
+        let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         for bar in Bar::ALL {
             if let Some(frame) = frames[bar.index()] {
                 let (items, count) = lines.items(bar, held, *keep);
@@ -1346,11 +1343,8 @@ mod tests {
         };
         let chosen = ViewTools::new().chosen;
         let mut odd = SpeedWord::default();
-        let lines = Lines::new(
-            &words,
-            chosen.with_speed(3.0),
-            (Language::French, odd.of(3.0, Language::French)),
-        );
+        let (line, speed) = odd.of(3.0, Language::French);
+        let lines = Lines::new(&words, chosen.with_speed(line), (Language::French, speed));
         let (items, count) = lines.items(Bar::Row, BARE, ROW_ITEMS - ENDING);
         let list = |index: usize| match items[..count].get(index) {
             Some(ToolItem::List(list)) => *list,
