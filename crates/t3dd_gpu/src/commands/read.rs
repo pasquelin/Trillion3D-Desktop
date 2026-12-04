@@ -33,6 +33,7 @@ use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::submit::{BackgroundState, BackgroundSubmit};
 use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
+use crate::watch::nanos_of;
 
 /// Fixed (structure): the name of the pass of copy of a read, in the reports of a skipped
 /// command: the commands record no other pass.
@@ -345,9 +346,7 @@ fn left_before(until: Instant, point: TimelinePoint) -> Result<NanoDuration, Gpu
             reached: 0,
         });
     }
-    Ok(NanoDuration(
-        u64::try_from(left.as_nanos()).unwrap_or(u64::MAX),
-    ))
+    Ok(NanoDuration(nanos_of(left)))
 }
 
 /// A ring of reading back of a command, given back as it drops, whatever became of the read.

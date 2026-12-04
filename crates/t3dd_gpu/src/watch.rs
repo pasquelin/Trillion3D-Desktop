@@ -1008,7 +1008,8 @@ fn watch(
     // turn.
     let mut completed: Vec<u64> = vec![0; shared.submitted.len()];
     // The deadline of a hang: set at the first wait for a value, set again once a value is
-    // reached or once it passed; never moved by a wake nor by the nearer deadline of a tool.
+    // reached or once it passed; never moved later by a wake nor by the nearer deadline of a
+    // tool, and brought back at each turn within `gpu.watch.hang_ms` as it reads then.
     let mut hang_at: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
         read_card(backend, &mut completed);
