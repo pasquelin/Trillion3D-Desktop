@@ -7,6 +7,8 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 
+use bench_runner::GIT_REDIRECTING_VARIABLES;
+
 use crate::error::{Error, FailureOutput, Result};
 
 /// Environment variable through which Cargo tells a program it runs which Cargo to call.
@@ -21,6 +23,9 @@ const COMPILER_VARIABLE: &str = "RUSTC";
 
 /// Name under which the compiler is looked up otherwise.
 const COMPILER_PROGRAM: &str = "rustc";
+
+/// Name under which git is looked up.
+const GIT_PROGRAM: &str = "git";
 
 /// The program the environment variable `variable` names, or `default`, found on the path,
 /// when the variable is not set.
@@ -83,10 +88,17 @@ pub fn compiler() -> Command {
     Command::new(program_of(COMPILER_VARIABLE, COMPILER_PROGRAM))
 }
 
-/// A git command that acts on the repository of `root`, and on no other, with no optional
-/// lock: the one git command of the conformity check (`conformity_check::git_command`).
+/// A git command that acts on the repository of `root`, and on no other: what the
+/// environment of the caller says about another repository is removed (the variables of
+/// `bench_runner::GIT_REDIRECTING_VARIABLES`, shared with the benches), and it takes no
+/// optional lock (a `git status` never takes `index.lock` from another session's `git add`).
 pub fn git(root: &Path) -> Command {
-    conformity_check::git_command(root)
+    let mut command = Command::new(GIT_PROGRAM);
+    for variable in GIT_REDIRECTING_VARIABLES {
+        command.env_remove(variable);
+    }
+    command.arg("--no-optional-locks").arg("-C").arg(root);
+    command
 }
 
 /// The root of the repository that holds `start`.
@@ -218,7 +230,6 @@ pub fn shell_words(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::GIT_REDIRECTING_VARIABLES;
 
     /// What a command writes is given to the reading as it comes, and the status of its end
     /// comes back with what the reading gave; a reading that fails is the error said.
