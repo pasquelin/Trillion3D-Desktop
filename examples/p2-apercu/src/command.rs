@@ -5606,7 +5606,10 @@ mod capture_tests {
         assert!(BOUND.contains(&forward), "on the page of the shortcuts");
         assert_eq!(
             defaults(forward),
-            [Some((Key::Letter('w'), Mods::NONE)), Some((Key::Up, Mods::NONE))]
+            [
+                Some((Key::Letter('w'), Mods::NONE)),
+                Some((Key::Up, Mods::NONE))
+            ]
         );
         for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
             assert_eq!(shortcuts.way_of(&w.0, w.1, held), Some(Way::Forward));

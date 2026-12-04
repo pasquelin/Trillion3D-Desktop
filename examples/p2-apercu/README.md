@@ -150,7 +150,7 @@ registry yet (both are steps of `docs/design/editeur.md` §13.1).
 | `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
 | `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
 | `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
-| `preview.camera.step` | while a button holds the drag (the left, or the right alone): W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down, Shift faster, at the speed of the camera; out of it these letters are not the camera's |
+| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts), Shift held faster, never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
 | `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
 | `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |

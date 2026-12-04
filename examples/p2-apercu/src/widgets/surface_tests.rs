@@ -237,7 +237,10 @@ fn a_list_the_keys_scrolled_stays_where_it_is_under_the_pointer() {
     let Intent::Chosen(chosen) = select.event_surface(up, &look, (&options, 0), size) else {
         panic!("a line chosen");
     };
-    assert!(chosen > 20, "the line seen at the top, near the end: {chosen}");
+    assert!(
+        chosen > 20,
+        "the line seen at the top, near the end: {chosen}"
+    );
 }
 
 const INNER: [MenuEntry<'static>; 2] = [

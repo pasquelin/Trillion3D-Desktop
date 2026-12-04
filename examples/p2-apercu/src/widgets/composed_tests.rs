@@ -2273,7 +2273,12 @@ fn a_move_over_the_models_reads_only_the_line_under_it() {
     let (mut choice, size) = opened_models(&look, &text, &models);
     for place in [3, 4] {
         models.reads.set(0);
-        choice.event_surface(Event::Move(line(place), NONE), (&text, &look), &models, size);
+        choice.event_surface(
+            Event::Move(line(place), NONE),
+            (&text, &look),
+            &models,
+            size,
+        );
         assert!(models.reads.get() <= 1, "{} read", models.reads.get());
     }
 }
