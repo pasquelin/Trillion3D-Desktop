@@ -189,23 +189,26 @@ impl Flight {
         self.holder.is_some()
     }
 
-    /// The ways held, forward, right and up, each -1, 0 or 1: two opposite keys cancel.
-    fn ways(&self) -> (f32, f32, f32) {
+    /// The ways the camera flies, forward, right and up, each -1, 0 or 1, if it flies: a way held
+    /// during a flight, two opposite keys cancelling (going nowhere, nothing is played, and no
+    /// image is asked for it).
+    fn going(&self) -> Option<(f32, f32, f32)> {
+        self.holder?;
         let way = |plus: Motion, minus: Motion| {
             f32::from(u8::from(self.held & plus.bit() != 0))
                 - f32::from(u8::from(self.held & minus.bit() != 0))
         };
-        (
+        let ways = (
             way(Motion::Forward, Motion::Back),
             way(Motion::Right, Motion::Left),
             way(Motion::Up, Motion::Down),
-        )
+        );
+        (ways != (0.0, 0.0, 0.0)).then_some(ways)
     }
 
-    /// Whether the camera flies: a way held during a flight, two opposite keys going nowhere
-    /// (then nothing is played, and no image is asked for it).
+    /// Whether the camera flies ([`Self::going`]).
     pub(crate) fn flies(&self) -> bool {
-        self.holder.is_some() && self.ways() != (0.0, 0.0, 0.0)
+        self.going().is_some()
     }
 
     /// The key at `code` pressed (`down`) or let go at `now`: whether the flight takes it (a key of
@@ -235,9 +238,7 @@ impl Flight {
     /// The step of the flight at `now`, at `speed` metres a second (Shift faster), since the last:
     /// the ways held and the metres along their sum; none while it goes nowhere.
     pub(crate) fn step(&mut self, now: Instant, speed: f32) -> Option<Action> {
-        if !self.flies() {
-            return None;
-        }
+        let (forward, right, rise) = self.going()?;
         let since = self.stepped.map_or(0.0, |last| {
             now.saturating_duration_since(last)
                 .as_secs_f64()
@@ -249,7 +250,6 @@ impl Flight {
         } else {
             1.0
         };
-        let (forward, right, rise) = self.ways();
         Some(Action::Fly(
             forward,
             right,
