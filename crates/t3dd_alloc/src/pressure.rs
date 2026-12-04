@@ -78,7 +78,8 @@ enum LevelCode {
 
 /// The published pressure, in one byte: the two low bits hold the level read, the next
 /// two the simulated one plus one (zero: no simulation). One relaxed load reads both.
-static PUBLISHED: AtomicU8 = AtomicU8::new(0);
+/// It starts at a `normal` level read, with no simulation.
+static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.bits());
 /// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
 /// Fixed (structure): where the simulated level starts, after the two bits of the level
