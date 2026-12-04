@@ -104,10 +104,9 @@ pub struct CameraArgs {
 const TURN_LEAST: f32 = -std::f32::consts::TAU;
 const TURN_MOST: f32 = std::f32::consts::TAU;
 
-/// The most the camera travels at a call, each way, in metres: farther than any world of the
-/// preview is wide.
-const TRAVEL_LEAST: f32 = -1.0e6;
-const TRAVEL_MOST: f32 = 1.0e6;
+/// The most the camera travels at a call, each way, in metres.
+const TRAVEL_LEAST: f32 = -(crate::theme::CAMERA_TRAVEL_MOST as f32);
+const TRAVEL_MOST: f32 = crate::theme::CAMERA_TRAVEL_MOST as f32;
 
 /// The least and the most a way of a flight weighs, each way.
 const WAY_LEAST: f32 = -1.0;
@@ -382,6 +381,10 @@ pub(crate) mod codes {
         pub NO_HISTORY = "preview.no_history"
     );
     t3dd_base::error_code!(
+        /// A flight of the camera given no way to go: forward, right and up all naught.
+        pub NO_WAY = "preview.no_way"
+    );
+    t3dd_base::error_code!(
         /// The entity named is gone.
         pub GONE = "preview.gone"
     );
@@ -429,8 +432,9 @@ pub(crate) mod codes {
 }
 
 /// Every code of the preview and the words the log writes for it.
-static REFUSALS: [(&t3dd_base::ErrorCode, Label); 15] = [
+static REFUSALS: [(&t3dd_base::ErrorCode, Label); 16] = [
     (&codes::BAD_KEYS, Label::RefusedKeys),
+    (&codes::NO_WAY, Label::RefusedNoWay),
     (&codes::AT_BOUND, Label::RefusedMost),
     (&codes::MAKING, Label::RefusedMaking),
     (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
@@ -712,10 +716,16 @@ pub mod preview {
     ///
     /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
     /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
-    /// along.
-    #[command(name = "preview.camera.step", effect = control,
+    /// along. Refused with no way given (all three naught).
+    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY),
               example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
     fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        if [args.forward, args.right, args.rise] == [0.0; 3] {
+            return Err(refuse(
+                &codes::NO_WAY,
+                t3dd_base::message!("no way to fly: forward, right and up are naught"),
+            ));
+        }
         session(ctx)?
             .editor
             .camera
@@ -814,13 +824,21 @@ pub mod preview {
         nothing(args)
     }
 
-    /// The document in front keeps a history: refused otherwise (the welcome, or a document the
-    /// engine does not edit yet), so that nothing is undone out of sight.
-    fn history_in_front(session: &Session) -> Result<(), CommandError> {
-        if !session.editor.history.in_front() {
+    /// The history of the document in front can be played now: the one rule undo and redo refuse
+    /// by and their rows of a menu grey by ([`super::Action::has_work`]). Refused when the document
+    /// in front keeps none (the welcome, or a document the engine does not edit yet), so that
+    /// nothing is undone out of sight, and while a world is being made.
+    pub(crate) fn history_ready(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if !editor.history.in_front() {
             return Err(refuse(
                 &codes::NO_HISTORY,
                 t3dd_base::message!("the document in front keeps no history"),
+            ));
+        }
+        if editor.making.is_some() {
+            return Err(refuse(
+                &codes::MAKING,
+                t3dd_base::message!("a world is being made"),
             ));
         }
         Ok(())
@@ -834,8 +852,7 @@ pub mod preview {
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        history_in_front(session)?;
-        not_making(session)?;
+        history_ready(&session.editor)?;
         let edit = session.editor.history.undo().ok_or_else(|| {
             refuse(
                 &codes::NOTHING_TO_UNDO,
@@ -859,8 +876,7 @@ pub mod preview {
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        history_in_front(session)?;
-        not_making(session)?;
+        history_ready(&session.editor)?;
         let edit = session.editor.history.redo().ok_or_else(|| {
             refuse(
                 &codes::NOTHING_TO_REDO,
@@ -1078,7 +1094,8 @@ pub mod preview {
 
     /// Show an entity in the view, or hide it.
     ///
-    /// One step of undo; none when it is so already.
+    /// One step of undo; none when it is so already. Hidden, it is chosen no more; undoing shows
+    /// it and chooses it again.
     #[command(name = "preview.visibility.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
@@ -1093,6 +1110,11 @@ pub mod preview {
         }
         if !session.swarm.show(entity, args.shown) {
             return Err(entity_gone());
+        }
+        // What is hidden is chosen no more, in the same step: nothing then frames, removes or
+        // hides again an entity no one sees; undoing shows it and chooses it again.
+        if !args.shown && session.editor.chosen == Some(entity) {
+            session.editor.chosen = None;
         }
         session
             .editor
@@ -1773,8 +1795,16 @@ pub mod preview {
                 Edit::Recoloured(entity, from, to)
             }
             (Edit::Shown(entity, shown), undo) => {
-                if !swarm.show(entity, shown != undo) {
+                let visible = shown != undo;
+                if !swarm.show(entity, visible) {
                     return Err(gone());
+                }
+                // Shown again, it is chosen, as an edit played back chooses its entity; hidden,
+                // it is chosen no more.
+                if visible {
+                    editor.chosen = Some(entity);
+                } else if editor.chosen == Some(entity) {
+                    editor.chosen = None;
                 }
                 Edit::Shown(entity, shown)
             }
@@ -2501,15 +2531,19 @@ impl Shortcuts {
         out
     }
 
-    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]), each place as it
-    /// was, two places holding one combination too; or what is wrong with it: a head of another
-    /// version, an action or a place unknown, keys no press makes. Nothing is half read.
-    pub(crate) fn read(text: &str) -> Result<Self, String> {
+    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]), each place given
+    /// by the same way as a capture gives it ([`Self::set`]): a combination a row of the menus
+    /// keeps ([`crate::sysmenu::kept_by_bar`]: its own keys, those a row the engine cannot play yet
+    /// keeps) is left out, the place keeping its keys by default; one another action holds is
+    /// taken from it. With what was left out, each combination and the action that loses it, for
+    /// the log to say. Or what is wrong with the file: a head of another version, an action or a
+    /// place unknown, keys no press makes. Nothing is half read.
+    pub(crate) fn read(text: &str) -> Result<(Self, Vec<(Combination, Action)>), String> {
         let mut lines = text.lines();
         if lines.next() != Some(SHORTCUTS_HEAD) {
             return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
         }
-        let mut held = [[Held::Default; SLOTS]; BOUND_COUNT];
+        let mut given = Vec::new();
         for line in lines {
             let mut words = line.split_whitespace();
             if words.next() != Some("place") {
@@ -2530,9 +2564,27 @@ impl Shortcuts {
                         .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
                 ),
             };
-            held[rank][slot] = Held::Given(combination);
+            given.push((BOUND[rank], slot, combination));
         }
-        Ok(Self::holding(held))
+        let mut shortcuts = Self::new();
+        let mut left_out = Vec::new();
+        for (action, slot, combination) in given {
+            if let Some(combination) = combination {
+                if crate::sysmenu::kept_by_bar(combination).is_some() {
+                    left_out.push((combination, action));
+                    continue;
+                }
+                let context = action.context();
+                for holder in BOUND {
+                    let holds = shortcuts.combinations(holder).contains(&Some(combination));
+                    if holder != action && holds && holder.context().meets(context) {
+                        left_out.push((combination, holder));
+                    }
+                }
+            }
+            shortcuts.set(action, slot, Held::Given(combination));
+        }
+        Ok((shortcuts, left_out))
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -2728,7 +2780,7 @@ fn read_combination(words: &str) -> Option<Combination> {
 
 /// The words of `combination`, as the page of the shortcuts writes it ([`read_combination`]
 /// reads them back).
-fn combination_words(combination: Combination) -> String {
+pub(crate) fn combination_words(combination: Combination) -> String {
     let mut words = crate::widgets::Small::new();
     crate::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
     words.as_str().to_owned()
@@ -2888,12 +2940,12 @@ impl Action {
     /// (charte §7.1). The rule of [`Self::key_heard`], undo and redo besides wanting a step to undo
     /// or to redo.
     pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
-        let in_front = editor.history.in_front();
+        // Heard everywhere: undo and redo want the history they refuse without, and a step.
+        let ready = || preview::history_ready(editor).is_ok();
         match self {
-            // Heard everywhere: they want the scene in front and a step.
-            Self::Undo => in_front && editor.history.depths().0 > 0,
-            Self::Redo => in_front && editor.history.depths().1 > 0,
-            _ => self.key_heard(in_front, editor.chosen.is_some()),
+            Self::Undo => ready() && editor.history.depths().0 > 0,
+            Self::Redo => ready() && editor.history.depths().1 > 0,
+            _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
         }
     }
 
@@ -4352,6 +4404,51 @@ mod tests {
         assert!(!Action::Undo.has_work(editor) && Action::Redo.has_work(editor));
         assert!(!Action::ChooseNone.has_work(editor), "nothing chosen");
         assert!(!Action::HideChosen.has_work(editor));
+        // A world being made: redo is refused, and its row says it by the same rule.
+        session.editor.making = Some(1);
+        assert!(
+            !Action::Redo.has_work(&session.editor),
+            "greyed while making"
+        );
+        let refused = code_of((&mut host, &mut session), "preview.edit.redo", "{}");
+        assert_eq!(refused, Some(codes::MAKING));
+    }
+
+    /// H hides what is chosen and chooses nothing, in one step: F, Delete and H then have nothing
+    /// to act on; undoing shows it and chooses it again.
+    #[test]
+    fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let shown = |session: &mut crate::session::Session| {
+            session
+                .swarm
+                .read(entity)
+                .map(|values| values.visibility.shown)
+        };
+        let steps = session.editor.history.depths().0;
+        play(Action::HideChosen, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths().0, steps + 1, "one step");
+        for action in [Action::HideChosen, Action::FrameChosen, Action::Remove] {
+            assert!(!action.has_work(&session.editor), "{action:?}");
+        }
+        play(Action::Undo, &mut session);
+        assert_eq!(shown(&mut session), Some(true));
+        assert_eq!(session.editor.chosen, Some(entity), "chosen again");
+        play(Action::Redo, &mut session);
+        assert_eq!(shown(&mut session), Some(false));
+        assert_eq!(session.editor.chosen, None);
     }
 
     /// Backspace removes what is chosen as Delete does, from a panel of the scene (the details)
@@ -4386,32 +4483,61 @@ mod tests {
         assert_eq!(session.swarm.entities(), made, "given back");
     }
 
-    /// The camera moved by its commands: its head turned and walked, flown, slid, its speed set
-    /// within its bounds; the entity chosen hidden by its command, refused with none chosen.
+    /// Each command of the camera does what it says with what it is given: its head turned and
+    /// walked, flown, slid, its speed set within its bounds, each as the camera's own move with
+    /// those values; a flight given no way is refused and moves nothing; the entity chosen hidden
+    /// by its command, refused with none chosen.
     #[test]
     fn the_camera_walks_flies_and_slides_and_the_entity_chosen_hides_by_their_commands() {
         let (mut host, mut session) = opened();
-        let start = session.editor.camera;
-        let mut play = |json: (&str, &str)| code_of((&mut host, &mut session), json.0, json.1);
-        for call in [
+        let mut expected = session.editor.camera;
+        /// A call of a command of the camera: its name, its arguments, and the camera's own move.
+        type Call = (&'static str, &'static str, fn(&mut crate::space::Camera));
+        let calls: [Call; 4] = [
             (
                 "preview.camera.move_head",
                 r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#,
+                |camera| camera.look(0.1, 0.0, 1.0),
             ),
             (
                 "preview.camera.step",
                 r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#,
+                |camera| camera.fly((1.0, 0.0, 0.0), 2.0),
             ),
-            ("preview.camera.move_across", r#"{"right": 1.0, "up": 0.0}"#),
-            ("preview.camera_speed.set", r#"{"speed": 8.0}"#),
-        ] {
-            assert_eq!(play(call), None, "{}", call.0);
+            (
+                "preview.camera.move_across",
+                r#"{"right": 1.0, "up": 0.0}"#,
+                |camera| camera.slide(1.0, 0.0),
+            ),
+            ("preview.camera_speed.set", r#"{"speed": 8.0}"#, |camera| {
+                camera.set_speed(8.0)
+            }),
+        ];
+        for (name, json, moved) in calls {
+            let before = session.editor.camera;
+            assert_eq!(
+                code_of((&mut host, &mut session), name, json),
+                None,
+                "{name}"
+            );
+            moved(&mut expected);
+            assert_ne!(session.editor.camera, before, "{name} changed it");
+            assert_eq!(session.editor.camera, expected, "{name} as asked");
         }
+        let nowhere = r#"{"forward": 0.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#;
         assert_eq!(
-            play(("preview.visibility.set_chosen", r#"{"on": false}"#)),
+            code_of((&mut host, &mut session), "preview.camera.step", nowhere),
+            Some(codes::NO_WAY)
+        );
+        assert_eq!(session.editor.camera, expected, "nothing moved");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "preview.visibility.set_chosen",
+                r#"{"on": false}"#
+            ),
             Some(codes::NONE_CHOSEN)
         );
-        assert_ne!(session.editor.camera, start);
         assert_eq!(session.editor.camera.speed(), 8.0);
         assert!(
             host.call_json("preview.camera_speed.set", r#"{"speed": 0.1}"#)
@@ -5048,7 +5174,7 @@ mod capture_tests {
     }
 
     /// The shortcuts written in their file read back the same, place by place: given, emptied,
-    /// two places holding one combination; their keys by default write nothing. A file of
+    /// a combination taken from another action; their keys by default write nothing. A file of
     /// another version, an action or a place unknown, keys no press makes: nothing is read.
     #[test]
     fn the_shortcuts_written_in_their_file_read_back_the_same() {
@@ -5062,13 +5188,9 @@ mod capture_tests {
             1,
             Held::Given(Some((Key::Backspace, Mods::NONE)))
         ));
-        assert!(
-            shortcuts.set(Action::Remove, 0, Held::Default),
-            "a conflict kept"
-        );
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let read = match Shortcuts::read(&words) {
+        let (read, _) = match Shortcuts::read(&words) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -5085,6 +5207,41 @@ mod capture_tests {
         ] {
             assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
         }
+    }
+
+    /// A file written before the keys of the tools gave R (free then, now kept by the row that
+    /// pivots) to the pause, and G to the undo: R is left out, the pause keeps P; G is taken from
+    /// the tool that moves, which no key plays then; both are told, with the action that loses
+    /// them. The menu and the keyboard say the same.
+    #[test]
+    fn a_file_of_earlier_keys_reads_as_a_capture_gives_them() {
+        let pause = bound_rank(Action::TogglePause).unwrap_or(usize::MAX);
+        let undo = bound_rank(Action::Undo).unwrap_or(usize::MAX);
+        let head = super::SHORTCUTS_HEAD;
+        let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert_eq!(read.places(Action::TogglePause), [Held::Default; SLOTS]);
+        assert_eq!(read.combinations(Action::Undo)[1], Some(letter('g')));
+        assert_eq!(read.combinations(Action::ToolMove), [None, None]);
+        assert_eq!(
+            left_out,
+            [
+                (letter('r'), Action::TogglePause),
+                (letter('g'), Action::ToolMove)
+            ]
+        );
+        let g = (
+            Logical::Character("g".into()),
+            PhysicalKey::Code(KeyCode::KeyG),
+        );
+        assert_eq!(
+            read.action_of(&g.0, g.1, ModifiersState::empty()),
+            Some(Action::Undo)
+        );
     }
 
     /// A combination given by the command is taken from the place that held it, as the page

@@ -407,6 +407,9 @@ pub(crate) const DOLLY_POINTS_PER_STEP: f64 = 60.0;
 pub(crate) const FLY_BOOST: f64 = 3.0;
 pub(crate) const FLY_STEP_MOST: f64 = 0.1;
 pub(crate) const CAMERA_SPEED_BOUNDS: (f64, f64) = (0.5, 200.0);
+/// The farthest the camera travels at a call of a command, each way, in metres: farther than any
+/// world of the preview is wide (its floor ends long before).
+pub(crate) const CAMERA_TRAVEL_MOST: f64 = 1.0e6;
 /// The view in space: the height of the lines of the floor above the ground, in metres; where the
 /// fixed light comes from (towards it) when the scene has no sun; past how many entities each is
 /// drawn as a dot rather than a box (the boxes of millions, filled by the processor, would take

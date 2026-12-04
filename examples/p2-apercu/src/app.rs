@@ -1622,6 +1622,11 @@ impl Running {
         if applied == 0 && !front_changed {
             return;
         }
+        // A panel that had the hand closed or hidden for the view: the view has it.
+        let editor = &self.session.editor;
+        self.hand = self
+            .hand
+            .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
         self.log.follow(self.session.settings.preview());
         // A turn of the camera changes the view alone: the panels are painted again only when
@@ -9901,8 +9906,29 @@ fn restore_shortcuts(
     events: &mut EventsLog,
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
-    if let Some(kept) = read_kept(path, command::Shortcuts::read, named, log, events) {
-        *shortcuts = kept;
+    let (log, language) = log;
+    let Some((kept, left_out)) = read_kept(
+        path,
+        command::Shortcuts::read,
+        named,
+        (&mut *log, language),
+        events,
+    ) else {
+        return;
+    };
+    *shortcuts = kept;
+    // A combination of the file another row keeps, or taken from another action: said, with the
+    // action that loses it, as the window of the shortcuts would say it.
+    for (combination, action) in left_out {
+        let keys = command::combination_words(combination);
+        log.noted(
+            [
+                Label::ShortcutLeftOut.text(language),
+                &keys,
+                action.label().text(language),
+            ],
+            (command::LogLevel::Warning, command::LogTopic::Shell),
+        );
     }
 }
 

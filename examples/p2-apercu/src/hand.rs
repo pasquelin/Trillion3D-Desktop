@@ -27,11 +27,11 @@ pub(crate) enum Hand {
     /// The document in front, the 3D view when it is the scene: it has the hand at the opening,
     /// as the editor opens on it. Every key of the scene plays.
     View,
-    /// A panel of the editor of the scene, the tree among them: the keys that act on what is
-    /// chosen play, not those of the view alone.
-    ScenePanel,
+    /// A panel of the editor of the scene, the tree among them (none: a bar of the frame): the
+    /// keys that act on what is chosen play, not those of the view alone.
+    ScenePanel(Option<PanelId>),
     /// A panel of content (the content browser, the library): no key of the scene plays.
-    ContentPanel,
+    ContentPanel(PanelId),
 }
 
 /// Where a press lands, as the hand reads it.
@@ -50,15 +50,32 @@ impl Hand {
     pub(crate) fn after_press(pressed: Pressed) -> Self {
         match pressed {
             Pressed::Document => Self::View,
-            Pressed::Panel(Some(PanelId::Files | PanelId::Library)) => Self::ContentPanel,
-            Pressed::Panel(_) | Pressed::Bar => Self::ScenePanel,
+            Pressed::Panel(Some(panel @ (PanelId::Files | PanelId::Library))) => {
+                Self::ContentPanel(panel)
+            }
+            Pressed::Panel(panel) => Self::ScenePanel(panel),
+            Pressed::Bar => Self::ScenePanel(None),
+        }
+    }
+
+    /// What has the hand once the panels shown changed: the view, when the panel that had it is
+    /// shown no more (`shown` says which are: closed, its tab closed, hidden for the view to take
+    /// the room), or when the view takes the room of every panel (`maximized`) while a bar had it;
+    /// else the same. A key never goes to what no one sees.
+    pub(crate) fn following(self, shown: impl Fn(PanelId) -> bool, maximized: bool) -> Self {
+        match self {
+            Self::ScenePanel(Some(panel)) | Self::ContentPanel(panel) if !shown(panel) => {
+                Self::View
+            }
+            Self::ScenePanel(None) if maximized => Self::View,
+            other => other,
         }
     }
 
     /// Whether the key of `action` plays while it has the hand.
     pub(crate) fn hears(self, action: Action) -> bool {
         if action.acts_on_chosen() {
-            return self != Self::ContentPanel;
+            return !matches!(self, Self::ContentPanel(_));
         }
         match action.context() {
             KeyContext::Everywhere => true,
@@ -82,26 +99,19 @@ mod tests {
             Action::HideChosen,
             Action::ChooseNone,
         ];
+        let details = Hand::ScenePanel(Some(PanelId::Properties));
+        let browser = Hand::ContentPanel(PanelId::Files);
         for action in on_chosen {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(
-                Hand::ScenePanel.hears(action),
-                "{action:?} from the details"
-            );
-            assert!(
-                !Hand::ContentPanel.hears(action),
-                "{action:?} from the browser"
-            );
+            assert!(details.hears(action), "{action:?} from the details");
+            assert!(!browser.hears(action), "{action:?} from the browser");
         }
         for action in [Action::ToolMove, Action::CameraBack, Action::TogglePause] {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(!Hand::ScenePanel.hears(action), "{action:?} from a panel");
-            assert!(
-                !Hand::ContentPanel.hears(action),
-                "{action:?} from the browser"
-            );
+            assert!(!details.hears(action), "{action:?} from a panel");
+            assert!(!browser.hears(action), "{action:?} from the browser");
         }
-        for hand in [Hand::View, Hand::ScenePanel, Hand::ContentPanel] {
+        for hand in [Hand::View, details, browser] {
             assert!(
                 hand.hears(Action::Undo) && hand.hears(Action::Settings(true)),
                 "{hand:?}"
@@ -119,18 +129,44 @@ mod tests {
         assert_eq!(Hand::after_press(Pressed::Document), Hand::View);
         for scene in [PanelId::SceneTree, PanelId::Properties, PanelId::Log] {
             let after = Hand::after_press(panel(scene));
-            assert_eq!(after, Hand::ScenePanel, "{scene:?}");
+            assert_eq!(after, Hand::ScenePanel(Some(scene)), "{scene:?}");
         }
         for content in [PanelId::Files, PanelId::Library] {
             let after = Hand::after_press(panel(content));
-            assert_eq!(after, Hand::ContentPanel, "{content:?}");
+            assert_eq!(after, Hand::ContentPanel(content), "{content:?}");
         }
-        assert_eq!(Hand::after_press(Pressed::Panel(None)), Hand::ScenePanel);
+        assert_eq!(
+            Hand::after_press(Pressed::Panel(None)),
+            Hand::ScenePanel(None)
+        );
         let bar = Hand::after_press(Pressed::Bar);
         assert!(
             !bar.hears(Action::ToolMove),
             "the view loses G after a rail"
         );
         assert!(bar.hears(Action::Remove), "Delete still plays");
+    }
+
+    /// The panel that had the hand shown no more (closed, hidden for the view to take the room),
+    /// the view has it: Shift and Space gives the panels back; a panel still shown keeps it; a
+    /// bar's hand goes to the view once the view takes the room.
+    #[test]
+    fn the_hand_of_a_panel_shown_no_more_goes_to_the_view() {
+        let details = Hand::ScenePanel(Some(PanelId::Properties));
+        let browser = Hand::ContentPanel(PanelId::Files);
+        let none_shown = |_: PanelId| false;
+        let all_shown = |_: PanelId| true;
+        for hand in [details, browser] {
+            assert_eq!(hand.following(none_shown, false), Hand::View, "{hand:?}");
+            assert_eq!(hand.following(all_shown, false), hand, "{hand:?}");
+        }
+        let maximized = details.following(none_shown, true);
+        assert!(
+            maximized.hears(Action::ToggleMaximize),
+            "⇧Space gives it back"
+        );
+        let bar = Hand::ScenePanel(None);
+        assert_eq!(bar.following(all_shown, false), bar);
+        assert_eq!(bar.following(all_shown, true), Hand::View);
     }
 }

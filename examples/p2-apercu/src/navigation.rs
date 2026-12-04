@@ -189,34 +189,51 @@ impl Flight {
         self.holder.is_some()
     }
 
-    /// Whether the camera flies: a way held during a flight.
+    /// The ways held, forward, right and up, each -1, 0 or 1: two opposite keys cancel.
+    fn ways(&self) -> (f32, f32, f32) {
+        let way = |plus: Motion, minus: Motion| {
+            f32::from(u8::from(self.held & plus.bit() != 0))
+                - f32::from(u8::from(self.held & minus.bit() != 0))
+        };
+        (
+            way(Motion::Forward, Motion::Back),
+            way(Motion::Right, Motion::Left),
+            way(Motion::Up, Motion::Down),
+        )
+    }
+
+    /// Whether the camera flies: a way held during a flight, two opposite keys going nowhere
+    /// (then nothing is played, and no image is asked for it).
     pub(crate) fn flies(&self) -> bool {
-        self.holder.is_some() && self.held & !Motion::Faster.bit() != 0
+        self.holder.is_some() && self.ways() != (0.0, 0.0, 0.0)
     }
 
     /// The key at `code` pressed (`down`) or let go at `now`: whether the flight takes it (a key of
     /// movement while a button holds the flight; never a key let go, which may come after it).
-    /// The first way held starts its clock.
+    /// A flight that starts to go somewhere starts its clock.
     pub(crate) fn key(&mut self, code: KeyCode, down: bool, now: Instant) -> bool {
         let Some(motion) = Motion::of(code) else {
             return false;
         };
-        if !down {
+        let was = self.flies();
+        let taken = if down {
+            if !self.held() {
+                return false;
+            }
+            self.held |= motion.bit();
+            true
+        } else {
             self.held &= !motion.bit();
-            return false;
-        }
-        if !self.held() {
-            return false;
-        }
-        if !self.flies() {
+            false
+        };
+        if !was {
             self.stepped = Some(now);
         }
-        self.held |= motion.bit();
-        true
+        taken
     }
 
     /// The step of the flight at `now`, at `speed` metres a second (Shift faster), since the last:
-    /// the ways held and the metres along their sum; none while it does not fly.
+    /// the ways held and the metres along their sum; none while it goes nowhere.
     pub(crate) fn step(&mut self, now: Instant, speed: f32) -> Option<Action> {
         if !self.flies() {
             return None;
@@ -227,19 +244,16 @@ impl Flight {
                 .min(theme::FLY_STEP_MOST)
         });
         self.stepped = Some(now);
-        let way = |plus: Motion, minus: Motion| {
-            f32::from(u8::from(self.held & plus.bit() != 0))
-                - f32::from(u8::from(self.held & minus.bit() != 0))
-        };
         let faster = if self.held & Motion::Faster.bit() != 0 {
             theme::FLY_BOOST
         } else {
             1.0
         };
+        let (forward, right, rise) = self.ways();
         Some(Action::Fly(
-            way(Motion::Forward, Motion::Back),
-            way(Motion::Right, Motion::Left),
-            way(Motion::Up, Motion::Down),
+            forward,
+            right,
+            rise,
             (f64::from(speed) * faster * since) as f32,
         ))
     }
@@ -370,5 +384,26 @@ mod tests {
         flight.let_go(ViewButton::Right);
         assert!(!flight.held() && !flight.flies());
         assert_eq!(flight.step(later(10_100), 4.0), None);
+    }
+
+    /// Two opposite keys go nowhere: no step is played and the camera does not fly (no image is
+    /// asked for it); one let go, the flight goes the other way from that moment, not from when
+    /// the keys were pressed.
+    #[test]
+    fn two_opposite_keys_play_no_step_and_the_flight_starts_when_one_is_let_go() {
+        let start = Instant::now();
+        let later = |millis| start + Duration::from_millis(millis);
+        let mut flight = Flight::default();
+        flight.hold(ViewButton::Left);
+        assert!(flight.key(KeyCode::KeyW, true, start));
+        assert!(flight.key(KeyCode::KeyS, true, start));
+        assert!(!flight.flies(), "forward and back cancel");
+        assert_eq!(flight.step(later(500), 4.0), None);
+        assert!(!flight.key(KeyCode::KeyS, false, later(1_000)));
+        let Some(Action::Fly(forward, _, _, metres)) = flight.step(later(1_050), 4.0) else {
+            panic!("a step forward");
+        };
+        assert_eq!(forward, 1.0);
+        assert!((metres - 0.2).abs() < 1e-5, "from the key let go: {metres}");
     }
 }
