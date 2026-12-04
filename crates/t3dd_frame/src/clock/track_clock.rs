@@ -109,9 +109,13 @@ struct ExternalBeats {
     /// the rate anchor moves, never at a wake of the conductor.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
-    /// The times `refresh` computed them: what a test counts.
-    #[cfg(test)]
-    refreshes: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The times this thread computed the instant the last beat of a source reached: what a
+    /// test counts.
+    static REACHED_COMPUTED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 impl ExternalBeats {
@@ -124,8 +128,6 @@ impl ExternalBeats {
             seen: 0,
             reached: None,
             last_due: None,
-            #[cfg(test)]
-            refreshes: 0,
         }
     }
 
@@ -136,6 +138,8 @@ impl ExternalBeats {
     /// that beat (one step per beat at the track's own rate, wherever the origin lies).
     fn reached_now(&self) -> Option<SimInstant> {
         let origin = self.origin?;
+        #[cfg(test)]
+        REACHED_COMPUTED.with(|computed| computed.set(computed.get() + 1));
         let since = self.last.saturating_sub(origin.beat);
         let source = self.source;
         let floor = source.instant_ns(since);
@@ -154,10 +158,6 @@ impl ExternalBeats {
     fn refresh(&mut self, anchor: RateAnchor) {
         self.reached = self.reached_now();
         self.last_due = self.reached.map(|at| tick_at(anchor, at));
-        #[cfg(test)]
-        {
-            self.refreshes += 1;
-        }
     }
 }
 
@@ -747,9 +747,9 @@ mod tests {
         );
     }
 
-    /// The times the clock computed again what its last beat reached.
-    fn external_refreshes(clock: &TrackClock) -> u64 {
-        clock.external.map_or(0, |beats| beats.refreshes)
+    /// The times this thread computed what the last beat of a source reached, whoever asked.
+    fn reached_computed() -> u64 {
+        REACHED_COMPUTED.with(core::cell::Cell::get)
     }
 
     #[test]
@@ -774,8 +774,8 @@ mod tests {
             kept_external_is_fresh(&clock, "a beat");
         }
         // Between two beats, nothing is computed again: neither by the conductor's wakes nor
-        // by the lot they launch.
-        let refreshes = external_refreshes(&clock);
+        // by the lot they launch, whatever path would compute it.
+        let computed = reached_computed();
         for _ in 0..100 {
             assert_eq!(clock.next_due(), Due::Now);
         }
@@ -787,7 +787,7 @@ mod tests {
         }
         // Two beats past the first at 30 per second reach 66.7 ms: steps 0 and 1 were due.
         assert_eq!(played, 2);
-        assert_eq!(external_refreshes(&clock), refreshes);
+        assert_eq!(reached_computed(), computed);
         kept_external_is_fresh(&clock, "a lot");
         // A source whose numbers go back.
         clock.external_beat(Some(3));
