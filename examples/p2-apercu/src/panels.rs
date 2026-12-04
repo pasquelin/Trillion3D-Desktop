@@ -675,6 +675,10 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             greyed: !is_done,
         };
         let line = Rect::new(area.x, area.y + rank * row, area.width, row);
+        // A click on a step brings the scene back, or forward, to just after it.
+        if let Ok(step) = u32::try_from(step) {
+            paint.note(line, Hit::Act(Action::HistoryGo(step)));
+        }
         crate::widgets::TreeRow::default().draw_with(
             paint.canvas,
             (paint.text, &look),

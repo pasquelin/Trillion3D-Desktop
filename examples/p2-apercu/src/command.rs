@@ -1429,6 +1429,48 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Go back, or forward, to a step of the history of the document in front.
+    ///
+    /// Its row among the steps, the oldest first: the scene stands as just after it, every edit
+    /// after it undone, every one before it and itself done, as many undos or redos as that takes,
+    /// each played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in
+    /// front, or for a row the history does not hold.
+    #[command(name = "preview.history_step.set", effect = control,
+              errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
+              example(args = r#"{"row": 0}"#))]
+    fn history_go(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        history_ready(&session.editor)?;
+        let (done, undone) = session.editor.history.depths();
+        let wanted = usize::try_from(args.row)
+            .ok()
+            .filter(|row| *row < done + undone)
+            .map(|row| row + 1)
+            .ok_or_else(|| {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no such step in the history"),
+                )
+            })?;
+        for _ in wanted..done {
+            if let Some(edit) = session.editor.history.undo() {
+                let undone = play_back(session, edit, true)?;
+                session.editor.history.undone(undone);
+            }
+        }
+        for _ in done..wanted {
+            if let Some(edit) = session.editor.history.redo() {
+                let redone = play_back(session, edit, false)?;
+                session.editor.history.redone(redone);
+            }
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn history_go_plan(args: &RowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Forget every step of undo and redo of the scene.
     ///
     /// The scene stays as it is, but nothing before can be undone. Refused when there is nothing
@@ -1929,6 +1971,8 @@ pub(crate) enum Action {
     ClearLog,
     /// Every step of undo and redo forgotten.
     ClearHistory,
+    /// The scene back, or forward, to just after the step of the history of this row.
+    HistoryGo(u32),
     /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
     /// [`SLOTS`]) given a combination, emptied, or given back its keys by default.
     Shortcut(u32, u32, Held),
@@ -2102,6 +2146,7 @@ impl Action {
             ),
             Self::ClearLog => ("preview.log.clear", none()),
             Self::ClearHistory => ("preview.history.clear", none()),
+            Self::HistoryGo(row) => ("preview.history_step.set", Box::new(RowArgs { row })),
             Self::Shortcut(action, slot, held) => (
                 "preview.shortcut.set",
                 Box::new(ShortcutArgs {
@@ -2168,6 +2213,7 @@ impl Action {
             Self::LogFilter(..) => Label::LogFilterHelp,
             Self::ClearLog => Label::LogClear,
             Self::ClearHistory => Label::HistoryClear,
+            Self::HistoryGo(_) => Label::PanelHistory,
             Self::Shortcut(action, ..) => usize::try_from(action)
                 .ok()
                 .and_then(|rank| BOUND.get(rank))
@@ -3075,7 +3121,7 @@ impl LogTopic {
         match what {
             "world" | "swarm" | "camera" | "camera_target" | "entity" | "entity_name"
             | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility"
-            | "edit" | "history" | "scene_part" | "scene_root" => Self::Document,
+            | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => Self::Document,
             "folder" | "folder_branch" | "sort" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
@@ -3745,11 +3791,12 @@ mod tests {
             Action::Slide(..) => 46,
             Action::CameraSpeed(_) => 47,
             Action::HideChosen => 48,
+            Action::HistoryGo(_) => 49,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 49;
+    const ACTION_KINDS: usize = 50;
 
     #[test]
     fn every_action_names_a_command_of_the_set() {
@@ -3813,6 +3860,7 @@ mod tests {
             Action::Slide(1.0, 0.0),
             Action::CameraSpeed(8.0),
             Action::HideChosen,
+            Action::HistoryGo(0),
         ] {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
@@ -4557,6 +4605,37 @@ mod tests {
             host.call_json("preview.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_step_of_the_history_chosen_brings_the_scene_back_or_forward_to_just_after_it() {
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action| {
+            let (name, args) = action.request(false);
+            if let Some(refused) = host.call(name, args) {
+                panic!("{name}, refused at once: {:?}", refused.status);
+            }
+            assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
+            let status = host.answer().map(|envelope| envelope.status);
+            let made = session.swarm.entities();
+            (status, session.editor.history.depths(), made)
+        };
+        let (_, _, before) = play(Action::CreateBox);
+        let opening = before - 1;
+        play(Action::CreateBox);
+        play(Action::CreateBox);
+        // Back to just after the first: two undone.
+        let (status, depths, made) = play(Action::HistoryGo(0));
+        assert_eq!((status, depths), (Some(Status::Done), (1, 2)));
+        assert_eq!(made, opening + 1, "the two last boxes undone");
+        // Forward to the last: both redone.
+        let (_, depths, made) = play(Action::HistoryGo(2));
+        assert_eq!((depths, made), ((3, 0), opening + 3));
+        // The step it stands on: nothing changes.
+        assert_eq!(play(Action::HistoryGo(2)).1, (3, 0));
+        let (status, depths, _) = play(Action::HistoryGo(3));
+        assert_ne!(status, Some(Status::Done), "no such step: refused");
+        assert_eq!(depths, (3, 0));
     }
 
     #[test]
