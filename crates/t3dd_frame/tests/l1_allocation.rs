@@ -137,7 +137,8 @@ fn variable_step_and_external_beats_allocate_nothing() {
                     image += 1;
                     track.clock.external_beat(Some(image));
                 }
-                // Read before the burst is settled, then after, as the conductor does.
+                // Read before the burst is settled, as by a caller that does not settle it,
+                // then after, as the conductor does.
                 let _ = track.clock.next_due();
                 track.clock.settle_beats();
                 let _ = track.clock.next_due();
