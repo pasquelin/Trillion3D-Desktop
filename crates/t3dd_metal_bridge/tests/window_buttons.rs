@@ -1335,14 +1335,12 @@ mod apple {
                 .or_else(|| self.out.and_then(|_| self.out_after_the_mask()))
         }
 
-        /// The stop of presentation.md 16.17 (h) (5), one of its branches: red if winit never said
-        /// the window out, if the mask had not lost the full screen by that « out », or if the
+        /// The stop of presentation.md 16.17 (h) (5), one of its branches, judged once winit said
+        /// the window out: red if the mask had not lost the full screen by that « out », or if the
         /// « out » came at the turn the mask lost it (the « out » would no longer be the end); not
         /// judged if the mask never took the full screen (the entry failed: the mask never said it).
         fn out_after_the_mask(&self) -> Option<String> {
-            let Some((out_turn, _)) = self.out else {
-                return Some("winit never said the exit".to_owned());
-            };
+            let (out_turn, _) = self.out?;
             self.mask_took?;
             match self.mask_lost {
                 Some((lost_turn, _)) if lost_turn < out_turn => None,
@@ -3936,7 +3934,7 @@ mod apple {
                 });
                 faults.push(match (self.states.out, lost_after_a_sending) {
                     (None, true) => "the mask lost without the « out » of winit".to_owned(),
-                    (None, false) if faults.is_empty() && !self.sends.is_empty() => {
+                    (None, false) if faults.is_empty() => {
                         "never: the exit asked during the entry (AppKit ignored every sending: \
                          the stop (h) (9))"
                             .to_owned()
@@ -4441,15 +4439,29 @@ mod apple {
 
     /// The head of the notes of a run in shown windows, so that each journal of a pass says what
     /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
-    /// files changed in it (a fault posed by hand shows there), the machine (its model, its
-    /// processor, the version of its system) and the command; each read from a program of the
+    /// files changed in what the test is built from (the crate, its test dependency
+    /// `t3dd_platform`, the manifest and the lock of the workspace: a fault posed by hand shows
+    /// there), the machine (its model, its processor, the version of its system) and the command; each read from a program of the
     /// system, « unknown » where it gives nothing.
     fn print_run_head() {
         let tree = env!("CARGO_MANIFEST_DIR");
         let unknown = || "unknown".to_owned();
         let commit = output_of("git", &["-C", tree, "rev-parse", "HEAD"]).unwrap_or_else(unknown);
-        let changed = output_of("git", &["-C", tree, "status", "--porcelain", "--", "."])
-            .map_or_else(unknown, |changed| changed.lines().count().to_string());
+        let changed = output_of(
+            "git",
+            &[
+                "-C",
+                tree,
+                "status",
+                "--porcelain",
+                "--",
+                ".",
+                "../t3dd_platform",
+                "../../Cargo.toml",
+                "../../Cargo.lock",
+            ],
+        )
+        .map_or_else(unknown, |changed| changed.lines().count().to_string());
         let machine = output_of(
             "sysctl",
             &[
