@@ -1331,8 +1331,7 @@ mod apple {
         /// ([`StatesSeen::back_in_fault`]), or else, once winit said the window out, the stop
         /// (h) (5) ([`StatesSeen::out_after_the_mask`]).
         fn back_in_or_stop_fault(&self) -> Option<String> {
-            self.back_in_fault()
-                .or_else(|| self.out.and_then(|_| self.out_after_the_mask()))
+            self.back_in_fault().or_else(|| self.out_after_the_mask())
         }
 
         /// The stop of presentation.md 16.17 (h) (5), one of its branches, judged once winit said
@@ -4440,9 +4439,10 @@ mod apple {
     /// The head of the notes of a run in shown windows, so that each journal of a pass says what
     /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
     /// files changed in what the test is built from (the crate, its test dependency
-    /// `t3dd_platform`, the manifest and the lock of the workspace: a fault posed by hand shows
-    /// there), the machine (its model, its processor, the version of its system) and the command;
-    /// each read from a program of the system, « unknown » where it gives nothing.
+    /// `t3dd_platform`, the manifest, the lock, the toolchain and the cargo configuration of the
+    /// workspace: a fault posed by hand shows there), the machine (its model, its processor, the
+    /// version of its system) and the command; each read from a program of the system, « unknown »
+    /// where it gives nothing.
     fn print_run_head() {
         let tree = env!("CARGO_MANIFEST_DIR");
         let unknown = || "unknown".to_owned();
@@ -4459,6 +4459,8 @@ mod apple {
                 "../t3dd_platform",
                 "../../Cargo.toml",
                 "../../Cargo.lock",
+                "../../rust-toolchain.toml",
+                "../../.cargo/config.toml",
             ],
         )
         .map_or_else(unknown, |changed| changed.lines().count().to_string());
