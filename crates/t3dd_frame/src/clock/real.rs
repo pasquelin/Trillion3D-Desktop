@@ -78,8 +78,7 @@ impl SimSpeed {
         if self.units == SPEED_ONE {
             return sim_ns;
         }
-        // In 64 bits while `sim × 2³²` fits them: `units ≤ 2⁶²` does, and the quotient is at
-        // most the dividend.
+        // In 64 bits while `sim × 2³²` fits them; the quotient, at most the dividend, fits too.
         if sim_ns < SPEED_NARROW_SIM {
             return (sim_ns << SPEED_ONE_SHIFT).div_ceil(self.units);
         }
