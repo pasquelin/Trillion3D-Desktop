@@ -93,10 +93,13 @@ pub fn rest_turns() -> u64 {
     REST_TURNS.load(Ordering::Acquire)
 }
 
+/// Fixed (structure): the bit of `REST_TURNS` set while the loop rests, the count being odd.
+const AT_REST: u64 = 1;
+
 /// Whether the loop rests now: `REST_TURNS` odd.
 #[inline]
 fn resting() -> bool {
-    rest_turns() % 2 == 1
+    rest_turns() & AT_REST != 0
 }
 
 /// The wake of the loop that rests: given by the first conductor made, once in the process; a

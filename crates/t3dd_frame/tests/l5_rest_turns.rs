@@ -31,8 +31,9 @@ fn odd(turns: u64) -> bool {
 }
 
 /// Runs the loop until `done` holds of the count, and gives the count it held of, read while
-/// the loop runs: the loop leaves the rest as it stops.
-fn run_until_turns(rig: &mut Rig, done: impl Fn(u64) -> bool + Send + 'static) -> Option<u64> {
+/// the loop runs: the loop leaves the rest as it stops. Fails, saying `what`, when it never
+/// held.
+fn run_until_turns(rig: &mut Rig, what: &str, done: impl Fn(u64) -> bool + Send + 'static) -> u64 {
     let seen = Arc::new(AtomicU64::new(u64::MAX));
     let kept = Arc::clone(&seen);
     rig.run_until(INNER_LIMIT, move || {
@@ -43,7 +44,10 @@ fn run_until_turns(rig: &mut Rig, done: impl Fn(u64) -> bool + Send + 'static) -
         }
         held
     });
-    Some(seen.load(Ordering::Acquire)).filter(|turns| *turns != u64::MAX)
+    match seen.load(Ordering::Acquire) {
+        u64::MAX => panic!("{what}"),
+        turns => turns,
+    }
 }
 
 #[test]
@@ -54,23 +58,25 @@ fn rest_turns_are_odd_at_rest_and_even_in_play() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l5.turns", Rate::whole(120), false, &probe, service);
         let played = Arc::clone(&probe);
-        let in_play = run_until_turns(&mut rig, move |turns| {
-            !odd(turns) && played.count_of(track) >= PLAYED_LOTS
-        })
-        .expect("the track did not play with the count even");
+        let in_play = run_until_turns(
+            &mut rig,
+            "the track did not play with the count even",
+            move |turns| !odd(turns) && played.count_of(track) >= PLAYED_LOTS,
+        );
         // The track asleep: the loop goes to rest, the count raised once, odd.
         let _ = put_to_sleep(&mut rig, track, None);
-        let at_rest = run_until_turns(&mut rig, odd).expect("the count stayed even at rest");
+        let at_rest = run_until_turns(&mut rig, "the count stayed even at rest", odd);
         assert!(at_rest > in_play, "the count did not move at rest");
         // A track added is awake: the rest ends, the count raised again, even while it plays.
         let woken = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let second = rig.add_track("l5.turns.again", Rate::whole(120), false, &woken, service);
         let seen = Arc::clone(&woken);
-        let again = run_until_turns(&mut rig, move |turns| {
-            !odd(turns) && seen.count_of(second) >= 1
-        })
-        .expect("the second track did not play with the count even");
+        let again = run_until_turns(
+            &mut rig,
+            "the second track did not play with the count even",
+            move |turns| !odd(turns) && seen.count_of(second) >= 1,
+        );
         assert!(again > at_rest, "the count did not move out of the rest");
         // Stopped, the loop leaves no rest behind.
         assert!(!odd(rest_turns()), "the count stayed odd after the loop");
