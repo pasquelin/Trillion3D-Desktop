@@ -4118,26 +4118,17 @@ impl BarSetup {
             tick,
             disabled: true,
         });
-        // The library: its search alone, in its line of title, as the web's.
-        if place == BAR_LIBRARY {
-            return Self {
-                lay: BarLay::Header,
-                words,
-                orders: [""; LIST_CHOICES_MOST],
-                count: 0,
-                order: 0,
-                display: false,
-                grid: false,
-                tile,
-                tools,
-                tool_count: 0,
+        // The tree of the scene: its search and its order, on a line of its own; the library: its
+        // search alone, in its line of title, as the web's. Neither shows its display nor tools.
+        if place == BAR_SCENE || place == BAR_LIBRARY {
+            let (lay, (orders, count, order)) = if place == BAR_SCENE {
+                let kept = kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
+                (BarLay::Inline, kept)
+            } else {
+                (BarLay::Header, ([""; LIST_CHOICES_MOST], 0, 0))
             };
-        }
-        if place == BAR_SCENE {
-            let (orders, count, order) =
-                kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
             return Self {
-                lay: BarLay::Inline,
+                lay,
                 words,
                 orders,
                 count,

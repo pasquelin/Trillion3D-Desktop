@@ -351,7 +351,7 @@ fn write_value(word: &mut String, value: f64, unit: Unit, language: Language) {
 
 /// The line of the list of the speeds of the camera that is `speed` metres a second, if one is:
 /// the one it shows ticked.
-pub(crate) fn speed_line(speed: f32) -> Option<usize> {
+fn speed_line(speed: f32) -> Option<usize> {
     theme::CAMERA_SPEEDS
         .iter()
         .position(|value| (value - f64::from(speed)).abs() < theme::NUMBER_EPSILON)
@@ -1047,6 +1047,12 @@ impl ViewTools {
             "scale" => (Bar::Row, NUMBERS[UNUSED_LISTS[1]]),
             _ => return None,
         })
+    }
+
+    /// The line of the list of the speeds that has the camera's `speed`, if one does, as the bar
+    /// shows it in `language`: looked for again only when either changed.
+    pub(crate) fn speed_line(&mut self, speed: f32, language: Language) -> Option<usize> {
+        self.speed_word.of(speed, language).0
     }
 
     /// The value chosen in the list of numbers `list` (see [`numbers`]).

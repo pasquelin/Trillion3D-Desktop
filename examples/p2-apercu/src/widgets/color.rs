@@ -176,10 +176,16 @@ impl ColorField {
         self.hex.is_editing()
     }
 
+    /// Whether its value in hexadecimal can be typed: it can be played and shows more than its
+    /// swatch.
+    pub(crate) fn can_type(&self) -> bool {
+        !self.disabled && !self.swatch_only
+    }
+
     /// Begins the typing of its value in hexadecimal, all of it selected (the field reached by
-    /// Tab); nothing when it cannot be played or shows its swatch alone.
+    /// Tab); nothing when it cannot be typed ([`Self::can_type`]).
     pub(crate) fn start_typing(&mut self) {
-        if !self.disabled && !self.swatch_only {
+        if self.can_type() {
             self.hex.start_selected();
         }
     }

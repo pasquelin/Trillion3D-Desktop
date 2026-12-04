@@ -58,6 +58,19 @@ impl<M: Models + ?Sized> Listed<'_, M> {
             None => (place < self.models.count()).then_some(place),
         }
     }
+
+    /// The line of the model at `index` among all, and its picture: its name over where it runs,
+    /// or greyed over why it cannot be chosen; the model read once.
+    fn line(&self, index: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
+        let model = self.models.model(index);
+        let refusal = self.models.refusal(index);
+        let item = MenuItem {
+            disabled: refusal.is_some(),
+            sentence: refusal.unwrap_or(model.sentence),
+            ..MenuItem::new(model.title)
+        };
+        (item, model.kind)
+    }
 }
 
 impl<M: Models + ?Sized> Lines for Listed<'_, M> {
@@ -76,21 +89,6 @@ impl<M: Models + ?Sized> Lines for Listed<'_, M> {
 
     fn pictured(&self) -> bool {
         true
-    }
-}
-
-impl<M: Models + ?Sized> Listed<'_, M> {
-    /// The line of the model at `index` among all, and its picture: its name over where it runs,
-    /// or greyed over why it cannot be chosen; the model read once.
-    fn line(&self, index: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
-        let model = self.models.model(index);
-        let refusal = self.models.refusal(index);
-        let item = MenuItem {
-            disabled: refusal.is_some(),
-            sentence: refusal.unwrap_or(model.sentence),
-            ..MenuItem::new(model.title)
-        };
-        (item, model.kind)
     }
 }
 

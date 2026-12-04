@@ -584,7 +584,7 @@ impl Inputs {
             Hit::Colour(place) => self
                 .colours
                 .get(usize::from(place))
-                .is_some_and(|field| !field.disabled && !field.swatch_only),
+                .is_some_and(widgets::ColorField::can_type),
             _ => false,
         }
     }

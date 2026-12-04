@@ -75,6 +75,11 @@ const ASSUMED_RATE_HZ: u32 = 60;
 /// pixels, and still be a click rather than a drag.
 const CLICK_SLOP_PIXELS: f64 = 4.0;
 
+/// Whether the mouse, pressed at `from`, is at `to` still within the reach of a click.
+fn within_click(from: (f64, f64), to: (f64, f64)) -> bool {
+    (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+}
+
 /// The move of the wheel of a trackpad, in points, that counts as one line.
 const WHEEL_POINTS_PER_STEP: f64 = 40.0;
 
@@ -6092,6 +6097,14 @@ impl App {
                             running.zones.of(editor.layout.zone(panel)).is_some()
                                 && editor.open(panel);
                     }
+                    // The bubble asked, if one is, read once: whether it says « not yet ».
+                    let not_yet = Label::NotYet.text(running.language);
+                    let tip =
+                        tip_asked(running.tip_sources()).map(|(.., tip, _)| tip.name == not_yet);
+                    // The line of the speed of the camera, looked for again only when it changed.
+                    let speed = running
+                        .tools
+                        .speed_line(running.session.editor.camera.speed(), running.language);
                     test.composed(&Seen {
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
@@ -6147,15 +6160,11 @@ impl App {
                         ),
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
-                        tip: tip_asked(running.tip_sources()).is_some(),
-                        bubble: running.tip_surface.placed().map(|_| {
-                            let not_yet = Label::NotYet.text(running.language);
-                            tip_asked(running.tip_sources())
-                                .is_some_and(|(.., tip, _)| tip.name == not_yet)
-                        }),
+                        tip: tip.is_some(),
+                        bubble: running.tip_surface.placed().map(|_| tip == Some(true)),
                         tip_delay: running.inputs.look.tooltip_delay,
                         lists: running.inputs.list_chosen,
-                        speed: view_tools::speed_line(running.session.editor.camera.speed()),
+                        speed,
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
@@ -6318,9 +6327,9 @@ impl App {
                 // on a click still chooses; its first step covers the whole way from the press.
                 if gesture.waits_for_a_drag()
                     && !running.camera_moved
-                    && running.pressed_at.is_some_and(|pressed| {
-                        (at.0 - pressed.0).hypot(at.1 - pressed.1) <= CLICK_SLOP_PIXELS
-                    })
+                    && running
+                        .pressed_at
+                        .is_some_and(|pressed| within_click(pressed, at))
                 {
                     return;
                 }
@@ -6743,7 +6752,7 @@ impl App {
                 // a flight on the keys), which moved the view (charte §5.1).
                 let camera_moved = std::mem::take(&mut running.camera_moved);
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
-                    && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+                    && within_click(from, to)
                     && !camera_moved
                 {
                     let picked = running.pick(to);
