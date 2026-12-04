@@ -853,8 +853,8 @@ Raison du « hors liste » : aucun défaut de D1–D16 ne porte sur le routage d
 
 **Questions pour le design** (à la suite de Q-36)
 
-- Q-37 : Retour arrière doit-il supprimer un acteur choisi, comme Unreal ? Unreal le fait de partout dans l'éditeur de la scène.
-- Q-38 : un clic sur un bouton de barre d'outils doit-il garder la main à la vue 3D, ou la ranger sur le panneau (Unreal : sur la pile du panneau) ?
+- Q-37 : Retour arrière doit-il supprimer un acteur choisi, comme Unreal ? Unreal le fait de partout dans l'éditeur de la scène. **Réponse du mainteneur (2026-12-04, DEC-286) : oui, comme Unreal.**
+- Q-38 : un clic sur un bouton de barre d'outils doit-il garder la main à la vue 3D, ou la ranger sur le panneau (Unreal : sur la pile du panneau) ? **Réponse du mainteneur (2026-12-04, DEC-286) : comme Unreal.**
 - Q-39 : Échap, quand un champ n'a rien à annuler, doit-il remonter et désélectionner (Unreal : oui d'après la lecture, EDT-F43) ? Voir EX-29, qui fait abandonner la saisie par Échap dans tous les champs.
 - Q-40 : un panneau détaché dans sa propre fenêtre garde-t-il les commandes d'édition de la scène ?
 - Q-41 : une lettre d'outil tapée dans un autre panneau (arbre, détails) doit-elle être ignorée (Unreal) ou transmise à la vue ?
