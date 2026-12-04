@@ -3939,7 +3939,7 @@ Ce que cet amendement demande aux autres lots (à écrire par leurs designs) :
 |:--:|---------------|----|
 | 1 | Au point 11 de l'amendement 7, « Elle sait que tout dort par les crochets de service de la façade que le conducteur appelle déjà en entrant au repos et en en sortant (`arm_idle_wake`, `disarm_idle_wake`, `frame-L5`) : la façade y pose son drapeau « au repos » » devient « Elle sait que tout dort par `t3dd_frame::idle::rest_turns()` (`core.md` amendement 28 point 5) » ; au point 92 (h) de l'amendement 13, `ServiceSource::rest_changed` ne s'écrit pas, et le §4 gagne `pub fn rest_turns() -> u64` (sous `t3dd_frame::idle` : impair quand la boucle est au repos) ; le reste, règle, coût, essais et fichiers, est celui de `core.md` amendement 28 point 5 | §3.10, §4, amendement 7 point 11, amendement 13 point 92 (h) |
 
-**Amendement 29 (2026-12-04, écrit par l'architecte ; validé par : )** : ce que `core.md` amendement 29 points 1 et 4 demande à ce design ; il se valide avec lui. Le statut et le bloc « Validation » ne changent pas.
+**Amendement 29 (2026-12-04, écrit par l'architecte ; validé par : DEC-233, avec `core.md` amendement 29, le 2026-12-04)** : ce que `core.md` amendement 29 points 1 et 4 demande à ce design ; il se valide avec lui. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
