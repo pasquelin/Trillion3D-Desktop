@@ -75,6 +75,7 @@ pub use objc2::MainThreadMarker;
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::TextureFormat;
+use crate::pool::{PresentReserves, ReserveLease};
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
 use crate::times::{HISTORY_PARTS, PresentedTime, PresentedTimesMode, TimeKeeper};
@@ -982,6 +983,9 @@ pub struct BridgeSurface {
     lost_seen: u64,
     /// Whether the images presented were read since the turn began.
     turn: TurnReads,
+    /// Its reserves of presentation, held for its life and never read: its end (the `Drop` of the
+    /// lease) leaves them to withdraw at the next service point.
+    _reserves: ReserveLease,
 }
 
 /// An image held by its surface: acquired, not presented.
@@ -1005,13 +1009,21 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// before the surface reads the number that sizes its ways back; its child view (AppKit) or
 /// the layer itself (UIKit) goes in the table of the main thread. `times` says what the surface
 /// keeps of the times of its presentations (P149): the places of their history, and whether an
-/// image presented is kept until its time. Off the image: it allocates.
+/// image presented is kept until its time. `reserves` are the reserves of presentation the surface
+/// brings to the background reservoir of their queue (F15), counted and made before any message to
+/// the layer and to the view: a queue past the queues of the device is refused
+/// (`gpu.unknown_queue`); reserves left to withdraw by an ended surface are taken back first, and
+/// the rest past the places of the reserves of the queue is refused by
+/// `BridgeError::PoolExhausted` (`gpu.pool_exhausted`). Any refusal of the making undoes them:
+/// nothing is made. They join the reservoir at the end of the making, and are withdrawn at the
+/// service point after the end of the surface. Off the image: it allocates.
 pub fn create_surface(
     device: &BridgeDevice,
     window: &WindowHandle<'_>,
     desc: &LayerDesc,
     extent: LayerExtent,
     times: SurfaceTimes,
+    reserves: PresentReserves,
     main: MainThreadMarker,
 ) -> Result<BridgeSurface, BridgeError> {
     crate::autorelease::per_call(|| {
@@ -1019,6 +1031,8 @@ pub fn create_surface(
         let largest_side = device.largest_texture_side();
         check_desc(desc)?;
         check_extent(extent, largest_side)?;
+        // Before the layer and the view: a refusal from here on lets them go, undone.
+        let made_reserves = device.pool_home().make_reserves(device, reserves)?;
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(device.native()));
         // `nextDrawable` waits at most a second, then gives none: the bound of an acquisition
@@ -1062,6 +1076,7 @@ pub fn create_surface(
             }
         }
         let (home, held) = sync_channel(images);
+        let reserves = made_reserves.publish(device.pool_home());
         Ok(BridgeSurface {
             id: NEXT_SURFACE.fetch_add(1, Ordering::Relaxed),
             device: device.id(),
@@ -1084,6 +1099,7 @@ pub fn create_surface(
             times: TimeKeeper::new(images, times.history_images.get()),
             lost_seen: 0,
             turn: TurnReads::default(),
+            _reserves: reserves,
         })
     })
 }
