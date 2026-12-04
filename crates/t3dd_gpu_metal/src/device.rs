@@ -3,15 +3,18 @@
 
 use core::any::Any;
 use core::num::{NonZeroU32, NonZeroUsize};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
-use t3dd_gpu::{DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, QueueMap};
+use t3dd_gpu::{
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, ObjectSizes, QueueMap,
+};
 use t3dd_metal_bridge as bridge;
 
 use crate::encode_base::{Batches, ReadRings};
+use crate::memory::UploadRegion;
 use crate::table::{ObjectTable, widen};
 use crate::watch::Watch;
 
@@ -46,8 +49,8 @@ pub struct MetalDevice {
     pub(crate) rings: ReadRings,
     /// The upload ring the slices come from.
     pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
-    /// The bytes taken in the current turn of each region of the upload ring.
-    pub(crate) upload_taken: Box<[AtomicU64]>,
+    /// Each region of the upload ring: its state, its writes in progress, its bytes taken.
+    pub(crate) upload_regions: Box<[UploadRegion]>,
     /// The native objects, as the layer names them.
     pub(crate) objects: ObjectTable,
     /// The service point, taken and given back by the one thread of the service point.
@@ -60,6 +63,10 @@ pub struct MetalDevice {
     pub(crate) queues: Box<[bridge::NativeQueue]>,
     /// The budget of the memory read at the listing of the adapter.
     pub(crate) budget_bytes: u64,
+    /// The sizes of its tables, which a refusal of a full one names.
+    pub(crate) sizes: ObjectSizes,
+    /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
+    pub(crate) pools_per_queue: NonZeroU32,
 }
 
 impl DeviceBackend for MetalDevice {
@@ -122,7 +129,14 @@ pub(crate) fn open(
     let opened = bridge::open(registry, &open_options).map_err(refusal)?;
     let device = opened.device;
     let queues = (0..queue_count.get())
-        .map(|index| device.queue(index).map_err(refusal))
+        .map(|index| {
+            device.queue(index).map_err(|error| match error {
+                bridge::BridgeError::UnknownQueue => GpuError::UnknownQueue {
+                    queue: u32::try_from(index).unwrap_or(u32::MAX),
+                },
+                other => refusal(other),
+            })
+        })
         .collect::<Result<Box<[_]>, _>>()?;
     let regions = images.saturating_add(sizes.upload_background_regions);
     // One cell per object the boundary counts, and one per case of the table of resources for
@@ -143,13 +157,15 @@ pub(crate) fn open(
         batches: Batches::new(tag, natives, pools.max_per_queue),
         rings: ReadRings::new(max_rings),
         upload: ArcSwapOption::empty(),
-        upload_taken: (0..regions).map(|_| AtomicU64::new(0)).collect(),
+        upload_regions: (0..regions).map(|_| UploadRegion::new()).collect(),
         objects: ObjectTable::new(tag, capacity),
         service,
         watch: Watch::new(opened.watcher, natives, SLICE_US_UNTIL_DECLARED),
         bridge: device,
         queues,
         budget_bytes: profile.memory.budget_bytes,
+        sizes,
+        pools_per_queue: pools.max_per_queue,
     })
 }
 
@@ -158,7 +174,10 @@ fn nonzero(value: NonZeroU32) -> NonZeroUsize {
     NonZeroUsize::new(widen(value.get())).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The refusal of the layer for a refusal of the boundary, by its code.
+/// The refusal of the layer for a refusal of the boundary, by its code. A full table, a wait not
+/// submitted and an unknown queue carry what only their caller knows: each call that may meet
+/// them says them itself (`MetalDevice::table_full`, `MetalDevice::wait_refusal`, the queues of
+/// the opening, the pools of a queue); the forms here are what is left without a caller's word.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
     match error {

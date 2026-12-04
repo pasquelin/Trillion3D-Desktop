@@ -4,7 +4,7 @@
 use t3dd_gpu::{GpuError, NativeQueue, NativeWait};
 use t3dd_metal_bridge as bridge;
 
-use crate::device::MetalDevice;
+use crate::device::{MetalDevice, refusal};
 use crate::table::widen;
 
 impl MetalDevice {
@@ -31,5 +31,25 @@ impl MetalDevice {
             queue: self.native_queue(wait.queue)?,
             value: wait.value,
         })
+    }
+
+    /// The refusal of the layer for a refusal of the boundary on a call that waited for `waits`:
+    /// a wait not submitted says the first of them past the last value submitted on its queue,
+    /// and that value.
+    pub(crate) fn wait_refusal(
+        &self,
+        error: bridge::BridgeError,
+        waits: &[bridge::NativeWait],
+    ) -> GpuError {
+        if error != bridge::BridgeError::WaitNotSubmitted {
+            return refusal(error);
+        }
+        waits
+            .iter()
+            .map(|wait| (wait.value, self.bridge.submitted(wait.queue)))
+            .find(|(value, submitted)| value > submitted)
+            .map_or(refusal(error), |(value, submitted)| {
+                GpuError::WaitNotSubmitted { value, submitted }
+            })
     }
 }

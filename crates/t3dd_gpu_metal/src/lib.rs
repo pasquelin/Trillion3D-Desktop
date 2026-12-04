@@ -20,6 +20,8 @@ mod memory;
 mod queue;
 mod surface;
 mod table;
+#[cfg(test)]
+mod tests;
 mod watch;
 
 pub use device::MetalDevice;

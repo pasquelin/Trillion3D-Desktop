@@ -8,16 +8,16 @@
 //! allocates once the device is open.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    BatchKind, BatchList, CommandTape, CopyKind, EncodeReport, GpuError, HandleTable, HandleWord,
-    KeptBatch, KeptStale, LoadAction, NativeBatch, NativeQueue, NativeWait, Opcode, ReadKind,
-    ReadRingId, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut, WaitOutcome,
-    read_cuts,
+    BatchKind, BatchList, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError, HandleTable,
+    HandleWord, KeptBatch, KeptStale, LoadAction, NativeBatch, NativeQueue, NativeWait, Opcode,
+    PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend,
+    SyncCut, TextureFormat, TextureUsage, WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -36,6 +36,15 @@ struct OpenBatch {
     batch: bridge::NativeBatch,
     /// The queue of the layer it is for.
     queue: NativeQueue,
+}
+
+/// A texture a handle names, as the table holds it.
+#[derive(Debug, Clone, Copy)]
+struct NamedTexture {
+    slot: bridge::NativeSlot,
+    extent: [u32; EXTENT_AXES],
+    format: TextureFormat,
+    usage: TextureUsage,
 }
 
 /// A case of a batch open.
@@ -136,20 +145,62 @@ impl Batches {
     }
 }
 
+/// A ring of readback slots made for the layer: the ring of the boundary, and one mark per slot.
+#[derive(Debug)]
+struct HeldRing {
+    /// The ring of the boundary.
+    native: bridge::ReadRingId,
+    /// For each slot, set when this realization took the command that writes it, encoded or
+    /// skipped, and taken off when the slot is read, given up, or said never written: a slot
+    /// the boundary holds free while its mark is set was never written, its command skipped at
+    /// the encoding or its batch thrown away. The boundary does not know either (`docs/design/
+    /// gpu.md` amendment 20 line 15 (a)).
+    asked: Box<[AtomicBool]>,
+}
+
+impl HeldRing {
+    /// Sets the mark of `slot`. `Release`: a reader that takes it sees the slot asked.
+    fn ask(&self, slot: u32) {
+        if let Some(mark) = self.asked.get(widen(slot)) {
+            mark.store(true, Ordering::Release);
+        }
+    }
+
+    /// Takes the mark of `slot` off: whether it was set, so given once.
+    fn take_mark(&self, slot: u32) -> bool {
+        self.asked
+            .get(widen(slot))
+            .is_some_and(|mark| mark.swap(false, Ordering::AcqRel))
+    }
+}
+
 /// A ring of readback slots, as the layer names it.
 #[derive(Debug)]
 struct RingCell {
     generation: AtomicU32,
-    ring: ArcSwapOption<bridge::ReadRingId>,
+    ring: ArcSwapOption<HeldRing>,
+}
+
+/// A ring read for one call.
+type RingRead = arc_swap::Guard<Option<Arc<HeldRing>>>;
+
+/// The refusal of a ring let go, or never made.
+const STALE_RING: GpuError = GpuError::StaleHandle { object: "a ring" };
+
+/// The ring a read holds.
+fn held(read: &RingRead) -> Result<&HeldRing, GpuError> {
+    read.as_deref().ok_or(STALE_RING)
 }
 
 /// The rings of readback slots the layer made, and the buffers of those it let go, which the
-/// service point gives back once their epoch is reached.
+/// service point gives back once their epoch is reached: the rank of such a ring is free again
+/// only then, so that its places hold every ring let go and not given back yet.
 #[derive(Debug)]
 pub(crate) struct ReadRings {
     cells: Box<[RingCell]>,
     free: ArrayQueue<u32>,
-    pending: ArrayQueue<bridge::NativeSlot>,
+    /// The rank and the buffer of each ring let go whose buffer is not given back yet.
+    pending: ArrayQueue<(u32, bridge::NativeSlot)>,
 }
 
 impl ReadRings {
@@ -172,35 +223,47 @@ impl ReadRings {
         }
     }
 
-    /// The ring of the boundary the layer names `ring`.
-    fn find(&self, ring: ReadRingId) -> Result<bridge::ReadRingId, GpuError> {
-        let cell = self
-            .cells
-            .get(widen(ring.rank()))
-            .ok_or(GpuError::StaleHandle { object: "a ring" })?;
+    /// The ring the layer names `ring`, read between two comparisons of the generation of its
+    /// rank: a rank let go and taken again meanwhile is never read as `ring`.
+    fn find(&self, ring: ReadRingId) -> Result<RingRead, GpuError> {
+        let cell = self.cells.get(widen(ring.rank())).ok_or(STALE_RING)?;
         if cell.generation.load(Ordering::Acquire) != ring.generation() {
-            return Err(GpuError::StaleHandle { object: "a ring" });
+            return Err(STALE_RING);
         }
-        cell.ring
-            .load()
-            .as_deref()
-            .copied()
-            .ok_or(GpuError::StaleHandle { object: "a ring" })
+        let read = cell.ring.load();
+        if read.is_none() || cell.generation.load(Ordering::Acquire) != ring.generation() {
+            return Err(STALE_RING);
+        }
+        Ok(read)
     }
 
-    /// Gives back the buffers of the rings let go whose epoch is reached, at the service point.
+    /// The rings let go whose buffer is not given back yet.
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Gives back the buffers of the rings let go whose epoch is reached, and their ranks, at the
+    /// service point.
     pub(crate) fn release_pending(
         &self,
         device: &bridge::BridgeDevice,
         service: &mut bridge::ServicePoint,
     ) {
         for _ in 0..self.pending.len() {
-            let Some(slot) = self.pending.pop() else {
+            let Some((rank, slot)) = self.pending.pop() else {
                 return;
             };
-            if let Err(bridge::ReleaseRefusal::NotYet(_)) = service.release(device, slot) {
+            match service.release(device, slot) {
                 // Taken from this queue just now: its place is free.
-                let _ = self.pending.push(slot);
+                Err(bridge::ReleaseRefusal::NotYet(_)) => {
+                    let _ = self.pending.push((rank, slot));
+                }
+                // Given back, or no longer the boundary's to give: the rank is free again. The
+                // free ranks and the pending ones are never more than the places.
+                Ok(()) | Err(bridge::ReleaseRefusal::Refused(_)) => {
+                    let _ = self.free.push(rank);
+                }
             }
         }
     }
@@ -231,8 +294,11 @@ const fn later(capability: &'static str) -> (SkipReason, GpuError) {
     (SkipReason::PathBlocked, blocked(capability))
 }
 
+/// Why a command is skipped.
+type Skip = (SkipReason, GpuError);
+
 /// The skip of a command whose words do not hold its format.
-const OUTSIDE: (SkipReason, GpuError) = (
+const OUTSIDE: Skip = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "a command outside its format",
@@ -264,7 +330,7 @@ impl MetalDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, (SkipReason, GpuError)> {
+    ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, Skip> {
         let slot = match handles.resolve(word) {
             Resolved::Live(slot) => slot,
             Resolved::Stale => {
@@ -298,40 +364,142 @@ impl MetalDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<bridge::NativeSlot, (SkipReason, GpuError)> {
+    ) -> Result<bridge::NativeSlot, Skip> {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Buffer { slot }) => Ok(*slot),
             Some(Native::Ring { ring }) => Ok(ring.slot()),
             _ => Err((
                 SkipReason::Faulty,
                 GpuError::UsageMismatch {
-                    what: "a buffer named by a texture's handle",
+                    what: "a buffer named by a handle of another sort",
                 },
             )),
         }
     }
 
-    /// The slot and the extent of the texture a handle word names.
-    fn texture(
-        &self,
-        handles: &HandleTable<'_>,
-        word: HandleWord,
-    ) -> Result<(bridge::NativeSlot, [u32; 2], t3dd_gpu::TextureFormat), (SkipReason, GpuError)>
-    {
+    /// The texture a handle word names: its slot, its extent, its format and its uses.
+    fn texture(&self, handles: &HandleTable<'_>, word: HandleWord) -> Result<NamedTexture, Skip> {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Texture {
                 slot,
                 extent,
                 format,
-                ..
-            }) => Ok((*slot, *extent, *format)),
+                usage,
+            }) => Ok(NamedTexture {
+                slot: *slot,
+                extent: *extent,
+                format: *format,
+                usage: *usage,
+            }),
             _ => Err((
                 SkipReason::Faulty,
                 GpuError::UsageMismatch {
-                    what: "a texture named by a buffer's handle",
+                    what: "a texture named by a handle of another sort",
                 },
             )),
         }
+    }
+
+    /// The colour attachments of a render pass, `colours` of them in `words`, each resolved
+    /// and checked before any is cleared, its residency included: a pass refused leaves nothing
+    /// in the batch.
+    fn attachments(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        colours: u32,
+    ) -> Result<(), Skip> {
+        for _ in 0..colours {
+            let ((target, place), _, _) = words.attachment().ok_or(OUTSIDE)?;
+            let texture = self.texture(handles, target)?;
+            if !texture.usage.contains(TextureUsage::RENDER_TARGET) {
+                return Err((
+                    SkipReason::Faulty,
+                    GpuError::UsageMismatch {
+                        what: "an attachment without render_target",
+                    },
+                ));
+            }
+            if place != [0; PLACE_FIELDS] {
+                return Err(later("attachment_place"));
+            }
+            // The one refusal of a clear the checks above leave: an allocation of its own named
+            // before the service point that makes it resident.
+            if !self.bridge.is_ready(texture.slot).map_err(skip)? {
+                return Err((SkipReason::NotResidentYet, GpuError::NotResidentYet));
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes a read back into `batch`: its ring and its slot found, its source checked; the
+    /// slot marked asked, encoded or skipped, but for a slot a writer before still holds.
+    fn read_back(
+        &self,
+        handles: &HandleTable<'_>,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let ring = ReadRingId::new(words.word(), words.word());
+        let index = words.word();
+        let read = self
+            .rings
+            .find(ring)
+            .map_err(|error| (SkipReason::StaleHandle, error))?;
+        let ring = held(&read).map_err(|error| (SkipReason::StaleHandle, error))?;
+        let encoded = self.read_back_into(handles, ring.native, index, words, batch);
+        if !matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
+            ring.ask(index);
+        }
+        encoded
+    }
+
+    /// The body of `read_back`, its ring found.
+    fn read_back_into(
+        &self,
+        handles: &HandleTable<'_>,
+        ring: bridge::ReadRingId,
+        index: u32,
+        mut words: t3dd_gpu::CommandWords<'_>,
+        batch: &mut bridge::NativeBatch,
+    ) -> Result<(), Skip> {
+        let slot = self
+            .bridge
+            .readback_slot_in(ring, widen(index))
+            .map_err(skip)?;
+        let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
+            ReadKind::Buffer => {
+                let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
+                bridge::ReadSource::Buffer {
+                    buffer: self.buffer(handles, buffer)?,
+                    offset,
+                    bytes,
+                }
+            }
+            ReadKind::Texture => {
+                let (texture, place) = words.region().ok_or(OUTSIDE)?;
+                let extent = [words.word(), words.word()];
+                let declared = TextureFormat::ALL.get(widen(words.word())).copied();
+                let row_bytes = words.wide();
+                let named = self.texture(handles, texture)?;
+                if declared != Some(named.format) {
+                    return Err((
+                        SkipReason::Faulty,
+                        GpuError::InvalidDescription {
+                            reason: "a read of another format than its texture's",
+                        },
+                    ));
+                }
+                let tight = u64::from(named.extent[0]) * named.format.texel_bytes();
+                if place != [0; PLACE_FIELDS] || extent != named.extent || row_bytes != tight {
+                    return Err(later("read_back_texture_region"));
+                }
+                bridge::ReadSource::Texture {
+                    texture: named.slot,
+                }
+            }
+        };
+        batch.read_back(&self.bridge, from, slot).map_err(skip)
     }
 
     /// Encodes one command into `open`.
@@ -341,7 +509,7 @@ impl MetalDevice {
         opcode: Opcode,
         mut words: t3dd_gpu::CommandWords<'_>,
         open: &mut OpenBatch,
-    ) -> Result<(), (SkipReason, GpuError)> {
+    ) -> Result<(), Skip> {
         let batch = &mut open.batch;
         match opcode {
             Opcode::ChunkEnd | Opcode::Accesses | Opcode::PushData | Opcode::NextPhase => Ok(()),
@@ -381,18 +549,27 @@ impl MetalDevice {
                 if CopyKind::of(words.word()) != Some(CopyKind::BufferToTexture) {
                     return Err(later("copy_texture"));
                 }
-                let ((rows, offset, _), row_bytes) = words.texels().ok_or(OUTSIDE)?;
+                let ((rows, offset, bytes), row_bytes) = words.texels().ok_or(OUTSIDE)?;
                 let (texture, place) = words.region().ok_or(OUTSIDE)?;
                 let extent = [words.word(), words.word()];
-                let (destination, whole, _) = self.texture(handles, texture)?;
-                if place != [0; 4] || extent != whole {
+                let destination = self.texture(handles, texture)?;
+                if place != [0; PLACE_FIELDS] || extent != destination.extent {
                     return Err(later("copy_texture_region"));
+                }
+                // The rows read stay inside the range the tape declares: each as long as a row
+                // of the texture, the last one tight.
+                let row = u64::from(extent[0]) * destination.format.texel_bytes();
+                let needed = u64::from(extent[1].saturating_sub(1))
+                    .saturating_mul(u64::from(row_bytes))
+                    .saturating_add(row);
+                if u64::from(row_bytes) < row || bytes < needed {
+                    return Err(OUTSIDE);
                 }
                 let copy = bridge::BufferToTexture {
                     source: self.buffer(handles, rows)?,
                     source_offset: offset,
                     bytes_per_row: u64::from(row_bytes),
-                    destination,
+                    destination: destination.slot,
                 };
                 batch
                     .copy_buffer_to_texture(&self.bridge, &copy)
@@ -405,13 +582,13 @@ impl MetalDevice {
                 if counts >> u16::BITS != 0 {
                     return Err(later("depth_attachment"));
                 }
+                // Every attachment checked first, on a copy of the words: nothing is cleared
+                // for a pass refused.
+                self.attachments(handles, words, colours)?;
                 for _ in 0..colours {
-                    let ((target, place), load, _stored) = words.attachment().ok_or(OUTSIDE)?;
-                    let (slot, _, _) = self.texture(handles, target)?;
-                    if place != [0; 4] {
-                        return Err(later("attachment_place"));
-                    }
+                    let ((target, _), load, _) = words.attachment().ok_or(OUTSIDE)?;
                     if let LoadAction::Clear(colour) = load {
+                        let slot = self.texture(handles, target)?.slot;
                         batch
                             .clear(&self.bridge, slot, colour.map(f64::from))
                             .map_err(skip)?;
@@ -419,41 +596,7 @@ impl MetalDevice {
                 }
                 Ok(())
             }
-            Opcode::ReadBack => {
-                let ring = ReadRingId::new(words.word(), words.word());
-                let index = words.word();
-                let ring = self
-                    .rings
-                    .find(ring)
-                    .map_err(|error| (SkipReason::StaleHandle, error))?;
-                let slot = self
-                    .bridge
-                    .readback_slot_in(ring, widen(index))
-                    .map_err(skip)?;
-                let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
-                    ReadKind::Buffer => {
-                        let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
-                        bridge::ReadSource::Buffer {
-                            buffer: self.buffer(handles, buffer)?,
-                            offset,
-                            bytes,
-                        }
-                    }
-                    ReadKind::Texture => {
-                        let (texture, place) = words.region().ok_or(OUTSIDE)?;
-                        let extent = [words.word(), words.word()];
-                        let _format = words.word();
-                        let row_bytes = words.wide();
-                        let (slot, whole, format) = self.texture(handles, texture)?;
-                        let tight = u64::from(whole[0]) * format.texel_bytes();
-                        if place != [0; 4] || extent != whole || row_bytes != tight {
-                            return Err(later("read_back_texture_region"));
-                        }
-                        bridge::ReadSource::Texture { texture: slot }
-                    }
-                };
-                batch.read_back(&self.bridge, from, slot).map_err(skip)
-            }
+            Opcode::ReadBack => self.read_back(handles, words, batch),
             Opcode::SetPipeline
             | Opcode::Draw
             | Opcode::DrawIndirect
@@ -518,6 +661,14 @@ impl MetalDevice {
                     reservoir: "background",
                     size: u32::try_from(exhausted.size).unwrap_or(u32::MAX),
                 },
+                // Under Metal 4, a pool past the places of its queue.
+                bridge::BackgroundRefusal::Refused(bridge::BridgeError::TableFull) => {
+                    GpuError::TableFull {
+                        table: "command pools of a native queue",
+                        capacity: self.pools_per_queue.get(),
+                        setting: "gpu.pools.max_per_queue",
+                    }
+                }
                 bridge::BackgroundRefusal::Refused(error) => refusal(error),
             })
             .and_then(|mut pool| {
@@ -674,17 +825,27 @@ impl SubmitBackend for MetalDevice {
             capacity: u32::try_from(self.rings.cells.len()).unwrap_or(u32::MAX),
             setting: "gpu.readback.max_rings",
         })?;
+        // Its rank taken, the ring of the boundary is never refused for its own: a refusal of a
+        // full table is the one of its buffer.
         let made = self
             .bridge
             .create_readback_ring(widen(slots), slot_bytes)
-            .map_err(refusal);
-        let (Ok(ring), Some(cell)) = (made, self.rings.cells.get(widen(rank))) else {
+            .map_err(|error| match error {
+                bridge::BridgeError::TableFull => GpuError::TableFull {
+                    table: "buffers",
+                    capacity: self.sizes.max_buffers,
+                    setting: "gpu.objects.max_buffers",
+                },
+                other => refusal(other),
+            });
+        let (Ok(native), Some(cell)) = (made, self.rings.cells.get(widen(rank))) else {
             let _ = self.rings.free.push(rank);
-            return Err(made
-                .err()
-                .unwrap_or(GpuError::OutOfBounds { what: "a ring" }));
+            return Err(made.err().unwrap_or(STALE_RING));
         };
-        cell.ring.store(Some(Arc::new(ring)));
+        cell.ring.store(Some(Arc::new(HeldRing {
+            native,
+            asked: (0..slots).map(|_| AtomicBool::new(false)).collect(),
+        })));
         Ok(ReadRingId::new(
             rank,
             cell.generation.load(Ordering::Acquire),
@@ -692,15 +853,16 @@ impl SubmitBackend for MetalDevice {
     }
 
     fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
-        let native = self.rings.find(ring)?;
+        let native = held(&self.rings.find(ring)?)?.native;
+        // Of two releases of one ring, the boundary takes one.
         self.bridge.release_readback_ring(native).map_err(refusal)?;
         if let Some(cell) = self.rings.cells.get(widen(ring.rank())) {
             cell.ring.store(None);
             cell.generation.fetch_add(1, Ordering::Release);
-            let _ = self.rings.free.push(ring.rank());
         }
-        // Its places hold every ring: the push never fails.
-        let _ = self.rings.pending.push(native.buffer_slot());
+        // Its rank stays taken until its buffer is given back: the places of the queue hold
+        // every rank, so the push never fails.
+        let _ = self.rings.pending.push((ring.rank(), native.buffer_slot()));
         Ok(())
     }
 
@@ -710,27 +872,44 @@ impl SubmitBackend for MetalDevice {
         slot: u32,
         read: &mut dyn FnMut(&[u8]),
     ) -> Result<SlotRead, GpuError> {
-        let native = self.rings.find(ring)?;
-        let slot = self
+        let found = self.rings.find(ring)?;
+        let held = held(&found)?;
+        let native = self
             .bridge
-            .readback_slot_in(native, widen(slot))
+            .readback_slot_in(held.native, widen(slot))
             .map_err(refusal)?;
-        match self.bridge.try_take(slot).map_err(refusal)? {
-            bridge::ReadOutcome::Ready(mapped) => {
+        match self.bridge.try_take(native) {
+            Ok(bridge::ReadOutcome::Ready(mapped)) => {
+                // Taken off while the slot is borrowed: no writer asks it again before the
+                // borrow ends.
+                held.take_mark(slot);
                 read(mapped.bytes());
                 Ok(SlotRead::Read)
             }
-            bridge::ReadOutcome::NotYet => Ok(SlotRead::NotYet),
+            Ok(bridge::ReadOutcome::NotYet) => Ok(SlotRead::NotYet),
+            Err(bridge::BridgeError::ReadbackNotRequested) if held.take_mark(slot) => {
+                Ok(SlotRead::Unwritten)
+            }
+            Err(error) => Err(refusal(error)),
         }
     }
 
     fn abandon_slot(&self, ring: ReadRingId, slot: u32) -> Result<(), GpuError> {
-        let native = self.rings.find(ring)?;
-        let slot = self
+        let found = self.rings.find(ring)?;
+        let held = held(&found)?;
+        let native = self
             .bridge
-            .readback_slot_in(native, widen(slot))
+            .readback_slot_in(held.native, widen(slot))
             .map_err(refusal)?;
-        self.bridge.abandon(slot).map_err(refusal)
+        match self.bridge.abandon(native) {
+            Ok(()) => {
+                held.take_mark(slot);
+                Ok(())
+            }
+            // A slot free whose mark is set was never written: given up, once.
+            Err(bridge::BridgeError::ReadbackNotRequested) if held.take_mark(slot) => Ok(()),
+            Err(error) => Err(refusal(error)),
+        }
     }
 }
 
@@ -835,9 +1014,10 @@ impl MetalDevice {
                 Err(GpuError::QueueBusy)
             }
             Err(error) => {
+                let refused = self.wait_refusal(error, &scratch.waits);
                 self.throw_away(scratch);
                 let _ = batches.drain();
-                Err(refusal(error))
+                Err(refused)
             }
         }
     }
