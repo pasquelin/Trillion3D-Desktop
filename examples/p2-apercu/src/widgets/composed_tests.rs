@@ -2233,6 +2233,134 @@ fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_al
     choice.draw_surface(&mut canvas, (&text, &look), &none, "", (2, 2));
 }
 
+/// A choice of `models` opened by the keys under the control of `model_places`, and the size of
+/// its surface.
+fn opened_models(look: &Look, text: &Text, models: &Studio) -> (ModelChoice, (i64, i64)) {
+    let (rect, _) = model_places(look);
+    let mut choice = ModelChoice::new(64);
+    let down = Event::Key(Key::Down, NONE);
+    choice.event_field(down, (text, look), (rect, models), (0, 0));
+    let size = model_size(&choice, look, rect, models);
+    (choice, size)
+}
+
+#[test]
+fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    // The thumb, at the end of the list, at its top.
+    let thumb = (
+        (size.0 - look.menu_padding - look.scroll_room / 2) as f32,
+        line(0).1,
+    );
+    play(Event::Move(line(1), NONE));
+    play(Event::Down(thumb, NONE));
+    play(Event::Move(line(2), NONE));
+    assert_eq!(play(Event::Up(line(2), NONE)), ModelIntent::None);
+    assert!(choice.is_open());
+}
+
+#[test]
+fn a_press_in_the_search_or_the_margin_released_over_a_line_chooses_nothing_nor_does_its_wheel_close()
+ {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(0);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let pad = look.menu_padding;
+    let in_search = ((pad + 20) as f32, (pad + look.control / 2) as f32);
+    let in_margin = ((size.0 - 1) as f32, (pad / 2) as f32);
+    for from in [in_search, in_margin] {
+        let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+        play(Event::Down(from, NONE));
+        play(Event::Move(line(1), NONE));
+        assert_eq!(play(Event::Up(line(1), NONE)), ModelIntent::None);
+        assert!(choice.is_open(), "{from:?}");
+    }
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    assert_eq!(play(Event::Wheel(in_search, 40.0)), ModelIntent::None);
+    assert!(choice.is_open(), "the wheel over the search keeps the list");
+    // A click on a line still takes it.
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    play(Event::Down(line(1), NONE));
+    assert_eq!(play(Event::Up(line(1), NONE)), ModelIntent::Chosen(1));
+}
+
+#[test]
+fn page_down_by_the_keys_alone_moves_a_page_and_a_search_takes_the_list_back_to_its_top() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let key = |key| Event::Key(key, NONE);
+    let play = |choice: &mut ModelChoice, event| {
+        choice.event_field(event, (&text, &look), (rect, &models), size)
+    };
+    play(&mut choice, key(Key::PageDown));
+    let ModelIntent::Chosen(paged) = play(&mut choice, key(Key::Enter)) else {
+        panic!("a model lit by Page Down");
+    };
+    let page = usize::try_from(look.flyout_height / look.tile_row).unwrap_or(0);
+    assert!(
+        paged > 0 && paged <= page,
+        "a page down, not the last: {paged}"
+    );
+    // Scrolled far and a line lit, then a search: back at the top, nothing lit.
+    play(&mut choice, key(Key::Down));
+    let rows = (300 * look.tile_row) as f32;
+    choice.event_surface(Event::Wheel(line(0), rows), (&text, &look), &models, size);
+    play(&mut choice, key(Key::Down));
+    play(&mut choice, Event::Text("a"));
+    assert_eq!(
+        play(&mut choice, key(Key::Enter)),
+        ModelIntent::None,
+        "nothing lit"
+    );
+    // Drawn as a list opened and searched at once: from its top.
+    let (mut fresh, _) = opened_models(&look, &text, &models);
+    play(&mut fresh, Event::Text("a"));
+    let drawn = |choice: &mut ModelChoice| {
+        let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+        choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+        (0..size.1)
+            .map(|y| list.pixel(size.0 / 3, y))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        drawn(&mut choice) == drawn(&mut fresh),
+        "scrolled back to the top"
+    );
+}
+
+#[test]
+fn the_bar_of_the_models_shows_after_the_wheel_hides_at_its_clock_and_lines_never_cover_the_edge() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let half = (look.tile_row / 2) as f32;
+    choice.event_surface(Event::Wheel(line(0), half), (&text, &look), &models, size);
+    assert!(choice.lingers(), "the bar shows after the wheel");
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    // Scrolled by half a line, the last line seen is cut at the margin: the edge stays whole.
+    let bottom = size.1 - 1;
+    for x in [size.0 / 4, size.0 / 2] {
+        assert_eq!(list.pixel(x, bottom), Some(look.border), "the edge at {x}");
+        assert_eq!(
+            list.pixel(x, bottom - 1),
+            Some(look.surface),
+            "the margin at {x}"
+        );
+    }
+    let late = Event::Tick(look.scroll_linger * 10);
+    choice.event_surface(late, (&text, &look), &models, size);
+    assert!(!choice.lingers(), "hidden at its clock");
+}
+
 #[test]
 fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
     let (look, text) = (Look::chart(1.0), text(1.0));

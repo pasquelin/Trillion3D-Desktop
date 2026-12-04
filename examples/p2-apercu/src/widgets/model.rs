@@ -10,11 +10,11 @@ use std::cell::Ref;
 
 use super::empty::Align;
 use super::found::{Finds, holds};
-use super::menu::{Lines, Menu, MenuEntry, MenuItem};
+use super::menu::{Lines, Menu, MenuEntry, MenuItem, Pictures};
 use super::surface::{Closes, Side, Surface};
 use super::tile::draw_picture_line;
 use super::{ButtonState, Event, FieldKind, Intent, Key, Look, Rect, TextField, TileSpec, paint};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::Text;
 
@@ -68,22 +68,48 @@ impl<M: Models + ?Sized> Lines for Listed<'_, M> {
     }
 
     fn entry(&self, place: usize) -> MenuEntry<'_> {
-        let Some(index) = self.source(place) else {
-            return MenuEntry::Separator;
-        };
-        let model = self.models.model(index);
-        let refusal = self.models.refusal(index);
-        MenuEntry::Item(MenuItem {
-            icon: Some((model.kind.0, Some(model.kind.1))),
-            disabled: refusal.is_some(),
-            sentence: refusal.unwrap_or(model.sentence),
-            ..MenuItem::new(model.title)
-        })
+        match self.source(place) {
+            Some(index) => MenuEntry::Item(self.line(index).0),
+            None => MenuEntry::Separator,
+        }
     }
 
     fn pictured(&self) -> bool {
         true
     }
+}
+
+impl<M: Models + ?Sized> Listed<'_, M> {
+    /// The line of the model at `index` among all, and its picture: its name over where it runs,
+    /// or greyed over why it cannot be chosen; the model read once.
+    fn line(&self, index: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
+        let model = self.models.model(index);
+        let refusal = self.models.refusal(index);
+        let item = MenuItem {
+            disabled: refusal.is_some(),
+            sentence: refusal.unwrap_or(model.sentence),
+            ..MenuItem::new(model.title)
+        };
+        (item, model.kind)
+    }
+}
+
+impl<M: Models + ?Sized> Pictures for Listed<'_, M> {
+    /// Read for a line below the count: the model at `place` among those found.
+    fn picture_line(&self, place: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
+        self.line(self.source(place).unwrap_or(place))
+    }
+}
+
+/// Where the press under way on the open list went down: what it ends on is given to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pressed {
+    /// On the search.
+    Search,
+    /// On the list (its lines, its bar).
+    List,
+    /// In the margin of the frame: its release does nothing.
+    Margin,
 }
 
 /// The state of the choice of a model, kept by the caller.
@@ -97,6 +123,8 @@ pub(crate) struct ModelChoice {
     search: TextField,
     /// The models found by the search.
     finds: Finds,
+    /// Where the press under way on the open list went down, if one is under way.
+    pressed: Option<Pressed>,
 }
 
 impl ModelChoice {
@@ -107,6 +135,7 @@ impl ModelChoice {
             list: Menu::barred(),
             search: TextField::new(FieldKind::Search, "", capacity),
             finds: Finds::default(),
+            pressed: None,
         }
     }
 
@@ -206,6 +235,7 @@ impl ModelChoice {
     /// Closes the list and clears its search.
     fn close(&mut self) {
         self.list.close();
+        self.pressed = None;
         // Emptied even while it is edited: the next opening starts from every model.
         self.search.replace("");
     }
@@ -301,7 +331,9 @@ impl ModelChoice {
     }
 
     /// Takes `event` for the open list whose frame, search and list are `parts`: the keys that
-    /// walk and choose go to the list, the pointer on the list to it, the rest to the search.
+    /// walk and choose go to the list, the rest of the keys and the text to the search; a press
+    /// goes to what it went down on, and so do its moves and its release; the wheel goes to the
+    /// list only over it; a move with no press lights both (the button of the search, a line).
     fn play<M: Models + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -309,41 +341,65 @@ impl ModelChoice {
         models: &M,
         (frame, search, list): (Rect, Rect, Rect),
     ) -> ModelIntent {
-        match event {
+        let (to_search, to_list) = match event {
             Event::Key(Key::Escape, _) => {
                 self.close();
                 return ModelIntent::Closed;
             }
-            // Tab, or a press in the margin of the frame, would validate the search and leave
-            // the typing nowhere while the list stays open: the search keeps the keys.
+            // Tab would validate the search and leave the typing nowhere while the list stays
+            // open: the search keeps the keys.
             Event::Key(Key::Tab, _) => return ModelIntent::None,
+            Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _) => {
+                (false, true)
+            }
+            Event::Key(..) | Event::Text(_) | Event::FocusLost => (true, false),
             Event::Down(point, _) if !frame.contains(point) => {
                 self.close();
                 return ModelIntent::Closed;
             }
-            Event::Down(point, _) if search.contains(point) => {}
-            Event::Down(point, _) if !list.contains(point) => return ModelIntent::None,
-            Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _)
-            | Event::Down(..)
-            | Event::Move(..)
-            | Event::Up(..)
-            | Event::Wheel(..)
-            | Event::Tick(_) => {
-                let listed = Self::listed(&self.finds, self.search.text(), models);
-                let intent = if matches!(event, Event::Key(..)) {
-                    self.list.event_opener(event, &listed)
+            Event::Down(point, _) => {
+                let pressed = if search.contains(point) {
+                    Pressed::Search
+                } else if list.contains(point) {
+                    Pressed::List
                 } else {
-                    self.list.event_framed(event, look, &listed, list)
+                    Pressed::Margin
                 };
-                drop(listed);
-                return self.meant(intent, models);
+                self.pressed = Some(pressed);
+                (pressed == Pressed::Search, pressed == Pressed::List)
             }
-            _ => {}
+            Event::Move(..) => match self.pressed {
+                Some(pressed) => (pressed == Pressed::Search, pressed == Pressed::List),
+                None => (true, true),
+            },
+            Event::Up(..) => match self.pressed.take() {
+                Some(pressed) => (pressed == Pressed::Search, pressed == Pressed::List),
+                None => (false, false),
+            },
+            Event::Wheel(point, _) => (false, list.contains(point)),
+            Event::Tick(_) => (false, true),
+            _ => (false, false),
+        };
+        let mut meant = ModelIntent::None;
+        if to_list {
+            let listed = Self::listed(&self.finds, self.search.text(), models);
+            let intent = if let Event::Key(..) = event {
+                // The lines a page moves by, measured before a key that no pointer measured.
+                self.list.fit_page(look, &listed, list);
+                self.list.event_opener(event, &listed)
+            } else {
+                self.list.event_framed(event, look, &listed, list)
+            };
+            drop(listed);
+            meant = self.meant(intent, models);
         }
-        if self.search.event(event, search, look, text) == Intent::Edited {
+        if to_search
+            && self.list.is_open()
+            && self.search.event(event, search, look, text) == Intent::Edited
+        {
             self.list.back_to_top();
         }
-        ModelIntent::None
+        meant
     }
 
     /// The height of the control: its picture as high as a control, the space of a line of a list
@@ -392,6 +448,6 @@ impl ModelChoice {
         paint::surface_frame(canvas, look, frame);
         self.search.draw(canvas, text, look, search, placeholder);
         let listed = Self::listed(&self.finds, self.search.text(), models);
-        self.list.draw_framed(canvas, (text, look), &listed, list);
+        self.list.draw_pictures(canvas, (text, look), &listed, list);
     }
 }
