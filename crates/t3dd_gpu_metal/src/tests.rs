@@ -844,29 +844,43 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     let native = metal
         .native_queue(card.device.queues().native(QueueRole::Main))
         .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
+    let other = metal
+        .queues
+        .iter()
+        .copied()
+        .find(|queue| *queue != native)
+        .unwrap_or_else(|| panic!("a second native queue"));
     let submitted = metal.bridge.submitted(native);
+    let other_submitted = metal.bridge.submitted(other);
     assert!(submitted > 0, "a value is submitted");
-    let wait = |value| bridge::NativeWait {
-        queue: native,
-        value,
-    };
-    // Of two waits past the queue, the one furthest past it is said, wherever it stands.
-    let furthest = submitted + 2;
+    let wait = |queue, value| bridge::NativeWait { queue, value };
+    // Of the waits past their queues, on two queues, the one furthest past its own is said,
+    // though it stands between the two others.
+    let furthest = other_submitted + 3;
+    let near = submitted + 2;
     assert_eq!(
         metal.wait_refusal(
             bridge::BridgeError::WaitNotSubmitted,
-            &[wait(submitted), wait(submitted + 1), wait(furthest)],
+            &[
+                wait(native, submitted + 1),
+                wait(other, furthest),
+                wait(native, near),
+            ],
         ),
         GpuError::WaitNotSubmitted {
             value: furthest,
-            submitted,
+            submitted: other_submitted,
         }
     );
     // Submitted between the refusal of the boundary and the reading of its queue: no wait read
-    // is the cause, none is named.
-    assert_eq!(
-        metal.wait_refusal(bridge::BridgeError::WaitNotSubmitted, &[wait(submitted)]),
-        crate::device::refusal(bridge::BridgeError::WaitNotSubmitted)
+    // is the cause, none is named, and no value is said.
+    let refused = metal.wait_refusal(
+        bridge::BridgeError::WaitNotSubmitted,
+        &[wait(native, submitted), wait(other, other_submitted)],
+    );
+    assert!(
+        matches!(refused, GpuError::InvalidDescription { .. }),
+        "{refused:?}"
     );
 }
 

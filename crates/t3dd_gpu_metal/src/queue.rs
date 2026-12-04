@@ -36,7 +36,8 @@ impl MetalDevice {
     /// The refusal of the layer for a refusal of the boundary on a call that waited for `waits`:
     /// a wait not submitted says the one of them furthest past the last value submitted on its
     /// queue, and that value. Submitted on another thread since the refusal, none is past it any
-    /// more: no wait is named, since none read is the cause.
+    /// more: no wait is named, since none read is the cause, and no value is said
+    /// (`gpu.invalid_description`).
     pub(crate) fn wait_refusal(
         &self,
         error: bridge::BridgeError,

@@ -214,9 +214,9 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ReadbackAbandoned => GpuError::ReadbackAbandoned,
         B::QueueBusy => GpuError::QueueBusy,
         B::UnknownQueue => GpuError::UnknownQueue { queue: u32::MAX },
-        B::WaitNotSubmitted => GpuError::WaitNotSubmitted {
-            value: 0,
-            submitted: 0,
+        // Without the waits of the call, no value is known: the refusal names none.
+        B::WaitNotSubmitted => GpuError::InvalidDescription {
+            reason: "a wait for a value its queue had not submitted when the call was made",
         },
         B::AdapterNotFound => GpuError::NativeRefused {
             object: "an adapter no longer listed",
