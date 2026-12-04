@@ -232,7 +232,8 @@ fn ask_local_git_variables() -> Result<Vec<String>, String> {
 /// A git command that acts on the repository of `folder` and on no other: none of the
 /// variables local to a repository, which would point it elsewhere, and no optional lock (it
 /// never takes `index.lock` nor rewrites the index, so another session's `git add` there is
-/// not disturbed). The one way this package, its binary and its tests run git.
+/// not disturbed). The one way this package, its binary and its tests run git, apart from the
+/// query that names those variables, which needs no repository.
 pub fn git_command(folder: &Path) -> Result<Command, CheckError> {
     let mut command = Command::new(GIT_PROGRAM);
     for variable in local_git_variables()? {
