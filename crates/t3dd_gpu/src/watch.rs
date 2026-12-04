@@ -58,7 +58,7 @@ fn delay_of(millis: &AtomicU32) -> NanoDuration {
 }
 
 /// `duration` in nanoseconds, `u64::MAX` past what they hold.
-fn nanos_of(duration: Duration) -> u64 {
+pub(crate) fn nanos_of(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 

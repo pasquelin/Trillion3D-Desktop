@@ -3,6 +3,7 @@
 //! few bytes, whose footprint the suite compares with the reference's.
 
 use core::num::NonZeroU32;
+use std::time::Instant;
 
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 
@@ -21,6 +22,7 @@ use crate::tape::cut::Layout;
 use crate::tape::format::{
     ColorAttachment, EXTENT_AXES, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
+use crate::watch::nanos_of;
 
 /// Fixed (format): the side of the surfaces and outputs of the cases, in pixels.
 const SIDE: u32 = 8;
@@ -32,8 +34,6 @@ const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 const CLEAR_COLOUR: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// Fixed (format): the images of a chain a case asks.
 const CHAIN_IMAGES: u32 = 3;
-/// Fixed (format): a delay of acquisition long enough for any layer of an API.
-const ACQUIRE_WAIT: NanoDuration = NanoDuration(1_000_000_000);
 /// Fixed (format): the presents of the case of the times.
 const PRESENTS: u64 = 4;
 
@@ -93,10 +93,11 @@ fn output(
     Ok(target)
 }
 
-/// An image acquired by `surface`.
+/// An image acquired by `surface`, waited for at most until the deadline of the case.
 fn acquired(stage: &Stage<'_>, surface: &mut GpuSurface) -> Result<SurfaceImage, CaseFailure> {
+    let left = stage.deadline.saturating_duration_since(Instant::now());
     surface
-        .acquire(stage.device, ACQUIRE_WAIT)
+        .acquire(stage.device, NanoDuration(nanos_of(left)))
         .map_err(|error| CaseFailure::refused("an image is acquired", error))?
         .ok_or(CaseFailure::because("an image is free"))
 }
