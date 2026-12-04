@@ -191,7 +191,9 @@ impl ParticipantMask {
         }
     }
 
-    /// Takes one participant out of the set, the first found from `start`; the one taken.
+    /// Takes one participant out of the set: the lowest set bit of the first word with bits,
+    /// from the word of `start` and wrapping, wherever `start` falls in its word; the one
+    /// taken.
     #[inline]
     pub(crate) fn take_one(&self, start: usize) -> Option<usize> {
         let mut at = self.first_word(start);
