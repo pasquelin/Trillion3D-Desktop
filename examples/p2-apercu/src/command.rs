@@ -2739,11 +2739,13 @@ impl Shortcuts {
     /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
     /// or Control, which make another shortcut. A shortcut of the flight holds a key alone
     /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
-    /// is another sign, never the one given: with Option held, a letter given is not heard, only
-    /// the keys by default, at their places.
+    /// may be another sign than the key's (on a Mac), never the one given: with Option held, a
+    /// letter is heard only when the key read with no key held (`unheld`, where the system tells
+    /// it: [`crate::input::plain_key`]) is that letter; else only the keys by default, at their
+    /// places.
     pub(crate) fn way_of(
         &self,
-        logical: &Key,
+        (logical, unheld): (&Key, Option<&Key>),
         physical: PhysicalKey,
         modifiers: ModifiersState,
     ) -> Option<Way> {
@@ -2751,9 +2753,12 @@ impl Shortcuts {
             return None;
         }
         let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
+        let unheld = unheld.and_then(|key| pressed(key, ModifiersState::empty()));
         let pressed = pressed(logical, plain)
             .filter(|(key, _)| {
-                !(modifiers.alt_key() && matches!(key, crate::widgets::Key::Letter(_)))
+                !modifiers.alt_key()
+                    || !matches!(key, crate::widgets::Key::Letter(_))
+                    || unheld.is_some_and(|(unheld, _)| unheld == *key)
             })
             .map(|(key, mods)| (key, mods.with_shift(false)));
         let flies = |action: Action| action.context() == KeyContext::Flight;
@@ -3787,7 +3792,7 @@ mod tests {
             ModifiersState::SHIFT,
         ] {
             assert_eq!(
-                session.shortcuts.way_of(&up, up_place, held),
+                session.shortcuts.way_of((&up, Some(&up)), up_place, held),
                 Some(Way::Back),
                 "{held:?}"
             );
@@ -5741,10 +5746,12 @@ mod capture_tests {
         assert_eq!(read.places(back), [Held::Default; SLOTS]);
     }
 
-    /// A letter given to a way of the flight is not heard with Option held, which types another
-    /// sign with it: never another way; the keys by default fly at their places.
+    /// A letter given to a way of the flight is not heard with Option held where it types another
+    /// sign with it (a Mac): never another way; the keys by default fly at their places. Where
+    /// Alt types the letter itself (Windows, Linux), it is heard; where the system does not say
+    /// the key under Alt, it is not.
     #[test]
-    fn a_letter_given_to_the_flight_is_not_heard_with_option_held() {
+    fn a_letter_given_to_the_flight_is_heard_with_option_held_only_where_it_types_that_letter() {
         use crate::navigation::Way;
         let mut shortcuts = Shortcuts::new();
         let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
@@ -5753,22 +5760,29 @@ mod capture_tests {
         assert!(shortcuts.set(left, 0, Held::Given(Some(letter('a')))));
         // Option and A type å on a Mac.
         let option_a = Logical::Character("å".into());
-        let a_place = PhysicalKey::Code(KeyCode::KeyA);
-        assert_eq!(
-            shortcuts.way_of(&option_a, a_place, ModifiersState::ALT),
-            None
-        );
         let a = Logical::Character("a".into());
+        let a_place = PhysicalKey::Code(KeyCode::KeyA);
+        let alt = ModifiersState::ALT;
+        assert_eq!(shortcuts.way_of((&option_a, Some(&a)), a_place, alt), None);
+        let none = ModifiersState::empty();
         assert_eq!(
-            shortcuts.way_of(&a, a_place, ModifiersState::empty()),
+            shortcuts.way_of((&a, Some(&a)), a_place, none),
             Some(Way::Left)
         );
         let w = Logical::Character("∑".into());
+        let w_plain = Logical::Character("w".into());
         let w_place = PhysicalKey::Code(KeyCode::KeyW);
         assert_eq!(
-            shortcuts.way_of(&w, w_place, ModifiersState::ALT),
+            shortcuts.way_of((&w, Some(&w_plain)), w_place, alt),
             Some(Way::Forward)
         );
+        // Alt and A type a on Windows and Linux: the letter given flies.
+        assert_eq!(
+            shortcuts.way_of((&a, Some(&a)), a_place, alt),
+            Some(Way::Left)
+        );
+        // The key under Alt unknown: the letter is not heard.
+        assert_eq!(shortcuts.way_of((&a, None), a_place, alt), None);
     }
 
     /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
@@ -5779,12 +5793,11 @@ mod capture_tests {
     fn the_keys_of_the_flight_are_shortcuts_heard_without_command_nor_control() {
         use crate::navigation::Way;
         let mut shortcuts = Shortcuts::new();
-        let w = (
-            Logical::Character("w".into()),
-            PhysicalKey::Code(KeyCode::KeyW),
-        );
+        let w_key = Logical::Character("w".into());
+        let up_key = Logical::Named(NamedKey::ArrowUp);
+        let w = ((&w_key, Some(&w_key)), PhysicalKey::Code(KeyCode::KeyW));
         let up = (
-            Logical::Named(NamedKey::ArrowUp),
+            (&up_key, Some(&up_key)),
             PhysicalKey::Code(KeyCode::ArrowUp),
         );
         let none = ModifiersState::empty();
@@ -5798,26 +5811,27 @@ mod capture_tests {
             ]
         );
         for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
-            assert_eq!(shortcuts.way_of(&w.0, w.1, held), Some(Way::Forward));
-            assert_eq!(shortcuts.way_of(&up.0, up.1, held), Some(Way::Forward));
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), Some(Way::Forward));
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), Some(Way::Forward));
         }
         for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
-            assert_eq!(shortcuts.way_of(&w.0, w.1, held), None, "{held:?}");
-            assert_eq!(shortcuts.way_of(&up.0, up.1, held), None, "{held:?}");
+            assert_eq!(shortcuts.way_of(w.0, w.1, held), None, "{held:?}");
+            assert_eq!(shortcuts.way_of(up.0, up.1, held), None, "{held:?}");
         }
-        assert_eq!(shortcuts.action_of(&w.0, w.1, none), None, "no command");
+        assert_eq!(shortcuts.action_of(&w_key, w.1, none), None, "no command");
         // I given to the flight forward: I flies, Shift held too; W no more.
         let Some(i) = crate::widgets::single_key("i") else {
             panic!("i is one key");
         };
         assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
         let capital = Logical::Character("I".into());
+        let small = Logical::Character("i".into());
         let i_place = PhysicalKey::Code(KeyCode::KeyI);
         assert_eq!(
-            shortcuts.way_of(&capital, i_place, ModifiersState::SHIFT),
+            shortcuts.way_of((&capital, Some(&small)), i_place, ModifiersState::SHIFT),
             Some(Way::Forward)
         );
-        assert_eq!(shortcuts.way_of(&w.0, w.1, none), None);
+        assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
         // S given to the tool that moves: the flight keeps it.
         let Some(s) = crate::widgets::single_key("s") else {
             panic!("s is one key");
@@ -5827,7 +5841,10 @@ mod capture_tests {
             Logical::Character("s".into()),
             PhysicalKey::Code(KeyCode::KeyS),
         );
-        assert_eq!(shortcuts.way_of(&s_key.0, s_key.1, none), Some(Way::Back));
+        assert_eq!(
+            shortcuts.way_of((&s_key.0, Some(&s_key.0)), s_key.1, none),
+            Some(Way::Back)
+        );
         assert_eq!(
             shortcuts.action_of(&s_key.0, s_key.1, none),
             Some(Action::ToolMove)

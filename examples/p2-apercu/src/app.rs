@@ -6313,9 +6313,27 @@ impl App {
         Ok(())
     }
 
-    /// A key pressed: the command that has it plays (see the keys of `command.rs`); Escape
-    /// closes an open menu first.
-    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
+    /// The key of `event` pressed, given to `to` ([`Self::key`]), with the key it is read with no
+    /// key held where the system tells it ([`input::plain_key`]).
+    fn key_event(&mut self, event: &KeyEvent, to: KeysTo) {
+        let unheld = input::plain_key(event);
+        self.key(
+            (&event.logical_key, unheld.as_ref()),
+            event.physical_key,
+            event.text.as_deref(),
+            to,
+        );
+    }
+
+    /// A key pressed (`logical`, and `unheld`, the key read with no key held if known): the
+    /// command that has it plays (see the keys of `command.rs`); Escape closes an open menu first.
+    fn key(
+        &mut self,
+        (logical, unheld): (&Key, Option<&Key>),
+        physical: PhysicalKey,
+        typed: Option<&str>,
+        to: KeysTo,
+    ) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -6329,7 +6347,7 @@ impl App {
                     running
                         .session
                         .shortcuts
-                        .way_of(logical, physical, running.modifiers)
+                        .way_of((logical, unheld), physical, running.modifiers)
                 && running.flight.key_down(way, code, Instant::now())
             {
                 running.woken = true;
@@ -7025,19 +7043,9 @@ impl App {
                 ..
             } => self.through(panel, App::right_button),
             WindowEvent::MouseWheel { delta, .. } => self.through(panel, |app| app.wheel(delta)),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.through(panel, |app| {
-                app.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main);
-            }),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.through(panel, |app| app.key_event(&event, KeysTo::Main));
+            }
             _ => {}
         }
     }
@@ -7093,22 +7101,9 @@ impl App {
             // Closed by the system's button: as by Escape, a question first when a value waits.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.key(
-                &logical_key,
-                physical_key,
-                text.as_deref(),
-                KeysTo::Settings,
-            ),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key_event(&event, KeysTo::Settings);
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let point = input::cursor_in_image(position);
                 if let Some(pane) = running.settings_pane.as_mut() {
@@ -7834,7 +7829,7 @@ impl App {
                 self.point_at(Target::Away)?;
                 self.view_button(ViewButton::Right, ElementState::Pressed);
                 self.key(
-                    &Key::Unidentified(NativeKey::Unidentified),
+                    (&Key::Unidentified(NativeKey::Unidentified), None),
                     PhysicalKey::Code(code),
                     None,
                     KeysTo::Main,
@@ -7963,7 +7958,7 @@ impl App {
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
-                    &Key::Named(winit::keyboard::NamedKey::Enter),
+                    (&Key::Named(winit::keyboard::NamedKey::Enter), None),
                     PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
                     None,
                     KeysTo::Main,
@@ -8289,7 +8284,12 @@ impl App {
                     Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
                     _ => KeysTo::Main,
                 };
-                self.key(&logical, PhysicalKey::Code(code), None, to);
+                self.key(
+                    (&logical, Some(&logical)),
+                    PhysicalKey::Code(code),
+                    None,
+                    to,
+                );
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -8510,7 +8510,7 @@ impl App {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
         self.key(
-            &Key::Named(leave.0),
+            (&Key::Named(leave.0), None),
             PhysicalKey::Code(leave.1),
             None,
             KeysTo::Main,
@@ -9400,17 +9400,9 @@ impl ApplicationHandler<Wake> for App {
                     running.modifiers = modifiers.state();
                 }
             }
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key,
-                        physical_key,
-                        text,
-                        ..
-                    },
-                ..
-            } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key_event(&event, KeysTo::Main);
+            }
             // A key let go: the flight of the camera stops going its way.
             WindowEvent::KeyboardInput {
                 event:
@@ -10226,11 +10218,7 @@ fn restore_shortcuts(
     for (combination, action, why) in left_out {
         let keys = command::combination_words(combination);
         log.noted(
-            [
-                why.text(language),
-                &keys,
-                action.label().text(language),
-            ],
+            [why.text(language), &keys, action.label().text(language)],
             (command::LogLevel::Warning, command::LogTopic::Shell),
         );
     }
