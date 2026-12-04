@@ -33,7 +33,7 @@ fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<()
     repository_following(&elsewhere, "elsewhere.md")?;
     let binary = std::env::current_exe().map_err(|error| error.to_string())?;
     let output = Command::new(binary)
-        .args(["--exact", PROBE, "--test-threads=1"])
+        .args(["--exact", PROBE])
         .env(PROBED_REPOSITORY, &read)
         .env("GIT_DIR", elsewhere.join(".git"))
         .env("GIT_INDEX_FILE", elsewhere.join(".git").join("index"))
@@ -56,7 +56,7 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         return Ok(());
     };
     let output = conformity_check::git_command(Path::new(&folder))
-        .args(["ls-files"])
+        .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;
     assert!(output.status.success());

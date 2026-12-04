@@ -309,11 +309,9 @@ mod tests {
             .iter()
             .copied()
             .collect();
-        let only_benches: Vec<&str> = benches.difference(&check).copied().collect();
-        let only_check: Vec<&str> = check.difference(&benches).copied().collect();
-        assert!(
-            only_benches.is_empty() && only_check.is_empty(),
-            "missing from the conformity check: {only_benches:?}; missing from the benches: {only_check:?}"
+        assert_eq!(
+            benches, check,
+            "the benches' list, then the conformity check's"
         );
     }
 }
