@@ -336,8 +336,37 @@ pub(crate) fn revealed((top, size): (i64, i64), offset: i64, height: i64) -> i64
 
 #[cfg(test)]
 mod tests {
-    use super::{Look, Rect, ScrollBar, revealed};
+    use super::{Look, Rect, ScrollBar, Scroller, revealed};
     use crate::widgets::{Event, Intent, Mods};
+
+    #[test]
+    fn the_release_of_a_press_on_the_thumb_or_the_track_is_the_bar_s_and_no_other() {
+        let look = Look::chart(1.0);
+        let view = Rect::new(0, 0, 100, 100);
+        let content = 1000;
+        let Some(thumb) = ScrollBar::thumb(&look, view, content as f64, 0.0) else {
+            panic!("a thumb");
+        };
+        let across = (thumb.track.x + thumb.track.w / 2) as f32;
+        let on_thumb = (across, thumb.top + thumb.length / 2.0);
+        let on_track = (across, thumb.top + thumb.length + 10.0);
+        let on_a_line = (20.0, 50.0);
+        for pressed in [on_thumb, on_track] {
+            let mut scroller = Scroller::default();
+            let mut play = |event| scroller.event(event, &look, view, content);
+            assert!(play(Event::Down(pressed, Mods::NONE)), "{pressed:?}");
+            assert!(
+                play(Event::Up(on_a_line, Mods::NONE)),
+                "{pressed:?}: its release"
+            );
+            // The next press and release, on a line, are the line's.
+            assert!(!play(Event::Down(on_a_line, Mods::NONE)));
+            assert!(
+                !play(Event::Up(on_a_line, Mods::NONE)),
+                "{pressed:?}: then no other"
+            );
+        }
+    }
 
     #[test]
     fn a_bar_is_lit_under_the_pointer_only_and_put_out_as_it_leaves_or_the_window_does() {
@@ -525,11 +554,14 @@ pub(crate) struct Scroller {
     exact: f64,
     /// Its bar.
     bar: ScrollBar,
+    /// Whether the press under way went down on the bar (its thumb, or its track beside it).
+    pressed: bool,
 }
 
 impl Scroller {
     /// Takes `event` for the view at `view` showing `content` pixels: whether the bar took it (the
-    /// wheel scrolled it, its thumb moved or is held), when what lies under it must not.
+    /// wheel scrolled it, its thumb moved or is held, a press went down on it, or the release of
+    /// that press), when what lies under it must not.
     pub(crate) fn event(
         &mut self,
         event: Event<'_>,
@@ -544,13 +576,21 @@ impl Scroller {
         } else {
             self.offset as f64
         };
-        if let Intent::Scrolled(place) = self.bar.event(event, look, view, (content as f64, exact))
-        {
-            self.exact = place;
-            self.offset = place.round() as i64;
-            return true;
+        let taken = match self.bar.event(event, look, view, (content as f64, exact)) {
+            Intent::Scrolled(place) => {
+                self.exact = place;
+                self.offset = place.round() as i64;
+                true
+            }
+            _ => self.bar.holds(),
+        };
+        match event {
+            Event::Down(..) => self.pressed = taken,
+            // The release of a press on the bar is the bar's, though it lets the thumb go.
+            Event::Up(..) => return std::mem::take(&mut self.pressed) || taken,
+            _ => {}
         }
-        self.bar.holds()
+        taken
     }
 
     /// Time passed, to `now` on the clock of the caller ([`ScrollBar::tick`]).

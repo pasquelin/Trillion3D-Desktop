@@ -28,6 +28,8 @@ use crate::widgets::{
     FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
     TileSpec, ToolHost, TreeSpec,
 };
+// The one filter of a list by the words typed, which the log of `command.rs` reads from here.
+pub(crate) use crate::widgets::holds;
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2243,9 +2245,12 @@ pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
     let y = head.y + (head.height - control) / 2;
-    let search = paint.p(theme::HEADER_SEARCH).min(right - x);
+    // The width of the search of a bar in a line of title, shrinking to its least, as the bar of a
+    // collection lays it.
+    let (wide, least) = paint.inputs.look.header_search;
+    let search = wide.min(right - x);
     if let Some(place) = crate::ui::search_of(PanelId::Library)
-        && search >= paint.p(theme::COLUMN_LEAST)
+        && search >= least
     {
         paint.search(Rect::new(x, y, search, control), place);
     }
@@ -3150,20 +3155,6 @@ fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool)
             position.set_held(axis, held);
         }
     }
-}
-
-/// Whether `words` holds `searched`, letters of any case alike; an empty search holds in all.
-pub(crate) fn holds(words: &str, searched: &str) -> bool {
-    if searched.is_empty() {
-        return true;
-    }
-    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
-    words.char_indices().any(|(start, _)| {
-        let mut rest = words[start..].chars();
-        searched
-            .chars()
-            .all(|wanted| rest.next().is_some_and(|got| same(got, wanted)))
-    })
 }
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
@@ -5411,6 +5402,48 @@ mod tests {
         eprintln!("library images (ms): {times:?}");
         let most = times.iter().copied().fold(0.0, f64::max);
         assert!(most < 100.0, "{times:?}");
+    }
+
+    #[test]
+    fn the_search_of_the_library_is_as_wide_as_the_search_of_a_bar_in_a_line_of_title() {
+        let scale = 1.0;
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = crate::canvas::Canvas::with_capacity(1800 * 600);
+        canvas.resize(1800, 600);
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::widgets::Look::chart(scale);
+        let (wide, least) = inputs.look.header_search;
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(error) => panic!("a world: {error}"),
+        };
+        let (_, session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(error) => panic!("the registry: {error}"),
+        };
+        let Some(place) = crate::ui::search_of(PanelId::Library) else {
+            panic!("the library has a search");
+        };
+        let mut search_at = |width: i64| {
+            let mut ui = crate::ui::Ui::new();
+            let mut paint = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale,
+                language: Language::French,
+                ui: &mut ui,
+                inputs: &mut inputs,
+            };
+            library(&mut paint, Rect::new(0, 100, width, 480), &session);
+            ui.rect_of(Hit::Search(place)).map(|rect| rect.width)
+        };
+        assert_eq!(search_at(1800), Some(wide), "wide in a wide band");
+        let narrow = search_at(least + 200);
+        assert!(
+            narrow.is_some_and(|width| width >= least && width < wide),
+            "shrunk to the room: {narrow:?}"
+        );
+        assert_eq!(search_at(least), None, "under its least, none");
     }
 
     #[test]

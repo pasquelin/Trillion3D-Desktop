@@ -967,8 +967,9 @@ fn the_list_of_models_opens_in_a_surface_of_its_own() {
         (pad + look.control + look.gap + look.tile_row + look.tile_row / 2) as f32,
     );
     choice.event_surface(Event::Move(line, NONE), (&text, &look), &Three, size);
+    choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size);
     assert_eq!(
-        choice.event_surface(Event::Down(line, NONE), (&text, &look), &Three, size),
+        choice.event_surface(Event::Up(line, NONE), (&text, &look), &Three, size),
         ModelIntent::Chosen(1)
     );
     // Opened again: Down and Enter in its window choose the first; a press there closes it.

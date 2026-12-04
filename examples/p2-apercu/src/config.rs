@@ -52,10 +52,6 @@ const REPLACED_SHORTCUT: &str = "shortcut.replaced";
 const TEXT_BYTES: usize = 256;
 const SEARCH_BYTES: usize = 64;
 
-/// The room of the search in small letters: a letter in small letters takes at most half again
-/// its bytes, so three times holds it with room to spare.
-const QUERY_BYTES: usize = 3 * SEARCH_BYTES;
-
 /// A page: what names it, on the command line (`--settings`) and in the list, what it is for, the
 /// settings of the engine it shows (by the first segment of their names).
 struct PageDecl {
@@ -228,7 +224,7 @@ struct Row {
     name: Cow<'static, str>,
     title: Cow<'static, str>,
     help: &'static str,
-    /// Its title and name in small letters, for the search.
+    /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
     control: Control,
@@ -352,9 +348,6 @@ pub(crate) struct Config {
     /// was laid out with (a look changed lays it out again).
     layout: Layout,
     laid_for: Option<Look>,
-    /// The words of the search in small letters, in their own room: what the lines are searched
-    /// for.
-    query: String,
     /// The items the view shows, whole or in part, with their rectangles, in their own storage;
     /// and the scroll they were placed at, none once the items or the layout changed.
     visible: Vec<(Item, Rect)>,
@@ -539,7 +532,6 @@ impl Config {
             content: 0.0,
             layout: Layout::default(),
             laid_for: None,
-            query: String::with_capacity(QUERY_BYTES),
             visible: Vec::new(),
             placed: None,
             scroll: ScrollBar::default(),
@@ -710,7 +702,7 @@ impl Config {
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
                 help: row.help.map_or("", |help| help.text(language)),
-                words: format!("{} {}", title.to_lowercase(), row.name),
+                words: format!("{title} {}", row.name),
                 source: Source::Sample(rank),
                 control,
                 staged: None,
@@ -727,7 +719,7 @@ impl Config {
     fn add_specials(&mut self) {
         let language = self.language;
         let mut shown = |page, title: Cow<'static, str>, help: &'static str, control| {
-            let words = title.to_lowercase();
+            let words = title.to_string();
             self.rows.push(Row {
                 page,
                 section: None,
@@ -889,7 +881,7 @@ impl Config {
             self.rows.push(Row {
                 page,
                 section: Some(section),
-                words: name.to_lowercase(),
+                words: name.to_owned(),
                 title: Cow::Owned(name.to_owned()),
                 name: Cow::Owned(name.to_owned()),
                 help,
@@ -981,12 +973,9 @@ impl Config {
     fn show(&mut self, text: &Text, look: &Look) {
         self.items.clear();
         if self.searching() {
-            self.query.clear();
-            for letter in self.search.text().trim().chars() {
-                self.query.extend(letter.to_lowercase());
-            }
+            let searched = self.search.text();
             for (index, row) in self.rows.iter().enumerate() {
-                if row.source != Source::Shown && row.words.contains(self.query.as_str()) {
+                if row.source != Source::Shown && widgets::holds(&row.words, searched) {
                     self.items.push(Item::Row(index));
                 }
             }

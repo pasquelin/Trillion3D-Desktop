@@ -171,6 +171,19 @@ impl ColorField {
         self.open
     }
 
+    /// Whether its value in hexadecimal is being typed.
+    pub(crate) fn is_typing(&self) -> bool {
+        self.hex.is_editing()
+    }
+
+    /// Begins the typing of its value in hexadecimal, all of it selected (the field reached by
+    /// Tab); nothing when it cannot be played or shows its swatch alone.
+    pub(crate) fn start_typing(&mut self) {
+        if !self.disabled && !self.swatch_only {
+            self.hex.start_selected();
+        }
+    }
+
     /// The color when the picker opened: where its one step of undo starts.
     pub(crate) fn before(&self) -> Pixel {
         self.opened_with

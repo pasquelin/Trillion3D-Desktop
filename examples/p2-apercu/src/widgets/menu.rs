@@ -1,7 +1,14 @@
 //! The floating list, written once for every list that opens: the menu under a button, the
-//! submenu, the list of a field that chooses (a select), the menu of a right click at the pointer.
-//! A line may carry the words of its bubble of help, which the host shows once the pointer rests
-//! on it ([`Menu::line_at`]).
+//! submenu, the list of a field that chooses (a select), the list of a file and of a model under
+//! their search, the menu of a right click at the pointer. A line may carry the words of its
+//! bubble of help, which the host shows once the pointer rests on it ([`Menu::line_at`]).
+//!
+//! A list of pictures ([`Lines::pictured`], drawn by [`Menu::draw_pictures`] from the picture of
+//! each line, [`Pictures`]: the models) lays each line as a line with a tile, its picture and two
+//! lines of words, its name over what it is; a line that cannot be chosen is greyed, its second
+//! line saying why. A list whose host keeps the clock of its bar ([`Menu::barred`]) shows a bar of
+//! scrolling as a view that scrolls does; the press and the release on that bar are the bar's.
+//! The lines are cut at the margin of the list, never over its edge.
 //!
 //! Lines the height of a control, each with, from its start, a column of ticks, a column of
 //! glyphs (each column only in a list where a line uses it), its label, its shortcut at the end,
@@ -20,8 +27,10 @@
 //! that opened it never chooses.
 
 use super::empty::Align;
+use super::scroll::Scroller;
 use super::surface::{Closes, Side, Surface};
-use super::{Event, Intent, Key, Look, Rect, paint};
+use super::tile::draw_picture_line;
+use super::{Event, Intent, Key, Look, Rect, TileSpec, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::text::{Cut, Text};
@@ -42,6 +51,8 @@ pub(crate) struct MenuItem<'a> {
     /// What its bubble of help says once the pointer rests on it (what it does, or why it cannot
     /// be played); empty for none.
     pub(crate) tip: &'a str,
+    /// The words under its label in a list of pictures: what it is, or why it cannot be played.
+    pub(crate) sentence: &'a str,
 }
 
 impl<'a> MenuItem<'a> {
@@ -54,6 +65,7 @@ impl<'a> MenuItem<'a> {
             tick: None,
             disabled: false,
             tip: "",
+            sentence: "",
         }
     }
 }
@@ -95,6 +107,32 @@ pub(crate) trait Lines {
     /// the height of a control, and the list reads only the lines in view.
     fn plain(&self) -> bool {
         false
+    }
+    /// Whether every line is an item drawn with a picture and two lines of words (its picture
+    /// from [`Pictures`], its label, its sentence): each then lies the height of a line with a
+    /// tile, with no gap between them, and the list reads only the lines in view.
+    fn pictured(&self) -> bool {
+        false
+    }
+}
+
+/// The lines of a list of pictures: each has its picture (the glyph of its kind and its tint).
+pub(crate) trait Pictures: Lines {
+    /// The line at `index` and its picture, read together; none past the lines.
+    fn picture_line(&self, index: usize) -> Option<(MenuItem<'_>, (Icon, Pixel))>;
+}
+
+/// Whether every line of `lines` lies at the same height: only the lines in view are read.
+fn even<L: Lines + ?Sized>(lines: &L) -> bool {
+    lines.plain() || lines.pictured()
+}
+
+/// The height of a line of an even list of `lines` and the gap after it.
+fn even_pitch<L: Lines + ?Sized>(look: &Look, lines: &L) -> (i64, i64) {
+    if lines.pictured() {
+        (look.tile_row, 0)
+    } else {
+        (look.control, look.menu_gap)
     }
 }
 
@@ -163,7 +201,7 @@ pub(crate) enum Level {
 }
 
 /// The state of a list, kept by the caller.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Menu {
     /// Where it opens, if it is open.
     anchor: Option<Anchor>,
@@ -173,8 +211,10 @@ pub(crate) struct Menu {
     sub: Option<(usize, Option<usize>)>,
     /// Whether the keys are in the submenu.
     in_sub: bool,
-    /// How far the list is scrolled, in pixels from its top.
-    offset: i64,
+    /// How far the list is scrolled, in pixels from its top, and its bar.
+    scroll: Scroller,
+    /// Whether it shows its bar of scrolling: its host gives it the clock that hides the bar.
+    barred: bool,
     /// Whether the keys moved the line lit since the list last scrolled: it is kept in view.
     follow: bool,
     /// Whether the pointer went down or moved on the list since it opened: only then does a
@@ -192,12 +232,36 @@ pub(crate) struct Menu {
     wanted: Option<(Option<usize>, u64)>,
 }
 
-/// A list where it lies, and how far it is scrolled, at most `most`.
+/// A list where it lies, how far it is scrolled, and the height of its lines with their margins.
 #[derive(Clone, Copy, Debug)]
 struct View {
     rect: Rect,
     offset: i64,
-    most: i64,
+    content: i64,
+}
+
+impl View {
+    /// Where its lines are seen: within its margin down its length. A line scrolled past it is
+    /// cut there, neither drawn over the edge of the list nor found under the pointer: the one
+    /// bound of the drawing, the press and the move.
+    fn shown(&self, look: &Look) -> Rect {
+        let pad = look.menu_padding;
+        Rect::new(
+            self.rect.x,
+            self.rect.y + pad,
+            self.rect.w,
+            (self.rect.h - 2 * pad).max(0),
+        )
+    }
+
+    /// A list at `rect` that does not scroll (a submenu).
+    const fn still(rect: Rect) -> Self {
+        Self {
+            rect,
+            offset: 0,
+            content: rect.h,
+        }
+    }
 }
 
 /// Fixed (sign): the mark at the end of a line that opens a submenu, a sign of the type, not a
@@ -220,14 +284,14 @@ struct Columns {
     arrows: bool,
 }
 
-/// The columns the lines of `lines` use: none in a plain list, which is not read for them.
+/// The columns the lines of `lines` use: none in an even list, which is not read for them.
 fn columns<L: Lines + ?Sized>(lines: &L) -> Columns {
     let mut columns = Columns {
         ticks: false,
         glyphs: false,
         arrows: false,
     };
-    if lines.plain() {
+    if even(lines) {
         return columns;
     }
     for index in 0..lines.count() {
@@ -296,72 +360,104 @@ fn rows<'l, L: Lines + ?Sized>(
     lines: &'l L,
     (menu, offset): (Rect, i64),
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
-    rows_from(look, lines, (menu, offset), 0)
-}
-
-/// The entries of a list of `lines` at `menu` scrolled by `offset` from the entry `first`, each
-/// with its index and its rectangle; the entries before `first` are plain lines, not read.
-fn rows_from<'l, L: Lines + ?Sized>(
-    look: &Look,
-    lines: &'l L,
-    (menu, offset): (Rect, i64),
-    first: usize,
-) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
-    // The room at its end for the bar of scrolling laid over it.
-    let (x, w) = (
-        menu.x + look.menu_padding,
-        menu.w - look.menu_padding - look.scroll_room,
-    );
-    let gap = look.menu_gap;
-    let mut y = menu.y + plain_top(look, first) - offset;
-    (first..lines.count()).map(move |index| {
+    let (x, w) = line_span(look, menu);
+    let (pitch, gap) = even_pitch(look, lines);
+    // Every line of an even list is a line of the pitch: none is measured.
+    let uniform = even(lines);
+    let mut y = menu.y + look.menu_padding - offset;
+    (0..lines.count()).map(move |index| {
         let entry = lines.entry(index);
-        let height = entry_height(look, &entry);
+        let height = if uniform {
+            pitch
+        } else {
+            entry_height(look, &entry)
+        };
         let row = Rect::new(x, y, w, height);
         y += height + gap;
         (index, entry, row)
     })
 }
 
-/// The top of the line `index` of a plain list from the top of the list, its margin counted.
-fn plain_top(look: &Look, index: usize) -> i64 {
-    look.menu_padding + i64::try_from(index).unwrap_or(i64::MAX) * (look.control + look.menu_gap)
+/// Where the lines of a list at `menu` lie across: their start and their width, the room at its
+/// end kept for the bar of scrolling laid over it.
+fn line_span(look: &Look, menu: Rect) -> (i64, i64) {
+    (
+        menu.x + look.menu_padding,
+        menu.w - look.menu_padding - look.scroll_room,
+    )
 }
 
-/// The lines of the height of a control a list at `frame` shows at once, one at least.
-fn lines_in(look: &Look, frame: Rect) -> usize {
-    let step = (look.control + look.menu_gap).max(1);
-    let room = frame.h - 2 * look.menu_padding + look.menu_gap;
-    usize::try_from(room / step).unwrap_or(0).max(1)
+/// The places of the lines of an even list of `lines` seen at `view`, each its index and its
+/// rectangle: no line is read.
+fn seen_even<L: Lines + ?Sized>(
+    look: &Look,
+    lines: &L,
+    view: View,
+) -> impl Iterator<Item = (usize, Rect)> {
+    let (pitch, gap) = even_pitch(look, lines);
+    let above = (view.offset - look.menu_padding).max(0) / (pitch + gap).max(1);
+    let first = usize::try_from(above).unwrap_or(0).min(lines.count());
+    let (x, w) = line_span(look, view.rect);
+    let top = view.rect.y - view.offset;
+    let shown = view.shown(look);
+    (first..lines.count())
+        .map(move |index| {
+            let y = top + even_top(look, (pitch, gap), index);
+            (index, Rect::new(x, y, w, pitch))
+        })
+        .take_while(move |(_, row)| row.y < shown.bottom())
+        .filter(move |(_, row)| row.bottom() > shown.y)
 }
 
-/// The entries of a list of `lines` seen at `view`, each with its index and its rectangle: in a
-/// plain list, only those in view are read.
+/// The top of the line `index` of an even list whose lines are `pitch` high with `gap` after
+/// each, from the top of the list, its margin counted.
+fn even_top(look: &Look, (pitch, gap): (i64, i64), index: usize) -> i64 {
+    look.menu_padding + i64::try_from(index).unwrap_or(i64::MAX) * (pitch + gap)
+}
+
+/// The lines of an even list of `lines` a list at `frame` shows at once, one at least.
+fn lines_in<L: Lines + ?Sized>(look: &Look, lines: &L, frame: Rect) -> usize {
+    let (pitch, gap) = even_pitch(look, lines);
+    let room = frame.h - 2 * look.menu_padding + gap;
+    usize::try_from(room / (pitch + gap).max(1))
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// The entries of a list of `lines` seen at `view`, each with its index and its rectangle: in an
+/// even list, only those in view are read.
 fn seen<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
     view: View,
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
-    let first = if lines.plain() {
-        let above =
-            (view.offset - look.menu_padding).max(0) / (look.control + look.menu_gap).max(1);
-        usize::try_from(above).unwrap_or(0).min(lines.count())
-    } else {
-        0
-    };
-    rows_from(look, lines, (view.rect, view.offset), first)
-        .take_while(move |(.., row)| row.y < view.rect.bottom())
-        .filter(move |(.., row)| row.bottom() > view.rect.y)
+    let even = even(lines);
+    let placed = even
+        .then(|| seen_even(look, lines, view))
+        .into_iter()
+        .flatten()
+        .map(|(index, row)| (index, lines.entry(index), row));
+    let shown = view.shown(look);
+    let measured = (!even)
+        .then(|| {
+            rows(look, lines, (view.rect, view.offset))
+                .take_while(move |(.., row)| row.y < shown.bottom())
+                .filter(move |(.., row)| row.bottom() > shown.y)
+        })
+        .into_iter()
+        .flatten();
+    placed.chain(measured)
 }
 
-/// The entry of a list of `lines` seen at `view` under `point`, and its index.
+/// The entry of a list of `lines` seen at `view` under `point`, and its index: only where the
+/// lines are seen ([`View::shown`]), never in the margin a line scrolls under.
 fn entry_at<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>)> {
-    if !view.rect.contains(point) {
+    if !view.shown(look).contains(point) {
         return None;
     }
     seen(look, lines, view)
@@ -413,12 +509,7 @@ impl Menu {
                 entry_at(look, lines, self.view(look, lines, frame), point).map(|(_, entry)| entry)
             }
             Level::Sub => self.sub_items(lines).and_then(|(_, _, items)| {
-                let view = View {
-                    rect: frame,
-                    offset: 0,
-                    most: 0,
-                };
-                entry_at(look, items, view, point).map(|(_, entry)| entry)
+                entry_at(look, items, View::still(frame), point).map(|(_, entry)| entry)
             }),
         };
         cursor_of(entry)
@@ -436,14 +527,48 @@ impl Menu {
         cursor_of(entry_at(look, lines, view, point).map(|(_, entry)| entry))
     }
 
+    /// Its lines changed (a search typed over it): nothing lit, scrolled back to its top.
+    pub(crate) fn back_to_top(&mut self) {
+        self.lit = None;
+        self.follow = false;
+        self.sub = None;
+        self.wanted = None;
+        self.in_sub = false;
+        self.scroll.offset = 0;
+    }
+
+    /// A list that shows its bar of scrolling: its host gives it the clock that hides the bar a
+    /// moment after a scroll ([`Self::lingers`], `Event::Tick`).
+    pub(crate) fn barred() -> Self {
+        Self {
+            barred: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether its bar still shows a moment after a scroll: its host then gives it the clock.
+    pub(crate) fn lingers(&self) -> bool {
+        self.barred && self.scroll.lingers()
+    }
+
+    /// The same list closed, keeping what outlives an opening: the lines a page moves by, the
+    /// clock, whether it shows a bar.
+    fn reset(&self) -> Self {
+        Self {
+            page: self.page,
+            clock: self.clock,
+            barred: self.barred,
+            ..Self::default()
+        }
+    }
+
     /// Opens the list under the field at `field`, the line `lit` lit (the choice of a select).
     pub(crate) fn open_under(&mut self, field: Rect, lit: Option<usize>) {
         *self = Self {
             anchor: Some(Anchor::Under(field)),
             lit,
             follow: lit.is_some(),
-            page: self.page,
-            ..Self::default()
+            ..self.reset()
         };
     }
 
@@ -451,8 +576,7 @@ impl Menu {
     pub(crate) fn open_beside(&mut self, control: Rect) {
         *self = Self {
             anchor: Some(Anchor::Beside(control)),
-            page: self.page,
-            ..Self::default()
+            ..self.reset()
         };
     }
 
@@ -460,8 +584,7 @@ impl Menu {
     pub(crate) fn open_at(&mut self, point: (i64, i64)) {
         *self = Self {
             anchor: Some(Anchor::At(point)),
-            page: self.page,
-            ..Self::default()
+            ..self.reset()
         };
     }
 
@@ -475,7 +598,7 @@ impl Menu {
         (size, point): ((i64, i64), (f32, f32)),
     ) -> Option<(usize, Rect)> {
         let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
-        if !view.rect.contains(point) {
+        if !view.shown(look).contains(point) {
             return None;
         }
         seen(look, lines, view)
@@ -585,16 +708,17 @@ impl Menu {
         let pad = look.menu_padding;
         let mut content = 2 * pad;
         let mut lit_span = None;
-        if lines.plain() {
-            // Each line the height of a control: no line is read.
+        if even(lines) {
+            // Each line of the same height: no line is read.
+            let pitch = even_pitch(look, lines);
             if let Some(last) = lines.count().checked_sub(1) {
-                content = plain_top(look, last) + look.control + pad;
+                content = even_top(look, pitch, last) + pitch.0 + pad;
             }
             lit_span = self
                 .lit
                 .filter(|_| self.follow)
-                .map(|lit| plain_top(look, lit))
-                .map(|top| (top - pad, top + look.control + pad));
+                .map(|lit| even_top(look, pitch, lit))
+                .map(|top| (top - pad, top + pitch.0 + pad));
         } else {
             for (index, _, row) in rows(look, lines, (Rect::new(0, 0, 0, 0), 0)) {
                 if self.follow && self.lit == Some(index) {
@@ -604,7 +728,7 @@ impl Menu {
             }
         }
         let most = (content - rect.h).max(0);
-        let mut offset = self.offset.clamp(0, most);
+        let mut offset = self.scroll.offset.clamp(0, most);
         if let Some((top, bottom)) = lit_span {
             if top < offset {
                 offset = top;
@@ -615,8 +739,24 @@ impl Menu {
         View {
             rect,
             offset: offset.clamp(0, most),
-            most,
+            content,
         }
+    }
+
+    /// Takes the clock or an event of the pointer for the bar of the list seen at `view`: whether
+    /// the bar took it (the wheel scrolled the list, its thumb moved or is held, a press went down
+    /// on it, or the release of that press). A list without its bar takes the wheel only.
+    fn scroll_event(&mut self, event: Event<'_>, look: &Look, view: View) -> bool {
+        if !self.barred && !matches!(event, Event::Wheel(..)) {
+            return false;
+        }
+        // From where the list is seen: the keys may have moved it to follow the line lit.
+        self.scroll.offset = view.offset;
+        let taken = self.scroll.event(event, look, view.rect, view.content);
+        if taken {
+            self.follow = false;
+        }
+        taken
     }
 
     /// Takes the event of the pointer `event` for the list seen at `list` and the submenu at
@@ -628,18 +768,20 @@ impl Menu {
         lines: &L,
         (list, sub): (Option<View>, Option<(Rect, &[MenuEntry<'_>])>),
     ) -> Intent {
-        let sub_view = sub.map(|(rect, items)| {
-            (
-                View {
-                    rect,
-                    offset: 0,
-                    most: 0,
-                },
-                items,
-            )
-        });
+        let sub_view = sub.map(|(rect, items)| (View::still(rect), items));
         let in_list = |point| list.is_some_and(|view| view.rect.contains(point));
         let in_sub = |point| sub.is_some_and(|(rect, _)| rect.contains(point));
+        if let Some(view) = list
+            && self.scroll_event(event, look, view)
+        {
+            // The list scrolled under the pointer: no submenu stays open off its line.
+            if matches!(event, Event::Wheel(..)) {
+                self.sub = None;
+                self.wanted = None;
+                self.in_sub = false;
+            }
+            return Intent::None;
+        }
         match event {
             Event::Move(point, _) => {
                 if let Some((view, items)) = sub_view
@@ -715,17 +857,9 @@ impl Menu {
                     _ => Intent::None,
                 }
             }
-            Event::Wheel(point, down) => {
-                if let Some(view) = list
-                    && view.rect.contains(point)
-                {
-                    self.offset = (view.offset + down.round() as i64).clamp(0, view.most);
-                    self.follow = false;
-                    self.sub = None;
-                    self.wanted = None;
-                    self.in_sub = false;
-                    Intent::None
-                } else if in_sub(point) {
+            // The wheel on the list at an end of it moves nothing and keeps it open.
+            Event::Wheel(point, _) => {
+                if in_list(point) || in_sub(point) {
                     Intent::None
                 } else {
                     self.close()
@@ -763,7 +897,7 @@ impl Menu {
     ) -> Intent {
         let frame = Rect::new(0, 0, size.0, size.1);
         if level == Level::List {
-            self.page = lines_in(look, frame);
+            self.page = lines_in(look, lines, frame);
         }
         match event {
             Event::Key(key, _) => self.key(key, lines),
@@ -786,8 +920,8 @@ impl Menu {
         }
     }
 
-    /// Takes the event of the pointer `event` for the list lying at `frame` of a surface that holds
-    /// more than it (a search over it), in the pixels of that surface.
+    /// Takes the clock or the event of the pointer `event` for the list lying at `frame` of a
+    /// surface that holds more than it (a search over it), in the pixels of that surface.
     pub(crate) fn event_framed<L: Lines + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -795,12 +929,24 @@ impl Menu {
         lines: &L,
         frame: Rect,
     ) -> Intent {
-        self.page = lines_in(look, frame);
+        if let Event::Tick(now) = event {
+            self.ticked(now);
+            return Intent::None;
+        }
+        self.fit_page(look, lines, frame);
         let list = self.view(look, lines, frame);
         self.pointer(event, look, lines, (Some(list), None))
     }
 
+    /// Measures the lines of `lines` the list lying at `frame` shows at once, what Page Up and
+    /// Page Down move by: before a key, which no pointer measured.
+    pub(crate) fn fit_page<L: Lines + ?Sized>(&mut self, look: &Look, lines: &L, frame: Rect) {
+        self.page = lines_in(look, lines, frame);
+    }
+
     /// Draws the lines of `lines` in view at `frame` of a surface that holds more than the list.
+    /// A list of pictures is drawn by [`Self::draw_pictures`]: here its lines would show their
+    /// words without their pictures.
     pub(crate) fn draw_framed<L: Lines + ?Sized>(
         &self,
         canvas: &mut Canvas,
@@ -809,7 +955,39 @@ impl Menu {
         frame: Rect,
     ) {
         let view = self.view(look, lines, frame);
-        draw_list(canvas, text, look, lines, view, self.lit);
+        draw_list(canvas, (text, look), lines, view, self.lit);
+        self.draw_bar(canvas, look, view);
+    }
+
+    /// Draws the lines of the list of pictures `lines` in view at `frame` of a surface that holds
+    /// more than the list, each with its picture.
+    pub(crate) fn draw_pictures<L: Pictures + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        lines: &L,
+        frame: Rect,
+    ) {
+        let view = self.view(look, lines, frame);
+        let before = paint::clip(canvas, view.shown(look));
+        // Each line read once: its words and its picture together.
+        for (index, row) in seen_even(look, lines, view) {
+            if let Some((item, kind)) = lines.picture_line(index) {
+                let lit = self.lit == Some(index);
+                draw_pictured(canvas, (text, look), (row, kind, lit), &item);
+            }
+        }
+        canvas.restore(before);
+        self.draw_bar(canvas, look, view);
+    }
+
+    /// Draws the bar of the list seen at `view`, if it shows one.
+    fn draw_bar(&self, canvas: &mut Canvas, look: &Look, view: View) {
+        if self.barred {
+            let mut bar = self.scroll;
+            bar.offset = view.offset;
+            bar.draw(canvas, look, view.rect, view.content);
+        }
     }
 
     /// The pointer rests on a line asking the submenu `asked` (none for a plain line): it opens
@@ -826,6 +1004,7 @@ impl Menu {
     /// The time that passed is `now`: the submenu waited for opens when its instant came.
     pub(super) fn ticked(&mut self, now: u64) {
         self.clock = now;
+        self.scroll.tick(now);
         if let Some((asked, due)) = self.wanted
             && due <= now
         {
@@ -920,16 +1099,12 @@ impl Menu {
     /// Closes the list, giving [`Intent::Closed`] if it was open.
     pub(crate) fn close(&mut self) -> Intent {
         let was = self.anchor.is_some();
-        *self = Self {
-            page: self.page,
-            clock: self.clock,
-            ..Self::default()
-        };
+        *self = self.reset();
         if was { Intent::Closed } else { Intent::None }
     }
 
     /// Draws the surface of `level`, `size` large, from (0, 0) of its own `canvas`, for the list
-    /// of `lines`.
+    /// of `lines` (not a list of pictures: [`Self::draw_pictures`]).
     pub(crate) fn draw_surface<L: Lines + ?Sized>(
         &self,
         (level, canvas): (Level, &mut Canvas),
@@ -942,54 +1117,83 @@ impl Menu {
         match level {
             Level::List => {
                 let view = self.view(look, lines, frame);
-                draw_list(canvas, text, look, lines, view, self.lit);
+                draw_list(canvas, (text, look), lines, view, self.lit);
+                self.draw_bar(canvas, look, view);
             }
             Level::Sub => {
                 if let Some((_, lit, items)) = self.sub_items(lines) {
-                    let view = View {
-                        rect: frame,
-                        offset: 0,
-                        most: 0,
-                    };
-                    draw_list(canvas, text, look, items, view, lit);
+                    draw_list(canvas, (text, look), items, View::still(frame), lit);
                 }
             }
         }
     }
 }
 
-/// Draws the lines of `lines` seen at `view`, the line `lit` in the accent: only those in view,
-/// cut at its edges.
+/// Draws the lines of `lines` seen at `view`, the line `lit` lit: only those in view, cut at its
+/// margin ([`View::shown`]).
 fn draw_list<L: Lines + ?Sized>(
     canvas: &mut Canvas,
-    text: &Text,
-    look: &Look,
+    (text, look): (&Text, &Look),
     lines: &L,
     view: View,
     lit: Option<usize>,
 ) {
     let columns = columns(lines);
-    let before = paint::clip(canvas, view.rect);
+    let before = paint::clip(canvas, view.shown(look));
     for (index, entry, row) in seen(look, lines, view) {
-        match entry {
-            MenuEntry::Separator => {
-                let width = row.w * 4 / 5;
-                canvas.fill(
-                    row.x + (row.w - width) / 2,
-                    row.y + look.menu_padding,
-                    width,
-                    look.edge,
-                    look.border,
-                );
-            }
-            MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
-                let is_lit = lit == Some(index) && !item.disabled;
-                let opens = matches!(entry, MenuEntry::Submenu(..));
-                draw_line(canvas, text, look, (row, columns), &item, (is_lit, opens));
-            }
-        }
+        let line = (row, columns);
+        draw_entry(canvas, (text, look), line, entry, lit == Some(index));
     }
     canvas.restore(before);
+}
+
+/// Draws the entry `entry` of a list at `row` with the `columns` of its list, `lit` or not: a
+/// rule, or a line.
+fn draw_entry(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (row, columns): (Rect, Columns),
+    entry: MenuEntry<'_>,
+    lit: bool,
+) {
+    match entry {
+        MenuEntry::Separator => {
+            let width = row.w * 4 / 5;
+            canvas.fill(
+                row.x + (row.w - width) / 2,
+                row.y + look.menu_padding,
+                width,
+                look.edge,
+                look.border,
+            );
+        }
+        MenuEntry::Item(item) | MenuEntry::Submenu(item, _) => {
+            let is_lit = lit && !item.disabled;
+            let opens = matches!(entry, MenuEntry::Submenu(..));
+            draw_line(canvas, text, look, (row, columns), &item, (is_lit, opens));
+        }
+    }
+}
+
+/// Draws the line `item` of a list of pictures at `row`, its picture `kind`, `lit` or not: its
+/// picture, its label over its sentence, on the soft accent when lit; greyed over the ground of
+/// the list when it cannot be played.
+fn draw_pictured(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    (row, kind, lit): (Rect, (Icon, Pixel), bool),
+    item: &MenuItem<'_>,
+) {
+    let spec = TileSpec {
+        kind,
+        title: item.label,
+        sentence: item.sentence,
+    };
+    let is_lit = lit && !item.disabled;
+    draw_picture_line(canvas, (text, look), row, &spec, is_lit);
+    if item.disabled {
+        paint::grey(canvas, look, row, look.surface);
+    }
 }
 
 /// Draws the line `item` at `row` with the `columns` of its list, lit or not, with the arrow of a

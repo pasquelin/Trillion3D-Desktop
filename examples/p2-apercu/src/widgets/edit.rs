@@ -1,7 +1,13 @@
 //! A line of text being edited: its text, the caret and the selection, in storage reserved once.
-//! It refuses what would outgrow its storage, so that editing never allocates.
+//! It refuses what would outgrow its storage, so that editing never allocates. Command-C copies
+//! the selection and Command-X cuts it to the system's clipboard ([`super::clipboard`]);
+//! Command-V pastes from it in place of the selection, as a text typed: a line takes its first
+//! line, a tab becomes a space, the other signs that are not written are left out, and a field of
+//! a number refuses it whole when it holds what no number holds. Command-V reaches every other
+//! control as the key it is.
 
-use super::{Intent, Key, Mods, Rect};
+use super::number::in_a_number;
+use super::{Intent, Key, Mods, Rect, clipboard};
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Style, Text};
 
@@ -12,8 +18,6 @@ pub(crate) struct Edit {
     text: String,
     /// The text when the edit began, put back when it is undone.
     before: String,
-    /// The text last copied or cut, for the caller to put on the clipboard.
-    clip: String,
     /// The caret, a byte of the text on a boundary of a character.
     caret: usize,
     /// The other end of the selection; the caret when nothing is selected.
@@ -23,6 +27,9 @@ pub(crate) struct Edit {
     /// Whether it keeps the line breaks given to it (a text of several lines); a line keeps what
     /// comes before the first.
     breaks: bool,
+    /// The decimal sign of the number it holds, when it takes only what a number holds (the field
+    /// of a number); none for any text.
+    number: Option<char>,
 }
 
 /// The intents of an edit, before the field turns them into its own.
@@ -32,10 +39,6 @@ pub(crate) enum Edited {
     Nothing,
     /// The text changed.
     Changed,
-    /// The selection is to be copied.
-    Copy,
-    /// The selection was cut: it is in [`Edit::clip`], and gone from the text.
-    Cut,
 }
 
 impl Edit {
@@ -44,12 +47,18 @@ impl Edit {
         Self {
             text: String::with_capacity(capacity),
             before: String::with_capacity(capacity),
-            clip: String::with_capacity(capacity),
             caret: 0,
             anchor: 0,
             scroll: 0,
             breaks: false,
+            number: None,
         }
+    }
+
+    /// Takes only what a number holds, its decimal sign `sign` (the sign of the regional format,
+    /// which may change): a text typed or pasted that holds anything else is refused whole.
+    pub(crate) fn take_numbers(&mut self, sign: char) {
+        self.number = Some(sign);
     }
 
     /// The same, keeping the line breaks given to it: a text of several lines.
@@ -68,12 +77,6 @@ impl Edit {
     /// The text.
     pub(crate) fn text(&self) -> &str {
         &self.text
-    }
-
-    /// The text last copied or cut: the tests read it (no host puts it on a clipboard yet).
-    #[cfg(test)]
-    pub(crate) fn clip(&self) -> &str {
-        &self.clip
     }
 
     /// The caret, the other end of the selection and the first byte shown: what is seen of an
@@ -152,16 +155,39 @@ impl Edit {
         true
     }
 
-    /// Keeps the selection in the clip.
-    fn copy_selection(&mut self) {
+    /// Puts the selection on the clipboard.
+    fn copy_selection(&self) {
         let (start, end) = self.range();
-        self.clip.clear();
-        let Self { text, clip, .. } = self;
-        push_within(clip, &text[start..end]);
+        clipboard::put(&self.text[start..end]);
     }
 
-    /// Inserts `typed` at the caret in place of the selection, what fits of it.
+    /// Pastes the text of the clipboard in place of the selection, as a text typed, reading no
+    /// more of it than the room left with the selection gone ([`pasted`]).
+    fn paste(&mut self) -> Edited {
+        let (start, end) = self.range();
+        let room = self.text.capacity() - self.text.len() + (end - start);
+        let number = self.number.is_some();
+        // A number reads past the blanks before it: they never take its room.
+        let Some(held) = clipboard::text(room, number) else {
+            return Edited::Nothing;
+        };
+        let pasted = pasted(&held, self.breaks, number);
+        // Nothing kept of it (blanks, signs not written): nothing changes, the selection stays.
+        if !pasted.is_empty() && self.insert(&pasted) {
+            Edited::Changed
+        } else {
+            Edited::Nothing
+        }
+    }
+
+    /// Inserts `typed` at the caret in place of the selection, what fits of it; for a number,
+    /// nothing (the selection kept) when it holds what no number holds.
     pub(crate) fn insert(&mut self, typed: &str) -> bool {
+        if let Some(sign) = self.number
+            && !typed.chars().all(|one| in_a_number(one, sign))
+        {
+            return false;
+        }
         let removed = self.remove_selection();
         let room = self.text.capacity() - self.text.len();
         let fitting = &typed[..floor_boundary(typed, room)];
@@ -238,13 +264,14 @@ impl Edit {
                 // Nothing selected, nothing copied: the clipboard keeps what it holds.
                 'c' if self.range().0 != self.range().1 => {
                     self.copy_selection();
-                    Edited::Copy
+                    Edited::Nothing
                 }
                 'x' if self.range().0 != self.range().1 => {
                     self.copy_selection();
                     self.remove_selection();
-                    Edited::Cut
+                    Edited::Changed
                 }
+                'v' => self.paste(),
                 _ => Edited::Nothing,
             },
             _ => Edited::Nothing,
@@ -315,10 +342,34 @@ impl Edited {
         match self {
             Self::Nothing => Intent::None,
             Self::Changed => Intent::Edited,
-            Self::Copy => Intent::Copy,
-            Self::Cut => Intent::Cut,
         }
     }
+}
+
+/// The text `held` on the clipboard as a field takes it: of a line (not `breaks`), its first line;
+/// a tab a space; of several lines, a return alone a break, the return of a return and a break
+/// left out; the other signs that are not written left out; for a number, the spaces around it
+/// too.
+fn pasted(held: &str, breaks: bool, number: bool) -> String {
+    let held = if breaks {
+        held
+    } else {
+        held.split(['\n', '\r']).next().unwrap_or_default()
+    };
+    let held = if number { held.trim() } else { held };
+    let mut chars = held.chars().peekable();
+    let mut kept = String::with_capacity(held.len());
+    while let Some(one) = chars.next() {
+        match one {
+            '\t' => kept.push(' '),
+            '\n' => kept.push('\n'),
+            // A return alone breaks the line; the return of a pair with a break leaves it to it.
+            '\r' if chars.peek() != Some(&'\n') => kept.push('\n'),
+            one if one.is_control() => {}
+            one => kept.push(one),
+        }
+    }
+    kept
 }
 
 /// Pushes what of `text` fits the storage of `into` (cut on a boundary of a character).
@@ -445,8 +496,107 @@ mod tests {
         assert_eq!(edit.text(), "Zcne");
         assert_eq!(edit.key(Key::Letter('a'), COMMAND), Edited::Nothing);
         assert_eq!(selected(&edit), "Zcne");
-        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Cut);
-        assert_eq!((edit.text(), edit.clip()), ("", "Zcne"));
+        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "");
+        assert_eq!(clipboard::text(64, false).as_deref(), Some("Zcne"));
+    }
+
+    #[test]
+    fn a_cut_text_is_pasted_back_in_place_of_the_selection() {
+        let mut edit = Edit::with_capacity(32);
+        edit.set("Sol de pierre");
+        edit.place(4, false);
+        edit.place(13, true);
+        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "Sol ");
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "Sol de pierre");
+        // Pasted over a selection, the text takes its place.
+        edit.place(0, false);
+        edit.place(3, true);
+        assert_eq!(edit.key(Key::Letter('c'), COMMAND), Edited::Nothing);
+        edit.place(4, false);
+        edit.place(13, true);
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "Sol Sol");
+        // V without Command is no paste.
+        assert_eq!(edit.key(Key::Letter('v'), NONE), Edited::Nothing);
+    }
+
+    #[test]
+    fn nothing_selected_copies_nothing_and_an_empty_clipboard_pastes_nothing() {
+        let mut edit = Edit::with_capacity(16);
+        edit.set("Main");
+        edit.select_all();
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Nothing);
+        assert_eq!(edit.text(), "Main", "the selection kept");
+        edit.place(4, false);
+        for key in ['c', 'x'] {
+            assert_eq!(edit.key(Key::Letter(key), COMMAND), Edited::Nothing);
+        }
+        assert_eq!((edit.text(), clipboard::text(64, false)), ("Main", None));
+    }
+
+    #[test]
+    fn a_paste_takes_one_line_without_tabs_nor_signs_unwritten_and_no_more_than_its_room() {
+        clipboard::put("un\tdeux\r\ntrois\u{7}");
+        let mut line = Edit::with_capacity(32);
+        assert_eq!(line.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(line.text(), "un deux");
+        let mut lines = Edit::with_capacity(32).keeping_breaks();
+        lines.key(Key::Letter('v'), COMMAND);
+        assert_eq!(lines.text(), "un deux\ntrois");
+        // A long text fills the room and never more.
+        clipboard::put(&"é".repeat(400));
+        let mut small = Edit::with_capacity(8);
+        small.key(Key::Letter('v'), COMMAND);
+        assert_eq!(small.text(), "éééé");
+    }
+
+    #[test]
+    fn a_number_takes_a_pasted_number_on_its_first_line_and_refuses_a_word_whole() {
+        let mut number = Edit::with_capacity(32);
+        number.take_numbers('.');
+        number.set("1");
+        number.select_all();
+        clipboard::put(" 2.5 \n3");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(number.text(), "2.5");
+        number.select_all();
+        clipboard::put("forêt");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Nothing);
+        assert_eq!(number.text(), "2.5", "refused, the selection kept");
+        assert!(!number.insert("a"), "a letter typed is refused too");
+    }
+
+    #[test]
+    fn a_paste_that_keeps_nothing_changes_nothing_and_blanks_never_take_the_room_of_a_number() {
+        for held in ["   ", "\u{7}", "\n\t"] {
+            let mut number = Edit::with_capacity(4);
+            number.take_numbers('.');
+            number.set("12");
+            number.select_all();
+            clipboard::put(held);
+            assert_eq!(
+                number.key(Key::Letter('v'), COMMAND),
+                Edited::Nothing,
+                "{held:?}"
+            );
+            assert_eq!((number.text(), number.range()), ("12", (0, 2)), "{held:?}");
+        }
+        let mut number = Edit::with_capacity(4);
+        number.take_numbers('.');
+        clipboard::put("        \n2.5");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(number.text(), "2.5");
+    }
+
+    #[test]
+    fn a_return_alone_breaks_a_line_of_a_text_of_several_and_a_pair_breaks_it_once() {
+        clipboard::put("un\rdeux\r\ntrois");
+        let mut lines = Edit::with_capacity(32).keeping_breaks();
+        lines.key(Key::Letter('v'), COMMAND);
+        assert_eq!(lines.text(), "un\ndeux\ntrois");
     }
 
     #[test]

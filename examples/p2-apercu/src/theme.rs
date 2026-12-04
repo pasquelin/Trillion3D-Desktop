@@ -330,8 +330,6 @@ pub(crate) const MENU_PADDING: f64 = 4.0;
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
 /// [`ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
-/// A search in a line of title, at most.
-pub(crate) const HEADER_SEARCH: f64 = 260.0;
 /// A button of a glyph with its words: the room at each end, and between the glyph and the words.
 pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 /// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
@@ -631,21 +629,15 @@ pub(crate) const EMPTY_WIDTH: f64 = 224.0;
 pub(crate) const SETTING_PADDING: f64 = 12.0;
 /// The diameter of the mark of a value changed from its default.
 pub(crate) const MODIFIED_MARK: f64 = 6.0;
-/// The space at each end of a chip; across and down inside a tag.
+/// The space at each end of a chip.
 pub(crate) const CHIP_PADDING: f64 = 8.0;
-pub(crate) const TAG_PADDING: (f64, f64) = (8.0, 4.0);
 /// The widest the legend of a page runs before it wraps.
 pub(crate) const LEGEND_WIDTH: f64 = 512.0;
-/// A dialog: its width, and the space inside it.
-pub(crate) const DIALOG: (f64, f64) = (420.0, 16.0);
-/// The side of a swatch of a palette.
-pub(crate) const PALETTE_SWATCH: f64 = 20.0;
+/// The space inside a dialog.
+pub(crate) const DIALOG_PADDING: f64 = 16.0;
 /// A tile of a grid: its side, its least and its greatest, and the step a press on smaller or
 /// larger changes it by.
 pub(crate) const TILE: (f64, f64, f64) = (96.0, 64.0, 208.0);
 pub(crate) const TILE_STEP: f64 = 24.0;
 /// The search in the title of a panel: its width, and the least it shrinks to.
 pub(crate) const PANEL_SEARCH: (f64, f64) = (280.0, 140.0);
-/// The outline of a zone of a list a drag is over (also the rule of insertion), besides the edge of
-/// a place.
-pub(crate) const DROP_EDGE: f64 = 2.0;

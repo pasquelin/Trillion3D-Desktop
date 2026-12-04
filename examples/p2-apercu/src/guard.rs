@@ -12,6 +12,14 @@
 //! Its limits: it reads words, not meaning. A drawing through a name it does not know escapes it
 //! (a new primitive must be added to its list); a call of one of these names that draws nothing
 //! fails it, and is renamed.
+//!
+//! A second guard reads every source under `src/`, the components too (but their tests), for a
+//! component written twice, by the signs of its writing ([`ONCE`]): a second editing of a line of
+//! text (an edit made, the caret of a text kept), a second filter of a list by the words typed
+//! (letters compared in small letters), a second floating list (a surface framed whose lines are
+//! laid by the file itself). It sees those signs only: a second list written with other words, a
+//! search written without comparing small letters, a second component of another sort (a button,
+//! a line) escape it.
 
 use std::path::Path;
 
@@ -54,17 +62,96 @@ const PRIMITIVES: [&str; 16] = [
     "fnround(",
 ];
 
-/// The source `source` as the guard reads it: without its comments and its module of tests,
-/// without spaces.
+/// The source `source` as the guard reads it: without its comments and its modules of tests
+/// (wherever they lie, the code after them read too), without spaces.
 fn read(source: &str) -> String {
-    let body = source
-        .find("#[cfg(test)]\nmod ")
-        .map_or(source, |end| &source[..end]);
+    let mut body = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
+        body.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[module_end(rest)..];
+    }
+    body.push_str(rest);
     body.lines()
         .map(str::trim_start)
         .filter(|line| !line.starts_with("//"))
         .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
         .collect()
+}
+
+/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
+/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
+/// raw texts and its characters in quotes not counted); its end when it is never closed.
+fn module_end(module: &str) -> usize {
+    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
+    let bytes = module.as_bytes();
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        at += 1;
+        match one {
+            // A comment is not code: passed to the end of its line.
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                at = bytes[at..]
+                    .iter()
+                    .position(|sign| *sign == b'\n')
+                    .map_or(bytes.len(), |end| at + end);
+            }
+            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`.
+            b'r' => at += raw_text_end(&bytes[at..]).unwrap_or(0),
+            // A text is not code: passed to its closing quote, each sign escaped passed over.
+            b'"' => {
+                while let Some(&inner) = bytes.get(at) {
+                    at += if inner == b'\\' { 2 } else { 1 };
+                    if inner == b'"' {
+                        break;
+                    }
+                }
+            }
+            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
+            // that opens none (a lifetime) is passed alone.
+            b'\'' => {
+                let after = &module[at..];
+                at += match after.as_bytes() {
+                    // Past the sign escaped, to the quote that closes it.
+                    [b'\\', _, rest @ ..] => rest
+                        .iter()
+                        .position(|sign| *sign == b'\'')
+                        .map_or(0, |end| end + 3),
+                    _ => after
+                        .chars()
+                        .next()
+                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
+                        .map_or(0, |first| first.len_utf8() + 1),
+                };
+            }
+            b';' if depth == 0 => return at,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    module.len()
+}
+
+/// The bytes of the raw text that `after` (what follows an `r`) opens, its `#` and its quotes
+/// counted; none when it opens none (or is never closed).
+fn raw_text_end(after: &[u8]) -> Option<usize> {
+    let hashes = after.iter().take_while(|sign| **sign == b'#').count();
+    if after.get(hashes) != Some(&b'"') {
+        return None;
+    }
+    let body = hashes + 1;
+    let closing = after[body..]
+        .windows(hashes + 1)
+        .position(|end| end[0] == b'"' && end[1..].iter().all(|sign| *sign == b'#'))?;
+    Some(body + closing + hashes + 1)
 }
 
 /// The primitives `source` calls, outside its comments and its tests.
@@ -77,9 +164,14 @@ fn found(source: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every source file under `folder`, its path from `src/` with `/`, outside `widgets/` and the
-/// files set aside.
-fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)>) {
+/// Every source file under `folder`, its path from `src/` with `/`, but the files and folders
+/// `skip` leaves out (by that path).
+fn sources(
+    folder: &Path,
+    from: &str,
+    skip: fn(&str) -> bool,
+    out: &mut Vec<(String, std::path::PathBuf)>,
+) {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) => panic!("{}: {error}", folder.display()),
@@ -90,11 +182,11 @@ fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)
             continue;
         };
         let named = format!("{from}{name}");
-        if named == "widgets" || ASIDE.iter().any(|(aside, _)| *aside == named) {
+        if skip(&named) {
             continue;
         }
         if path.is_dir() {
-            sources(&path, &format!("{named}/"), out);
+            sources(&path, &format!("{named}/"), skip, out);
         } else if name.ends_with(".rs") {
             out.push((named, path));
         }
@@ -105,7 +197,10 @@ fn sources(folder: &Path, from: &str, out: &mut Vec<(String, std::path::PathBuf)
 fn no_file_outside_the_components_draws_anything_itself() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    sources(&folder, "", &mut files);
+    // Outside `widgets/` and the files set aside.
+    let set_aside =
+        |named: &str| named == "widgets" || ASIDE.iter().any(|(aside, _)| *aside == named);
+    sources(&folder, "", set_aside, &mut files);
     assert!(files.len() > 10, "the sources are read: {files:?}");
     let mut drawn = Vec::new();
     for (name, path) in files {
@@ -123,6 +218,155 @@ fn no_file_outside_the_components_draws_anything_itself() {
         "drawn by hand outside the components: place the component of widgets/ (or write the one \
          that is missing there): {drawn:?}"
     );
+}
+
+/// A component written once: what it is, the signs of its writing as written without spaces (all
+/// of them in one file is the component written there; several sets, any of them), and the one file
+/// that writes it.
+struct Once {
+    what: &'static str,
+    signs: &'static [&'static [&'static str]],
+    home: &'static str,
+}
+
+/// The components a second writing of fails the second guard.
+const ONCE: [Once; 4] = [
+    Once {
+        what: "the editing of a line of text",
+        signs: &[&["Edit::with_capacity("]],
+        home: "widgets/field.rs",
+    },
+    Once {
+        what: "the caret and the selection of a text edited",
+        signs: &[&["caret:usize", "anchor:usize"]],
+        home: "widgets/edit.rs",
+    },
+    Once {
+        what: "the filter of a list by the words typed",
+        signs: &[
+            &["char::to_lowercase"],
+            &["to_lowercase().eq("],
+            // The words lowered into a room of their own (`room.extend(letter.to_lowercase());`),
+            // to be looked for there.
+            &["to_lowercase());"],
+        ],
+        home: "widgets/found.rs",
+    },
+    Once {
+        what: "the floating list",
+        signs: &[&["surface_frame(", "Rows{"], &["surface_frame(", ".seen()"]],
+        home: "widgets/menu.rs",
+    },
+];
+
+/// The files that write a component of [`ONCE`] a second time for now, each with its reason: each
+/// is a debt, never a rule.
+const SECOND: [(&str, &str, &str); 1] = [(
+    "widgets/status.rs",
+    "the floating list",
+    "the flyout of the status bar: on the web it shows the lines of the journal, each its glyph \
+     of level and its words (`Tagged`, as the panel of the journal draws them); its host does not \
+     give it the level of a line yet",
+)];
+
+impl Once {
+    /// Whether the source `read` (as [`read`] gives it) holds a set of its signs.
+    fn written_in(&self, read: &str) -> bool {
+        self.signs
+            .iter()
+            .any(|set| set.iter().all(|sign| read.contains(sign)))
+    }
+}
+
+/// The components of [`ONCE`] the file `name`, read as `read`, writes outside their home.
+fn written_again(name: &str, read: &str) -> Vec<&'static str> {
+    ONCE.iter()
+        .filter(|once| once.home != name && once.written_in(read))
+        .filter(|once| {
+            !SECOND
+                .iter()
+                .any(|(file, what, _)| *file == name && *what == once.what)
+        })
+        .map(|once| once.what)
+        .collect()
+}
+
+#[test]
+fn no_component_is_written_twice() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    // The files of tests left out, and this guard, which names the signs.
+    let tests = |named: &str| {
+        named.ends_with("tests.rs") || named.ends_with("test_kit.rs") || named == "guard.rs"
+    };
+    sources(&folder, "", tests, &mut files);
+    assert!(
+        files.iter().any(|(name, _)| name == "widgets/menu.rs"),
+        "the components are read: {files:?}"
+    );
+    let mut twice = Vec::new();
+    for (name, path) in files {
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        for what in written_again(&name, &read(&source)) {
+            twice.push(format!("{name}: {what}"));
+        }
+    }
+    twice.sort();
+    assert!(
+        twice.is_empty(),
+        "a component written a second time: place the one of widgets/ (or extend it with what it \
+         lacks): {twice:?}"
+    );
+    // Each debt still holds: one paid is taken off the list.
+    for (file, what, _) in SECOND {
+        let path = folder.join(file);
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let read = read(&source);
+        let still = ONCE
+            .iter()
+            .any(|once| once.what == what && once.written_in(&read));
+        assert!(
+            still,
+            "{file} no longer writes {what}: take it off the debts"
+        );
+    }
+}
+
+#[test]
+fn the_second_guard_sees_a_list_an_edit_and_a_filter_written_again() {
+    let list = read("paint::surface_frame(canvas, look, frame);\nfor place in rows.seen() {}");
+    assert_eq!(written_again("panels.rs", &list), ["the floating list"]);
+    assert!(written_again("widgets/menu.rs", &list).is_empty());
+    let edit = read("struct Line {\n    caret: usize,\n    anchor: usize,\n}");
+    assert_eq!(
+        written_again("widgets/tree.rs", &edit),
+        ["the caret and the selection of a text edited"]
+    );
+    let made = read("let edit = Edit::with_capacity(64);");
+    assert_eq!(
+        written_again("config.rs", &made),
+        ["the editing of a line of text"]
+    );
+    let filter = read("let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());");
+    assert_eq!(
+        written_again("panels.rs", &filter),
+        ["the filter of a list by the words typed"]
+    );
+    // The filter the window of settings had: the words lowered into a room, then looked for.
+    let lowered = read(
+        "for letter in search.chars() {\n    self.query.extend(letter.to_lowercase());\n}\n\
+         if row.words.contains(self.query.as_str()) {}",
+    );
+    assert_eq!(
+        written_again("config.rs", &lowered),
+        ["the filter of a list by the words typed"]
+    );
+    // A list placed, a field placed, a search read through the filter: nothing.
+    let placed = read("let found = widgets::holds(name, searched);\nmenu.draw_framed(canvas, at);");
+    assert!(written_again("panels.rs", &placed).is_empty());
 }
 
 #[test]
@@ -151,4 +395,16 @@ fn the_guard_sees_a_drawing_cut_over_lines_and_not_a_comment_nor_a_test() {
         found("fn a() {}\n#[cfg(test)]\nmod tests {\n    canvas.fill(0, 0, 1, 1, ink);\n}"),
         Vec::<&str>::new()
     );
+}
+
+#[test]
+fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
+    // In the module of tests, each a brace or a quote the count must pass over, then a primitive
+    // (`.draw_right(`) written nowhere else: it is never found, and what follows the module is.
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    \
+                  let words = \"}}\";\n    let quote = '\\'';\n    // a brace } and a quote \"\n    \
+                  let raw = r#\"}\" } \"#;\n    fn b() { text.draw_right(canvas, at, words); }\n}\n\
+                  fn c(canvas: &mut Canvas) {\n    canvas.fill(0, 0, 1, 1, ink);\n}\n\
+                  #[cfg(test)]\nmod more;\nfn d() { text.icon(canvas, icon, x, y, side, ink); }";
+    assert_eq!(found(source), [".fill(", "text.icon("]);
 }

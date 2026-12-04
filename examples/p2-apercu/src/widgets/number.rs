@@ -151,7 +151,7 @@ const IN_A_NUMBER: &str = "+-*/()=eE";
 
 /// Whether `typed` may be typed in a field of a number whose decimal sign is `sign`: a digit, a
 /// point, `sign`, or what an expression holds.
-fn in_a_number(typed: char, sign: char) -> bool {
+pub(super) fn in_a_number(typed: char, sign: char) -> bool {
     typed.is_ascii_digit() || typed == '.' || typed == sign || IN_A_NUMBER.contains(typed)
 }
 
@@ -378,6 +378,9 @@ impl NumberField {
     ) -> Intent {
         let rect = spec.framed(look, rect);
         self.field.set_style(look.value_style);
+        // What cannot be in a number, typed or pasted, is refused by the edit: nothing changes,
+        // the caret stays.
+        self.field.take_numbers(look.decimal);
         if self.disabled {
             self.press = None;
             self.field.disabled = true;
@@ -386,12 +389,6 @@ impl NumberField {
         }
         self.field.disabled = false;
         if self.is_editing() {
-            if let Event::Text(typed) = event
-                && !typed.chars().all(|typed| in_a_number(typed, look.decimal))
-            {
-                // Refused as typed: nothing changes, the caret stays.
-                return Intent::None;
-            }
             return self.edit_event(event, rect, spec, look, text);
         }
         match event {

@@ -4834,7 +4834,7 @@ impl Running {
         };
         let look = self.inputs.look;
         let line = panels::vector_line(&look, block);
-        let live = place == panels::VECTOR_POSITION && self.inputs.position_live;
+        let live = self.inputs.vector_live(place);
         if !live
             && let widgets::Event::Down(point, _) = event
             && !line.label.contains(point)
@@ -6238,6 +6238,25 @@ impl App {
                     None => false,
                 },
             };
+            // Tab passes from a field typed in to the next one (Shift and Tab, the one before),
+            // unless it moved within the field (from an axis of a vector to the next).
+            if matches!(logical, Key::Named(winit::keyboard::NamedKey::Tab))
+                && let Some(from) = running.focus.filter(|hit| crate::ui::typed(*hit))
+            {
+                if !running.inputs.typing(from) {
+                    running.give_focused(widgets::Event::FocusLost);
+                    let inputs = &running.inputs;
+                    running.focus = running
+                        .ui
+                        .field_after(from, mods.shift, |hit| inputs.can_type(hit));
+                    if let Some(next) = running.focus {
+                        running.inputs.start_typing(next, mods.shift, &VECTOR_SPEC);
+                    }
+                }
+                running.layer_stale = true;
+                running.woken = true;
+                return;
+            }
             if ends_edit(logical, breaks_line) {
                 running.give_focused(widgets::Event::FocusLost);
                 running.focus = None;
