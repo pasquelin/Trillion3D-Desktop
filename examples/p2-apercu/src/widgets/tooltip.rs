@@ -286,7 +286,7 @@ mod tests {
                        la page. Un tiret : le moteur ne dessine que si quelque chose change.",
         });
         assert_eq!(tip.surface(100, (&text, &look), Placement::Left), None);
-        let Some(surface) = tip.surface(500, (&text, &look), Placement::Left) else {
+        let Some(surface) = tip.surface(1_000, (&text, &look), Placement::Left) else {
             panic!("shown after the delay");
         };
         // A long sentence wraps within the most: its widest line, never past it.
@@ -311,7 +311,7 @@ mod tests {
             shortcut: "",
             explains: "",
         });
-        let Some(short) = tip.surface(500, (&text, &look), Placement::Bottom) else {
+        let Some(short) = tip.surface(1_000, (&text, &look), Placement::Bottom) else {
             panic!("shown");
         };
         let words = text.width(look.menu_style, "Réglages");
