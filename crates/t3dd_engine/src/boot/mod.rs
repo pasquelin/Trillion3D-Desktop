@@ -746,6 +746,43 @@ pub(crate) fn start_on(
     launch: HostLaunch,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
+    let parts = start_parts(&launch, storage_of)?;
+    without_track(launch, parts)
+}
+
+/// What the start common to every host gives once the values of the commands are in force
+/// (`BootStep::CommandValuesApplied`): the parts a host without a track builds its loop on, and
+/// a host with a conductor its conductor.
+pub(crate) struct StartParts {
+    pub(crate) clock: MonotonicClock,
+    pub(crate) commands: Arc<t3dd_command::Registry>,
+    pub(crate) service: SettingsService,
+    pub(crate) saves: CallSource,
+    /// The number of the source of calls of the agent of the server, taken from the registry.
+    pub(crate) agent: u32,
+    pub(crate) scheduler: Arc<Scheduler>,
+    pub(crate) socle: SocleInForce,
+    pub(crate) energy: EnergyFollower,
+    pub(crate) pressure: PressureWatcher,
+    pub(crate) next_pressure: Option<t3dd_base::Nanos>,
+    pub(crate) record: Option<t3dd_collections::SequencedRing<t3dd_command::CallRecordEntry>>,
+    pub(crate) global: t3dd_command::GlobalCommands,
+    pub(crate) budget: t3dd_command::BoundaryBudget,
+    pub(crate) play: t3dd_command::PlayLimits,
+    pub(crate) base: crate::settings::Foundation,
+    pub(crate) topology: CpuTopology,
+    pub(crate) resolution_ns: u64,
+    pub(crate) reads: MachineReads,
+    pub(crate) state: Arc<HostState>,
+    pub(crate) grants: LaunchGrants,
+    pub(crate) steps: Vec<BootStep>,
+    /// The hold of the waker of the journal, taken at the first step of the start.
+    pub(crate) journal_wake: IdleWakerHold,
+}
+
+/// The start common to every host, in the order said at the head of this module, up to the
+/// values of the commands in force.
+fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts, EngineError> {
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -760,7 +797,7 @@ pub(crate) fn start_on(
         place,
         registry,
         given_device_class,
-    } = freeze(&launch, storage_of, &mut steps)?;
+    } = freeze(launch, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -853,7 +890,7 @@ pub(crate) fn start_on(
             )
         })?;
     commands.set_runner(Box::new(scheduler.job_runner(Arc::downgrade(&commands))));
-    // The main track, without a world.
+    // What the reader of the boundary gives both kinds of host.
     let (budget, play) = (BOUNDARY_READER.read)(
         registry
             .current(CommandSettings::DECL, None)
@@ -863,25 +900,6 @@ pub(crate) fn start_on(
             .ok_or_else(|| error::part("the main track", &"command.play.* is not inscribed"))?,
         rate,
     );
-    let main = commands
-        .open_track(MAIN_TRACK, &play)
-        .map_err(|refused| error::part("the main track", &refused))?;
-    let mut players = PlayerTable::new(&play)
-        .map_err(|refused| error::part("the table of the players", &refused))?;
-    let _local = players.add(true);
-    let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(&main),
-        players,
-    };
-    let resolved_sets: Vec<Box<dyn Reflect>> = launch
-        .sets
-        .iter()
-        .filter_map(|set| registry.current(set, None))
-        .map(|values| {
-            let copy: Box<dyn Reflect> = values.clone_set();
-            copy
-        })
-        .collect();
     let compiler = registry.profile_compiler();
     let mut saves = CallSource::interface(saves_number);
     saves.set_grants(Grants::NONE.grant(Effect::Persist));
@@ -890,11 +908,6 @@ pub(crate) fn start_on(
     socle.apply_commands(service.registry(), &commands);
     let energy = EnergyFollower::started(&scheduler, service.registry().facts(), machine.energy);
     steps.push(BootStep::CommandValuesApplied);
-    forget_posted_drain();
-    let waker = Arc::new(LoopWaker::new(&state));
-    commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
-    // The journal wakes the loop of this host asleep, until its hold is let go.
-    journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let total = match service.registry().facts().get(MEMORY_TOTAL_BYTES) {
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
@@ -910,6 +923,85 @@ pub(crate) fn start_on(
             &"the session has no range of identities left for them",
         )
     })?;
+    Ok(StartParts {
+        clock,
+        commands,
+        service,
+        saves,
+        agent,
+        scheduler,
+        socle,
+        energy,
+        pressure,
+        next_pressure,
+        record,
+        global,
+        budget,
+        play,
+        base,
+        topology: machine.topology,
+        resolution_ns: machine.resolution_ns,
+        reads: machine.reads,
+        state,
+        grants: launched.grants,
+        steps,
+        journal_wake,
+    })
+}
+
+/// The branch of a host without a track: its main track without a world, its table of
+/// players, the copies of the sets of the host, and the loop that serves them, built on the
+/// parts of the common start.
+fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, EngineError> {
+    let StartParts {
+        clock,
+        commands,
+        service,
+        saves,
+        agent,
+        scheduler,
+        socle,
+        energy,
+        pressure,
+        next_pressure,
+        record,
+        global,
+        budget,
+        play,
+        base,
+        topology,
+        resolution_ns,
+        reads,
+        state,
+        grants,
+        steps,
+        journal_wake,
+    } = parts;
+    // The main track, without a world.
+    let main = commands
+        .open_track(MAIN_TRACK, &play)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let mut players = PlayerTable::new(&play)
+        .map_err(|refused| error::part("the table of the players", &refused))?;
+    let _local = players.add(true);
+    let world = ServiceOnlyWorld {
+        reads: BoundaryReads::new(&main),
+        players,
+    };
+    let resolved_sets: Vec<Box<dyn Reflect>> = launch
+        .sets
+        .iter()
+        .filter_map(|set| service.registry().current(set, None))
+        .map(|values| {
+            let copy: Box<dyn Reflect> = values.clone_set();
+            copy
+        })
+        .collect();
+    forget_posted_drain();
+    let waker = Arc::new(LoopWaker::new(&state));
+    commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
+    // The journal wakes the loop of this host asleep, until its hold is let go.
+    journal_wake.set_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
     let service_loop = ServiceOnlyLoop {
         throttle: ThrottleEvents::new(&commands),
         task_events: TaskEvents::new(&commands, &scheduler),
@@ -938,8 +1030,8 @@ pub(crate) fn start_on(
         next_pressure,
         socle,
         scheduler,
-        topology: machine.topology,
-        resolution_ns: machine.resolution_ns,
+        topology,
+        resolution_ns,
         state,
         host_sets: launch.sets,
         pending_facts: None,
@@ -952,12 +1044,12 @@ pub(crate) fn start_on(
     };
     Ok(RunningHost {
         service_loop,
-        grants: launched.grants,
+        grants,
         agent,
         sets: launch.sets,
         resolved: resolved_sets,
         steps,
-        reads: machine.reads,
+        reads,
         threads: Arc::new(Mutex::new(Vec::new())),
         _journal_wake: journal_wake,
     })
