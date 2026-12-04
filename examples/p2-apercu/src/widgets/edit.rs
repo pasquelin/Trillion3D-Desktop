@@ -346,15 +346,21 @@ impl Edited {
     }
 }
 
+/// The signs that end a line besides a break and a return: the next line of old terminals, the
+/// separators of lines and of paragraphs.
+const OTHER_LINE_ENDS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
+
 /// The text `held` on the clipboard as a field takes it: of a line (not `breaks`), its first line;
 /// a tab a space; of several lines, a return alone a break, the return of a return and a break
-/// left out; the other signs that are not written left out; for a number, the spaces around it
-/// too.
+/// left out, the other ends of a line ([`OTHER_LINE_ENDS`]) a break; the other signs that are not
+/// written left out; for a number, the spaces around it too.
 fn pasted(held: &str, breaks: bool, number: bool) -> String {
     let held = if breaks {
         held
     } else {
-        held.split(['\n', '\r']).next().unwrap_or_default()
+        held.split(|one| matches!(one, '\n' | '\r') || OTHER_LINE_ENDS.contains(&one))
+            .next()
+            .unwrap_or_default()
     };
     let held = if number { held.trim() } else { held };
     let mut chars = held.chars().peekable();
@@ -363,6 +369,7 @@ fn pasted(held: &str, breaks: bool, number: bool) -> String {
         match one {
             '\t' => kept.push(' '),
             '\n' => kept.push('\n'),
+            one if OTHER_LINE_ENDS.contains(&one) => kept.push('\n'),
             // A return alone breaks the line; the return of a pair with a break leaves it to it.
             '\r' if chars.peek() != Some(&'\n') => kept.push('\n'),
             one if one.is_control() => {}
@@ -499,6 +506,17 @@ mod tests {
         assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "");
         assert_eq!(clipboard::text(64, false).as_deref(), Some("Zcne"));
+    }
+
+    /// The next line of old terminals and the separators of lines and of paragraphs end a line as
+    /// a break does: a field of a line keeps what is before, a field of several lines breaks there.
+    #[test]
+    fn every_end_of_a_line_ends_a_line_pasted() {
+        for end in OTHER_LINE_ENDS {
+            let held = format!("Sol{end}pierre");
+            assert_eq!(pasted(&held, false, false), "Sol", "{end:?}");
+            assert_eq!(pasted(&held, true, false), "Sol\npierre", "{end:?}");
+        }
     }
 
     #[test]

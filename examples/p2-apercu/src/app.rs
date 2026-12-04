@@ -425,7 +425,9 @@ struct PanelsShown {
     world: (u64, bool),
     /// Whether a world is being made: a task the status bar shows.
     making: bool,
-    history: (usize, usize),
+    /// The steps to undo and to redo, and whether an older one was forgotten (the first row of
+    /// the history and the mark of the scene not saved read it).
+    history: ((usize, usize), bool),
     fullscreen: bool,
     /// The parts of the scene on, which the properties show.
     parts: u32,
@@ -4007,7 +4009,7 @@ impl Running {
             log_filter: (editor.log_levels, editor.log_topics),
             world: (self.session.swarm.entities(), self.session.swarm.paused()),
             making: self.session.editor.making.is_some(),
-            history: editor.history.depths(),
+            history: (editor.history.depths(), editor.history.trimmed()),
             fullscreen: editor.fullscreen,
             parts: editor.parts,
         }

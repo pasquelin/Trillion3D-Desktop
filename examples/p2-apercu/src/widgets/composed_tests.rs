@@ -2278,6 +2278,33 @@ fn a_move_over_the_models_reads_only_the_line_under_it() {
     }
 }
 
+/// A button held in the list, the pointer gone from the window: what it lit in the search goes
+/// out too (its button that empties it).
+#[test]
+fn the_pointer_gone_puts_out_the_search_of_the_models_while_the_list_holds_a_press() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    choice.event_surface(Event::Text("a"), (&text, &look), &models, size);
+    let y = (look.menu_padding + look.control / 2) as f32;
+    let over_clear = (0..size.0).rev().map(|x| (x as f32, y)).find(|point| {
+        choice.event_surface(Event::Move(*point, NONE), (&text, &look), &models, size);
+        choice.surface_cursor(&look, &models, (size, *point)) == super::Cursor::Pointer
+    });
+    let Some(over_clear) = over_clear else {
+        panic!("the button that empties the search");
+    };
+    choice.event_surface(Event::Down(line(1), NONE), (&text, &look), &models, size);
+    let gone = crate::widgets::pointer_gone(NONE);
+    choice.event_surface(gone, (&text, &look), &models, size);
+    assert_eq!(
+        choice.surface_cursor(&look, &models, (size, over_clear)),
+        super::Cursor::Text,
+        "the button of the search put out"
+    );
+}
+
 #[test]
 fn the_thumb_of_the_models_is_let_go_with_the_focus() {
     let (look, text) = (Look::chart(1.0), text(1.0));

@@ -337,7 +337,8 @@ impl ModelChoice {
     /// Takes `event` for the open list whose frame, search and list are `parts`: the keys that
     /// walk and choose go to the list, the rest of the keys and the text to the search; a press
     /// goes to what it went down on, and so do its moves and its release; the wheel goes to the
-    /// list only over it; a move with no press lights both (the button of the search, a line).
+    /// list only over it; a move with no press lights both (the button of the search, a line), and
+    /// the pointer gone from the window puts both out.
     fn play<M: Models + ?Sized>(
         &mut self,
         event: Event<'_>,
@@ -378,6 +379,8 @@ impl ModelChoice {
                 self.pressed = Some(pressed);
                 pressed.goes_to()
             }
+            // The pointer gone from the window puts out what it lit in both, a press held or not.
+            Event::Move(..) if event.is_pointer_gone() => (true, true),
             Event::Move(..) => self.pressed.map_or((true, true), Pressed::goes_to),
             Event::Up(..) => self.pressed.take().map_or((false, false), Pressed::goes_to),
             Event::Wheel(point, _) => (false, list.contains(point)),
