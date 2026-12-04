@@ -27,6 +27,7 @@ mod port;
 mod request;
 mod service;
 mod waiter;
+mod waiter_choice;
 
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
@@ -65,6 +66,10 @@ pub mod codes {
         /// The scheduler refused what the conductor asked at its start or when a track or a
         /// stage was added: a slot of graph, an installation, the port, a thread.
         pub SCHEDULER_REFUSED = "frame.scheduler_refused";
+        /// `frame.wait.method` names a wait the system of this build does not carry
+        /// (`futex_deadline` outside Linux and Android): the start fails, never another wait
+        /// taken in its place.
+        pub WAIT_METHOD_UNAVAILABLE = "frame.wait_method_unavailable";
     }
 }
 

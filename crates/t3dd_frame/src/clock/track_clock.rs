@@ -32,7 +32,10 @@ pub enum ClockMode {
 }
 
 /// How long a step lasts: `frame.sim.step_mode`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.step_mode_choice")]
 pub enum StepMode {
     /// Every step lasts the nominal step of the rate; a replay records only commands and
     /// inputs.

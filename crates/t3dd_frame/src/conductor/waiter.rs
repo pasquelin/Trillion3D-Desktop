@@ -20,9 +20,22 @@ pub enum WakeCause {
 }
 
 /// How the conductor waits: the value of `frame.wait.method`, read in `frame.status`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Debug,
+    Default,
+    t3dd_settings::SettingChoice,
+    t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.wait_method_choice")]
 pub enum WaitMethod {
-    /// A park of the thread until the deadline (`ParkWaiter`).
+    /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
+    /// gives where the system is not known.
+    #[default]
     Park,
     /// A park until a margin before the deadline, then a spin (`ParkWaiter` with a margin).
     ParkThenSpin,

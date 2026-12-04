@@ -333,6 +333,10 @@ fn declared() -> [(&'static SettingSetDecl, &'static [SettingTexts]); 11] {
     ]
 }
 
+/// The bounded settings of the sets of the conductor that the wait checks when it is made
+/// (`FrameWaitSettings::make_waiter`), not the conductor.
+const CHECKED_BY_THE_WAIT: [&str; 1] = ["frame.wait.spin_margin_us"];
+
 /// The table of the lines of the check holds every setting of the conductor that declares
 /// bounds, each once, and nothing else (`frame.md` amendment 11 point 53 (b)): a check added
 /// for a setting without its line in the table fails here.
@@ -342,7 +346,7 @@ fn the_table_holds_every_bounded_setting() {
     for (set, texts) in declared() {
         assert_eq!(set.settings.len(), texts.len(), "{}", set.domain);
         for (setting, text) in set.settings.iter().zip(texts) {
-            if text.range.is_some() {
+            if text.range.is_some() && !CHECKED_BY_THE_WAIT.contains(&setting.name) {
                 bounded.insert(setting.name);
             }
         }
