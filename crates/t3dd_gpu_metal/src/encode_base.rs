@@ -230,8 +230,9 @@ impl ReadRings {
         if cell.generation.load(Ordering::Acquire) != ring.generation() {
             return Err(STALE_RING);
         }
+        // A rank let go holds `None`, which `held` refuses.
         let read = cell.ring.load();
-        if read.is_none() || cell.generation.load(Ordering::Acquire) != ring.generation() {
+        if cell.generation.load(Ordering::Acquire) != ring.generation() {
             return Err(STALE_RING);
         }
         Ok(read)
@@ -442,11 +443,9 @@ impl MetalDevice {
     ) -> Result<(), Skip> {
         let ring = ReadRingId::new(words.word(), words.word());
         let index = words.word();
-        let read = self
-            .rings
-            .find(ring)
-            .map_err(|error| (SkipReason::StaleHandle, error))?;
-        let ring = held(&read).map_err(|error| (SkipReason::StaleHandle, error))?;
+        let stale = |error| (SkipReason::StaleHandle, error);
+        let read = self.rings.find(ring).map_err(stale)?;
+        let ring = held(&read).map_err(stale)?;
         let encoded = self.read_back_into(handles, ring.native, index, words, batch);
         if !matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
             ring.ask(index);
@@ -831,11 +830,7 @@ impl SubmitBackend for MetalDevice {
             .bridge
             .create_readback_ring(widen(slots), slot_bytes)
             .map_err(|error| match error {
-                bridge::BridgeError::TableFull => GpuError::TableFull {
-                    table: "buffers",
-                    capacity: self.sizes.max_buffers,
-                    setting: "gpu.objects.max_buffers",
-                },
+                bridge::BridgeError::TableFull => self.buffers_full(),
                 other => refusal(other),
             });
         let (Ok(native), Some(cell)) = (made, self.rings.cells.get(widen(rank))) else {

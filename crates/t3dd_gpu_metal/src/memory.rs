@@ -259,9 +259,7 @@ impl MetalDevice {
         let sizes = &self.sizes;
         let (table, capacity, setting) = match request {
             CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, "gpu.objects.max_heaps"),
-            CreateRequest::Buffer { .. } => {
-                ("buffers", sizes.max_buffers, "gpu.objects.max_buffers")
-            }
+            CreateRequest::Buffer { .. } => return self.buffers_full(),
             CreateRequest::Texture { .. } => {
                 ("textures", sizes.max_textures, "gpu.objects.max_textures")
             }
@@ -276,6 +274,16 @@ impl MetalDevice {
             table,
             capacity,
             setting,
+        }
+    }
+
+    /// The refusal of a full table of buffers: a buffer made, or the buffer of a ring of
+    /// readback slots.
+    pub(crate) fn buffers_full(&self) -> GpuError {
+        GpuError::TableFull {
+            table: "buffers",
+            capacity: self.sizes.max_buffers,
+            setting: "gpu.objects.max_buffers",
         }
     }
 

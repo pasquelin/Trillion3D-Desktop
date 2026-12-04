@@ -7,9 +7,9 @@ use core::time::Duration;
 use std::sync::Barrier;
 use std::time::Instant;
 
-use t3dd_alloc::declare_account;
+use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
-use t3dd_collections::intern;
+use t3dd_collections::{NameId, intern};
 use t3dd_gpu::{
     AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
@@ -105,9 +105,35 @@ fn buffer_desc(bytes: u64, kind: MemoryKind, usage: BufferUsage) -> BufferDesc {
         bytes,
         kind,
         usage,
-        account: declare_account("test.metal_realization")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        name: intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}")),
+        account: account(),
+        name: name(),
+    }
+}
+
+/// The account of the objects of these tests.
+fn account() -> MemoryAccount {
+    declare_account("test.metal_realization")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"))
+}
+
+/// The name of the objects of these tests.
+fn name() -> NameId {
+    intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}"))
+}
+
+/// The description of a texture of [`EXTENT`] in `format` for `usage`.
+fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
+    TextureDesc {
+        width: EXTENT[0],
+        height: EXTENT[1],
+        mips: 1,
+        layers: 1,
+        samples: 1,
+        format,
+        usage,
+        kind: MemoryKind::Device,
+        account: account(),
+        name: name(),
     }
 }
 
@@ -134,19 +160,7 @@ impl Card {
     }
 
     fn texture(&mut self, format: TextureFormat, usage: TextureUsage) -> TextureId {
-        let desc = TextureDesc {
-            width: EXTENT[0],
-            height: EXTENT[1],
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format,
-            usage,
-            kind: MemoryKind::Device,
-            account: declare_account("test.metal_realization")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-            name: intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}")),
-        };
+        let desc = texture_desc(format, usage);
         let texture = self
             .device
             .create_texture(&desc, None)
@@ -483,9 +497,8 @@ fn heap_desc(bytes: u64) -> HeapDesc {
     HeapDesc {
         bytes,
         kind: MemoryKind::Device,
-        account: declare_account("test.metal_realization")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        name: intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}")),
+        account: account(),
+        name: name(),
     }
 }
 
@@ -595,19 +608,7 @@ fn refusals_say_what_only_their_caller_knows() {
         })
     );
     // The table of its kind, its size and its setting.
-    let desc = TextureDesc {
-        width: 1,
-        height: 1,
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsage::COPY_SOURCE,
-        kind: MemoryKind::Device,
-        account: declare_account("test.metal_realization")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        name: intern("metal_realization").unwrap_or_else(|error| panic!("a name: {error:?}")),
-    };
+    let desc = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
     let full = (0..=textures)
         .map(|_| {
             metal.create(&CreateRequest::Texture {
@@ -655,11 +656,13 @@ fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
             posed
         });
         waiter.join().map(|ends| {
-            let mut took = ends.map(|(outcome, _)| (outcome, Duration::ZERO));
-            for ((end, at), posed) in took.iter_mut().zip(ends).zip(posed) {
-                end.1 = at.1.saturating_duration_since(posed);
-            }
-            took
+            let mut posed = posed.into_iter();
+            ends.map(|(outcome, at)| {
+                let took = posed
+                    .next()
+                    .map_or(Duration::ZERO, |posed| at.saturating_duration_since(posed));
+                (outcome, took)
+            })
         })
     });
     let Ok([woken, cut]) = ends else {
