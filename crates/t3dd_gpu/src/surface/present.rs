@@ -104,9 +104,8 @@ impl GpuSurface {
                 return Err(error);
             }
         };
-        if let Err(batch) = self.list.push(batch) {
+        if self.list.push(batch).is_err() {
             // Never: the list of one place is emptied by each submission and each throwing.
-            self.throw_away(device, batch);
             return Err(GpuError::QueueBusy);
         }
         let submitted = backend.submit(main, &mut self.list, &[]);
