@@ -107,8 +107,9 @@ struct ExternalBeats {
     /// The simulated instant the last beat reached, and the last step due at it under the
     /// rate anchor: kept at a fixed step, computed by `refresh` once after a burst of beats
     /// (`TrackClock::settle_beats`) and when time is dropped in the external mode
-    /// (`TrackClock::drop_lag`), never at a wake of the conductor. Nobody reads them at a variable step, and nothing computes
-    /// them there: a new anchor, which every change of the step mode sets, empties them.
+    /// (`TrackClock::drop_lag`), never at a wake of the conductor. Nobody reads them at a
+    /// variable step, and nothing computes them there: a new anchor, which every change of
+    /// the step mode sets, empties them.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
     /// Beats were recorded since `reached` and `last_due` were computed: a reader computes
