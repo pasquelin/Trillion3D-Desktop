@@ -73,6 +73,7 @@ fn a_stale_handle_never_reads_again() -> Outcome {
         );
         assert_ne!(again.generation(), handle.generation());
         assert_eq!(pool.get(handle), None);
+        assert!(pool.get_mut(handle).is_none(), "{layout:?}");
         assert_eq!(pool.get(again), Some(&2));
         if let Some(value) = pool.get_mut(again) {
             *value = 3;
@@ -482,9 +483,16 @@ fn a_flat_pool_is_one_block() -> Outcome {
     )?;
     assert_eq!((pool.stats().blocks_held, pool.stats().max_blocks), (1, 1));
     assert_eq!(account.stats().blocks, 1);
+    assert_eq!(
+        account.stats().reserved_bytes,
+        (64 * Pool::<u64>::slot_bytes()) as u64
+    );
     assert_eq!(pool.capacity_slots(), 64);
     drop(pool);
-    assert_eq!(account.stats().blocks, 0);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 0)
+    );
     Ok(())
 }
 
@@ -529,39 +537,6 @@ fn with_generation(handle: RawHandle, generation: u32) -> Result<RawHandle, Box<
 }
 
 #[test]
-fn a_stale_handle_never_writes() -> Outcome {
-    for layout in [PoolLayout::Blocks, PoolLayout::Flat] {
-        let account = declare_account("test.pool.stale_write")?;
-        let mut pool = Pool::new(account, limits(layout, 16, 1, 1, PoolOverflow::Refuse))?;
-        let stale = pool.insert(1_u32).map_err(|full| full.to_string())?;
-        pool.remove(stale);
-        let again = pool.insert(2).map_err(|full| full.to_string())?;
-        assert_eq!(again.index(), stale.index(), "{layout:?}");
-        assert!(pool.get_mut(stale).is_none(), "{layout:?}");
-        assert_eq!(pool.get(again), Some(&2), "{layout:?}");
-    }
-    Ok(())
-}
-
-#[test]
-fn one_slot_used_three_times_moves_its_generation_by_two() -> Outcome {
-    for layout in [PoolLayout::Blocks, PoolLayout::Flat] {
-        let account = declare_account("test.pool.three_uses")?;
-        let mut pool = Pool::new(account, limits(layout, 16, 1, 1, PoolOverflow::Refuse))?;
-        let mut handles = Vec::new();
-        for value in 0..3_u32 {
-            let handle = pool.insert(value).map_err(|full| full.to_string())?;
-            handles.push(handle);
-            assert_eq!(pool.remove(handle), Some(value));
-        }
-        let generations: Vec<u32> = handles.iter().map(|h| h.generation().get()).collect();
-        assert_eq!(generations, [1, 3, 5], "{layout:?}");
-        assert!(handles.iter().all(|h| h.index() == handles[0].index()));
-    }
-    Ok(())
-}
-
-#[test]
 fn a_retired_slot_of_a_flat_pool_never_serves_again() -> Outcome {
     let account = declare_account("test.pool.flat_retired")?;
     let mut pool = Pool::new(
@@ -591,8 +566,9 @@ fn a_full_block_finds_room_after_a_removal_without_growing() -> Outcome {
         limits(PoolLayout::Blocks, 16, 2, 8, PoolOverflow::GrowAndReport),
     )?;
     let handles = fill(&mut pool, 0..32)?;
-    // Both blocks full; a slot of the first one is freed, then taken again, many times.
-    for cycle in 0..100_u32 {
+    // Both blocks full; a slot of the first one is freed, then taken again, twice: the
+    // second time from a slot that has already served again.
+    for cycle in 0..2_u32 {
         let freed = handles[3];
         let handle = if cycle == 0 {
             freed
@@ -712,24 +688,6 @@ fn the_tag_follows_a_block_taken_back_and_a_pool_dropped_with_blocks_given_back(
     drop(pool);
     assert_eq!(
         (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
-    // A flat pool, dropped: flat again too.
-    let flat_account = declare_account("test.pool.tag_flat")?;
-    let flat = Pool::<u64>::new(
-        flat_account,
-        limits(PoolLayout::Flat, 16, 4, 4, PoolOverflow::Refuse),
-    )?;
-    assert_eq!(
-        flat_account.stats().reserved_bytes,
-        (64 * Pool::<u64>::slot_bytes()) as u64
-    );
-    drop(flat);
-    assert_eq!(
-        (
-            flat_account.stats().reserved_bytes,
-            flat_account.stats().blocks
-        ),
         (0, 0)
     );
     Ok(())

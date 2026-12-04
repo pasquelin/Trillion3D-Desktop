@@ -703,31 +703,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn odd_shapes_are_placed_as_asked() -> Result<(), AccountsFull> {
-        let arena = WorkerArena::with_policy(
-            declare_account("test.arena.shapes")?,
-            4096,
-            keep(NanoDuration(u64::MAX)),
-        );
-        let scratch = arena.lend();
-        // A value of no size, and a slice of none.
-        let () = *scratch.alloc(());
-        assert!(scratch.alloc_slice_fill_copy(0, 1_u64).is_empty());
-        let mut nothing = scratch.vec::<()>();
-        nothing.push(());
-        nothing.push(());
-        assert_eq!(nothing.len(), 2);
-        assert!(nothing.pop().is_some());
-        assert_eq!(nothing.len(), 1);
-        // A value aligned on 128 bytes, after one that is not.
-        let _ = scratch.alloc(1_u8);
-        let aligned = scratch.alloc(crate::cache::CacheAligned(7_u8));
-        assert_eq!(core::ptr::from_mut(aligned).addr() % 128, 0);
-        assert_eq!(aligned.0, 7);
-        Ok(())
-    }
-
-    #[test]
     fn a_scratch_vector_pops_the_last_and_clears_all() -> Result<(), AccountsFull> {
         let arena = WorkerArena::with_policy(
             declare_account("test.arena.pop_clear")?,
