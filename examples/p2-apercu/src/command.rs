@@ -1738,8 +1738,10 @@ pub mod preview {
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
     /// them. Keys a row of the menus of the system keeps (its own, or those a field of text
-    /// edits with) are refused: the system would play that row. Keys given with `default` are
-    /// refused too: one or the other. Unchanged when no place changes.
+    /// edits with) are refused: the system would play that row. A way of the flight takes a key
+    /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
+    /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
+    /// place changes.
     #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
@@ -1748,6 +1750,9 @@ pub mod preview {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let keys = args.keys.trim();
+        let action = usize::try_from(args.action)
+            .ok()
+            .and_then(|rank| super::BOUND.get(rank).copied());
         // Both would leave the client believing the place holds the keys it gave.
         if args.default && !keys.is_empty() {
             return Err(refuse(
@@ -1774,11 +1779,17 @@ pub mod preview {
                     t3dd_base::message!("a row of the menus of the system keeps these keys"),
                 ));
             }
+            // Shift and Option held while it flies would make them another key.
+            if action.is_some_and(|action| !super::may_hold(action, combination)) {
+                return Err(refuse(
+                    &codes::BAD_KEYS,
+                    t3dd_base::message!(
+                        "a way of the flight takes a key alone: a letter, or a key of a name"
+                    ),
+                ));
+            }
             super::Held::Given(Some(combination))
         };
-        let action = usize::try_from(args.action)
-            .ok()
-            .and_then(|rank| super::BOUND.get(rank).copied());
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
         let changed = match action {
             Some(action) => session(ctx)?.shortcuts.set(action, slot, held),
@@ -2632,8 +2643,9 @@ impl Shortcuts {
     /// writes is put first, then each combination given is taken from another place that still
     /// holds it, as a capture takes it ([`Self::set`]), so that the order of the lines tells
     /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
-    /// keys, those a row the engine cannot play yet keeps) is left out, the place keeping its
-    /// keys by default. With what was left out, each combination and the action that loses it,
+    /// keys, those a row the engine cannot play yet keeps), or one its action may not hold
+    /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
+    /// default. With what was left out, each combination and the action that loses it,
     /// for the log to say. Or what is wrong with the file: a head of another version, an action or
     /// a place unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(text: &str) -> Result<(Self, Vec<(Combination, Action)>), String> {
@@ -2665,7 +2677,8 @@ impl Shortcuts {
             };
             // Put as it is read: a file wrong further down is dropped whole all the same.
             if let Some(combination) = combination
-                && crate::sysmenu::kept_by_bar(combination).is_some()
+                && (crate::sysmenu::kept_by_bar(combination).is_some()
+                    || !may_hold(BOUND[rank], combination))
             {
                 left_out.push((combination, BOUND[rank]));
                 continue;
@@ -2719,7 +2732,10 @@ impl Shortcuts {
 
     /// The way the key `logical` at `physical`, pressed with `modifiers`, flies the camera, if a
     /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
-    /// or Control, which make another shortcut.
+    /// or Control, which make another shortcut. A shortcut of the flight holds a key alone
+    /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
+    /// is another sign, never the one given: with Option held, a letter given is not heard, only
+    /// the keys by default, at their places.
     pub(crate) fn way_of(
         &self,
         logical: &Key,
@@ -2730,7 +2746,11 @@ impl Shortcuts {
             return None;
         }
         let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
-        let pressed = pressed(logical, plain).map(|(key, mods)| (key, mods.with_shift(false)));
+        let pressed = pressed(logical, plain)
+            .filter(|(key, _)| {
+                !(modifiers.alt_key() && matches!(key, crate::widgets::Key::Letter(_)))
+            })
+            .map(|(key, mods)| (key, mods.with_shift(false)));
         let flies = |action: Action| action.context() == KeyContext::Flight;
         let action = self.action_where((logical, physical, plain), pressed, flies)?;
         FLY_WAYS
@@ -2781,6 +2801,21 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
         Key::Character(text) if !mods.command => crate::widgets::single_key(text),
         _ => None,
     }
+}
+
+/// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight a key
+/// alone, a letter or a key of a name (an arrow, Space). Shift (faster) and Option stay held while
+/// the camera flies, and Shift makes of a sign another (`1` types `!`): the key given would no
+/// longer be the key pressed, nor tell one way from another.
+pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
+    action.context() != KeyContext::Flight
+        || (mods == crate::widgets::Mods::NONE
+            && match key {
+                crate::widgets::Key::Letter(letter) => {
+                    crate::widgets::capital_letter(letter) != letter
+                }
+                _ => true,
+            })
 }
 
 /// Whether a key pressed makes `combination` ([`pressed`]): a shortcut given it can play. Not a
@@ -3681,6 +3716,43 @@ mod tests {
             code_of((&mut host, &mut session), "preview.shortcut.set", &json),
             None
         );
+    }
+
+    /// A way of the flight takes a key alone: keys held with it (Option and ↑, Shift and I) or a
+    /// sign Shift makes another (`1`) are refused, the place unchanged, for Option or Shift held
+    /// while it flies would play another way; ↑ given to the flight back flies back, Option held,
+    /// never forward.
+    #[test]
+    fn a_way_of_the_flight_is_given_a_key_alone_and_flies_that_way_alone() {
+        use crate::navigation::Way;
+        let (mut host, mut session) = opened();
+        let back = FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
+            let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "{keys}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                Some(codes::BAD_KEYS),
+                "{keys}"
+            );
+        }
+        assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
+        let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "↑"}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            None
+        );
+        let up = Key::Named(NamedKey::ArrowUp);
+        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        for held in [ModifiersState::empty(), ModifiersState::ALT, ModifiersState::SHIFT] {
+            assert_eq!(
+                session.shortcuts.way_of(&up, up_place, held),
+                Some(Way::Back),
+                "{held:?}"
+            );
+        }
     }
 
     /// Keys given with their default are refused, the place unchanged: the client would believe
@@ -5582,6 +5654,54 @@ mod capture_tests {
         for action in BOUND {
             assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
         }
+    }
+
+    /// A file that gives a way of the flight keys held with a key (Option and ↑) leaves them out,
+    /// the place keeping its keys by default, and says so.
+    #[test]
+    fn a_file_giving_the_flight_keys_held_with_a_key_leaves_them_out() {
+        let back = super::FLY_WAYS[1].1;
+        let Some(rank) = bound_rank(back) else {
+            panic!("a key flies back");
+        };
+        let words = format!("{}\nplace {rank} 0 ⌥↑\n", super::SHORTCUTS_HEAD);
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        let option_up = (Key::Up, Mods::NONE.with_alt(true));
+        assert_eq!(left_out, [(option_up, back)]);
+        assert_eq!(read.places(back), [Held::Default; SLOTS]);
+    }
+
+    /// A letter given to a way of the flight is not heard with Option held, which types another
+    /// sign with it: never another way; the keys by default fly at their places.
+    #[test]
+    fn a_letter_given_to_the_flight_is_not_heard_with_option_held() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
+        let letter = |sign| (Key::Letter(sign), Mods::NONE);
+        assert!(shortcuts.set(back, 0, Held::Given(Some(letter('å')))));
+        assert!(shortcuts.set(left, 0, Held::Given(Some(letter('a')))));
+        // Option and A type å on a Mac.
+        let option_a = Logical::Character("å".into());
+        let a_place = PhysicalKey::Code(KeyCode::KeyA);
+        assert_eq!(
+            shortcuts.way_of(&option_a, a_place, ModifiersState::ALT),
+            None
+        );
+        let a = Logical::Character("a".into());
+        assert_eq!(
+            shortcuts.way_of(&a, a_place, ModifiersState::empty()),
+            Some(Way::Left)
+        );
+        let w = Logical::Character("∑".into());
+        let w_place = PhysicalKey::Code(KeyCode::KeyW);
+        assert_eq!(
+            shortcuts.way_of(&w, w_place, ModifiersState::ALT),
+            Some(Way::Forward)
+        );
     }
 
     /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑

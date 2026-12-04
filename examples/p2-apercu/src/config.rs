@@ -168,12 +168,14 @@ fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
     ]
 }
 
-/// What holds a combination a capture is given: the line of another command, or a row of the
-/// menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]).
+/// What keeps a combination a capture is given from its place: the line of another command that
+/// holds it, a row of the menus of the system, which keeps it ([`crate::sysmenu::kept_by_bar`]),
+/// or the flight, which takes a key alone ([`command::may_hold`]).
 #[derive(Debug, Clone, Copy)]
 enum Holder {
     Line(usize),
     Menu(&'static crate::shell::Line),
+    KeyAlone,
 }
 
 /// A combination pressed in a capture that another command holds, or given back by the button that
@@ -1550,17 +1552,21 @@ impl Config {
         let mut words = String::new();
         let menu_row;
         let name = match holder {
-            Holder::Line(line) => self.rows.get(line).map_or("", |row| &*row.title),
+            Holder::Line(line) => Some(self.rows.get(line).map_or("", |row| &*row.title)),
             Holder::Menu(row) => {
                 menu_row = row.text(self.language);
-                &menu_row
+                Some(menu_row.as_str())
             }
+            Holder::KeyAlone => None,
         };
-        crate::labels::fill(
-            &mut words,
-            Label::ShortcutTaken.text(self.language),
-            &[name],
-        );
+        match name {
+            Some(name) => crate::labels::fill(
+                &mut words,
+                Label::ShortcutTaken.text(self.language),
+                &[name],
+            ),
+            None => words.push_str(Label::ShortcutKeyAlone.text(self.language)),
+        }
         self.conflict = Some(Conflict {
             row: index,
             slot,
@@ -1586,7 +1592,7 @@ impl Config {
         let Some(Control::Capture(shortcut)) = self.rows.get(index).map(|row| &row.control) else {
             return;
         };
-        let context = shortcut.context;
+        let (action, context) = (shortcut.action, shortcut.context);
         let waiting = shortcut.waiting();
         let mut captures = shortcut.captures;
         let rects = slot_rects(control, look);
@@ -1608,7 +1614,9 @@ impl Config {
         }
         // Kept by a row of the menus of the system first, another command holding it too or not
         // (a file of an earlier version may give it one): the system would play that row, never
-        // this command, and nothing takes it from there. Else held by another command.
+        // this command, and nothing takes it from there. Then keys held with a key, or a sign
+        // Shift makes another, which a way of the flight never holds. Else held by another
+        // command.
         let held = outcome.and_then(|(slot, intent)| {
             let (combination, line) = match intent {
                 CaptureIntent::Captured(key, mods) => ((key, mods), None),
@@ -1619,6 +1627,7 @@ impl Config {
             };
             let holder = crate::sysmenu::kept_by_bar(combination)
                 .map(Holder::Menu)
+                .or_else(|| (!command::may_hold(action, combination)).then_some(Holder::KeyAlone))
                 .or(line.map(Holder::Line))?;
             Some((slot, holder, combination))
         });
@@ -2415,8 +2424,9 @@ impl Config {
                                 row,
                                 (&conflict.words, replace),
                             ),
-                            // Nothing takes it from a row of the menus of the system.
-                            Holder::Menu(_) => {
+                            // Nothing takes it from a row of the menus of the system, nor
+                            // gives the flight keys held with a key.
+                            Holder::Menu(_) | Holder::KeyAlone => {
                                 AlertLine::draw_alone(canvas, (text, look), row, &conflict.words);
                             }
                         }
@@ -3812,6 +3822,47 @@ mod tests {
         // Escape closes the warning: the place is as it was.
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(Action::Undo), before);
+    }
+
+    /// A way of the flight takes a key alone: Option and ↑ captured for it is not taken, its
+    /// warning says so with no button to replace it, and nothing is told to the session; I alone
+    /// is taken.
+    #[test]
+    fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
+        let (_host, session) = opened();
+        let text = Text::load(Path::new("/System/Library/Fonts/SFNS.ttf"));
+        let look = Look::chart(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Shortcuts);
+        let Some(&way) = command::BOUND
+            .iter()
+            .find(|action| action.context() == KeyContext::Flight)
+        else {
+            panic!("a way of the flight on the page");
+        };
+        let before = config.capture_seen(way);
+        assert!(config.press_shortcut((way, 0), setup, &session));
+        let option_up = Event::Key(Key::Up, Mods::NONE.with_alt(true));
+        let told = config.event(option_up, setup, &session);
+        assert_eq!(told, ConfigIntent::None, "nothing told to the session");
+        let words = config
+            .conflict
+            .as_ref()
+            .map(|conflict| conflict.words.as_str());
+        assert_eq!(
+            words,
+            Some(Label::ShortcutKeyAlone.text(Language::French))
+        );
+        assert!(
+            !config.press_replace(setup, &session),
+            "no button to replace"
+        );
+        let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
+        assert_eq!(config.capture_seen(way), before);
+        assert!(config.press_shortcut((way, 0), setup, &session));
+        let _ = config.event(Event::Key(Key::Letter('i'), Mods::NONE), setup, &session);
+        assert!(config.conflict.is_none(), "I alone is taken");
+        assert_ne!(config.capture_seen(way), before);
     }
 
     /// A file of an earlier version gives a command a combination a row of the menus of the
