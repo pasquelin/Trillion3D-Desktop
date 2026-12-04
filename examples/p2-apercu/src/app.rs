@@ -1640,11 +1640,17 @@ impl Running {
             return;
         }
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
-        // it was typed for, and the field shows the name of the one chosen now.
+        // it was typed for, and the field shows the name of the one chosen now. The one it was
+        // typed for removed, the name is forgotten with it.
         if self.focus == Some(Hit::ActorName)
             && self.inputs.actor_name.is_editing()
             && self.session.editor.chosen != self.naming
         {
+            if let Some(entity) = self.naming
+                && self.session.swarm.read(entity).is_none()
+            {
+                self.naming = None;
+            }
             self.give_focused(widgets::Event::FocusLost);
             self.focus = None;
         }
