@@ -344,11 +344,10 @@ impl<'t> TaskScratch<'t> {
     }
 }
 
-/// A growable vector in a task's arena. It grows in place while it is the last allocation
-/// of its chunk and the chunk has room; else it copies into a larger place of the same
-/// arena, and the old place is reclaimed only at the reset: grown so, step by step, without
-/// its capacity asked up front (`TaskScratch::vec_with_capacity`), it may hold up to twice
-/// its size until the end of the stage.
+/// A growable vector in a task's arena. Each growth at least doubles its capacity and copies
+/// its values, reusing their place while it is the last allocation of its chunk and the
+/// chunk has room. Else the place it leaves is reclaimed only at the reset: a capacity asked
+/// up front (`TaskScratch::vec_with_capacity`) spares the copies and the leftovers.
 pub struct ScratchVec<'t, T> {
     inner: bumpalo::collections::Vec<'t, T>,
 }
