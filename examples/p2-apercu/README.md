@@ -86,7 +86,9 @@ Without the option nothing is written and nothing allocated.
   raised while its panel is open; a click opens or closes it.
 - **The fields** (`src/widgets/`, the controls of the style): the position of the actor chosen
   takes a drag (one step of undo when released), a click and the keys (Enter keeps, Escape puts
-  back); the search of each panel keeps what holds its words (the tree, the palette, the lines of
+  back); in every field of text, Command-C copies and Command-X cuts to the clipboard of the
+  system, Command-V pastes from it in place of the selection (`src/widgets/clipboard.rs`; a field
+  of a number refuses a text that holds no number); the search of each panel keeps what holds its words (the tree, the palette, the lines of
   the properties, the folders), through the command `preview.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per

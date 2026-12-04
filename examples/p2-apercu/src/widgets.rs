@@ -105,6 +105,7 @@ mod capture;
 mod category;
 mod chip;
 mod choice;
+mod clipboard;
 mod color;
 mod crumbs;
 mod dialog;
@@ -162,6 +163,7 @@ pub(crate) use choice::{Answer, RadioList, Round};
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;
+pub(crate) use edit::key_event;
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldFace, FieldKind, TextField};
 pub(crate) use file_name::FileNameField;
@@ -363,7 +365,8 @@ pub(crate) enum Key {
     PageDown,
     /// A space: presses a button, a switch.
     Space,
-    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is text given.
+    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is the text of
+    /// the clipboard given ([`key_event`]).
     Letter(char),
     /// Rename what is chosen (F2).
     Rename,
@@ -439,11 +442,6 @@ pub(crate) enum Intent {
     Submitted,
     /// The edit of a text was undone, its text put back.
     Reverted,
-    /// The selection of a field was copied: put the clip of the field on the clipboard.
-    Copy,
-    /// The selection of a field was cut: put the clip of the field on the clipboard; the text
-    /// changed.
-    Cut,
     /// A list opened, or a section unfolded.
     Opened,
     /// A list closed, or a section folded.

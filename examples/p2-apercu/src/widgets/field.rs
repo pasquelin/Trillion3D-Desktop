@@ -1,6 +1,7 @@
 //! The field of a line of text, and the field of a search: a click edits it with the caret where
 //! it was clicked, a drag selects, the keys move, select and remove, Command-A selects all,
-//! Command-C copies, Command-X cuts, and a text given (typed or pasted) replaces the selection.
+//! Command-C copies and Command-X cuts to the system's clipboard, and a text given (typed, or
+//! pasted by Command-V) replaces the selection.
 //! Enter, Tab or a press outside validate it; Escape puts back the text of before. A search
 //! shows a lens and, while it holds text, a button that clears it; Escape clears it first. A field
 //! of several lines wraps its text at its words, Enter breaking a line.
@@ -194,12 +195,6 @@ impl TextField {
         if !self.editing {
             self.edit.set(text);
         }
-    }
-
-    /// The text last copied or cut: the tests read it (no host puts it on a clipboard yet).
-    #[cfg(test)]
-    pub(crate) fn clip(&self) -> &str {
-        self.edit.clip()
     }
 
     /// Whether it is being edited.

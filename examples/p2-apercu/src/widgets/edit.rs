@@ -1,7 +1,10 @@
 //! A line of text being edited: its text, the caret and the selection, in storage reserved once.
-//! It refuses what would outgrow its storage, so that editing never allocates.
+//! It refuses what would outgrow its storage, so that editing never allocates. Command-C copies
+//! the selection and Command-X cuts it to the system's clipboard ([`super::clipboard`]);
+//! Command-V reaches a control as the text of the clipboard given ([`key_event`]), so that a
+//! field filters a text pasted as it filters one typed.
 
-use super::{Intent, Key, Mods, Rect};
+use super::{Event, Intent, Key, Mods, Rect, clipboard};
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Style, Text};
 
@@ -12,8 +15,6 @@ pub(crate) struct Edit {
     text: String,
     /// The text when the edit began, put back when it is undone.
     before: String,
-    /// The text last copied or cut, for the caller to put on the clipboard.
-    clip: String,
     /// The caret, a byte of the text on a boundary of a character.
     caret: usize,
     /// The other end of the selection; the caret when nothing is selected.
@@ -32,10 +33,6 @@ pub(crate) enum Edited {
     Nothing,
     /// The text changed.
     Changed,
-    /// The selection is to be copied.
-    Copy,
-    /// The selection was cut: it is in [`Edit::clip`], and gone from the text.
-    Cut,
 }
 
 impl Edit {
@@ -44,7 +41,6 @@ impl Edit {
         Self {
             text: String::with_capacity(capacity),
             before: String::with_capacity(capacity),
-            clip: String::with_capacity(capacity),
             caret: 0,
             anchor: 0,
             scroll: 0,
@@ -68,12 +64,6 @@ impl Edit {
     /// The text.
     pub(crate) fn text(&self) -> &str {
         &self.text
-    }
-
-    /// The text last copied or cut: the tests read it (no host puts it on a clipboard yet).
-    #[cfg(test)]
-    pub(crate) fn clip(&self) -> &str {
-        &self.clip
     }
 
     /// The caret, the other end of the selection and the first byte shown: what is seen of an
@@ -152,12 +142,10 @@ impl Edit {
         true
     }
 
-    /// Keeps the selection in the clip.
-    fn copy_selection(&mut self) {
+    /// Puts the selection on the clipboard.
+    fn copy_selection(&self) {
         let (start, end) = self.range();
-        self.clip.clear();
-        let Self { text, clip, .. } = self;
-        push_within(clip, &text[start..end]);
+        clipboard::put(&self.text[start..end]);
     }
 
     /// Inserts `typed` at the caret in place of the selection, what fits of it.
@@ -238,12 +226,12 @@ impl Edit {
                 // Nothing selected, nothing copied: the clipboard keeps what it holds.
                 'c' if self.range().0 != self.range().1 => {
                     self.copy_selection();
-                    Edited::Copy
+                    Edited::Nothing
                 }
                 'x' if self.range().0 != self.range().1 => {
                     self.copy_selection();
                     self.remove_selection();
-                    Edited::Cut
+                    Edited::Changed
                 }
                 _ => Edited::Nothing,
             },
@@ -315,10 +303,23 @@ impl Edited {
         match self {
             Self::Nothing => Intent::None,
             Self::Changed => Intent::Edited,
-            Self::Copy => Intent::Copy,
-            Self::Cut => Intent::Cut,
         }
     }
+}
+
+/// The event `key` held with `mods` gives the control with the keys: Command-V the text of the
+/// clipboard, kept in `pasted`, as a text typed (a field takes it in place of its selection, what
+/// fits of it; a field of a number refuses it when it holds what no number holds); any other key,
+/// and Command-V when the clipboard holds no text, the key itself. The clipboard is read only for
+/// Command-V.
+pub(crate) fn key_event(key: Key, mods: Mods, pasted: &mut Option<String>) -> Event<'_> {
+    if mods.command && key == Key::Letter('v') {
+        *pasted = clipboard::text();
+        if let Some(text) = pasted.as_deref() {
+            return Event::Text(text);
+        }
+    }
+    Event::Key(key, mods)
 }
 
 /// Pushes what of `text` fits the storage of `into` (cut on a boundary of a character).
@@ -445,8 +446,60 @@ mod tests {
         assert_eq!(edit.text(), "Zcne");
         assert_eq!(edit.key(Key::Letter('a'), COMMAND), Edited::Nothing);
         assert_eq!(selected(&edit), "Zcne");
-        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Cut);
-        assert_eq!((edit.text(), edit.clip()), ("", "Zcne"));
+        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "");
+        assert_eq!(clipboard::text().as_deref(), Some("Zcne"));
+    }
+
+    /// The text of `event`, if it gives one.
+    fn given(event: Event<'_>) -> Option<&str> {
+        match event {
+            Event::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_cut_text_is_pasted_back_in_place_of_the_selection() {
+        let mut edit = Edit::with_capacity(32);
+        edit.set("Sol de pierre");
+        edit.place(4, false);
+        edit.place(13, true);
+        assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
+        assert_eq!(edit.text(), "Sol ");
+        let mut pasted = None;
+        let event = key_event(Key::Letter('v'), COMMAND, &mut pasted);
+        assert_eq!(given(event), Some("de pierre"));
+        edit.insert("de pierre");
+        assert_eq!(edit.text(), "Sol de pierre");
+        // Pasted over a selection, the text takes its place.
+        edit.place(0, false);
+        edit.place(3, true);
+        assert_eq!(edit.key(Key::Letter('c'), COMMAND), Edited::Nothing);
+        edit.place(4, false);
+        edit.place(13, true);
+        let mut pasted = None;
+        let typed = given(key_event(Key::Letter('v'), COMMAND, &mut pasted)).map(str::to_owned);
+        assert!(edit.insert(typed.as_deref().unwrap_or_default()));
+        assert_eq!(edit.text(), "Sol Sol");
+    }
+
+    #[test]
+    fn nothing_selected_copies_nothing_and_an_empty_clipboard_pastes_nothing() {
+        let mut pasted = None;
+        let event = key_event(Key::Letter('v'), COMMAND, &mut pasted);
+        assert_eq!(event, Event::Key(Key::Letter('v'), COMMAND));
+        let mut edit = Edit::with_capacity(16);
+        edit.set("Main");
+        for key in ['c', 'x'] {
+            assert_eq!(edit.key(Key::Letter(key), COMMAND), Edited::Nothing);
+        }
+        assert_eq!((edit.text(), clipboard::text()), ("Main", None));
+        // A key that is not Command-V never reads the clipboard: it stays the key.
+        clipboard::put("Sol");
+        let event = key_event(Key::Letter('v'), NONE, &mut pasted);
+        assert_eq!(event, Event::Key(Key::Letter('v'), NONE));
+        assert_eq!(pasted, None);
     }
 
     #[test]

@@ -6101,7 +6101,8 @@ impl App {
             let mods = mods_of(running.modifiers);
             match control_key(logical, mods) {
                 Some(key) => {
-                    running.give_settings(widgets::Event::Key(key, mods));
+                    let mut pasted = None;
+                    running.give_settings(widgets::key_event(key, mods, &mut pasted));
                 }
                 None => {
                     if let Some(text) = typed.filter(|text| !mods.command && !text.is_empty()) {
@@ -6141,8 +6142,9 @@ impl App {
         if running.focus.is_some() {
             let mods = mods_of(running.modifiers);
             let breaks_line = running.focus_breaks_lines();
+            let mut pasted = None;
             let taken = match control_key(logical, mods) {
-                Some(key) => running.give_focused(widgets::Event::Key(key, mods)),
+                Some(key) => running.give_focused(widgets::key_event(key, mods, &mut pasted)),
                 None => match typed.filter(|text| !mods.command && !text.is_empty()) {
                     Some(text) => running.give_focused(widgets::Event::Text(text)),
                     None => false,
@@ -6994,7 +6996,10 @@ impl App {
                     },
                 ..
             } => match control_key(&logical_key, mods) {
-                Some(key) => running.give_surface(level, widgets::Event::Key(key, mods)),
+                Some(key) => {
+                    let mut pasted = None;
+                    running.give_surface(level, widgets::key_event(key, mods, &mut pasted));
+                }
                 None => {
                     if let Some(text) = text.as_deref().filter(|_| !mods.command) {
                         running.give_surface(level, widgets::Event::Text(text));
@@ -7050,7 +7055,10 @@ impl App {
                     },
                 ..
             } => match control_key(&logical_key, mods) {
-                Some(key) => running.give_window(index, widgets::Event::Key(key, mods)),
+                Some(key) => {
+                    let mut pasted = None;
+                    running.give_window(index, widgets::key_event(key, mods, &mut pasted));
+                }
                 None => {
                     if let Some(text) = text.as_deref().filter(|_| !mods.command) {
                         running.give_window(index, widgets::Event::Text(text));
@@ -7207,7 +7215,10 @@ impl App {
                     },
                 ..
             } => match control_key(&logical_key, mods) {
-                Some(key) => running.give_picker(widgets::Event::Key(key, mods)),
+                Some(key) => {
+                    let mut pasted = None;
+                    running.give_picker(widgets::key_event(key, mods, &mut pasted));
+                }
                 None => {
                     if let Some(text) = text.as_deref().filter(|_| !mods.command) {
                         running.give_picker(widgets::Event::Text(text));

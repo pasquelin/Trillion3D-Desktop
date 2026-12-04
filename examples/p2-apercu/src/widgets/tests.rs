@@ -783,14 +783,10 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
     );
     assert_eq!(
         intents,
-        vec![
-            Intent::Edited,
-            Intent::Edited,
-            Intent::Copy,
-            Intent::Submitted
-        ]
+        vec![Intent::Edited, Intent::Edited, Intent::Submitted]
     );
-    assert_eq!((field.text(), field.clip()), ("Main scèn", "Main scèn"));
+    assert_eq!(field.text(), "Main scèn");
+    assert_eq!(super::clipboard::text().as_deref(), Some("Main scèn"));
     // Escape puts back the text of when the edit began.
     let intents = play_text(
         &mut field,
@@ -817,11 +813,29 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
         &look,
         &text,
     );
+    // The cut changes the text: the host sees it as it sees a typing.
     assert_eq!(
         intents,
-        vec![Intent::Cut, Intent::Edited, Intent::Submitted]
+        vec![Intent::Edited, Intent::Edited, Intent::Submitted]
     );
-    assert_eq!((field.text(), field.clip()), ("Sol", "Main scèn"));
+    assert_eq!(field.text(), "Sol");
+    assert_eq!(super::clipboard::text().as_deref(), Some("Main scèn"));
+    // Pasted back, by the event the host gives for Command-V, in place of all the text.
+    let mut pasted = None;
+    let paste = super::key_event(Key::Letter('v'), COMMAND, &mut pasted);
+    let intents = play_text(
+        &mut field,
+        &[
+            Event::Down(end, NONE),
+            Event::Key(Key::Letter('a'), COMMAND),
+            paste,
+            Event::Key(Key::Enter, NONE),
+        ],
+        &look,
+        &text,
+    );
+    assert_eq!(intents, vec![Intent::Edited, Intent::Submitted]);
+    assert_eq!(field.text(), "Main scèn");
 }
 
 #[test]
@@ -842,7 +856,8 @@ fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating()
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
     field.event(Event::Key(Key::Letter('c'), COMMAND), rect, &look, &text);
-    assert!(field.clip().len() > 10, "{:?}", field.clip());
+    let copied = super::clipboard::text().unwrap_or_default();
+    assert!(copied.len() > 10, "{copied:?}");
 }
 
 #[test]
@@ -1066,12 +1081,29 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
         &look,
         &text,
     );
+    // A copy changes nothing in the field; the second, with nothing selected, copies nothing.
+    assert_eq!(intents, vec![]);
+    assert_eq!(super::clipboard::text().as_deref(), Some("Main"));
+}
+
+#[test]
+fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 2);
+    let rect = Rect::new(0, 0, 120, look.control);
+    let mut number = NumberField::new(1.0);
+    number.start_typing(&spec, &look);
+    super::clipboard::put("forêt");
+    let mut pasted = None;
+    let paste = super::key_event(Key::Letter('v'), COMMAND, &mut pasted);
+    assert_eq!(number.event(paste, rect, &spec, &look, &text), Intent::None);
+    super::clipboard::put("2.5");
+    let mut pasted = None;
+    let paste = super::key_event(Key::Letter('v'), COMMAND, &mut pasted);
     assert_eq!(
-        intents,
-        vec![Intent::Copy],
-        "the second copy copies nothing"
+        number.event(paste, rect, &spec, &look, &text),
+        Intent::Changed(2.5)
     );
-    assert_eq!(field.clip(), "Main");
 }
 
 #[test]
