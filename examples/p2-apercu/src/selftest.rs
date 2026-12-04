@@ -195,9 +195,6 @@ pub(crate) enum Gesture {
     ClickPiece(Hit),
     /// Clicks the row of the panel of the history just above the one the scene stands on.
     HistoryBack,
-    /// The system's box of files open answers this path (none: cancelled), as a person choosing
-    /// in it would.
-    FileBox(Option<&'static str>),
     /// Presses the « + » of the line of the collections of the content browser.
     NewCollection,
     /// Presses the order of the bar of a collection of this place: its menu opens.
@@ -344,6 +341,10 @@ pub(crate) struct Seen {
     pub(crate) opened: Option<Owner>,
     pub(crate) opened_passes: bool,
     pub(crate) tip: bool,
+    /// The bubble of help shown, if one is: whether its words say first that its control cannot
+    /// play yet. The delay of the bubbles, in milliseconds.
+    pub(crate) bubble: Option<bool>,
+    pub(crate) tip_delay: u64,
     /// The line chosen in each list of the panels, by its place.
     pub(crate) lists: [usize; crate::panels::LISTS],
     /// The line chosen in the list of the speed of the camera of the bar of the view.
@@ -430,6 +431,9 @@ enum Expect {
     SurfacePasses,
     /// Images where what is under the pointer has the words of a tooltip for the system, or not.
     Tip(bool),
+    /// Images where the bubble of help shows over the pointer at rest, its words saying first
+    /// that the engine cannot play its control yet; failed if it shows before its delay.
+    BubbleWhy,
     /// Images where the list of the panels of this place has chosen this line.
     List(u8, usize),
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
@@ -1266,6 +1270,21 @@ impl SelfTest {
                 Expect::ViewChanged,
             ),
             step(Gesture::HistoryBack, Expect::ViewBack),
+            // Forgetting the history asks first, in an alert of the system: refused, nothing is
+            // forgotten; agreed, the history is cleared.
+            step(
+                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Expect::Dialog(true),
+            ),
+            step(Gesture::DialogButton(1), Expect::Dialog(false)),
+            step(
+                Gesture::ClickPiece(Hit::Act(Action::ClearHistory)),
+                Expect::Dialog(true),
+            ),
+            step(
+                Gesture::DialogButton(0),
+                Expect::Played("preview.history.clear"),
+            ),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
@@ -1304,32 +1323,14 @@ impl SelfTest {
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
                 Expect::Played("preview.selection.clear"),
             ),
-            // « Parcourir… » of the field of the sky, the last line of its list, asks the
-            // system's box; cancelled, nothing changes; a file chosen, the engine does not read
-            // it yet: the log says so.
+            // The line of the sky is greyed whole: the preview cannot apply it yet. Pointed at, its
+            // bubble shows once the pointer has rested its delay, and says why first; a click on
+            // it opens nothing.
             step(
-                Gesture::ClickPiece(Hit::Asset(0)),
-                Expect::Surface(Some(Owner::Asset(0))),
+                Gesture::Point(Target::Over(Hit::Asset(0))),
+                Expect::BubbleWhy,
             ),
-            step(
-                key(KeyCode::ArrowUp),
-                Expect::Surface(Some(Owner::Asset(0))),
-            ),
-            step(key(KeyCode::Enter), Expect::Picking(true)),
-            step(Gesture::FileBox(None), Expect::Picking(false)),
-            step(
-                Gesture::ClickPiece(Hit::Asset(0)),
-                Expect::Surface(Some(Owner::Asset(0))),
-            ),
-            step(
-                key(KeyCode::ArrowUp),
-                Expect::Surface(Some(Owner::Asset(0))),
-            ),
-            step(key(KeyCode::Enter), Expect::Picking(true)),
-            step(
-                Gesture::FileBox(Some("Skies/Night.sky.json")),
-                Expect::Refused,
-            ),
+            step(Gesture::ClickPiece(Hit::Asset(0)), Expect::Surface(None)),
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the content browser, in its menu: from Z, then from A again.
@@ -1363,6 +1364,8 @@ impl SelfTest {
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the content browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
+            // The menu of the chooser of the project opens at the pointer and a click keeps it:
+            // the press on the list of the family closes it and opens that list.
             step(
                 Gesture::Click(Action::Panel(PanelId::Generation, true)),
                 Expect::Panel(PanelId::Generation, true),
@@ -1379,7 +1382,6 @@ impl SelfTest {
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ClickPiece(Hit::Project), Expect::Surface(None)),
             step(
                 Gesture::ClickPiece(Hit::List(GEN_FAMILY)),
                 Expect::Surface(Some(Owner::List(GEN_FAMILY))),
@@ -1668,6 +1670,15 @@ impl SelfTest {
             Expect::Surface(owner) => seen.opened == owner,
             Expect::SurfacePasses => seen.opened.is_some() && seen.opened_passes,
             Expect::Tip(shown) => seen.tip == shown,
+            Expect::BubbleWhy => {
+                if seen.bubble.is_some()
+                    && self.since.elapsed() < Duration::from_millis(seen.tip_delay)
+                {
+                    self.fail("the bubble of help showed before its delay".to_owned());
+                    return;
+                }
+                seen.bubble == Some(true)
+            }
             Expect::List(place, line) => seen.lists.get(usize::from(place)) == Some(&line),
             Expect::Speed(line) => seen.speed == Some(line),
             Expect::Category(shown) => seen.category == shown,
@@ -1817,6 +1828,8 @@ mod tests {
             opened: None,
             opened_passes: false,
             tip: false,
+            bubble: None,
+            tip_delay: 0,
             lists: [0; crate::panels::LISTS],
             speed: None,
             category: None,

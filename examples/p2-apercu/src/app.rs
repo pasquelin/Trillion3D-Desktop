@@ -208,6 +208,9 @@ struct Stats {
     intervals: u64,
     total: Duration,
     worst: Duration,
+    /// The longest any image took, from its work begun to its presentation given back, whether
+    /// the screen took it or not: a presentation that waits is never hidden.
+    longest: Duration,
 }
 
 impl Stats {
@@ -241,6 +244,17 @@ impl Stats {
             Shown::InFlight => self.in_flight += 1,
             Shown::NoImage => self.no_image += 1,
         }
+    }
+
+    /// An image composed, or kept and presented again, took `time`.
+    fn took(&mut self, time: Duration) {
+        self.longest = self.longest.max(time);
+    }
+
+    /// The worst: the longest time between two images presented that follow one another, or the
+    /// longest any image took, every image counted.
+    fn worst_of_all(&self) -> Duration {
+        self.worst.max(self.longest)
     }
 
     fn mean(&self) -> Duration {
@@ -4695,17 +4709,21 @@ impl Running {
                 self.woken = true;
                 return true;
             }
+            // The column of kinds and the tiles of the library take the pointer, and only the
+            // keys they move or open with: the others (Command and Q, Command and Z…) go on to
+            // the editor.
             Hit::LibraryKinds(place) => {
                 let language = self.language;
-                if panels::library_column_event(&mut self.inputs, (place, rect), event, language) {
+                let changed =
+                    panels::library_column_event(&mut self.inputs, (place, rect), event, language);
+                if changed {
                     self.layer_stale = true;
                     self.woken = true;
                 }
-                return true;
+                return changed || event.is_pointer();
             }
             Hit::LibraryTiles(place) => {
-                self.give_library_tiles(place, event);
-                return true;
+                return self.give_library_tiles(place, event) || event.is_pointer();
             }
             _ => return false,
         };
@@ -4775,32 +4793,40 @@ impl Running {
                 let ask = self.inputs.documents.event_band(event, setup, rect);
                 self.take_documents(ask);
             }
-            Hit::LibraryTiles(place) => self.give_library_tiles(place, event),
+            Hit::LibraryTiles(place) => {
+                self.give_library_tiles(place, event);
+            }
             _ => {}
         }
     }
 
     /// Gives `event` to the tiles of the library at `place`, as last laid: the tile under the
     /// pointer lit, a template chosen, a recent document picked or opened again. Drawn again only
-    /// when what they show changed.
-    fn give_library_tiles(&mut self, place: crate::ui::LibraryPlace, event: widgets::Event<'_>) {
+    /// when what they show changed. Whether they changed.
+    fn give_library_tiles(
+        &mut self,
+        place: crate::ui::LibraryPlace,
+        event: widgets::Event<'_>,
+    ) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::LibraryTiles(place)) else {
-            return;
+            return false;
         };
         let side = crate::theme::px(crate::theme::LIBRARY_TILE, self.scale());
         let found = (
             panels::library_searched(&self.session, place),
             self.language,
         );
-        if panels::library_tiles_event(
+        let changed = panels::library_tiles_event(
             &mut self.inputs,
             (place, (rect.control(), side)),
             (event, &self.text),
             found,
-        ) {
+        );
+        if changed {
             self.layer_stale = true;
             self.woken = true;
         }
+        changed
     }
 
     /// Gives `event` to the line of the vector of place `place` and turns what it meant into
@@ -5838,11 +5864,13 @@ impl App {
         if running.showing()
             && presenter::presents_kept(running.presenter.again_at(), Instant::now(), changed)
         {
+            let began = Instant::now();
             let shown =
                 running
                     .presenter
                     .present(&mut running.gpu, running.frame.bytes(), || period_ms)?;
             let now = Instant::now();
+            self.stats.took(now - began);
             if shown == Shown::Presented
                 && let Some(drew_view) = running.kept_counted
             {
@@ -6013,6 +6041,7 @@ impl App {
             None
         };
         let presented = Instant::now();
+        self.stats.took(presented - began);
         running.events.fact(format_args!(
             "main: image by {cause}, {:.1} ms, {shown:?}",
             millis(presented - began)
@@ -6119,6 +6148,12 @@ impl App {
                         opened: running.surface.owner(),
                         opened_passes: running.surface.passes(),
                         tip: tip_asked(running.tip_sources()).is_some(),
+                        bubble: running.tip_surface.placed().map(|_| {
+                            let not_yet = Label::NotYet.text(running.language);
+                            tip_asked(running.tip_sources())
+                                .is_some_and(|(.., tip, _)| tip.name == not_yet)
+                        }),
+                        tip_delay: running.inputs.look.tooltip_delay,
                         lists: running.inputs.list_chosen,
                         speed: view_tools::speed_line(running.session.editor.camera.speed()),
                         category: running.inputs.shelves.shown(),
@@ -7717,14 +7752,6 @@ impl App {
                 }
                 Ok(())
             }
-            Gesture::FileBox(chosen) => {
-                let running = self.running.as_mut().ok_or("no window")?;
-                if running.picking.is_none() {
-                    return Err("no box of files open".to_owned());
-                }
-                running.take_files(chosen.map(|path| vec![std::path::PathBuf::from(path)]));
-                Ok(())
-            }
             Gesture::DialogButton(index) => {
                 let running = self.running.as_mut().ok_or("no window")?;
                 if running.question.is_none() {
@@ -8528,15 +8555,15 @@ impl App {
         let span = self.stats.span().as_secs_f64();
         println!(
             "p2-apercu: {} images composed, {} presented in {span:.2} s ({:.1} per second while \
-             they followed one another); frame time mean {:.2} ms, worst {:.2} ms; screen period \
-             {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} (GPU still reading), {} (no \
-             image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
+             they followed one another); frame time mean {:.2} ms, worst {:.2} ms (every image \
+             counted); screen period {:.2} ms; image {}x{} pixels; adapter {}; {}; skipped {} \
+             (GPU still reading), {} (no image from the surface); {} entities, world step {world_ms:.2} ms, drawing \
              {drawing_ms:.2} ms",
             running.composed,
             self.stats.presented,
             self.stats.per_second(),
             millis(self.stats.mean()),
-            millis(self.stats.worst),
+            millis(self.stats.worst_of_all()),
             running.period_ms,
             extent.width,
             extent.height,
@@ -10566,6 +10593,11 @@ mod tests {
         // skipped image making one of them twice as long.
         assert_eq!(stats.intervals, 119 + 8);
         assert_eq!(stats.worst, 2 * step, "the worst is the skipped image's");
+        assert_eq!(stats.worst_of_all(), 2 * step);
+        // An image whose presentation waited a second, the window covered: the worst says it.
+        stats.took(Duration::from_secs(1));
+        stats.count(Shown::NoImage, at);
+        assert_eq!(stats.worst_of_all(), Duration::from_secs(1));
         let rate = stats.per_second();
         assert!((115.0..121.0).contains(&rate), "{rate}");
         let mean = millis(stats.mean());
