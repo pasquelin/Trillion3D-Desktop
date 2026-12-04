@@ -450,9 +450,9 @@ impl GpuSurface {
         }))
     }
 
-    /// Configures it as `desc` says: the path resolved again, the metadata of a high dynamic
-    /// range taken off at a change of space or range, the mode set, the name written into its
-    /// record.
+    /// Configures it as `desc` says: the path resolved again, the mode set, the name written
+    /// into its record. The realization takes the metadata of a high dynamic range off at a
+    /// change of space or range.
     ///
     /// # Errors
     ///
