@@ -152,7 +152,7 @@ impl ParticipantMask {
         domain: Option<&Self>,
         mut draw: impl FnMut() -> u64,
     ) -> RandomStarts {
-        let (except_word, except_bit) = (except / PER_WORD, 1_u64 << (except % PER_WORD));
+        let (except_word, except_bit) = Self::place(except);
         let mut inside = Reservoir::default();
         let mut rest = Reservoir::default();
         for (at, word) in self.words.iter().enumerate() {
@@ -270,12 +270,11 @@ impl Reservoir {
 /// `bound / 2^32`.
 #[inline]
 fn below(random: u64, bound: u64) -> u64 {
-    let half = u64::BITS >> HALVING;
-    ((random >> half) * bound) >> half
+    ((random >> u32::BITS) * bound) >> u32::BITS
 }
 
-/// Fixed (math): the shift that halves a width: a half word for the draw below a bound, a
-/// half of the part searched at each step of the search of a bit.
+/// Fixed (math): the shift that halves the part of a word searched at each step of the
+/// search of a bit.
 const HALVING: u32 = 1;
 
 /// The place of the bit of rank `rank` (from the lowest, from 0) among the bits of `bits`,
@@ -284,9 +283,8 @@ const HALVING: u32 = 1;
 #[inline]
 fn nth_bit(bits: u64, rank: u64) -> usize {
     let (mut bits, mut rank, mut at) = (bits, rank, 0_u32);
-    let mut width = u64::BITS;
-    while width > 1 {
-        let half = width >> HALVING;
+    let mut half = u64::BITS >> HALVING;
+    while half > 0 {
         let low = bits & ((1_u64 << half) - 1);
         let below_half = u64::from(low.count_ones());
         if rank < below_half {
@@ -296,7 +294,7 @@ fn nth_bit(bits: u64, rank: u64) -> usize {
             bits >>= half;
             at += half;
         }
-        width = half;
+        half >>= HALVING;
     }
     at as usize
 }

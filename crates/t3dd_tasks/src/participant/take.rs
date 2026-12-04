@@ -2,11 +2,11 @@
 //! from the highest to the lowest, a participant looks at its own queue, its inbox (an
 //! attached thread), the global shelf, then steals; it stops at the first task found. An
 //! empty band is told by one read per word of its mask, never by walking the queues. The
-//! thief starts from a queue drawn at random among those of the mask, steals in its domain first when it knows it, and
-//! leaves the last batches of a frame to the fast family when the slow one helps. The shelf of
-//! steps is taken by the frame workers between two runs and by the service family at any
-//! time (amendment 21 point 7); a take on a background shelf takes back a token its list of
-//! resumes kept (point 8).
+//! thief starts from a queue drawn at random among those of the mask, steals in its domain
+//! first when it knows it, and leaves the last batches of a frame to the fast family when the
+//! slow one helps. The shelf of steps is taken by the frame workers between two runs and by
+//! the service family at any time (amendment 21 point 7); a take on a background shelf takes
+//! back a token its list of resumes kept (point 8).
 
 use core::sync::atomic::Ordering;
 
@@ -474,7 +474,7 @@ mod tests {
 
     use super::Seeker;
     use crate::participant::{Choice, Count, Occupant, Scheduler, SchedulerConfig, TaskError};
-    use crate::queue::{Band, ParticipantMask, TaskRef};
+    use crate::queue::{Band, ParticipantMask, TaskRef, Within};
     use crate::threads::NoThreads;
 
     /// The first queue a thief tries is drawn among the bits set, each with the same chance,
@@ -497,7 +497,7 @@ mod tests {
                     let starts = mask.random_starts(usize::MAX, None, || seeker.next_draw());
                     let mut first = None;
                     if let Some(start) = starts.rest {
-                        mask.each_from(start, usize::MAX, crate::queue::Within::All, |victim| {
+                        mask.each_from(start, usize::MAX, Within::All, |victim| {
                             first = Some(victim);
                             false
                         });
