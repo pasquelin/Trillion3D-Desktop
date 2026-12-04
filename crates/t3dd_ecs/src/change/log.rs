@@ -131,7 +131,7 @@ pub(crate) struct StructureLog {
     counted: usize,
     /// The memory account of the ring.
     account: MemoryAccount,
-    /// The versions `any_in` read, for the test of its cost.
+    /// The versions `any_in` and `read_since` read, for the tests of their cost.
     #[cfg(test)]
     reads: AtomicU64,
 }
@@ -462,16 +462,6 @@ impl StructureLog {
         }
     }
 
-    /// The segments, the oldest first, each with the rank of its first record in the ring.
-    fn spans(&self) -> impl Iterator<Item = (Segment, usize)> + '_ {
-        let mut start = 0_usize;
-        self.segments.iter().map(move |segment| {
-            let first = start;
-            start = start.saturating_add(segment.len);
-            (*segment, first)
-        })
-    }
-
     /// The versions of the records, the newest first.
     fn versions_newest_first(&self) -> impl Iterator<Item = u64> + '_ {
         let mut next = self.records.len();
@@ -497,8 +487,30 @@ impl StructureLog {
             .is_some_and(|version| version >= range.start.0)
     }
 
+    /// The rank in the ring of the first record of `segment`, whose first record is at `first`,
+    /// made after `since`: a search by halves, as the versions of a segment only grow.
+    fn first_after(&self, segment: &Segment, first: usize, since: u64) -> usize {
+        let mut low = first;
+        let mut high = first.saturating_add(segment.len).min(self.records.len());
+        while low < high {
+            let middle = low.midpoint(high);
+            // Counted for the test of the cost of `read_since`.
+            #[cfg(test)]
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            match self.records.get(middle) {
+                Some(record) if segment.version_of(record) <= since => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        low
+    }
+
     /// Calls `f` with each record made after `since`, in the order of the log, with its
-    /// version; says the gap when versions after `since` are lost.
+    /// version; says the gap when versions after `since` are lost. The segment that may hold
+    /// the first record after `since` is found by halves among the bases of the segments, that
+    /// record by halves in it (the bases of the segments and the versions of a segment only
+    /// grow): the cost is the records given and the segments they are in, plus two searches,
+    /// never the records older than `since`.
     pub(crate) fn read_since(
         &self,
         since: WorldVersion,
@@ -512,22 +524,35 @@ impl StructureLog {
                 end: WorldVersion(self.lost_until),
             });
         }
-        let mut spans = self.spans().peekable();
-        while let Some((segment, first)) = spans.next() {
-            // A segment whose next starts at or before the version wanted holds nothing new.
-            if spans
-                .peek()
-                .is_some_and(|(next, _)| next.base <= first_wanted)
-            {
-                continue;
+        // A segment whose next starts at or before the version wanted holds nothing new: the
+        // first segment read is the last one that starts at or before it, or the first.
+        let start = self
+            .segments
+            .partition_point(|segment| segment.base <= first_wanted)
+            .saturating_sub(1);
+        // The records of the segments read are the last ones of the ring.
+        let after: usize = self
+            .segments
+            .range(start..)
+            .map(|segment| segment.len)
+            .sum();
+        let mut first = self.records.len().saturating_sub(after);
+        for (rank, segment) in self.segments.range(start..).enumerate() {
+            let end = first.saturating_add(segment.len);
+            // Only the first segment read may hold records at or before `since`.
+            let from = if rank == 0 {
+                self.first_after(segment, first, since.0)
+            } else {
+                first
+            };
+            for record in self.records.range(from..end) {
+                // Counted for the test of the cost of `read_since`.
+                #[cfg(test)]
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                f(WorldVersion(segment.version_of(record)), record);
+                read.records += 1;
             }
-            for record in self.records.range(first..first.saturating_add(segment.len)) {
-                let version = segment.version_of(record);
-                if version > since.0 {
-                    f(WorldVersion(version), record);
-                    read.records += 1;
-                }
-            }
+            first = end;
         }
         read
     }
@@ -707,6 +732,122 @@ mod tests {
         assert_eq!(reads(&log), 1);
         assert!(!log.any_in(range(15, 20)));
         assert_eq!(reads(&log), 4);
+        Ok(())
+    }
+
+    /// The records after `since`, each with its version, by a walk of every record of the log.
+    fn walked_since(log: &StructureLog, since: u64) -> Vec<(u64, StructureRecord)> {
+        let mut found = Vec::new();
+        let mut first = 0_usize;
+        for segment in &log.segments {
+            let end = first + segment.len;
+            for record in log.records.range(first..end) {
+                let version = segment.version_of(record);
+                if version > since {
+                    found.push((version, *record));
+                }
+            }
+            first = end;
+        }
+        found
+    }
+
+    #[test]
+    fn read_since_gives_what_a_walk_of_every_record_gives() -> Outcome {
+        let mut log = log("test.ecs.log.read_order")?;
+        // Records told apart by the index of their entity, so that the order shows.
+        let numbered = |count: usize, from: usize| -> Vec<StructureRecord> {
+            (from..from + count)
+                .map(|position| {
+                    let index = u32::try_from(position).unwrap_or(u32::MAX);
+                    StructureRecord::new(
+                        EntityHandle::from_raw(t3dd_base::RawHandle::new(
+                            index,
+                            core::num::NonZeroU32::MIN,
+                        )),
+                        None,
+                        StructureKind::Create,
+                        0,
+                    )
+                })
+                .collect()
+        };
+        // A boundary before any step, a step of several versions, an empty step, the boundary
+        // after it, then a step of one version.
+        log.append(3, &numbered(2, 0), Some(u64::MAX));
+        log.open_step(10, 2, u64::MAX);
+        for node in 0..20_u64 {
+            let at = usize::try_from(node).unwrap_or(usize::MAX);
+            log.append(10 + 2 * node, &numbered(3, 10 * at), None);
+        }
+        log.open_step(60, 2, u64::MAX);
+        log.append(70, &numbered(4, 500), Some(u64::MAX));
+        log.open_step(80, 2, u64::MAX);
+        log.append(85, &numbered(5, 600), None);
+        // Before everything, at a record, between two records of a step, at the end of a
+        // segment, in the holes between the segments, at the last record, after everything.
+        for since in [0, 2, 3, 9, 10, 25, 28, 48, 49, 55, 60, 69, 70, 84, 85, 1000] {
+            let mut seen = Vec::new();
+            let read = log.read_since(WorldVersion(since), &mut |version, record| {
+                seen.push((version.0, *record));
+            });
+            let walked = walked_since(&log, since);
+            assert_eq!(seen, walked, "since {since}");
+            assert_eq!(read.records, u64::try_from(walked.len())?);
+            assert_eq!(read.gap, None);
+        }
+        // Once the oldest segments go, the gap and the records are those of the walk too.
+        log.open_step(90, 2, u64::MAX);
+        log.open_step(95, 2, u64::MAX);
+        for since in [0, 20, 69, 84, 90] {
+            let mut seen = Vec::new();
+            let read = log.read_since(WorldVersion(since), &mut |version, record| {
+                seen.push((version.0, *record));
+            });
+            assert_eq!(seen, walked_since(&log, since), "since {since}");
+            let lost = (since + 1 < log.lost_until).then(|| range(since + 1, log.lost_until));
+            assert_eq!(read.gap, lost);
+        }
+        Ok(())
+    }
+
+    /// The probes a search by halves makes in `len` records, at most.
+    fn halving_probes(len: usize) -> u64 {
+        u64::from(usize::BITS - len.leading_zeros())
+    }
+
+    #[test]
+    fn read_since_reads_only_the_records_after_it() -> Outcome {
+        let mut log = log("test.ecs.log.read_cost")?;
+        let reads = |log: &StructureLog| log.reads.swap(0, Ordering::Relaxed);
+        // A step of 1000 versions of 100 records each, then a step of three records.
+        let per_version = 100_usize;
+        log.open_step(10, 2, u64::MAX);
+        for node in 0..1000_u64 {
+            log.append(10 + node, &[record(); 100], None);
+        }
+        log.open_step(2000, 2, u64::MAX);
+        log.append(2001, &[record(); 3], None);
+        let big = 1000 * per_version;
+        // From the middle of the large segment: its last version and the step after it.
+        reads(&log);
+        let read = log.read_since(WorldVersion(1008), &mut |_, _| {});
+        assert_eq!(read.records, 103);
+        assert!(reads(&log) <= read.records + halving_probes(big));
+        // After every version: nothing given, a search and no more.
+        let read = log.read_since(WorldVersion(2001), &mut |_, _| {});
+        assert_eq!(read.records, 0);
+        assert!(reads(&log) <= halving_probes(3));
+        // In the hole between the two steps: the large segment is searched, not walked.
+        let read = log.read_since(WorldVersion(1500), &mut |_, _| {});
+        assert_eq!(read.records, 3);
+        assert!(reads(&log) <= read.records + halving_probes(big));
+        // A read allocates nothing.
+        let allocations = allocation_counter::measure(|| {
+            log.read_since(WorldVersion(1008), &mut |_, _| {});
+        })
+        .count_total;
+        assert_eq!(allocations, 0);
         Ok(())
     }
 
