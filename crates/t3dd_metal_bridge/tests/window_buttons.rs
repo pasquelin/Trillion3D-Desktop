@@ -4441,8 +4441,8 @@ mod apple {
     /// ran (presentation.md 16.17 (n)): the commit of the tree of the crate and the count of the
     /// files changed in what the test is built from (the crate, its test dependency
     /// `t3dd_platform`, the manifest and the lock of the workspace: a fault posed by hand shows
-    /// there), the machine (its model, its processor, the version of its system) and the command; each read from a program of the
-    /// system, « unknown » where it gives nothing.
+    /// there), the machine (its model, its processor, the version of its system) and the command;
+    /// each read from a program of the system, « unknown » where it gives nothing.
     fn print_run_head() {
         let tree = env!("CARGO_MANIFEST_DIR");
         let unknown = || "unknown".to_owned();
