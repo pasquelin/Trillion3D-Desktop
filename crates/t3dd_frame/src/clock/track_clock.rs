@@ -106,8 +106,8 @@ struct ExternalBeats {
     seen: u64,
     /// The simulated instant the last beat reached, and the last step due at it under the
     /// rate anchor: kept at a fixed step, computed by `refresh` once after a burst of beats
-    /// (`TrackClock::settle_beats`) and when time is dropped (`TrackClock::drop_lag`), never
-    /// at a wake of the conductor. Nobody reads them at a variable step, and nothing computes
+    /// (`TrackClock::settle_beats`) and when time is dropped in the external mode
+    /// (`TrackClock::drop_lag`), never at a wake of the conductor. Nobody reads them at a variable step, and nothing computes
     /// them there: a new anchor, which every change of the step mode sets, empties them.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
@@ -460,7 +460,11 @@ impl TrackClock {
         };
         self.dropped.add(dropped);
         self.re_anchor(now);
-        if let Some(beats) = &mut self.external {
+        // Only the external mode reads what the beats reached; the way back to it is a new
+        // anchor, which empties them.
+        if self.mode == ClockMode::External
+            && let Some(beats) = &mut self.external
+        {
             beats.origin = Some(BeatOrigin {
                 sim: self.real.sim,
                 beat: beats.last,
@@ -1012,6 +1016,50 @@ mod tests {
             assert_eq!(clock.next_due(), Due::Now);
         }
         assert_eq!(reached_computed(), computed);
+    }
+
+    #[test]
+    fn dropped_time_computes_the_beats_under_the_source_only() {
+        let rate = Rate::whole(120);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::External, rate),
+            Nanos(0),
+        );
+        clock.set_external_source(Rate::whole(30));
+        // Far more beats than the lag allows, under the source: time is dropped, and what the
+        // last beat reached is computed once, from the new origin at the step that follows.
+        let backlog = u64::from(clock.limits().max_backlog_ticks);
+        for image in 0..=backlog * 2 {
+            clock.external_beat(Some(image));
+        }
+        clock.settle_beats();
+        let computed = reached_computed();
+        let plan = clock.plan_lot(Nanos(1), 0);
+        assert!(plan.dropped.is_some());
+        assert_eq!(reached_computed(), computed + 1);
+        kept_external_is_fresh(&clock, "time dropped under the source");
+        let Some(beats) = clock.external else {
+            panic!("a source");
+        };
+        assert_eq!(beats.reached, Some(tick_start(clock.anchor, clock.next)));
+        assert_eq!(beats.last_due, Some(clock.next));
+        clock.complete_lot(&plan, plan.ticks);
+        // In real time, the source still set and its beats past: nobody reads what a beat
+        // reached, so time dropped computes nothing and keeps nothing.
+        clock.set_mode(ClockMode::Realtime, Nanos(2));
+        let later = Nanos(2 + rate.instant_ns(backlog * 2).try_into().unwrap_or(u64::MAX));
+        let computed = reached_computed();
+        let plan = clock.plan_lot(later, 0);
+        assert!(plan.dropped.is_some());
+        assert_eq!(reached_computed(), computed);
+        let Some(beats) = clock.external else {
+            panic!("a source");
+        };
+        assert_eq!(beats.origin, None);
+        assert_eq!(beats.reached, None);
+        assert_eq!(beats.last_due, None);
     }
 
     #[cfg(debug_assertions)]
