@@ -16,9 +16,9 @@ use t3dd_gpu::{
     DeviceOptions, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
     PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome,
-    Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend,
-    SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
-    WaitOutcome,
+    Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask, StoreAction,
+    SubmitBackend, SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -613,6 +613,44 @@ fn two_placements_into_one_heap_both_land() {
         threads.map(|thread| thread.join().unwrap_or(usize::MAX))
     });
     assert_eq!(placed, [0, 0], "placements refused, by thread");
+}
+
+#[test]
+fn a_placement_into_a_full_table_names_its_kind() {
+    let mut options = DeviceOptions::default();
+    let buffers = 64;
+    options.objects.objects.max_buffers = Some(buffers);
+    let device = open(&options);
+    let metal = metal(&device);
+    let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+    let room = metal
+        .footprint(ResourceDesc::Buffer(&desc))
+        .unwrap_or_else(|error| panic!("a footprint: {error:?}"));
+    let step = room.bytes.next_multiple_of(room.align.max(1));
+    let places = u64::from(buffers) + 1;
+    let heap = metal
+        .create(&CreateRequest::Heap(&heap_desc(step * places)))
+        .unwrap_or_else(|error| panic!("a heap: {error:?}"));
+    let full = (0..places)
+        .map(|at| {
+            metal.create(&CreateRequest::Buffer {
+                desc: &desc,
+                at: Some(NativePlacement {
+                    heap,
+                    offset: at * step,
+                }),
+                upload_ring: false,
+            })
+        })
+        .find_map(Result::err);
+    assert_eq!(
+        full,
+        Some(GpuError::TableFull {
+            table: "buffers",
+            capacity: buffers,
+            setting: "gpu.objects.max_buffers",
+        })
+    );
 }
 
 #[test]

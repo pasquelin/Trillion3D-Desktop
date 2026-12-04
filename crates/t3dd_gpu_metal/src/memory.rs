@@ -221,11 +221,12 @@ fn texture_of(desc: &TextureDesc) -> Result<bridge::TextureDesc, GpuError> {
 }
 
 impl MetalDevice {
-    /// Places into the heap `heap` by `place`, with its placer: a placement into the same heap
-    /// on another thread waits for this one. A creation, off the image: the lock is never taken
-    /// on the path of an image.
+    /// Places the object of `request` into the heap `heap` by `place`, with its placer: a
+    /// placement into the same heap on another thread waits for this one. A creation, off the
+    /// image: the lock is never taken on the path of an image.
     fn place<R>(
         &self,
+        request: &CreateRequest<'_>,
         heap: NativeSlot,
         place: impl FnOnce(&mut bridge::HeapCreator) -> Result<R, bridge::BridgeError>,
     ) -> Result<R, GpuError> {
@@ -239,7 +240,7 @@ impl MetalDevice {
         let taken = placer
             .as_mut()
             .ok_or(GpuError::UseAfterDestroy { object: "a heap" })?;
-        place(taken).map_err(refusal)
+        place(taken).map_err(|error| self.refused(request, error))
     }
 
     /// The service point, taken from its queue of one place: a creation of a heap waits, off the
@@ -350,9 +351,11 @@ impl MetalDevice {
                 let native = buffer_of(desc, false);
                 let slot = match at {
                     None => self.bridge.create_buffer(&native).map_err(refused)?,
-                    Some(NativePlacement { heap, offset }) => self.place(heap, |creator| {
-                        self.bridge.place_buffer(creator, &native, offset)
-                    })?,
+                    Some(NativePlacement { heap, offset }) => {
+                        self.place(request, heap, |creator| {
+                            self.bridge.place_buffer(creator, &native, offset)
+                        })?
+                    }
                 };
                 Ok(Native::Buffer { slot })
             }
@@ -360,9 +363,11 @@ impl MetalDevice {
                 let native = texture_of(desc)?;
                 let slot = match at {
                     None => self.bridge.create_texture(&native).map_err(refused)?,
-                    Some(NativePlacement { heap, offset }) => self.place(heap, |creator| {
-                        self.bridge.place_texture(creator, &native, offset)
-                    })?,
+                    Some(NativePlacement { heap, offset }) => {
+                        self.place(request, heap, |creator| {
+                            self.bridge.place_texture(creator, &native, offset)
+                        })?
+                    }
                 };
                 Ok(Native::Texture {
                     slot,
