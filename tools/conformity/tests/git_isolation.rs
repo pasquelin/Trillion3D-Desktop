@@ -55,8 +55,15 @@ fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<()
 fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
     let folder = std::env::var_os(PROBED_REPOSITORY)
         .ok_or_else(|| format!("{PROBED_REPOSITORY} names no repository to probe"))?;
-    let output = conformity_check::git_command(Path::new(&folder))
+    let folder = Path::new(&folder);
+    // None of the configuration of whoever runs the test, as the repositories were made.
+    let output = conformity_check::git_command(folder)
         .map_err(|error| error.to_string())?
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            folder.join(".git-absent-configuration"),
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;
