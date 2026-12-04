@@ -105,11 +105,10 @@ struct ExternalBeats {
     last: u64,
     seen: u64,
     /// The simulated instant the last beat reached, and the last step due at it under the
-    /// rate anchor: kept at a fixed step, computed by `refresh` when time is dropped
-    /// (`TrackClock::drop_lag`) and once after a burst of beats, the origin a beat moved
-    /// included (`TrackClock::settle_beats`); never at a wake of the conductor; emptied at
-    /// each new anchor. Nobody reads them at a variable step, and nothing computes them
-    /// there: a new anchor, which every change of the step mode sets, empties them.
+    /// rate anchor: kept at a fixed step, computed by `refresh` once after a burst of beats
+    /// (`TrackClock::settle_beats`) and when time is dropped (`TrackClock::drop_lag`), never
+    /// at a wake of the conductor. Nobody reads them at a variable step, and nothing computes
+    /// them there: a new anchor, which every change of the step mode sets, empties them.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
     /// Beats were recorded since `reached` and `last_due` were computed: a reader computes
@@ -161,7 +160,7 @@ impl ExternalBeats {
     }
 
     /// Computes again the instant reached and the last step due at it, under `anchor`: after
-    /// the origin, the last beat or the rate anchor moved.
+    /// the last beat or the origin moved.
     fn refresh(&mut self, anchor: RateAnchor) {
         self.reached = self.reached_now();
         self.last_due = self.reached.map(|at| tick_at(anchor, at));
