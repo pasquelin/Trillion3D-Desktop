@@ -170,6 +170,7 @@ pub(crate) use field::{FieldFace, FieldKind, TextField};
 pub(crate) use file_name::FileNameField;
 pub(crate) use folders::{FolderColumns, FolderTree};
 pub(crate) use form::{Form, FormField, FormKind, FormValue};
+pub(crate) use found::holds;
 pub(crate) use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub(crate) use marks::{
     Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,

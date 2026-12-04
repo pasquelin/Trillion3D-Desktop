@@ -28,6 +28,8 @@ use crate::widgets::{
     FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
     TileSpec, ToolHost, TreeSpec,
 };
+// The one filter of a list by the words typed, which the window of the modules reads from here.
+pub(crate) use crate::widgets::holds;
 
 /// The sections folded, per panel: a bit per section, set when folded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3150,20 +3152,6 @@ fn hold_axes_of(paint: &mut Paint<'_>, entity: Option<EntityHandle>, live: bool)
             position.set_held(axis, held);
         }
     }
-}
-
-/// Whether `words` holds `searched`, letters of any case alike; an empty search holds in all.
-pub(crate) fn holds(words: &str, searched: &str) -> bool {
-    if searched.is_empty() {
-        return true;
-    }
-    let same = |a: char, b: char| a.to_lowercase().eq(b.to_lowercase());
-    words.char_indices().any(|(start, _)| {
-        let mut rest = words[start..].chars();
-        searched
-            .chars()
-            .all(|wanted| rest.next().is_some_and(|got| same(got, wanted)))
-    })
 }
 
 /// The lines of the properties, laid one under the other; with words searched, a line whose
