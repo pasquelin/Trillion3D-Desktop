@@ -123,6 +123,17 @@ impl WorkerArena {
     /// unused tail of an earlier chunk of the same stage counts as used. A stage that
     /// outgrows its chunk thus reads a little high, once; the reset that follows keeps the
     /// largest chunk only, and the next stages read exactly.
+    ///
+    /// No reset while a task still holds what it placed: the compiler refuses it.
+    ///
+    /// ```compile_fail,E0502
+    /// let mut arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.reset")?, 4096);
+    /// let scratch = arena.lend();
+    /// let kept = scratch.alloc(1_u32);
+    /// let _ = arena.end_stage(None);
+    /// *kept = 2;
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
     pub fn end_stage(&mut self, trim: Option<TrimScope>) -> ArenaStageReport {
         let capacity = self.bump.allocated_bytes();
         let used = capacity.saturating_sub(self.bump.chunk_capacity());
@@ -257,6 +268,20 @@ pub struct ArenaStats {
 
 /// The arena of a worker, lent to one task for the time it runs (`'t`). Neither `Send`
 /// nor `Sync`: it never leaves the worker's thread.
+///
+/// ```compile_fail,E0277
+/// fn to_another_thread(_: impl Send) {}
+/// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.send")?, 4096);
+/// to_another_thread(arena.lend());
+/// # Ok::<(), t3dd_alloc::AccountsFull>(())
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn shared_between_threads(_: &impl Sync) {}
+/// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.sync")?, 4096);
+/// shared_between_threads(&arena.lend());
+/// # Ok::<(), t3dd_alloc::AccountsFull>(())
+/// ```
 ///
 /// # Panics
 ///
@@ -676,5 +701,68 @@ mod tests {
             (0, 0)
         );
         Ok(())
+    }
+
+    #[test]
+    fn odd_shapes_are_placed_as_asked() -> Result<(), AccountsFull> {
+        let arena = WorkerArena::with_policy(
+            declare_account("test.arena.shapes")?,
+            4096,
+            keep(NanoDuration(u64::MAX)),
+        );
+        let scratch = arena.lend();
+        // A value of no size, and a slice of none.
+        let () = *scratch.alloc(());
+        assert!(scratch.alloc_slice_fill_copy(0, 1_u64).is_empty());
+        let mut nothing = scratch.vec::<()>();
+        nothing.push(());
+        nothing.push(());
+        assert_eq!(nothing.len(), 2);
+        assert!(nothing.pop().is_some());
+        assert_eq!(nothing.len(), 1);
+        // A value aligned on 128 bytes, after one that is not.
+        let _ = scratch.alloc(1_u8);
+        let aligned = scratch.alloc(crate::cache::CacheAligned(7_u8));
+        assert_eq!(core::ptr::from_mut(aligned).addr() % 128, 0);
+        assert_eq!(aligned.0, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn a_scratch_vector_pops_the_last_and_clears_all() -> Result<(), AccountsFull> {
+        let arena = WorkerArena::with_policy(
+            declare_account("test.arena.pop_clear")?,
+            4096,
+            keep(NanoDuration(u64::MAX)),
+        );
+        let scratch = arena.lend();
+        let mut values = scratch.vec_with_capacity(4);
+        for value in 1..=4_u32 {
+            values.push(value);
+        }
+        assert_eq!(values.pop(), Some(4));
+        assert_eq!(&*values, [1, 2, 3]);
+        values.clear();
+        assert!(values.is_empty());
+        assert_eq!(values.pop(), None);
+        values.push(9);
+        assert_eq!(values.into_slice(), [9]);
+        // Emptied, its values are dropped.
+        let drops = core::cell::Cell::new(0_u32);
+        let mut counted = scratch.vec();
+        counted.push(Dropped(&drops));
+        counted.push(Dropped(&drops));
+        counted.clear();
+        assert_eq!(drops.get(), 2);
+        Ok(())
+    }
+
+    /// A value that counts its drops.
+    struct Dropped<'a>(&'a core::cell::Cell<u32>);
+
+    impl Drop for Dropped<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
     }
 }
