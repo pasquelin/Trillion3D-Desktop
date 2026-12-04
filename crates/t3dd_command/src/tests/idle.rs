@@ -434,6 +434,52 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
 }
 
 #[test]
+fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let tick = TickIndex(track.tick);
+    let mut sink = track
+        .commands
+        .sent_calls(&registry, tick, MAIN, &mut track.history);
+    let mut set = ValueResult::default();
+    let mut send_set = |sink: &mut crate::boundary::SentCalls<'_>, world: &mut TestWorld| {
+        crate::boundary::run_sent_erased(&DEMO_SET, &ValueArgs { value: 3 }, &mut set, world, sink);
+    };
+    let looked = counted_during(Probe::DeclLookup, || {
+        for _ in 0..4 {
+            send_set(&mut sink, &mut track.world);
+        }
+    });
+    assert_eq!(looked, 1, "lookups of one kind sent four times in a row");
+    // Another kind looks up its own, and the first again after it.
+    let looked = counted_during(Probe::DeclLookup, || {
+        let mut moved = crate::commands::NoResult::default();
+        crate::boundary::run_sent_erased(
+            &DEMO_MOVE,
+            &MoveArgs { dx: 1 },
+            &mut moved,
+            &mut track.world,
+            &mut sink,
+        );
+        send_set(&mut sink, &mut track.world);
+    });
+    assert_eq!(looked, 2);
+    drop(sink);
+    assert_eq!(track.world.value, 3);
+    // Each recorded with its own command.
+    let set = registry.find("demo.set").ok_or("demo.set")?.0;
+    let moved = registry.find("demo.move").ok_or("demo.move")?.0;
+    let recorded: Vec<u32> = registry
+        .calls(MAIN)
+        .iter()
+        .filter(|call| call.tick == tick.0)
+        .map(|call| call.command)
+        .collect();
+    assert_eq!(recorded, [set, set, set, set, moved, set]);
+    Ok(())
+}
+
+#[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;

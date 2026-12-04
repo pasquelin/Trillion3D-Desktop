@@ -25,10 +25,12 @@ pub(crate) enum Probe {
     GlobalFrontPop,
     /// A pop tried on the list of the jobs asleep until a step, by a boundary.
     SleeperPop,
+    /// A lookup in the registry of the command of a declaration sent by a system.
+    DeclLookup,
 }
 
 /// The number of probes.
-const PROBES: usize = 9;
+const PROBES: usize = 10;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

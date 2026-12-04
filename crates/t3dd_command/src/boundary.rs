@@ -358,6 +358,7 @@ impl TrackCommands {
             track,
             steps,
             ranked: None,
+            last_found: None,
         }
     }
 
@@ -2897,6 +2898,11 @@ pub trait SentCommandSink {
     fn next_rank(&mut self) -> u32;
     /// Records the outcome of a command (counted for the diagnosis, not replayed).
     fn record(&mut self, command: CommandId, status: Status);
+    /// The command of `decl` in the registry; `None` when the registry does not hold it.
+    /// A sink may keep the last one found: the drain runs a system's commands in a row.
+    fn command_of(&mut self, decl: &'static CommandDecl) -> Option<CommandId> {
+        self.registry().find_decl(decl)
+    }
 }
 
 /// The sink of the commands sent by the systems of a track, on what its boundary holds
@@ -2911,6 +2917,9 @@ pub struct SentCalls<'a> {
     /// The rank `next_rank` gave the game action being run: its record keeps it, so that
     /// its number and its rank are one.
     ranked: Option<u32>,
+    /// The last declaration `command_of` looked up, and its command: the commands a system
+    /// sends of one kind in a row cost one lookup in the registry, not one each.
+    last_found: Option<(&'static CommandDecl, CommandId)>,
 }
 
 impl SentCommandSink for SentCalls<'_> {
@@ -2938,6 +2947,19 @@ impl SentCommandSink for SentCalls<'_> {
         let rank = self.commands.take_rank();
         self.ranked = Some(rank);
         rank
+    }
+
+    fn command_of(&mut self, decl: &'static CommandDecl) -> Option<CommandId> {
+        if let Some((last, command)) = self.last_found
+            && core::ptr::eq(last, decl)
+        {
+            return Some(command);
+        }
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::DeclLookup);
+        let command = self.registry.find_decl(decl)?;
+        self.last_found = Some((decl, command));
+        Some(command)
     }
 
     /// Writes the fixed record of the command at its rank, without arguments: the systems
@@ -2998,7 +3020,7 @@ pub fn run_sent_erased(
     world: &mut dyn WorldAccess,
     sink: &mut dyn SentCommandSink,
 ) {
-    let Some(command) = sink.registry().find_decl(decl) else {
+    let Some(command) = sink.command_of(decl) else {
         return;
     };
     if decl.scope != Scope::Track {
@@ -3062,7 +3084,7 @@ pub fn run_sent_erased(
 }
 
 fn record_refusal(decl: &'static CommandDecl, sink: &mut dyn SentCommandSink) {
-    if let Some(command) = sink.registry().find_decl(decl) {
+    if let Some(command) = sink.command_of(decl) {
         sink.record(command, Status::Failed);
     }
 }
