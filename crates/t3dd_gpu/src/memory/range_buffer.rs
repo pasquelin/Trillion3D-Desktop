@@ -621,8 +621,8 @@ mod tests {
 
     #[test]
     fn the_bounds_of_a_change_are_those_found_byte_by_byte() {
-        // A buffer long enough for every length tried at every offset, its bytes all distinct
-        // from their neighbours, so that a change is never a byte written to its own value.
+        // A buffer long enough for every length tried at every offset, its bytes varied; each
+        // change flips bits, so a changed byte never keeps its value.
         const LONGEST: usize = 40;
         const OFFSETS: usize = 2 * COMPARE_BLOCK;
         let old: Vec<u8> = (0..LONGEST + OFFSETS)
