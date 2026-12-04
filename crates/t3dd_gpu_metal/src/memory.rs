@@ -291,7 +291,6 @@ impl MetalDevice {
             if let Some(point) = held.point.as_mut() {
                 return with(point);
             }
-            drop(held);
             std::thread::yield_now();
         }
     }
@@ -514,15 +513,15 @@ impl ObjectBackend for MetalDevice {
             },
             Some(native) => match native.bridge_slot() {
                 Some(bridge_slot) => match service.release(&self.bridge, bridge_slot) {
-                    Ok(()) => Ok(Released::Gone),
+                    // Given back now, or already (stale): the cell goes.
+                    Ok(())
+                    | Err(bridge::ReleaseRefusal::Refused(bridge::BridgeError::StaleHandle)) => {
+                        Ok(Released::Gone)
+                    }
                     Err(bridge::ReleaseRefusal::NotYet(bridge::NotYet::StepPoint))
                         if native.two_steps() && self.objects.note_first_step(slot) =>
                     {
                         Ok(Released::Nulled)
-                    }
-                    // Stale: the boundary gave its object back already, the cell goes.
-                    Err(bridge::ReleaseRefusal::Refused(bridge::BridgeError::StaleHandle)) => {
-                        Ok(Released::Gone)
                     }
                     // Any other refusal leaves the object to the boundary: the cell stays, never
                     // given back before the boundary gave its object back.
