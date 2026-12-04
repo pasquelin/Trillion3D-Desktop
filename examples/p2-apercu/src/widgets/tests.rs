@@ -786,7 +786,10 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
         vec![Intent::Edited, Intent::Edited, Intent::Submitted]
     );
     assert_eq!(field.text(), "Main scèn");
-    assert_eq!(super::clipboard::text(64).as_deref(), Some("Main scèn"));
+    assert_eq!(
+        super::clipboard::text(64, false).as_deref(),
+        Some("Main scèn")
+    );
     // Escape puts back the text of when the edit began.
     let intents = play_text(
         &mut field,
@@ -819,7 +822,10 @@ fn a_field_of_text_is_edited_copied_and_validated_or_put_back() {
         vec![Intent::Edited, Intent::Edited, Intent::Submitted]
     );
     assert_eq!(field.text(), "Sol");
-    assert_eq!(super::clipboard::text(64).as_deref(), Some("Main scèn"));
+    assert_eq!(
+        super::clipboard::text(64, false).as_deref(),
+        Some("Main scèn")
+    );
     // Pasted back by Command-V, in place of all the text.
     let intents = play_text(
         &mut field,
@@ -854,7 +860,7 @@ fn a_text_never_seen_is_clicked_and_selected_by_the_pointer_without_allocating()
     });
     assert_eq!(counted.count_total, 0, "{counted:?}");
     field.event(Event::Key(Key::Letter('c'), COMMAND), rect, &look, &text);
-    let copied = super::clipboard::text(64).unwrap_or_default();
+    let copied = super::clipboard::text(64, false).unwrap_or_default();
     assert!(copied.len() > 10, "{copied:?}");
 }
 
@@ -1081,7 +1087,7 @@ fn copy_with_nothing_selected_keeps_the_clipboard() {
     );
     // A copy changes nothing in the field; the second, with nothing selected, copies nothing.
     assert_eq!(intents, vec![]);
-    assert_eq!(super::clipboard::text(64).as_deref(), Some("Main"));
+    assert_eq!(super::clipboard::text(64, false).as_deref(), Some("Main"));
 }
 
 #[test]
@@ -1099,22 +1105,6 @@ fn a_field_of_a_number_refuses_a_pasted_text_that_no_number_holds() {
     assert_eq!(
         number.event(paste, rect, &spec, &look, &text),
         Intent::Changed(2.5)
-    );
-}
-
-#[test]
-fn command_v_reaches_a_capture_of_a_shortcut_as_the_key_it_is() {
-    // A letter on the clipboard never becomes a shortcut of that letter alone.
-    super::clipboard::put("p");
-    let mut capture = KeyCapture::default();
-    let rect = Rect::new(0, 0, 160, 28);
-    assert_eq!(
-        capture.event(Event::Key(Key::Enter, NONE), rect),
-        CaptureIntent::Waiting
-    );
-    assert_eq!(
-        capture.event(Event::Key(Key::Letter('v'), COMMAND), rect),
-        CaptureIntent::Captured(Key::Letter('v'), COMMAND)
     );
 }
 

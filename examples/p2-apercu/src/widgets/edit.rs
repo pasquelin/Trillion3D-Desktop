@@ -166,10 +166,14 @@ impl Edit {
     fn paste(&mut self) -> Edited {
         let (start, end) = self.range();
         let room = self.text.capacity() - self.text.len() + (end - start);
-        let Some(held) = clipboard::text(room) else {
+        let number = self.number.is_some();
+        // A number reads past the blanks before it: they never take its room.
+        let Some(held) = clipboard::text(room, number) else {
             return Edited::Nothing;
         };
-        if self.insert(&pasted(&held, self.breaks, self.number.is_some())) {
+        let pasted = pasted(&held, self.breaks, number);
+        // Nothing kept of it (blanks, signs not written): nothing changes, the selection stays.
+        if !pasted.is_empty() && self.insert(&pasted) {
             Edited::Changed
         } else {
             Edited::Nothing
@@ -343,8 +347,9 @@ impl Edited {
 }
 
 /// The text `held` on the clipboard as a field takes it: of a line (not `breaks`), its first line;
-/// a tab a space; the returns and the other signs that are not written left out; for a number,
-/// the spaces around it too.
+/// a tab a space; of several lines, a return alone a break, the return of a return and a break
+/// left out; the other signs that are not written left out; for a number, the spaces around it
+/// too.
 fn pasted(held: &str, breaks: bool, number: bool) -> String {
     let held = if breaks {
         held
@@ -352,14 +357,19 @@ fn pasted(held: &str, breaks: bool, number: bool) -> String {
         held.split(['\n', '\r']).next().unwrap_or_default()
     };
     let held = if number { held.trim() } else { held };
-    held.chars()
-        .filter_map(|one| match one {
-            '\t' => Some(' '),
-            '\n' => Some('\n'),
-            one if one.is_control() => None,
-            one => Some(one),
-        })
-        .collect()
+    let mut chars = held.chars().peekable();
+    let mut kept = String::with_capacity(held.len());
+    while let Some(one) = chars.next() {
+        match one {
+            '\t' => kept.push(' '),
+            '\n' => kept.push('\n'),
+            // A return alone breaks the line; the return of a pair with a break leaves it to it.
+            '\r' if chars.peek() != Some(&'\n') => kept.push('\n'),
+            one if one.is_control() => {}
+            one => kept.push(one),
+        }
+    }
+    kept
 }
 
 /// Pushes what of `text` fits the storage of `into` (cut on a boundary of a character).
@@ -488,7 +498,7 @@ mod tests {
         assert_eq!(selected(&edit), "Zcne");
         assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "");
-        assert_eq!(clipboard::text(64).as_deref(), Some("Zcne"));
+        assert_eq!(clipboard::text(64, false).as_deref(), Some("Zcne"));
     }
 
     #[test]
@@ -524,7 +534,7 @@ mod tests {
         for key in ['c', 'x'] {
             assert_eq!(edit.key(Key::Letter(key), COMMAND), Edited::Nothing);
         }
-        assert_eq!((edit.text(), clipboard::text(64)), ("Main", None));
+        assert_eq!((edit.text(), clipboard::text(64, false)), ("Main", None));
     }
 
     #[test]
@@ -557,6 +567,36 @@ mod tests {
         assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Nothing);
         assert_eq!(number.text(), "2.5", "refused, the selection kept");
         assert!(!number.insert("a"), "a letter typed is refused too");
+    }
+
+    #[test]
+    fn a_paste_that_keeps_nothing_changes_nothing_and_blanks_never_take_the_room_of_a_number() {
+        for held in ["   ", "\u{7}", "\n\t"] {
+            let mut number = Edit::with_capacity(4);
+            number.take_numbers('.');
+            number.set("12");
+            number.select_all();
+            clipboard::put(held);
+            assert_eq!(
+                number.key(Key::Letter('v'), COMMAND),
+                Edited::Nothing,
+                "{held:?}"
+            );
+            assert_eq!((number.text(), number.range()), ("12", (0, 2)), "{held:?}");
+        }
+        let mut number = Edit::with_capacity(4);
+        number.take_numbers('.');
+        clipboard::put("        \n2.5");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(number.text(), "2.5");
+    }
+
+    #[test]
+    fn a_return_alone_breaks_a_line_of_a_text_of_several_and_a_pair_breaks_it_once() {
+        clipboard::put("un\rdeux\r\ntrois");
+        let mut lines = Edit::with_capacity(32).keeping_breaks();
+        lines.key(Key::Letter('v'), COMMAND);
+        assert_eq!(lines.text(), "un\ndeux\ntrois");
     }
 
     #[test]

@@ -81,8 +81,8 @@ fn read(source: &str) -> String {
 }
 
 /// The byte just past the module that starts `module`: past its semicolon (a module in a file of
-/// its own), or past the brace that closes its first (the braces of its texts and of its
-/// characters in quotes not counted); its end when it is never closed.
+/// its own), or past the brace that closes its first (the braces of its comments, its texts, its
+/// raw texts and its characters in quotes not counted); its end when it is never closed.
 fn module_end(module: &str) -> usize {
     // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
     let bytes = module.as_bytes();
@@ -91,6 +91,15 @@ fn module_end(module: &str) -> usize {
     while let Some(&one) = bytes.get(at) {
         at += 1;
         match one {
+            // A comment is not code: passed to the end of its line.
+            b'/' if bytes.get(at) == Some(&b'/') => {
+                at = bytes[at..]
+                    .iter()
+                    .position(|sign| *sign == b'\n')
+                    .map_or(bytes.len(), |end| at + end);
+            }
+            // A raw text (`r"…"`, `r#"…"#`) is not code: passed to its quote and as many `#`.
+            b'r' => at += raw_text_end(&bytes[at..]).unwrap_or(0),
             // A text is not code: passed to its closing quote, each sign escaped passed over.
             b'"' => {
                 while let Some(&inner) = bytes.get(at) {
@@ -129,6 +138,20 @@ fn module_end(module: &str) -> usize {
         }
     }
     module.len()
+}
+
+/// The bytes of the raw text that `after` (what follows an `r`) opens, its `#` and its quotes
+/// counted; none when it opens none (or is never closed).
+fn raw_text_end(after: &[u8]) -> Option<usize> {
+    let hashes = after.iter().take_while(|sign| **sign == b'#').count();
+    if after.get(hashes) != Some(&b'"') {
+        return None;
+    }
+    let body = hashes + 1;
+    let closing = after[body..]
+        .windows(hashes + 1)
+        .position(|end| end[0] == b'"' && end[1..].iter().all(|sign| *sign == b'#'))?;
+    Some(body + closing + hashes + 1)
 }
 
 /// The primitives `source` calls, outside its comments and its tests.
@@ -223,8 +246,9 @@ const ONCE: [Once; 4] = [
         signs: &[
             &["char::to_lowercase"],
             &["to_lowercase().eq("],
-            // The words lowered into a room of their own, then looked for.
-            &["extend(", "to_lowercase()", ".contains("],
+            // The words lowered into a room of their own (`room.extend(letter.to_lowercase());`),
+            // to be looked for there.
+            &["to_lowercase());"],
         ],
         home: "widgets/found.rs",
     },
@@ -375,8 +399,11 @@ fn the_guard_sees_a_drawing_cut_over_lines_and_not_a_comment_nor_a_test() {
 
 #[test]
 fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
-    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    let words = \"}}\";\n    \
-                  let quote = '\\'';\n    fn b() { canvas.fill(0, 0, 1, 1, ink); }\n}\n\
+    // In the module of tests, each a brace or a quote the count must pass over, then a primitive
+    // (`.draw_right(`) written nowhere else: it is never found, and what follows the module is.
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    \
+                  let words = \"}}\";\n    let quote = '\\'';\n    // a brace } and a quote \"\n    \
+                  let raw = r#\"}\" } \"#;\n    fn b() { text.draw_right(canvas, at, words); }\n}\n\
                   fn c(canvas: &mut Canvas) {\n    canvas.fill(0, 0, 1, 1, ink);\n}\n\
                   #[cfg(test)]\nmod more;\nfn d() { text.icon(canvas, icon, x, y, side, ink); }";
     assert_eq!(found(source), [".fill(", "text.icon("]);

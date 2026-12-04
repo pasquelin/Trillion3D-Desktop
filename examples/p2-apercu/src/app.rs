@@ -4756,7 +4756,7 @@ impl Running {
         };
         let look = self.inputs.look;
         let line = panels::vector_line(&look, block);
-        let live = place == panels::VECTOR_POSITION && self.inputs.position_live;
+        let live = self.inputs.vector_live(place);
         if !live
             && let widgets::Event::Down(point, _) = event
             && !line.label.contains(point)

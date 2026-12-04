@@ -25,32 +25,53 @@ pub(crate) fn put(text: &str) {
     board.setString_forType(&objc2_foundation::NSString::from_str(text), &kind);
 }
 
-/// The text the clipboard holds, at most its first `most` units of UTF-16 (each unit is at least
-/// a byte of the text: a field that holds `most` bytes more needs no more), never cut inside a
-/// character; none when it holds no text (an image, a file, nothing).
+/// The text the clipboard holds, at most `most` units of UTF-16 of it (each unit is at least a
+/// byte of the text: a field that holds `most` bytes more needs no more), never cut inside a
+/// character; with `past_blanks`, the spaces and the breaks at its start left out before it is
+/// bounded, so that they never take the room of what follows them; none when it holds no text
+/// (an image, a file, nothing) or nothing past them.
 #[cfg(not(test))]
-pub(crate) fn text(most: usize) -> Option<String> {
+pub(crate) fn text(most: usize, past_blanks: bool) -> Option<String> {
     let board = objc2_app_kit::NSPasteboard::generalPasteboard();
     let kind = objc2_foundation::NSString::from_str(PLAIN_TEXT);
     let whole = board.stringForType(&kind)?;
     let length = whole.length();
-    let units = cut_at(most.min(length), length, |at| whole.characterAtIndex(at));
-    let text = if units == length {
+    let (lead, end) = kept(length, (most, past_blanks), |at| whole.characterAtIndex(at));
+    let text = if end == length {
         whole.to_string()
     } else {
-        whole.substringToIndex(units).to_string()
+        whole.substringToIndex(end).to_string()
     };
-    (!text.is_empty()).then_some(text)
+    // The blanks left out are signs of one byte, as many as their units.
+    let text = text.get(lead..).unwrap_or_default();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Where a text of `length` units of UTF-16 is cut to keep at most `at` of them, `unit` reading
-/// one: one unit less when the last one kept is the first half of a pair.
-fn cut_at(at: usize, length: usize, unit: impl Fn(usize) -> u16) -> usize {
-    if at < length && at > 0 && LEADING_HALF.contains(&unit(at - 1)) {
-        at - 1
+/// Whether the unit of UTF-16 `unit` is a blank at the start of a text: a space, a tab, a break.
+fn blank(unit: u16) -> bool {
+    matches!(unit, 0x20 | 0x09 | 0x0A | 0x0D)
+}
+
+/// The units of a text of `length` units of UTF-16 that are read, `unit` reading one: the blanks
+/// at its start with `past_blanks` (left out), then at most `most` units, one less when the last
+/// one kept is the first half of a pair. Gives where what is kept starts and where it ends.
+fn kept(
+    length: usize,
+    (most, past_blanks): (usize, bool),
+    unit: impl Fn(usize) -> u16,
+) -> (usize, usize) {
+    let lead = if past_blanks {
+        (0..length).take_while(|at| blank(unit(*at))).count()
     } else {
-        at
-    }
+        0
+    };
+    let end = lead.saturating_add(most).min(length);
+    let end = if end < length && end > lead && LEADING_HALF.contains(&unit(end - 1)) {
+        end - 1
+    } else {
+        end
+    };
+    (lead, end)
 }
 
 #[cfg(test)]
@@ -65,16 +86,15 @@ pub(crate) fn put(text: &str) {
     HELD.with(|held| *held.borrow_mut() = Some(text.to_owned()));
 }
 
-/// The text the clipboard of the tests holds, read as the system's is: at most `most` units of
-/// UTF-16, never cut inside a character, none when it is empty.
+/// The text the clipboard of the tests holds, read as the system's is ([`kept`]).
 #[cfg(test)]
-pub(crate) fn text(most: usize) -> Option<String> {
+pub(crate) fn text(most: usize, past_blanks: bool) -> Option<String> {
     HELD.with(|held| {
         let held = held.borrow();
         let whole = held.as_deref()?;
         let units: Vec<u16> = whole.encode_utf16().collect();
-        let kept = cut_at(most.min(units.len()), units.len(), |at| units[at]);
-        let text = String::from_utf16_lossy(&units[..kept]);
+        let (lead, end) = kept(units.len(), (most, past_blanks), |at| units[at]);
+        let text = String::from_utf16_lossy(&units[lead..end]);
         (!text.is_empty()).then_some(text)
     })
 }
@@ -86,12 +106,21 @@ mod tests {
     #[test]
     fn a_text_read_is_bounded_never_cut_inside_a_character_and_an_empty_one_is_none() {
         put("forêt 🌲 haute");
-        assert_eq!(text(100).as_deref(), Some("forêt 🌲 haute"));
-        assert_eq!(text(3).as_deref(), Some("for"));
+        assert_eq!(text(100, false).as_deref(), Some("forêt 🌲 haute"));
+        assert_eq!(text(3, false).as_deref(), Some("for"));
         // The tree is two units: cut after its first, it is left out whole.
-        assert_eq!(text(7).as_deref(), Some("forêt "));
-        assert_eq!(text(8).as_deref(), Some("forêt 🌲"));
+        assert_eq!(text(7, false).as_deref(), Some("forêt "));
+        assert_eq!(text(8, false).as_deref(), Some("forêt 🌲"));
         put("");
-        assert_eq!(text(100), None);
+        assert_eq!(text(100, false), None);
+    }
+
+    #[test]
+    fn the_blanks_at_the_start_never_take_the_room_of_what_follows_them() {
+        put("      \n2.5 et plus");
+        assert_eq!(text(4, true).as_deref(), Some("2.5 "));
+        assert_eq!(text(4, false).as_deref(), Some("    "));
+        put(" \t\r\n ");
+        assert_eq!(text(4, true), None, "nothing past the blanks");
     }
 }

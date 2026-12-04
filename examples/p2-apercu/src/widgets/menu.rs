@@ -118,8 +118,8 @@ pub(crate) trait Lines {
 
 /// The lines of a list of pictures: each has its picture (the glyph of its kind and its tint).
 pub(crate) trait Pictures: Lines {
-    /// The line at `index` (below the count) and its picture, read together.
-    fn picture_line(&self, index: usize) -> (MenuItem<'_>, (Icon, Pixel));
+    /// The line at `index` and its picture, read together; none past the lines.
+    fn picture_line(&self, index: usize) -> Option<(MenuItem<'_>, (Icon, Pixel))>;
 }
 
 /// Whether every line of `lines` lies at the same height: only the lines in view are read.
@@ -215,8 +215,6 @@ pub(crate) struct Menu {
     scroll: Scroller,
     /// Whether it shows its bar of scrolling: its host gives it the clock that hides the bar.
     barred: bool,
-    /// Whether the press under way went down on the bar: its release is the bar's, never a choice.
-    bar_pressed: bool,
     /// Whether the keys moved the line lit since the list last scrolled: it is kept in view.
     follow: bool,
     /// Whether the pointer went down or moved on the list since it opened: only then does a
@@ -243,6 +241,19 @@ struct View {
 }
 
 impl View {
+    /// Where its lines are seen: within its margin down its length. A line scrolled past it is
+    /// cut there, neither drawn over the edge of the list nor found under the pointer: the one
+    /// bound of the drawing, the press and the move.
+    fn shown(&self, look: &Look) -> Rect {
+        let pad = look.menu_padding;
+        Rect::new(
+            self.rect.x,
+            self.rect.y + pad,
+            self.rect.w,
+            (self.rect.h - 2 * pad).max(0),
+        )
+    }
+
     /// A list at `rect` that does not scroll (a submenu).
     const fn still(rect: Rect) -> Self {
         Self {
@@ -388,13 +399,14 @@ fn seen_even<L: Lines + ?Sized>(
     let first = usize::try_from(above).unwrap_or(0).min(lines.count());
     let (x, w) = line_span(look, view.rect);
     let top = view.rect.y - view.offset;
+    let shown = view.shown(look);
     (first..lines.count())
         .map(move |index| {
             let y = top + even_top(look, (pitch, gap), index);
             (index, Rect::new(x, y, w, pitch))
         })
-        .take_while(move |(_, row)| row.y < view.rect.bottom())
-        .filter(move |(_, row)| row.bottom() > view.rect.y)
+        .take_while(move |(_, row)| row.y < shown.bottom())
+        .filter(move |(_, row)| row.bottom() > shown.y)
 }
 
 /// The top of the line `index` of an even list whose lines are `pitch` high with `gap` after
@@ -425,25 +437,27 @@ fn seen<'l, L: Lines + ?Sized>(
         .into_iter()
         .flatten()
         .map(|(index, row)| (index, lines.entry(index), row));
+    let shown = view.shown(look);
     let measured = (!even)
         .then(|| {
             rows(look, lines, (view.rect, view.offset))
-                .take_while(move |(.., row)| row.y < view.rect.bottom())
-                .filter(move |(.., row)| row.bottom() > view.rect.y)
+                .take_while(move |(.., row)| row.y < shown.bottom())
+                .filter(move |(.., row)| row.bottom() > shown.y)
         })
         .into_iter()
         .flatten();
     placed.chain(measured)
 }
 
-/// The entry of a list of `lines` seen at `view` under `point`, and its index.
+/// The entry of a list of `lines` seen at `view` under `point`, and its index: only where the
+/// lines are seen ([`View::shown`]), never in the margin a line scrolls under.
 fn entry_at<'l, L: Lines + ?Sized>(
     look: &Look,
     lines: &'l L,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, MenuEntry<'l>)> {
-    if !view.rect.contains(point) {
+    if !view.shown(look).contains(point) {
         return None;
     }
     seen(look, lines, view)
@@ -584,7 +598,7 @@ impl Menu {
         (size, point): ((i64, i64), (f32, f32)),
     ) -> Option<(usize, Rect)> {
         let view = self.view(look, lines, Rect::new(0, 0, size.0, size.1));
-        if !view.rect.contains(point) {
+        if !view.shown(look).contains(point) {
             return None;
         }
         seen(look, lines, view)
@@ -738,13 +752,7 @@ impl Menu {
         }
         // From where the list is seen: the keys may have moved it to follow the line lit.
         self.scroll.offset = view.offset;
-        let mut taken = self.scroll.event(event, look, view.rect, view.content);
-        match event {
-            Event::Down(..) => self.bar_pressed = taken,
-            // The release of a press on the bar (its thumb, or its track beside it) is the bar's.
-            Event::Up(..) => taken |= std::mem::take(&mut self.bar_pressed),
-            _ => {}
-        }
+        let taken = self.scroll.event(event, look, view.rect, view.content);
         if taken {
             self.follow = false;
         }
@@ -937,6 +945,8 @@ impl Menu {
     }
 
     /// Draws the lines of `lines` in view at `frame` of a surface that holds more than the list.
+    /// A list of pictures is drawn by [`Self::draw_pictures`]: here its lines would show their
+    /// words without their pictures.
     pub(crate) fn draw_framed<L: Lines + ?Sized>(
         &self,
         canvas: &mut Canvas,
@@ -959,12 +969,13 @@ impl Menu {
         frame: Rect,
     ) {
         let view = self.view(look, lines, frame);
-        let before = paint::clip(canvas, cut_room(look, view));
+        let before = paint::clip(canvas, view.shown(look));
         // Each line read once: its words and its picture together.
         for (index, row) in seen_even(look, lines, view) {
-            let (item, kind) = lines.picture_line(index);
-            let lit = self.lit == Some(index);
-            draw_pictured(canvas, (text, look), (row, kind, lit), &item);
+            if let Some((item, kind)) = lines.picture_line(index) {
+                let lit = self.lit == Some(index);
+                draw_pictured(canvas, (text, look), (row, kind, lit), &item);
+            }
         }
         canvas.restore(before);
         self.draw_bar(canvas, look, view);
@@ -1093,7 +1104,7 @@ impl Menu {
     }
 
     /// Draws the surface of `level`, `size` large, from (0, 0) of its own `canvas`, for the list
-    /// of `lines`.
+    /// of `lines` (not a list of pictures: [`Self::draw_pictures`]).
     pub(crate) fn draw_surface<L: Lines + ?Sized>(
         &self,
         (level, canvas): (Level, &mut Canvas),
@@ -1118,20 +1129,8 @@ impl Menu {
     }
 }
 
-/// Where the lines of the list seen at `view` are cut: within its margin down its length, so that
-/// a line scrolled past it never covers the edge of the list.
-fn cut_room(look: &Look, view: View) -> Rect {
-    let pad = look.menu_padding;
-    Rect::new(
-        view.rect.x,
-        view.rect.y + pad,
-        view.rect.w,
-        (view.rect.h - 2 * pad).max(0),
-    )
-}
-
 /// Draws the lines of `lines` seen at `view`, the line `lit` lit: only those in view, cut at its
-/// margin ([`cut_room`]).
+/// margin ([`View::shown`]).
 fn draw_list<L: Lines + ?Sized>(
     canvas: &mut Canvas,
     (text, look): (&Text, &Look),
@@ -1140,7 +1139,7 @@ fn draw_list<L: Lines + ?Sized>(
     lit: Option<usize>,
 ) {
     let columns = columns(lines);
-    let before = paint::clip(canvas, cut_room(look, view));
+    let before = paint::clip(canvas, view.shown(look));
     for (index, entry, row) in seen(look, lines, view) {
         let line = (row, columns);
         draw_entry(canvas, (text, look), line, entry, lit == Some(index));

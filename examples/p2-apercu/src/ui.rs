@@ -561,6 +561,12 @@ pub(crate) fn typed(hit: Hit) -> bool {
 }
 
 impl Inputs {
+    /// Whether the vector of place `place` is moved by the engine, so played: the position, while
+    /// the engine moves it; the others show values it does not have yet.
+    pub(crate) fn vector_live(&self, place: u8) -> bool {
+        place == crate::panels::VECTOR_POSITION && self.position_live
+    }
+
     /// Whether the field `hit` can be typed in now: not greyed; of the vectors, the position while
     /// the engine moves it (the others show values it does not have yet).
     pub(crate) fn can_type(&self, hit: Hit) -> bool {
@@ -569,7 +575,7 @@ impl Inputs {
                 .searches
                 .get(usize::from(place))
                 .is_some_and(|field| !field.disabled),
-            Hit::Vector(place) => place == crate::panels::VECTOR_POSITION && self.position_live,
+            Hit::Vector(place) => self.vector_live(place),
             Hit::Colour(place) => self
                 .colours
                 .get(usize::from(place))

@@ -2362,6 +2362,40 @@ fn the_bar_of_the_models_shows_after_the_wheel_hides_at_its_clock_and_lines_neve
 }
 
 #[test]
+fn a_line_hidden_in_the_margin_of_the_models_is_neither_lit_nor_chosen_nor_read() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (rect, line) = model_places(&look);
+    let models = studio(5_000);
+    let (mut choice, size) = opened_models(&look, &text, &models);
+    let (pad, row) = (look.menu_padding, look.tile_row);
+    // The lines start under the search; scrolled so that one starts just inside the margin at the
+    // bottom, which shows no line.
+    let top = pad + look.control + look.gap;
+    let shown_end = size.1 - pad;
+    let first_past = (shown_end - top + row - 1) / row;
+    let offset = top + first_past * row - shown_end;
+    let wheel = Event::Wheel(line(0), offset as f32);
+    choice.event_surface(wheel, (&text, &look), &models, size);
+    let in_margin = (100.0, (size.1 - pad / 2) as f32);
+    let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+    play(Event::Move(in_margin, NONE));
+    play(Event::Down(in_margin, NONE));
+    assert_eq!(play(Event::Up(in_margin, NONE)), ModelIntent::None);
+    let enter = Event::Key(Key::Enter, NONE);
+    assert_eq!(
+        choice.event_field(enter, (&text, &look), (rect, &models), size),
+        ModelIntent::None,
+        "nothing lit by the pointer over the margin"
+    );
+    // Drawn: the lines seen above the margin are read, each once, never the one under it.
+    let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
+    models.reads.set(0);
+    choice.draw_surface(&mut list, (&text, &look), &models, "", size);
+    let seen = usize::try_from(first_past - offset / row).unwrap_or(0);
+    assert_eq!(models.reads.get(), seen);
+}
+
+#[test]
 fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
     let (look, text) = (Look::chart(1.0), text(1.0));
     let (rect, line) = model_places(&look);

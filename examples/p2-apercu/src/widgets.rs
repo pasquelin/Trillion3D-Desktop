@@ -390,7 +390,8 @@ pub(crate) enum Event<'a> {
     Wheel((f32, f32), f32),
     /// A key went down (to the control that has the focus).
     Key(Key, Mods),
-    /// Text was typed or pasted (to the control that has the focus).
+    /// Text was typed (to the control that has the focus); a paste comes as its key, Command-V,
+    /// which a field edited reads from the clipboard ([`Key::Letter`]).
     Text(&'a str),
     /// The control lost the focus to something else.
     FocusLost,

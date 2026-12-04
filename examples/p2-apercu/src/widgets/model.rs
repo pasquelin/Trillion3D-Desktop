@@ -95,9 +95,8 @@ impl<M: Models + ?Sized> Listed<'_, M> {
 }
 
 impl<M: Models + ?Sized> Pictures for Listed<'_, M> {
-    /// Read for a line below the count: the model at `place` among those found.
-    fn picture_line(&self, place: usize) -> (MenuItem<'_>, (Icon, Pixel)) {
-        self.line(self.source(place).unwrap_or(place))
+    fn picture_line(&self, place: usize) -> Option<(MenuItem<'_>, (Icon, Pixel))> {
+        self.source(place).map(|index| self.line(index))
     }
 }
 
@@ -359,7 +358,12 @@ impl ModelChoice {
             Event::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Enter, _) => {
                 (false, true)
             }
-            Event::Key(..) | Event::Text(_) | Event::FocusLost => (true, false),
+            Event::Key(..) | Event::Text(_) => (true, false),
+            // A press under way ends with the focus: its release will never come.
+            Event::FocusLost => {
+                self.pressed = None;
+                (true, false)
+            }
             Event::Down(point, _) if !frame.contains(point) => {
                 self.close();
                 return ModelIntent::Closed;
