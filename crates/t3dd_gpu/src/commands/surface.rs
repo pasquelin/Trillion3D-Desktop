@@ -84,17 +84,10 @@ mod set {
     use crate::backend::surface::PresentMode;
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
-        PngExported, device_of_job, export_path, export_png, hand_the_device,
+        HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
+        export_png, hand_the_device,
     };
     use crate::surface::table::AcquireBound;
-
-    /// Fixed (format): the longest handle of a surface named in an argument, in bytes:
-    /// `surface:<rank>v<generation>`, its two numbers of 32 bits, holds under it.
-    const HANDLE_ARG_MAX_BYTES: u32 = 64;
-
-    /// Fixed (format): the longest path of a file named in an argument, in bytes, the bound the
-    /// commands of the base give their paths.
-    const PATH_ARG_MAX_BYTES: u32 = 4096;
 
     /// One surface, as `gpu.surface.list` says it.
     #[t3dd_command::command_result]

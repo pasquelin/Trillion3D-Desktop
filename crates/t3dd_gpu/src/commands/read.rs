@@ -46,6 +46,15 @@ const PNG_TEXEL_BYTES: usize = 4;
 /// order of a PNG file.
 const SWAPPED_CHANNELS: (usize, usize) = (0, 2);
 
+/// Fixed (format): the longest handle of a resource or of a surface named in an argument of
+/// the commands of the layer, in bytes: `<kind>:<index>v<generation>`, its kind a word and its
+/// two numbers of 32 bits, holds under it.
+pub(crate) const HANDLE_ARG_MAX_BYTES: u32 = 64;
+
+/// Fixed (format): the longest path of a file named in an argument of the commands of the
+/// layer, in bytes, the bound the commands of the base give their paths.
+pub(crate) const PATH_ARG_MAX_BYTES: u32 = 4096;
+
 /// A refusal of the layer, as a command answers it: its code, and its text.
 static GPU_REFUSAL: MessageTemplate =
     MessageTemplate::checked("{refusal}", &["refusal"], None, None);
@@ -719,8 +728,9 @@ mod set {
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::{
-        DeviceObject, PngExported, ReadPart, deadline_of, device_of_job, export_path, export_png,
-        gpu_refusal, hand_the_device, named, read_of, read_tight, role_named,
+        DeviceObject, HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, ReadPart, deadline_of,
+        device_of_job, export_path, export_png, gpu_refusal, hand_the_device, named, read_of,
+        read_tight, role_named,
     };
     use crate::model::error::GpuError;
     use crate::queue::QueueRole;
@@ -742,15 +752,6 @@ mod set {
         assert!(longest <= u32::MAX as usize);
         longest as u32
     };
-
-    /// Fixed (format): the longest handle of a resource named in an argument, in bytes:
-    /// `<kind>:<index>v<generation>`, its kind a word and its two numbers of 32 bits, holds
-    /// under it.
-    const HANDLE_ARG_MAX_BYTES: u32 = 64;
-
-    /// Fixed (format): the longest path of a file named in an argument, in bytes, the bound the
-    /// commands of the base give their paths.
-    const PATH_ARG_MAX_BYTES: u32 = 4096;
 
     /// The arguments of `gpu.queue.wait`.
     #[t3dd_command::command_args]
