@@ -199,9 +199,9 @@ mod set {
     /// One entry per surface alive: its handle, its name and the kind of its window, its size,
     /// format, colour space, range and opacity, the path its output takes (`compose`, `copy`,
     /// `direct`), its images in service and the bound of its cases, the modes it announces and
-    /// the one in service, the bound of its
-    /// last acquisition (or that the layer of the API bounds it), the output it presented last
-    /// and its counts. Each entry reads whole; its counts may come from two turns side by side.
+    /// the one in service, the bound of its last acquisition (or that the layer of the API
+    /// bounds it), the output it presented last and its counts. Each entry reads whole; its
+    /// counts may come from two turns side by side.
     #[command(
         name = "gpu.surface.list",
         effect = observe,

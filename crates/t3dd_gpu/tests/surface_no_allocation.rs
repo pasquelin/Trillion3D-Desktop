@@ -30,13 +30,14 @@ const COUNTED_TURNS: u64 = 128;
 const LET_GO_EVERY: u64 = 4;
 /// Fixed (test): a delay of acquisition the reference never waits for.
 const NO_WAIT: NanoDuration = NanoDuration(0);
-/// Fixed (test): the final step of the presents, on `copy`: the output was last written by a
-/// copy of its texels.
+/// Fixed (test): the final step of the presents, on `copy`: the output is never written (the
+/// test reads only what is allocated), so its layout is the one it was made in, without a stage
+/// or an access to wait for.
 const COPIED: FinalStep<'static> = FinalStep::Copy {
     last_write: OutputLastWrite {
-        layout: Layout::CopyDestination,
-        stages: StageMask::COPY,
-        accesses: AccessMask::COPY_WRITE,
+        layout: Layout::Undefined,
+        stages: StageMask(0),
+        accesses: AccessMask(0),
     },
 };
 

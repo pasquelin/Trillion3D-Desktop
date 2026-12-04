@@ -62,8 +62,8 @@ fn surface(stage: &Stage<'_>, desc: &SurfaceDesc) -> Result<GpuSurface, CaseFail
 }
 
 /// Fixed (format): the final step of the presents of the cases: on `copy`, from an output last
-/// written as a
-/// colour attachment by its clear, left in that layout; the present orders its copy after it.
+/// written as a colour attachment by its clear, left in that layout; the present orders its copy
+/// after it.
 const COPIED: FinalStep<'static> = FinalStep::Copy {
     last_write: OutputLastWrite {
         layout: Layout::ColorTarget,

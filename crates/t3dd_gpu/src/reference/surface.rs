@@ -36,15 +36,15 @@ use crate::surface::present::ACQUIRED_IMAGE_TARGET;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
 use crate::tape::format::EXTENT_AXES;
 
-/// Fixed (structure): the images of a chain of the reference when the caller leaves the
-/// choice to it: the least number, as `None` takes it elsewhere.
-const REFERENCE_IMAGES_DEFAULT: u32 = 2;
-/// Fixed (structure): the mode of a surface of the reference when the caller leaves the choice
-/// to it, the one mode every API announces.
-const REFERENCE_MODE_DEFAULT: PresentMode = PresentMode::Fifo;
 /// Fixed (structure): the least images of a chain of the reference: one to show, one to
 /// draw.
 const REFERENCE_IMAGES_MIN: u32 = 2;
+/// Fixed (structure): the images of a chain of the reference when the caller leaves the
+/// choice to it, as `None` takes it elsewhere.
+const REFERENCE_IMAGES_DEFAULT: u32 = REFERENCE_IMAGES_MIN;
+/// Fixed (structure): the mode of a surface of the reference when the caller leaves the choice
+/// to it, the one mode every API announces.
+const REFERENCE_MODE_DEFAULT: PresentMode = PresentMode::Fifo;
 /// Fixed (structure): the most images of a chain of the reference, its bound of cases.
 const REFERENCE_IMAGES_MAX: u32 = 8;
 

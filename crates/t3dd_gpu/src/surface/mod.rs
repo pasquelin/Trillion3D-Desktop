@@ -467,11 +467,11 @@ impl GpuSurface {
     ///
     /// # Errors
     ///
-    /// `gpu.wrong_device` before any call of the realization; `gpu.invalid_description`, before
-    /// any call of the realization too, when `desc.extent` is not its size (the size changes by
-    /// `resize_layer` then `recreate`) or when `desc.images` is more than the images of its
-    /// creation (to go past them, make the surface again); what the realization refused.
-    /// Nothing changed.
+    /// `gpu.wrong_device` before any call of the realization; `gpu.invalid_description` before
+    /// any change by the realization when `desc.extent` is not its size, read from the
+    /// realization (the size changes by `resize_layer` then `recreate`), and before any call
+    /// of the realization when `desc.images` is more than the images of its creation (to go
+    /// past them, make the surface again); what the realization refused. Nothing changed.
     pub fn configure(&mut self, device: &GpuDevice, desc: &SurfaceDesc) -> Result<(), GpuError> {
         self.check_device(device)?;
         if desc.extent != self.backend.extent() {
@@ -563,9 +563,7 @@ impl GpuSurface {
     /// `gpu.path_blocked` where the API changes no mode so; `gpu.invalid_description`.
     pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), GpuError> {
         self.backend.set_present_mode(&self.target, mode)?;
-        // Kept in its description; the record says the mode in service, as the realization
-        // says it.
-        self.desc.present_mode = Some(mode);
+        // The record says the mode in service, as the realization says it.
         self.table
             .write_mode(self.record, self.backend.present_mode());
         Ok(())
@@ -1073,9 +1071,7 @@ pub(crate) mod tests {
             images: NonZeroU32::new(3),
             ..desc()
         };
-        let mut surface = device
-            .create_surface(SurfaceTarget::Offscreen, &made)
-            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        let mut surface = surface_of(&device, 3);
         let target = output(&device, 10);
         // An image acquired then let go: held.
         let held = acquired(&mut surface, &device);
