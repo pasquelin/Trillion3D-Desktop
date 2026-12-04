@@ -497,7 +497,7 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         paint.p(theme::HEADER_SPACES.1),
     );
     // The scene not saved since its last edit: the mark of a document not saved after its name.
-    if state.editor.history.depths().0 > 0 {
+    if state.editor.history.unsaved() {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
         let center = ((right - mark / 2) as f32, (row.y + row.height / 2) as f32);

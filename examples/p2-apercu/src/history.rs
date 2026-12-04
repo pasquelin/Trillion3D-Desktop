@@ -93,6 +93,12 @@ impl History {
         self.trimmed
     }
 
+    /// Whether the scene was edited and not saved since: an edit is left to undo (the preview
+    /// saves nothing yet). The one rule the header and the tab of the scene read for their mark.
+    pub(crate) fn unsaved(&self) -> bool {
+        !self.done.is_empty()
+    }
+
     /// Whether the scene, whose edits these are, is the document in front.
     pub(crate) fn in_front(&self) -> bool {
         self.in_front

@@ -49,6 +49,9 @@ pub(crate) struct Documents {
     hints: ([String; DOCUMENT_COUNT], Option<Language>),
     /// What the library of the welcome looks at: on the scenes again each time the centre empties.
     pub(crate) start: LibraryView,
+    /// Whether the scene was edited and not saved, as its band was last drawn: its tab wears the
+    /// mark, and the band is laid with it until it is drawn again.
+    scene_unsaved: bool,
 }
 
 impl Documents {
@@ -63,6 +66,7 @@ impl Documents {
             recent: (0..DOCUMENT_COUNT).collect(),
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
+            scene_unsaved: false,
         }
     }
 
@@ -187,6 +191,7 @@ impl Documents {
             let (kind, name) = DOCUMENTS[*document];
             tab.label = name;
             tab.icon = Some(NEW_KINDS[kind].icon);
+            tab.unsaved = *document == SCENE && self.scene_unsaved;
         }
         (tabs, self.open.len())
     }
@@ -284,8 +289,10 @@ impl Documents {
 
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
-/// the caller's); the welcome at `document` whole when none is open.
-pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect)) {
+/// the caller's); the welcome at `document` whole when none is open. The tab of the scene wears
+/// the mark of a document not saved when `scene_unsaved`.
+pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene_unsaved: bool) {
+    paint.inputs.documents.scene_unsaved = scene_unsaved;
     paint.card(document);
     if paint.inputs.documents.open.is_empty() {
         home(paint, document);
@@ -404,8 +411,50 @@ mod tests {
             inputs,
         };
         let centre = Rect::new(100, 100, 2000, 1400);
-        paint(&mut painter, (centre, centre));
+        paint(&mut painter, (centre, centre), false);
         canvas
+    }
+
+    /// The tab of the scene wears the mark of a document not saved once the scene was edited, as
+    /// the header does, and only it; the band is laid with the mark until it is drawn again.
+    #[test]
+    fn the_tab_of_the_scene_edited_wears_the_mark_of_a_document_not_saved() {
+        let text = crate::widgets::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = Look::chart(2.0);
+        inputs.documents.open_document(2);
+        let setup = (&text, &Look::chart(2.0));
+        let band = widgets::Rect::new(0, 0, 2000, setup.1.control);
+        let mut laid = |inputs: &mut crate::ui::Inputs, unsaved: bool| {
+            let mut canvas = Canvas::with_capacity(2400 * 1600);
+            canvas.resize(2400, 1600);
+            ui.begin_under();
+            let mut painter = Paint {
+                canvas: &mut canvas,
+                text: &text,
+                scale: 2.0,
+                language: Language::French,
+                ui: &mut ui,
+                inputs,
+            };
+            let centre = Rect::new(100, 100, 2000, 1400);
+            paint(&mut painter, (centre, centre), unsaved);
+            let (tabs, count) = inputs.documents.tabs();
+            assert_eq!(count, 2);
+            let marks = [tabs[0].unsaved, tabs[1].unsaved];
+            let width = |index| {
+                TabStrip::tab_rect(setup, band, (&tabs[..count], 1), index)
+                    .map_or(0, |(tab, _)| tab.w)
+            };
+            (marks, width(0), width(1))
+        };
+        let (marks, scene, other) = laid(&mut inputs, false);
+        assert_eq!(marks, [false, false]);
+        let (marks, edited, still) = laid(&mut inputs, true);
+        assert_eq!(marks, [true, false], "the scene's tab only");
+        assert!(edited > scene, "the mark has its room in the tab");
+        assert_eq!(still, other);
     }
 
     /// The welcome painted at 2 pixels a point, the tab of the scene closed: what it laid, the

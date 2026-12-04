@@ -5426,7 +5426,11 @@ impl Running {
             carried,
         );
         self.readout.status_place = shell::status(&mut paint, zones.status, &state);
-        crate::documents::paint(&mut paint, (zones.document, zones.view));
+        crate::documents::paint(
+            &mut paint,
+            (zones.document, zones.view),
+            state.editor.history.unsaved(),
+        );
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
         let shown = PanelZone::ALL.map(|zone| Some((zones.of(zone)?, editor.open_in(zone)?)));
