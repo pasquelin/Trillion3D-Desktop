@@ -236,3 +236,76 @@ impl Drop for Engine {
         let _ = self.stop_in_order();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::PoisonError;
+
+    use t3dd_base::{HostKind, HostProfile};
+
+    use super::NO_MARK;
+    use crate::boot::files::host_storage;
+    use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
+    use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    /// The rank of `step` among `steps`.
+    fn rank(steps: &[BootStep], step: BootStep) -> usize {
+        steps
+            .iter()
+            .position(|held| *held == step)
+            .unwrap_or_else(|| panic!("{step:?} is marked: {steps:?}"))
+    }
+
+    /// The start of a host with a conductor keeps its order: the sets inscribed, then the modules
+    /// declared, then the registry of settings frozen, then the host of the modules born on the
+    /// resolved values, then the scheduler, which every preparation comes after.
+    #[test]
+    fn boot_order_holds_with_a_conductor() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = std::env::temp_dir().join(format!("t3dd-boot-order-{}", std::process::id()));
+        let made = |name: &str| {
+            let path = folder.join(name);
+            std::fs::create_dir_all(&path)
+                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
+            path.display().to_string()
+        };
+        let mut arguments = vec![format!("--project={}", made("project"))];
+        for name in ["config", "data", "cache"] {
+            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
+        }
+        let launch = HostLaunch {
+            kind: HostKind::Game,
+            profile: HostProfile::Headless,
+            arguments,
+            sets: &[],
+        };
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+        };
+        let parts = start_parts(&launch, Some(&conductor), host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let steps = parts.steps.clone();
+        assert!(parts.modules.is_some(), "the host of the modules is born");
+        drop(super::start::with_conductor(parts));
+        let _removed = std::fs::remove_dir_all(&folder);
+        let order = [
+            BootStep::SetsInscribed,
+            BootStep::ModulesDeclared,
+            BootStep::SettingsFrozen,
+            BootStep::ModuleHostBorn,
+            BootStep::SchedulerStarted,
+            BootStep::CommandValuesApplied,
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                rank(&steps, pair[0]) < rank(&steps, pair[1]),
+                "{:?} before {:?}: {steps:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+}

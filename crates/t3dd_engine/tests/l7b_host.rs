@@ -154,6 +154,9 @@ struct Watcher;
 /// The declarations of the module of the tests, counted.
 static DECLARED: AtomicU32 = AtomicU32::new(0);
 
+/// The installations of the module of the tests, counted.
+static INSTALLED: AtomicU32 = AtomicU32::new(0);
+
 /// The registry of commands lent to the last preparation of the module of the tests.
 static LENT: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
 
@@ -178,6 +181,7 @@ impl PreparedModule for Watcher {
         _ctx: &mut ServiceContext<'_>,
         _output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
+        INSTALLED.fetch_add(1, Ordering::Relaxed);
         Ok(self)
     }
 }
@@ -607,4 +611,219 @@ fn the_code_table_holds_every_code_of_the_socle() {
             "{code} is declared and absent from the table"
         );
     }
+}
+
+/// The answers of `registry` to `calls`, in their order: those that wait for a boundary
+/// answered by a run of `engine`, which `engine.stop`, called last, ends; then the engine stopped.
+fn answers_of_a_run(
+    mut engine: t3dd_engine::Engine,
+    registry: &Registry,
+    calls: &[(&str, &str)],
+) -> Vec<serde_json::Value> {
+    let mut answers: Vec<Option<serde_json::Value>> = Vec::new();
+    let mut waiting = Vec::new();
+    // One source: each call of it has its own invocation.
+    let mut source = person();
+    for (rank, (name, args)) in calls.iter().enumerate() {
+        match registry.call(&mut source, CallRequest::json(name, args)) {
+            CallTicket::Ready(envelope) => answers.push(Some(envelope_json(registry, &envelope))),
+            CallTicket::Queued(invocation) => {
+                answers.push(None);
+                waiting.push((rank, invocation));
+            }
+        }
+    }
+    assert!(matches!(
+        registry.call(&mut source, CallRequest::json("engine.stop", "{}")),
+        CallTicket::Queued(_)
+    ));
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    while let Some(envelope) = registry.take_outbound() {
+        if let Some((rank, _)) = waiting
+            .iter()
+            .find(|(_, invocation)| *invocation == envelope.invocation)
+        {
+            answers[*rank] = Some(envelope_json(registry, &envelope));
+        }
+    }
+    let _report = engine.stop();
+    answers
+        .into_iter()
+        .zip(calls)
+        .map(|(answer, (name, _))| answer.unwrap_or_else(|| panic!("{name} is answered")))
+        .collect()
+}
+
+/// An envelope, as JSON.
+fn envelope_json(registry: &Registry, envelope: &t3dd_command::Envelope) -> serde_json::Value {
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(registry, &mut bytes) {
+        panic!("the envelope is written: {error}");
+    }
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("the envelope is JSON: {error}"))
+}
+
+/// Setting default (frame.family.budgeted_family.budget_permille): the family of the tests.
+pub const BUDGETED_FAMILY_BUDGET: u32 = 40;
+
+/// A module of the tests that declares a family of systems with its budget.
+struct Budgeted;
+
+impl ModuleDefinition for Budgeted {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        let name = t3dd_base::NameKey::new("budgeted_family").map_err(|error| {
+            EngineError::new(
+                t3dd_base::HasErrorCode::code(&error),
+                t3dd_base::message!("a key of the tests"),
+            )
+        })?;
+        declared.family(t3dd_frame::family::SystemFamily {
+            name,
+            cadence: t3dd_frame::family::FamilyCadence::EveryStep,
+            default_budget: t3dd_settings::key_default!(
+                ModuleName("budgeted"),
+                BUDGETED_FAMILY_BUDGET
+            ),
+            passes: None,
+        });
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Watcher.prepare(context)
+    }
+}
+
+/// The module that declares a family, as the generated list of a program names it.
+static BUDGETED: PresentModule = PresentModule {
+    name: ModuleName("budgeted"),
+    module: &Budgeted,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module declares a family.
+static BUDGETED_LIST: [&PresentModule; 1] = [&BUDGETED];
+
+/// The budget of a family a module declares is the default its module gives, as the registry
+/// says it.
+#[test]
+fn family_budget_default_comes_from_its_module() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let engine = started(builder(&project, &[]).modules(&BUDGETED_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let answers = answers_of_a_run(
+        engine,
+        &lent,
+        &[(
+            "setting.get",
+            r#"{"names":["frame.family.budgeted_family.budget_permille"]}"#,
+        )],
+    );
+    let state = &answers[0]["result"]["states"][0];
+    assert_eq!(
+        state["value"].as_str(),
+        Some(BUDGETED_FAMILY_BUDGET.to_string().as_str()),
+        "{}",
+        answers[0]
+    );
+}
+
+/// A setting of the foundation written in a host with a conductor takes effect by the one path of
+/// the foundation, node S3 putting it in force: the length of a page of `command.list` follows
+/// `command.list_limit`.
+#[test]
+fn core_settings_take_one_path() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _declared) = watched(&project, &[]);
+    let answers = answers_of_a_run(
+        engine,
+        &lent,
+        &[(
+            "setting.set",
+            r#"{"name":"command.list_limit","value":"2"}"#,
+        )],
+    );
+    assert!(
+        answers[0]
+            .get("error")
+            .is_none_or(serde_json::Value::is_null),
+        "{}",
+        answers[0]
+    );
+    let page = answer(&lent, "command.list", "{}")
+        .unwrap_or_else(|| panic!("command.list answers at once"));
+    assert_eq!(
+        page["result"]["commands"].as_array().map(Vec::len),
+        Some(2),
+        "{page}"
+    );
+}
+
+/// The generations of the modules, as `module.status` says them: wanted, and in force.
+fn generations(registry: &Registry) -> (u64, u64) {
+    let status = answer(registry, "module.status", "{}")
+        .unwrap_or_else(|| panic!("module.status answers at once"));
+    // A count of 64 bits is written as a text.
+    let count = |field: &str| {
+        status["result"][field]
+            .as_str()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or_else(|| panic!("module.status gives {field}: {status}"))
+    };
+    (count("wanted_generation"), count("generation_in_force"))
+}
+
+/// The recipe the launch compiles is the generation 1, in force from the start.
+#[test]
+fn the_launch_recipe_is_generation_one() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _declared) = watched(&project, &[]);
+    assert_eq!(generations(&lent), (1, 1));
+    drop(engine);
+}
+
+/// The launch installs a module once, the generation 1 in force: one run installs it, and the
+/// generation stays the first.
+#[test]
+fn launch_installs_once_generation_one_is_in_force() {
+    let _alone = alone();
+    let project = Project::new(None);
+    INSTALLED.store(0, Ordering::Relaxed);
+    let (engine, lent, _declared) = watched(&project, &[]);
+    let _answers = answers_of_a_run(engine, &lent, &[]);
+    assert_eq!(INSTALLED.load(Ordering::Relaxed), 1, "installed once");
+    assert_eq!(generations(&lent), (1, 1));
+}
+
+/// `frame.status` answers through the registry of a host with a conductor: its set inscribed,
+/// the reader of the board published, the board given to the conductor, which writes the main
+/// track there.
+#[test]
+fn frame_status_answers_through_the_host_registry() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent, _declared) = watched(&project, &[]);
+    let _answers = answers_of_a_run(engine, &lent, &[]);
+    let status = answer(&lent, "frame.status", "{}")
+        .unwrap_or_else(|| panic!("frame.status answers at once"));
+    assert!(
+        status["result"]["tracks"]
+            .as_array()
+            .is_some_and(|tracks| !tracks.is_empty()),
+        "{status}"
+    );
 }
