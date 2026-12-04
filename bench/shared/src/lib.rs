@@ -1916,19 +1916,22 @@ pub fn machine_facts() -> Value {
     })
 }
 
-/// git in `folder`, with no optional lock (it never takes `index.lock`, never rewrites the
-/// index: another session's `git add` or `git commit` there is not disturbed), and none of the
-/// variables that would point it elsewhere.
+/// What git prints in `folder`, run as [`git_command`] makes it; its error, when it fails.
 pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+    output_of("git", git_command(folder).args(args))
+}
+
+/// A git command to run in `folder`, with no optional lock (it never takes `index.lock`, never
+/// rewrites the index: another session's `git add` or `git commit` there is not disturbed), and
+/// none of the variables that would point it elsewhere: the one way the benches run git, for
+/// [`git`] and for a bench that reads git's output as a stream.
+pub fn git_command(folder: &Path) -> Command {
     let mut command = Command::new("git");
     for variable in GIT_REDIRECTING_VARIABLES {
         command.env_remove(variable);
     }
+    command.arg("--no-optional-locks").current_dir(folder);
     command
-        .arg("--no-optional-locks")
-        .args(args)
-        .current_dir(folder);
-    output_of("git", &mut command)
 }
 
 /// What `program` prints, trimmed; its error, when it cannot run or fails.
