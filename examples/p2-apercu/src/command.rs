@@ -3267,21 +3267,6 @@ impl LogTopic {
     }
 }
 
-/// Whether the command `name` played by `source` is a step of a gesture: a move of the pointer
-/// that turns, slides or walks the camera, an image of a flight, an entity put or shown in a colour
-/// while a drag lasts (none a step of undo). A key that turns the camera once or puts an entity
-/// back is not.
-fn gesture_step(name: &str, source: Source) -> bool {
-    match name {
-        "preview.camera.step"
-        | "preview.camera.move_head"
-        | "preview.camera.move_across"
-        | "preview.colour_shown.set" => true,
-        "preview.camera.move" | "preview.position.set" => source == Source::Mouse,
-        _ => false,
-    }
-}
-
 /// Whether the filter `chosen` (a bit by place; none set: all) keeps the value at `place`.
 fn kept(chosen: u32, place: usize) -> bool {
     chosen == 0 || chosen & crate::widgets::bit(place) != 0
@@ -3324,8 +3309,9 @@ pub(crate) struct Log {
     /// The next line to write, and how many are written.
     next: usize,
     count: usize,
-    /// The sources of the calls waiting for their answers, in their order.
-    sources: std::collections::VecDeque<Source>,
+    /// The sources of the calls waiting for their answers, in their order, and whether each is a
+    /// step of a gesture ([`Self::called`]).
+    sources: std::collections::VecDeque<(Source, bool)>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,
     /// The count of the lines a filter keeps, with the version and the filter it was counted
@@ -3396,21 +3382,24 @@ impl Log {
         self.version += 1;
     }
 
-    /// A call by `source` waits for its answer.
-    pub(crate) fn called(&mut self, source: Source) {
+    /// A call by `source` waits for its answer; `step`, a step of a gesture: a move of the
+    /// pointer that turns, slides or walks the camera, a turn of the wheel, an image of a flight,
+    /// an entity put or shown in a colour while a drag or a choice of a colour lasts. A put back
+    /// (a colour given up, a drag left) is no step.
+    pub(crate) fn called(&mut self, source: Source, step: bool) {
         if self.sources.len() == self.room() {
             self.sources.pop_front();
         }
-        self.sources.push_back(source);
+        self.sources.push_back((source, step));
     }
 
     /// Writes the answer `envelope` of the command `name`, in `language`.
     /// The step of a gesture done writes nothing: one a pointer move or an image of a flight would
     /// fill the log and paint its panel again at every image.
     pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
-        let source = self.sources.pop_front().unwrap_or(Source::Mouse);
+        let (source, step) = self.sources.pop_front().unwrap_or((Source::Mouse, false));
         let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
-        if !refused && gesture_step(name, source) {
+        if !refused && step {
             return;
         }
         let level = if refused {
@@ -4530,31 +4519,6 @@ mod tests {
         }
     }
 
-    /// The steps of a gesture, by the pointer or a flight, write no line; a key that turns the
-    /// camera once or puts an entity back, and every other command, does.
-    #[test]
-    fn the_steps_of_a_gesture_of_the_camera_write_no_line_of_the_log() {
-        for name in [
-            "preview.camera.step",
-            "preview.camera.move_head",
-            "preview.camera.move_across",
-        ] {
-            for source in [Source::Key, Source::Mouse] {
-                assert!(super::gesture_step(name, source), "{name}");
-            }
-        }
-        for name in ["preview.camera.move", "preview.position.set"] {
-            assert!(super::gesture_step(name, Source::Mouse), "{name}");
-            assert!(!super::gesture_step(name, Source::Key), "{name}");
-        }
-        assert!(super::gesture_step(
-            "preview.colour_shown.set",
-            Source::Mouse
-        ));
-        assert!(!super::gesture_step("preview.camera.restore", Source::Key));
-        assert!(!super::gesture_step("preview.entity.create", Source::Mouse));
-    }
-
     #[test]
     fn a_line_of_the_log_is_about_what_its_command_acts_on() {
         assert_eq!(
@@ -4591,6 +4555,44 @@ mod tests {
         assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
+    }
+
+    /// A step of a gesture done writes no line of the log; the same command called as no step
+    /// (an entity put back where a drag left it, a colour given up) writes one, and a step
+    /// refused does too.
+    #[test]
+    fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        let mut answer = |action: Action, making: Option<u64>| {
+            session.editor.making = making;
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(&mut session);
+            match host.answer() {
+                Some(envelope) => (name, envelope),
+                None => panic!("{name} answers"),
+            }
+        };
+        let mut log = Log::new(LOG_ROOM);
+        let (name, done) = answer(Action::Place(entity, Vec3::X), None);
+        log.called(Source::Mouse, true);
+        log.answered(name, &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
+        let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
+        log.called(Source::Mouse, false);
+        log.answered(name, &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 1, "put back");
+        let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
+        log.called(Source::Mouse, true);
+        log.answered(name, &refused, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
     }
 
     /// The count of the lines a filter keeps is counted once, then read while the log and the

@@ -970,9 +970,20 @@ impl Running {
     /// Calls the command of `action`, played by `source`: applied at the next boundary; an image
     /// is asked for it. A call refused at once is written in the log at once.
     fn call(&mut self, action: Action, source: Source) {
+        self.play(action, source, false);
+    }
+
+    /// [`Self::call`], for a step of a gesture, whose answer writes no line of the log unless it
+    /// is refused ([`command::Log::called`]).
+    fn call_step(&mut self, action: Action, source: Source) {
+        self.play(action, source, true);
+    }
+
+    /// Calls the command of `action`, played by `source`, a step of a gesture or not (`step`).
+    fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
         let (name, args) = action.request(self.session.swarm.paused());
-        self.log.called(source);
+        self.log.called(source, step);
         match self.host.call(name, args) {
             Some(envelope) => {
                 self.events.fact(format_args!(
@@ -1020,7 +1031,7 @@ impl Running {
         let faster = self.modifiers.shift_key();
         if let Some(step) = self.flight.step(Instant::now(), speed, faster) {
             self.camera_moved = true;
-            self.call(step, Source::Key);
+            self.call_step(step, Source::Key);
         }
     }
 
@@ -1334,7 +1345,7 @@ impl Running {
                         )
                     });
                 }
-                self.call(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
+                self.call_step(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
             }
             ColorIntent::Committed(colour) => {
                 // The colour before shown again first: the step goes from it.
@@ -3984,7 +3995,7 @@ impl Running {
                 Box::new(command::SettingNameArgs { name }),
             ),
         };
-        self.log.called(Source::Button);
+        self.log.called(Source::Button, false);
         if let Some(envelope) = self.host.call(command, args) {
             self.log.answered(command, &envelope, self.language);
         }
@@ -4388,7 +4399,7 @@ impl Running {
             entity: command::entity_args(entity),
             name,
         };
-        self.log.called(Source::Key);
+        self.log.called(Source::Key, false);
         if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
             self.log
                 .answered("preview.entity_name.set", &envelope, self.language);
@@ -4924,7 +4935,7 @@ impl Running {
             VectorIntent::Axis(_, Intent::Changed(_)) => {
                 if let Some(from) = self.gesture.map(|(_, from, _)| from).or(at) {
                     self.gesture = Some((entity, from, to));
-                    self.call(Action::Place(entity, to), Source::Mouse);
+                    self.call_step(Action::Place(entity, to), Source::Mouse);
                 }
             }
             VectorIntent::Axis(_, Intent::Committed(_)) => {
@@ -5075,7 +5086,7 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        self.log.called(Source::Key);
+        self.log.called(Source::Key, false);
         if let Some(envelope) = self.host.call("preview.filter.set", Box::new(args)) {
             self.log
                 .answered("preview.filter.set", &envelope, self.language);
@@ -6388,7 +6399,7 @@ impl App {
                 let moved = (at.0 - from.0, at.1 - from.1);
                 let action = gesture.action(moved, sizes, &running.session.editor.camera);
                 running.camera_moved = true;
-                running.call(action, Source::Mouse);
+                running.call_step(action, Source::Mouse);
             }
             (
                 Some(Drag::Axis {
@@ -6403,7 +6414,7 @@ impl App {
                 if !running.axis_held(entity, axis)
                     && let Some(point) = running.axis_point((axis, from, grab), at)
                 {
-                    running.call(Action::Place(entity, point), Source::Mouse);
+                    running.call_step(Action::Place(entity, point), Source::Mouse);
                 }
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
@@ -6625,7 +6636,7 @@ impl App {
             }
             running.scrolled();
         } else if running.in_scene(cursor) {
-            running.call(Action::Camera(0.0, 0.0, lines), Source::Mouse);
+            running.call_step(Action::Camera(0.0, 0.0, lines), Source::Mouse);
         }
     }
 
@@ -9453,7 +9464,7 @@ impl ApplicationHandler<Wake> for App {
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
             && running.showing()
         {
-            running.call(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
+            running.call_step(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
             self.cadence.spinning(now, self.stats.presented);
         }
         let testing = self.self_test.is_some();
