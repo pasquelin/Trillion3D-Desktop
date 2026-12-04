@@ -689,8 +689,8 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         let line = Rect::new(area.x, area.y + rank * row, area.width, row);
         // A click on a row brings the scene back, or forward, to it; not while a world is being
         // made, which its command refuses.
-        if editor.making.is_some() {
-            paint.note(line, Hit::Refused(Label::RefusedMaking));
+        if let Some(why) = editor.edits_refused() {
+            paint.note(line, Hit::Refused(why));
         } else if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }
@@ -2814,6 +2814,9 @@ pub(crate) fn tree(
         .renaming
         .and_then(|entity| rows.read().find(|(_, read)| *read == entity))
         .map(|(index, _)| (index, inputs.rename.field()));
+    // While a world is being made, the eyes show and hide nothing: greyed, their bubble says why.
+    let refused = session.editor.edits_refused();
+    inputs.tree.grey_eyes(refused.is_some());
     inputs.tree.draw(
         paint.canvas,
         (paint.text, &inputs.look),
@@ -2821,6 +2824,20 @@ pub(crate) fn tree(
         &branches,
         renamed,
     );
+    if let Some(why) = refused {
+        use crate::widgets::Branches as _;
+        let look = paint.inputs.look;
+        let tree = paint.inputs.tree;
+        let count = branches.count();
+        for index in tree.in_view(&look, list, count) {
+            let row = tree.row_rect(&look, list, (count, index));
+            let spec = branches.row(index);
+            let parts = crate::widgets::TreeRow::parts(&look, row, (&spec, branches.action(index)));
+            if let Some(eye) = parts.eye {
+                paint.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3072,11 +3089,7 @@ pub(crate) fn details(
     write_name(name, values.naming, session.names.all());
     // While a world is being made, what edits the entity is greyed, an edit under way undone:
     // its command would refuse it.
-    let refused = session
-        .editor
-        .making
-        .is_some()
-        .then_some(Label::RefusedMaking);
+    let refused = session.editor.edits_refused();
     if let Some(field) = paint.inputs.colours.get_mut(usize::from(ENTITY_COLOUR)) {
         field.disabled = refused.is_some();
     }
@@ -6685,8 +6698,8 @@ mod tests {
         assert_eq!(bench.inputs.actor_name.text(), "Typed");
     }
 
-    /// While a world is being made, the name, the position and the colour of the actor chosen
-    /// and the rows of the history are greyed, their tooltip saying why, and take no typing:
+    /// While a world is being made, the name, the position and the colour of the actor chosen,
+    /// the rows of the history and the eyes of the tree are greyed, their tooltip saying why, and take no typing:
     /// their commands would refuse them. Made, they play again.
     #[test]
     fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
@@ -6718,6 +6731,9 @@ mod tests {
             let go = Hit::Act(Action::HistoryGo(0));
             assert_eq!(bench.ui.rect_of(go).is_none(), waits, "{making:?}");
             assert_eq!(bench.ui.rect_of(refused).is_some(), waits);
+            // The eyes of the tree say why over them.
+            bench.paint(PanelId::SceneTree);
+            assert_eq!(bench.ui.rect_of(refused).is_some(), waits, "an eye");
         }
     }
 

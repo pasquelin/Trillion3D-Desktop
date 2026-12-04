@@ -423,6 +423,8 @@ pub(crate) struct ScrolledTree {
     lead: Option<usize>,
     /// Whether a double click on a row asks to rename it rather than to open it.
     double_renames: bool,
+    /// Whether the eyes of its rows are greyed: they show and hide nothing for now.
+    eyes_greyed: bool,
 }
 
 impl ScrolledTree {
@@ -433,6 +435,19 @@ impl ScrolledTree {
             double_renames: true,
             ..self
         }
+    }
+
+    /// Greys the eyes of its rows (`greyed`), or plays them again: greyed, they show and hide
+    /// nothing, and the caller says why.
+    pub(crate) fn grey_eyes(&mut self, greyed: bool) {
+        self.eyes_greyed = greyed;
+    }
+
+    /// The state of a row, its eye greyed with the others.
+    fn row_state(&self, row: TreeRow) -> TreeRow {
+        let mut row = row;
+        row.eye.disabled = self.eyes_greyed;
+        row
     }
 
     /// What the pointer looks like at `point` over the tree at `rect` showing `branches`: the
@@ -646,9 +661,10 @@ impl ScrolledTree {
             Event::Up(..) => self.pressed = false,
             _ => {}
         }
-        let Some((index, mut row)) = self.under.filter(|(index, _)| *index < rows.count) else {
+        let Some((index, row)) = self.under.filter(|(index, _)| *index < rows.count) else {
             return TreeIntent::None;
         };
+        let mut row = self.row_state(row);
         let spec = branches.row(index);
         let button = branches.action(index);
         // A double click whose first press chose another row (the border between two rows
@@ -720,13 +736,12 @@ impl ScrolledTree {
         (mut renamed, columns): (Option<(usize, &mut TextField)>, Option<HeadOfColumns<'_>>),
     ) {
         let rows = self.rows(look, rect, branches);
-        let rest = TreeRow::default();
         let before = paint::clip(canvas, rect);
         for index in rows.seen() {
-            let state = match &self.under {
-                Some((at, row)) if *at == index => row,
-                _ => &rest,
-            };
+            let state = &self.row_state(match self.under {
+                Some((at, row)) if at == index => row,
+                _ => TreeRow::default(),
+            });
             let field = match renamed.as_mut() {
                 Some((at, field)) if *at == index => Some(&mut **field),
                 _ => None,

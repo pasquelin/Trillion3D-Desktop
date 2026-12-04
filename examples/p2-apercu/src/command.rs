@@ -3118,10 +3118,15 @@ impl Action {
         match self {
             Self::Undo => ready() && editor.history.depths().0 > 0,
             Self::Redo => ready() && editor.history.depths().1 > 0,
-            // What edits the world waits for the one being made, which its command refuses.
-            _ if self.edits_the_world() && editor.making.is_some() => false,
+            _ if self.waits(editor) => false,
             _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
         }
+    }
+
+    /// Whether it waits, its command refusing it for now: what edits the world while one is
+    /// being made ([`crate::session::Editor::edits_refused`]).
+    pub(crate) fn waits(self, editor: &crate::session::Editor) -> bool {
+        self.edits_the_world() && editor.edits_refused().is_some()
     }
 
     /// Whether its command edits the world, and so is refused while a world is being made.

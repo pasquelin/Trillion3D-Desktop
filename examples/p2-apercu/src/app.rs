@@ -1006,6 +1006,7 @@ impl Running {
     fn call_key(&mut self, action: Action) {
         let editor = &self.session.editor;
         if action.key_heard(editor.history.in_front(), editor.chosen.is_some())
+            && !action.waits(editor)
             && self.hand.hears(action)
         {
             self.call(action, Source::Key);
@@ -2923,6 +2924,7 @@ impl Running {
                 .and_then(|entity| self.tree_rows.shown(entity))
                 .unwrap_or(true),
             locked: entity.is_some_and(|entity| (0..3).all(|axis| self.axis_held(entity, axis))),
+            refused: self.session.editor.edits_refused(),
         }
     }
 
@@ -4335,6 +4337,10 @@ impl Running {
     /// Opens the name of `entity` in the tree to be typed over, all of it selected: what is
     /// typed replaces it.
     fn start_rename(&mut self, entity: EntityHandle) {
+        // Not while a world is being made: the name would be refused.
+        if self.session.editor.edits_refused().is_some() {
+            return;
+        }
         let Some(values) = self.session.swarm.read(entity) else {
             return;
         };
@@ -10849,6 +10855,7 @@ mod tests {
         let state = crate::scene_menu::SceneState {
             shown: true,
             locked: false,
+            refused: None,
         };
         let shortcuts = command::Shortcuts::new();
         let lines = crate::scene_menu::lines(Language::French, state, &shortcuts);

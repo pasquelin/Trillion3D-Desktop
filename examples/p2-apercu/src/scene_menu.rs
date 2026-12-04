@@ -22,6 +22,13 @@ pub(crate) enum SceneAsk {
     Remove,
 }
 
+impl SceneAsk {
+    /// Whether it edits the world: refused while one is being made.
+    fn edits_the_world(self) -> bool {
+        matches!(self, Self::Rename | Self::Show | Self::Remove)
+    }
+}
+
 /// The shortcut said at the end of a line.
 #[derive(Clone, Copy, Debug)]
 enum Shortcut {
@@ -130,11 +137,13 @@ const LINES: [Line; LINE_COUNT] = [
 ];
 
 /// What the menu shows of its actor: whether it is shown (the line that hides it, else the one
-/// that shows it), and whether every axis of its moves is held (the tick of the lock).
+/// that shows it), and whether every axis of its moves is held (the tick of the lock); why what
+/// edits the world is refused for now, if it is (its lines greyed, their bubble saying why).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SceneState {
     pub(crate) shown: bool,
     pub(crate) locked: bool,
+    pub(crate) refused: Option<Label>,
 }
 
 impl Shortcut {
@@ -171,12 +180,19 @@ pub(crate) fn lines(
             (line.label, line.icon, line.plays)
         };
         let shortcut = line.shortcut.words(language, shortcuts);
-        let tip = plays.map_or(Label::NotYet, |(_, help)| help);
+        let refused = state
+            .refused
+            .filter(|_| plays.is_some_and(|(ask, _)| ask.edits_the_world()));
+        let tip = match (plays, refused) {
+            (_, Some(why)) => why,
+            (Some((_, help)), None) => help,
+            (None, None) => Label::NotYet,
+        };
         *slot = MenuEntry::Item(MenuItem {
             shortcut,
             icon: Some((icon, None)),
             tick: (index == LOCK_LINE).then_some(state.locked),
-            disabled: plays.is_none(),
+            disabled: plays.is_none() || refused.is_some(),
             tip: tip.text(language),
             ..MenuItem::new(label.text(language))
         });
@@ -203,6 +219,7 @@ mod tests {
     const SHOWN: SceneState = SceneState {
         shown: true,
         locked: false,
+        refused: None,
     };
 
     #[test]
@@ -288,11 +305,32 @@ mod tests {
         assert_eq!(ask(LINE_COUNT), None);
     }
 
+    /// While a world is being made, the lines that edit it (rename, show or hide, remove) are
+    /// greyed, their bubble saying why; framing still plays.
+    #[test]
+    fn the_lines_that_edit_the_world_are_greyed_while_one_is_being_made() {
+        let shortcuts = Shortcuts::new();
+        let why = Label::RefusedMaking;
+        let state = SceneState {
+            refused: Some(why),
+            ..SHOWN
+        };
+        let lines = lines(Language::French, state, &shortcuts);
+        let playable: Vec<usize> = (0..LINE_COUNT)
+            .filter(|line| !item(lines[*line]).disabled)
+            .collect();
+        assert_eq!(playable, [11], "framing alone");
+        for line in [0, SHOW_LINE, 17] {
+            assert_eq!(item(lines[line]).tip, why.text(Language::French), "{line}");
+        }
+    }
+
     #[test]
     fn a_hidden_actor_offers_to_show_it_and_the_lock_carries_its_tick() {
         let state = SceneState {
             shown: false,
             locked: true,
+            refused: None,
         };
         let shortcuts = Shortcuts::new();
         let lines = lines(Language::French, state, &shortcuts);

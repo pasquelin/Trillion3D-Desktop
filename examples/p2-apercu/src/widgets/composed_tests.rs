@@ -3181,6 +3181,28 @@ fn a_tree_goes_where_a_command_asks_and_says_where_its_rows_lie() {
     assert_eq!(tree.in_view(&look, rect, 50), 40..50);
 }
 
+/// The eyes greyed show and hide nothing; played again, they toggle.
+#[test]
+fn an_eye_greyed_toggles_nothing() {
+    let look = Look::chart(1.0);
+    let rect = tree_rect(&look);
+    let forest = Forest::new(30);
+    let mut tree = ScrolledTree::default();
+    let end = rect.w - look.scroll_room - look.row_padding - look.control_inline / 2;
+    let eye = (end as f32, on_row(&look, rect, 1).1);
+    for (greyed, wanted) in [
+        (true, TreeIntent::None),
+        (false, TreeIntent::Row(1, RowIntent::Show(false))),
+    ] {
+        tree.grey_eyes(greyed);
+        tree.event(Event::Down(eye, NONE), &look, rect, &forest);
+        assert_eq!(
+            tree.event(Event::Up(eye, NONE), &look, rect, &forest),
+            wanted
+        );
+    }
+}
+
 #[test]
 fn a_row_pressed_keeps_the_pointer_until_released_and_a_loss_of_the_focus_lets_it_go() {
     let look = Look::chart(1.0);

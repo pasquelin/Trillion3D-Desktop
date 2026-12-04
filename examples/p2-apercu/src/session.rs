@@ -382,6 +382,14 @@ const FILTER_BYTES: usize = 64;
 pub(crate) const SEARCH_COUNT: usize = 6;
 
 impl Editor {
+    /// Why what edits the world is refused for now, if it is: a world being made, which the
+    /// commands that edit it refuse. The one rule what greys their controls reads.
+    pub(crate) fn edits_refused(&self) -> Option<crate::labels::Label> {
+        self.making
+            .is_some()
+            .then_some(crate::labels::Label::RefusedMaking)
+    }
+
     /// The editor at the opening, its history keeping `depth` edits.
     pub(crate) fn new(depth: usize) -> Self {
         Self {
