@@ -514,7 +514,8 @@ impl TrackClock {
             self.real.sim = end;
             // Nothing of the beats to follow: at a variable step what the beats reached is not
             // kept (the origin, the last beat and the count of beats are), and the step mode
-            // changes only once this step is played, by a new anchor that empties it all.
+            // changes only once this step is played, by a new anchor that empties the origin
+            // and what the beats reached.
         }
         self.refresh_next_due();
     }
