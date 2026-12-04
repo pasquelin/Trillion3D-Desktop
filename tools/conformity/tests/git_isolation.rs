@@ -10,7 +10,7 @@ use std::process::Command;
 use common::{Scratch, git, write};
 
 /// The variable through which the test below gives the repository to read to the copy of this
-/// test binary it runs; absent, the probe has nothing to check.
+/// test binary it runs.
 const PROBED_REPOSITORY: &str = "T3DD_CONFORMITY_PROBED_REPOSITORY";
 
 /// The probe, run by the test below in a copy of this binary whose environment points git at
@@ -33,7 +33,7 @@ fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<()
     repository_following(&elsewhere, "elsewhere.md")?;
     let binary = std::env::current_exe().map_err(|error| error.to_string())?;
     let output = Command::new(binary)
-        .args(["--exact", PROBE])
+        .args(["--ignored", "--exact", PROBE])
         .env(PROBED_REPOSITORY, &read)
         .env("GIT_DIR", elsewhere.join(".git"))
         .env("GIT_INDEX_FILE", elsewhere.join(".git").join("index"))
@@ -51,10 +51,10 @@ fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<()
 }
 
 #[test]
+#[ignore = "run by the test above, in an environment that points git at another repository"]
 fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
-    let Some(folder) = std::env::var_os(PROBED_REPOSITORY) else {
-        return Ok(());
-    };
+    let folder = std::env::var_os(PROBED_REPOSITORY)
+        .ok_or_else(|| format!("{PROBED_REPOSITORY} names no repository to probe"))?;
     let output = conformity_check::git_command(Path::new(&folder))
         .map_err(|error| error.to_string())?
         .arg("ls-files")
