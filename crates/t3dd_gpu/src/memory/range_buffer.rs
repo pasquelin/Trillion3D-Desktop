@@ -270,8 +270,8 @@ fn leave(span: &mut Span, kept: &[u8], send: &mut SendSpan<'_>) -> Result<bool, 
     Ok(true)
 }
 
-/// Fixed (math): the bytes a write compares at once when it looks for the bounds of a change,
-/// those of one word of 64 bits.
+/// Fixed (structure): the bytes a write compares at once when it looks for the bounds of a
+/// change, those of one word of 64 bits, the width `block_change` reads.
 const COMPARE_BLOCK: usize = size_of::<u64>();
 
 /// The bits of a block of `COMPARE_BLOCK` bytes that differ between `old` and `new`, its first
