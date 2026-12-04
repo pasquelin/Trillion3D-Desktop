@@ -59,23 +59,39 @@ impl Edit {
     }
 }
 
-/// The two piles: the edits to undo, the newest last, and those undone that can be redone.
+/// The two piles of the scene: the edits to undo, the newest last, and those undone that can be
+/// redone; and whether the scene is the document in front, the one Undo and Redo act on (charte
+/// §5.6): while another is, they have nothing to act on.
 #[derive(Debug)]
 pub(crate) struct History {
     done: VecDeque<Edit>,
     undone: VecDeque<Edit>,
     depth: usize,
+    in_front: bool,
 }
 
 impl History {
-    /// Empty piles of `depth` edits at most (one at least), their room reserved once.
+    /// Empty piles of `depth` edits at most (one at least), their room reserved once; the scene
+    /// in front, as the editor opens on it.
     pub(crate) fn new(depth: usize) -> Self {
         let depth = depth.max(1);
         Self {
             done: VecDeque::with_capacity(depth),
             undone: VecDeque::with_capacity(depth),
             depth,
+            in_front: true,
         }
+    }
+
+    /// Whether the scene, whose edits these are, is the document in front.
+    pub(crate) fn in_front(&self) -> bool {
+        self.in_front
+    }
+
+    /// The scene is the document in front (`in_front`), or another is, or the welcome; whether
+    /// that changed.
+    pub(crate) fn set_in_front(&mut self, in_front: bool) -> bool {
+        std::mem::replace(&mut self.in_front, in_front) != in_front
     }
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
@@ -191,6 +207,17 @@ mod tests {
         assert_eq!(history.depths(), (2, 0), "a new edit: nothing to redo");
         assert_eq!(history.carry_over(|_| None), 2);
         assert_eq!(history.depths(), (0, 0));
+    }
+
+    #[test]
+    fn the_scene_is_in_front_at_the_opening_and_says_when_that_changes() {
+        let mut history = History::new(DEPTH);
+        assert!(history.in_front());
+        assert!(!history.set_in_front(true), "no change");
+        assert!(history.set_in_front(false));
+        assert!(!history.in_front());
+        assert!(!history.set_in_front(false));
+        assert!(history.set_in_front(true));
     }
 
     #[test]

@@ -1,0 +1,409 @@
+//! How the mouse and the keys drive the camera of the view (`docs/references/trillion3d-interface.md`
+//! §5.1, the profile `studio`, the editor's own and the one it opens on): Option and a drag of the
+//! left button turn the camera around what it looks at; the middle button, or Shift, Option and
+//! the left button, slide the view; Option and a drag of the right button bring it closer; the left
+//! button alone walks (up and down the mouse goes forward and back along the floor, left and right
+//! it turns the head); the right button alone turns the head where the camera stands. While a
+//! button of the mouse is held in the view (the left, or the right alone), the keys of movement fly:
+//! W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down, Shift faster. Out of a
+//! flight these letters are the commands' again (S scales, the tool of a size).
+//!
+//! Every move plays a command (`preview.camera.*`): one call a move of the pointer, one an image of
+//! a flight, never more. The rectangle that chooses (Control, Option and the left button) and the
+//! other profiles are not here yet.
+
+use std::time::Instant;
+
+use winit::keyboard::{KeyCode, ModifiersState};
+
+use crate::command::Action;
+use crate::space::Camera;
+use crate::theme;
+
+/// A button of the mouse pressed in the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewButton {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What a drag in the view does to the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gesture {
+    /// It turns around what it looks at.
+    Orbit,
+    /// It slides in the plane of the view: what the pointer took stays under it.
+    Pan,
+    /// It comes closer (right and up), or goes farther.
+    Dolly,
+    /// It walks along the floor and turns its head left and right.
+    Walk,
+    /// It turns its head where it stands.
+    Look,
+}
+
+impl Gesture {
+    /// What a press of `button` with the keys `held` starts in the view, as the profile `studio`
+    /// reads it, the gestures that add a key first: none for Control and Option with the left
+    /// button (the rectangle that chooses, not here yet).
+    pub(crate) fn of(button: ViewButton, held: ModifiersState) -> Option<Self> {
+        let (option, shift, control) = (held.alt_key(), held.shift_key(), held.control_key());
+        Some(match button {
+            ViewButton::Left if option && control => return None,
+            ViewButton::Left if option && shift => Self::Pan,
+            ViewButton::Left if option => Self::Orbit,
+            ViewButton::Left => Self::Walk,
+            ViewButton::Middle => Self::Pan,
+            ViewButton::Right if option => Self::Dolly,
+            ViewButton::Right => Self::Look,
+        })
+    }
+
+    /// Whether the keys of movement fly while `button` holds it: the left button whatever it
+    /// does, the right one when it turns the head; never the middle one, nor the right one that
+    /// brings the camera closer.
+    pub(crate) fn flies(self, button: ViewButton) -> bool {
+        match button {
+            ViewButton::Left => true,
+            ViewButton::Right => self == Self::Look,
+            ViewButton::Middle => false,
+        }
+    }
+
+    /// Whether it waits for the pointer to leave the reach of a click before it moves the camera:
+    /// the walk, so that a hand that shakes on a click still chooses.
+    pub(crate) fn waits_for_a_drag(self) -> bool {
+        self == Self::Walk
+    }
+
+    /// The action of a move of the pointer by `moved` pixels (across, down) during it, `scale`
+    /// pixels to the point, the view `height` pixels high, for `camera` as it stands: the sense and
+    /// the speed of the web editor's navigation.
+    pub(crate) fn action(
+        self,
+        moved: (f64, f64),
+        (scale, height): (f64, f64),
+        camera: &Camera,
+    ) -> Action {
+        let per_point = 1.0 / scale.max(f64::MIN_POSITIVE);
+        let points = (moved.0 * per_point, moved.1 * per_point);
+        match self {
+            // A drag of the whole height a full turn: the world follows the hand.
+            Self::Orbit => {
+                let turn = theme::ORBIT_TURN_PER_HEIGHT / height.max(f64::MIN_POSITIVE);
+                Action::Camera((-moved.0 * turn) as f32, (moved.1 * turn) as f32, 0.0)
+            }
+            // The point taken at the target stays under the pointer.
+            Self::Pan => {
+                let per_pixel = f64::from(camera.framed_height()) / height.max(f64::MIN_POSITIVE);
+                Action::Slide((-moved.0 * per_pixel) as f32, (moved.1 * per_pixel) as f32)
+            }
+            // Right and up close in; a diagonal spends both.
+            Self::Dolly => Action::Camera(
+                0.0,
+                0.0,
+                ((points.0 - points.1) / theme::DOLLY_POINTS_PER_STEP) as f32,
+            ),
+            // The mouse is the head: to the right it turns right; up it goes forward, at the speed
+            // of a flight.
+            Self::Walk => Action::Look(
+                (-points.0 * theme::LOOK_TURN_PER_POINT) as f32,
+                0.0,
+                (-points.1 * f64::from(camera.speed()) * theme::WALK_SECONDS_PER_POINT) as f32,
+            ),
+            Self::Look => Action::Look(
+                (-points.0 * theme::LOOK_TURN_PER_POINT) as f32,
+                (-points.1 * theme::LOOK_TURN_PER_POINT) as f32,
+                0.0,
+            ),
+        }
+    }
+}
+
+/// A way the keys fly the camera, a bit each in [`Flight::held`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Forward,
+    Back,
+    Left,
+    Right,
+    Up,
+    Down,
+    Faster,
+}
+
+impl Motion {
+    /// The way the key at `code` flies, as the web editor's profile `studio` gives it: by its
+    /// place on the keyboard (the letters where W, A, S, D are on any layout), the arrows too.
+    fn of(code: KeyCode) -> Option<Self> {
+        Some(match code {
+            KeyCode::KeyW | KeyCode::ArrowUp => Self::Forward,
+            KeyCode::KeyS | KeyCode::ArrowDown => Self::Back,
+            KeyCode::KeyA | KeyCode::ArrowLeft => Self::Left,
+            KeyCode::KeyD | KeyCode::ArrowRight => Self::Right,
+            KeyCode::KeyE => Self::Up,
+            KeyCode::KeyQ => Self::Down,
+            KeyCode::ShiftLeft => Self::Faster,
+            _ => return None,
+        })
+    }
+
+    /// Its bit.
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// The flight of the camera on the keys: the button of the mouse that holds it, if one does; the
+/// ways held; when it last stepped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Flight {
+    holder: Option<ViewButton>,
+    held: u8,
+    stepped: Option<Instant>,
+}
+
+impl Flight {
+    /// The flight held by `button`, if none holds it yet.
+    pub(crate) fn hold(&mut self, button: ViewButton) {
+        if self.holder.is_none() {
+            self.holder = Some(button);
+        }
+    }
+
+    /// `button` let go: the flight it held ends, the keys it held with it.
+    pub(crate) fn let_go(&mut self, button: ViewButton) {
+        if self.holder == Some(button) {
+            *self = Self::default();
+        }
+    }
+
+    /// The flight ends whatever holds it (the window lost the keys, a button may never come up).
+    pub(crate) fn end(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether a button holds the flight: the keys of movement are the camera's.
+    fn held(&self) -> bool {
+        self.holder.is_some()
+    }
+
+    /// The ways held, forward, right and up, each -1, 0 or 1: two opposite keys cancel.
+    fn ways(&self) -> (f32, f32, f32) {
+        let way = |plus: Motion, minus: Motion| {
+            f32::from(u8::from(self.held & plus.bit() != 0))
+                - f32::from(u8::from(self.held & minus.bit() != 0))
+        };
+        (
+            way(Motion::Forward, Motion::Back),
+            way(Motion::Right, Motion::Left),
+            way(Motion::Up, Motion::Down),
+        )
+    }
+
+    /// Whether the camera flies: a way held during a flight, two opposite keys going nowhere
+    /// (then nothing is played, and no image is asked for it).
+    pub(crate) fn flies(&self) -> bool {
+        self.holder.is_some() && self.ways() != (0.0, 0.0, 0.0)
+    }
+
+    /// The key at `code` pressed (`down`) or let go at `now`: whether the flight takes it (a key of
+    /// movement while a button holds the flight; never a key let go, which may come after it).
+    /// A flight that starts to go somewhere starts its clock.
+    pub(crate) fn key(&mut self, code: KeyCode, down: bool, now: Instant) -> bool {
+        let Some(motion) = Motion::of(code) else {
+            return false;
+        };
+        let was = self.flies();
+        let taken = if down {
+            if !self.held() {
+                return false;
+            }
+            self.held |= motion.bit();
+            true
+        } else {
+            self.held &= !motion.bit();
+            false
+        };
+        if !was {
+            self.stepped = Some(now);
+        }
+        taken
+    }
+
+    /// The step of the flight at `now`, at `speed` metres a second (Shift faster), since the last:
+    /// the ways held and the metres along their sum; none while it goes nowhere.
+    pub(crate) fn step(&mut self, now: Instant, speed: f32) -> Option<Action> {
+        if !self.flies() {
+            return None;
+        }
+        let since = self.stepped.map_or(0.0, |last| {
+            now.saturating_duration_since(last)
+                .as_secs_f64()
+                .min(theme::FLY_STEP_MOST)
+        });
+        self.stepped = Some(now);
+        let faster = if self.held & Motion::Faster.bit() != 0 {
+            theme::FLY_BOOST
+        } else {
+            1.0
+        };
+        let (forward, right, rise) = self.ways();
+        Some(Action::Fly(
+            forward,
+            right,
+            rise,
+            (f64::from(speed) * faster * since) as f32,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The gestures of the profile `studio`: Option and the left button orbit, the left alone walks,
+    /// the middle or Shift, Option and the left slide, Option and the right bring closer, the right
+    /// alone looks around; Control and Option with the left start nothing here.
+    #[test]
+    fn each_button_and_its_keys_start_the_gesture_of_the_profile_studio() {
+        let none = ModifiersState::empty();
+        let option = ModifiersState::ALT;
+        let left = ViewButton::Left;
+        assert_eq!(Gesture::of(left, none), Some(Gesture::Walk));
+        assert_eq!(Gesture::of(left, option), Some(Gesture::Orbit));
+        assert_eq!(
+            Gesture::of(left, option | ModifiersState::SHIFT),
+            Some(Gesture::Pan)
+        );
+        assert_eq!(Gesture::of(left, option | ModifiersState::CONTROL), None);
+        assert_eq!(Gesture::of(ViewButton::Middle, none), Some(Gesture::Pan));
+        assert_eq!(Gesture::of(ViewButton::Middle, option), Some(Gesture::Pan));
+        assert_eq!(Gesture::of(ViewButton::Right, option), Some(Gesture::Dolly));
+        assert_eq!(Gesture::of(ViewButton::Right, none), Some(Gesture::Look));
+        // The keys fly under the left button and the right that looks, never the others.
+        assert!(Gesture::Walk.flies(left) && Gesture::Orbit.flies(left));
+        assert!(Gesture::Look.flies(ViewButton::Right));
+        assert!(!Gesture::Dolly.flies(ViewButton::Right));
+        assert!(!Gesture::Pan.flies(ViewButton::Middle));
+    }
+
+    /// The senses and the speeds of the web editor: a drag of the whole height turns a full turn,
+    /// the world following the hand; the walk goes forward as the mouse goes up, a hundred points
+    /// as far as a second of flight; the head turns right with the mouse; right and up close in.
+    #[test]
+    fn a_drag_moves_the_camera_the_way_and_as_fast_as_the_web_editor() {
+        let camera = Camera::START;
+        let (scale, height) = (2.0, 800.0);
+        let Action::Camera(across, up, closer) =
+            Gesture::Orbit.action((height, 0.0), (scale, height), &camera)
+        else {
+            panic!("an orbit turns the camera");
+        };
+        assert!((f64::from(across) + std::f64::consts::TAU).abs() < 1e-4);
+        assert_eq!((up, closer), (0.0, 0.0));
+        let Action::Camera(_, up, _) = Gesture::Orbit.action((0.0, 10.0), (scale, height), &camera)
+        else {
+            panic!("an orbit turns the camera");
+        };
+        assert!(up > 0.0, "dragged down, the camera rises");
+        // A hundred points up: a second of flight forward, at the speed of the camera.
+        let Action::Look(turn, raise, forward) =
+            Gesture::Walk.action((0.0, -200.0), (scale, height), &camera)
+        else {
+            panic!("a walk");
+        };
+        assert_eq!((turn, raise), (0.0, 0.0));
+        assert!((forward - camera.speed()).abs() < 1e-5, "{forward}");
+        let Action::Look(turn, raise, forward) =
+            Gesture::Look.action((20.0, 20.0), (scale, height), &camera)
+        else {
+            panic!("a look");
+        };
+        assert!(
+            turn < 0.0 && raise < 0.0 && forward == 0.0,
+            "right and down"
+        );
+        assert!((f64::from(turn) + 10.0 * theme::LOOK_TURN_PER_POINT).abs() < 1e-6);
+        let Action::Camera(_, _, closer) =
+            Gesture::Dolly.action((120.0, 0.0), (scale, height), &camera)
+        else {
+            panic!("a dolly");
+        };
+        assert!((f64::from(closer) - 60.0 / theme::DOLLY_POINTS_PER_STEP).abs() < 1e-6);
+        // A slide of the whole height moves the view by what it frames, against the hand.
+        let Action::Slide(right, up) = Gesture::Pan.action((height, 0.0), (scale, height), &camera)
+        else {
+            panic!("a slide");
+        };
+        assert!((right + camera.framed_height()).abs() < 1e-4 && up == 0.0);
+    }
+
+    /// The keys fly only while a button holds the flight: out of it they are not taken (S scales
+    /// then); held, they are, each image steps the ways held as far as the speed for the time
+    /// passed (Shift faster, never more than the longest step); a button let go ends it all.
+    #[test]
+    fn the_keys_fly_only_while_a_button_holds_the_flight() {
+        let start = Instant::now();
+        let later = |millis| start + Duration::from_millis(millis);
+        let mut flight = Flight::default();
+        assert!(!flight.key(KeyCode::KeyS, true, start), "S is the tool's");
+        assert_eq!(flight.step(later(10), 4.0), None);
+        flight.hold(ViewButton::Right);
+        assert!(
+            !flight.key(KeyCode::KeyG, true, start),
+            "not a key of movement"
+        );
+        assert!(flight.key(KeyCode::KeyW, true, start));
+        assert!(flight.flies());
+        let Some(Action::Fly(forward, right, rise, metres)) = flight.step(later(50), 4.0) else {
+            panic!("a step");
+        };
+        assert_eq!((forward, right, rise), (1.0, 0.0, 0.0));
+        assert!((metres - 0.2).abs() < 1e-5, "{metres}");
+        assert!(flight.key(KeyCode::ShiftLeft, true, later(50)));
+        assert!(flight.key(KeyCode::KeyQ, true, later(50)));
+        let Some(Action::Fly(_, _, rise, metres)) = flight.step(later(10_050), 4.0) else {
+            panic!("a step");
+        };
+        let most = 4.0 * theme::FLY_BOOST * theme::FLY_STEP_MOST;
+        assert!(
+            rise < 0.0 && (f64::from(metres) - most).abs() < 1e-4,
+            "{metres}"
+        );
+        assert!(
+            !flight.key(KeyCode::KeyW, false, later(10_060)),
+            "a key let go"
+        );
+        // Another button let go: nothing ends.
+        flight.let_go(ViewButton::Left);
+        assert!(flight.flies());
+        flight.let_go(ViewButton::Right);
+        assert!(!flight.held() && !flight.flies());
+        assert_eq!(flight.step(later(10_100), 4.0), None);
+    }
+
+    /// Two opposite keys go nowhere: no step is played and the camera does not fly (no image is
+    /// asked for it); one let go, the flight goes the other way from that moment, not from when
+    /// the keys were pressed.
+    #[test]
+    fn two_opposite_keys_play_no_step_and_the_flight_starts_when_one_is_let_go() {
+        let start = Instant::now();
+        let later = |millis| start + Duration::from_millis(millis);
+        let mut flight = Flight::default();
+        flight.hold(ViewButton::Left);
+        assert!(flight.key(KeyCode::KeyW, true, start));
+        assert!(flight.key(KeyCode::KeyS, true, start));
+        assert!(!flight.flies(), "forward and back cancel");
+        assert_eq!(flight.step(later(500), 4.0), None);
+        assert!(!flight.key(KeyCode::KeyS, false, later(1_000)));
+        let Some(Action::Fly(forward, _, _, metres)) = flight.step(later(1_050), 4.0) else {
+            panic!("a step forward");
+        };
+        assert_eq!(forward, 1.0);
+        assert!((metres - 0.2).abs() < 1e-5, "from the key let go: {metres}");
+    }
+}

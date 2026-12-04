@@ -37,8 +37,10 @@ use crate::densities::Densities;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
+use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
+use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
 use crate::panels::{self, DetailTexts, Folds, Project, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
@@ -381,8 +383,9 @@ enum Picking {
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    /// The camera turns: where the mouse was last.
-    Camera((f64, f64)),
+    /// The camera moves (`navigation.rs`): the button that holds it, what it does, where the mouse
+    /// was last.
+    Camera(ViewButton, CameraGesture, (f64, f64)),
     /// The entity chosen moves along an axis: the entity, the axis, where it was, where along
     /// the axis the mouse took it.
     Axis {
@@ -641,6 +644,15 @@ struct Running {
     /// is aimed there.
     arrival: Option<crate::ui::Rect>,
     pressed_at: Option<(f64, f64)>,
+    /// Whether the camera moved since the left button went down in the view: the release then
+    /// chooses nothing (charte §5.1).
+    camera_moved: bool,
+    /// The zone that has the hand, where the keys that are no field's go (`hand.rs`).
+    hand: Hand,
+    /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
+    flight: Flight,
+    /// Another document came in front since the last boundary: the rows of the menus follow.
+    front_moved: bool,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
@@ -905,6 +917,8 @@ impl Running {
             Some("the swarm moves")
         } else if self.making.is_some() {
             Some("a world is being made")
+        } else if self.flight.flies() {
+            Some("the camera flies")
         } else {
             None
         }
@@ -961,12 +975,56 @@ impl Running {
     }
 
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
-    /// does nothing while the scene is not shown, one that acts on what is chosen nothing either
-    /// while nothing is chosen ([`Action::key_heard`]).
+    /// does nothing while the scene is not in front, one that acts on what is chosen nothing either
+    /// while nothing is chosen ([`Action::key_heard`], the rule its row and its button read too),
+    /// and neither plays while the zone that has the hand is not theirs ([`Hand::hears`]).
     fn call_key(&mut self, action: Action) {
-        let scene_shown = self.inputs.documents.scene_shown();
-        if action.key_heard(scene_shown, self.session.editor.chosen.is_some()) {
+        let editor = &self.session.editor;
+        if action.key_heard(editor.history.in_front(), editor.chosen.is_some())
+            && self.hand.hears(action)
+        {
             self.call(action, Source::Key);
+        }
+    }
+
+    /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
+    /// for a button of a rail, of the header or of the status bar the editor of the scene.
+    fn take_hand(&mut self, at: (f64, f64)) {
+        let pressed = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at);
+        self.hand = Hand::after_press(pressed);
+    }
+
+    /// Plays the step of the flight of the camera since the last image, if it flies: the camera
+    /// moved, a release chooses nothing.
+    fn fly(&mut self) {
+        // Not even the clock read while nothing flies: this runs at every boundary.
+        if !self.flight.flies() {
+            return;
+        }
+        let speed = self.session.editor.camera.speed();
+        if let Some(step) = self.flight.step(Instant::now(), speed) {
+            self.camera_moved = true;
+            self.call(step, Source::Key);
+        }
+    }
+
+    /// A button of the mouse went down in the view at `at`: the gesture of the camera it starts
+    /// with the keys held (`navigation.rs`), and the flight on the keys it holds.
+    fn start_camera(&mut self, button: ViewButton, at: (f64, f64)) {
+        let Some(gesture) = CameraGesture::of(button, self.modifiers) else {
+            return;
+        };
+        if gesture.flies(button) {
+            self.flight.hold(button);
+        }
+        self.drag = Some(Drag::Camera(button, gesture, at));
+    }
+
+    /// `button` went up: the gesture of the camera it held ends, the flight it held too.
+    fn end_camera(&mut self, button: ViewButton) {
+        self.flight.let_go(button);
+        if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
+            self.drag = None;
         }
     }
 
@@ -1545,6 +1603,9 @@ impl Running {
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.shown_by_panels();
+        self.fly();
+        // Another document came in front since: the rows of the menus follow it.
+        let front_changed = std::mem::take(&mut self.front_moved);
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
@@ -1558,9 +1619,14 @@ impl Running {
         if std::mem::take(&mut self.session.editor.log_cleared) {
             self.log.clear();
         }
-        if applied == 0 {
+        if applied == 0 && !front_changed {
             return;
         }
+        // A panel that had the hand closed or hidden for the view: the view has it.
+        let editor = &self.session.editor;
+        self.hand = self
+            .hand
+            .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
         self.log.follow(self.session.settings.preview());
         // A turn of the camera changes the view alone: the panels are painted again only when
@@ -1938,7 +2004,16 @@ impl Running {
         if ask == crate::documents::DocumentAsk::Changed {
             self.layer_stale = true;
             self.woken = true;
+            self.sync_front();
         }
+    }
+
+    /// Tells the session whether the scene is the document in front, the moment the tabs change:
+    /// the one fact the keys, the rows of the menus, the buttons of the view and the commands read
+    /// (`History::in_front`); the menus follow it at the next boundary.
+    fn sync_front(&mut self) {
+        let scene_shown = self.inputs.documents.scene_shown();
+        self.front_moved |= self.session.editor.history.set_in_front(scene_shown);
     }
 
     /// The choices of the list of place `place`, their count, and the one chosen.
@@ -3259,8 +3334,10 @@ impl Running {
                 self.call(Action::Place(entity, from), Source::Mouse);
             }
             // An icon of a rail carried goes back where it was.
-            Some(Drag::Camera(_) | Drag::Rail(..)) | None => {}
+            Some(Drag::Camera(..) | Drag::Rail(..)) | None => {}
         }
+        // A flight ends with it: the keys and the button may come up elsewhere.
+        self.flight.end();
         self.pressed_at = None;
         if std::mem::take(&mut self.button_down) && self.focus.is_some() {
             self.give_focused(widgets::Event::FocusLost);
@@ -3703,6 +3780,7 @@ impl Running {
         // File › Recent documents: the document of the row opens again.
         if let Some(document) = sysmenu::recent_of(event) {
             self.inputs.documents.open_document(document);
+            self.sync_front();
             self.layer_stale = true;
             self.woken = true;
             return;
@@ -5709,6 +5787,10 @@ impl App {
             drag: None,
             arrival: None,
             pressed_at: None,
+            camera_moved: false,
+            hand: Hand::View,
+            flight: Flight::default(),
+            front_moved: false,
             making: None,
             rate_hz,
             period_ms,
@@ -6049,7 +6131,7 @@ impl App {
                         opened_passes: running.surface.passes(),
                         tip: tip_asked(running.tip_sources()).is_some(),
                         lists: running.inputs.list_chosen,
-                        speed: running.tools.number_chosen(view_tools::SPEED),
+                        speed: view_tools::speed_line(running.session.editor.camera.speed()),
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
@@ -6096,6 +6178,14 @@ impl App {
         };
         if to == KeysTo::Main {
             running.surface_from = running.apart;
+            // While a button holds the flight, the keys of movement are the camera's: S flies
+            // back, it does not scale (`navigation.rs`).
+            if let PhysicalKey::Code(code) = physical
+                && running.flight.key(code, true, Instant::now())
+            {
+                running.woken = true;
+                return;
+            }
         }
         if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
@@ -6164,6 +6254,13 @@ impl App {
         }
     }
 
+    /// A key let go in the main window: a flight of the camera stops going its way.
+    fn key_up(&mut self, physical: PhysicalKey) {
+        if let (Some(running), PhysicalKey::Code(code)) = (self.running.as_mut(), physical) {
+            running.flight.key(code, false, Instant::now());
+        }
+    }
+
     /// The mouse moved to `cursor`, in pixels of the image, or left the window (`None`). A drag
     /// under way follows it.
     fn cursor_moved(&mut self, cursor: Option<(f64, f64)>) {
@@ -6174,10 +6271,26 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(from)), Some(at)) => {
-                let (across, up) = space::drag_turn(from, at, running.scale());
-                running.drag = Some(Drag::Camera(at));
-                running.call(Action::Camera(across, up, 0.0), Source::Mouse);
+            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
+                // A walk waits for the pointer to leave the reach of a click: a hand that shakes
+                // on a click still chooses; its first step covers the whole way from the press.
+                if gesture.waits_for_a_drag()
+                    && !running.camera_moved
+                    && running.pressed_at.is_some_and(|pressed| {
+                        (at.0 - pressed.0).hypot(at.1 - pressed.1) <= CLICK_SLOP_PIXELS
+                    })
+                {
+                    return;
+                }
+                running.drag = Some(Drag::Camera(button, gesture, at));
+                if at == from {
+                    return;
+                }
+                let sizes = (running.scale(), running.zones.viewport().height as f64);
+                let moved = (at.0 - from.0, at.1 - from.1);
+                let action = gesture.action(moved, sizes, &running.session.editor.camera);
+                running.camera_moved = true;
+                running.call(action, Source::Mouse);
             }
             (
                 Some(Drag::Axis {
@@ -6452,6 +6565,7 @@ impl App {
                     running.session.editor.focused = part;
                     running.layer_stale = true;
                 }
+                running.take_hand(at);
                 let under = running.ui.at(at);
                 let point = (at.0 as f32, at.1 as f32);
                 let mods = running.press_mods(running.events_window(), point);
@@ -6517,8 +6631,14 @@ impl App {
                 if !running.in_scene(at) {
                     return;
                 }
-                running.drag = running.take_axis(at).or(Some(Drag::Camera(at)));
+                // A handle of the entity chosen takes the press; else the camera, as the keys
+                // held say (`navigation.rs`).
+                running.camera_moved = false;
                 running.pressed_at = Some(at);
+                match running.take_axis(at) {
+                    Some(axis) => running.drag = Some(axis),
+                    None => running.start_camera(ViewButton::Left, at),
+                }
             }
             ElementState::Released => {
                 running.button_down = false;
@@ -6532,7 +6652,12 @@ impl App {
                         running.scrolled();
                     }
                 }
-                let drag = running.drag.take();
+                // A gesture of the camera another button holds goes on.
+                let drag = match running.drag {
+                    Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
+                    _ => running.drag.take(),
+                };
+                running.flight.let_go(ViewButton::Left);
                 // The icon held is let go: a click, or carried, it lands where it is aimed.
                 if let Some(Drag::Rail(panel, held)) = drag {
                     running.drop_rail(panel, held);
@@ -6569,8 +6694,12 @@ impl App {
                     running.pressed_at = None;
                     return;
                 }
+                // A click chooses; not one during which the camera moved (a walk there and back,
+                // a flight on the keys), which moved the view (charte §5.1).
+                let camera_moved = std::mem::take(&mut running.camera_moved);
                 if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
                     && (to.0 - from.0).hypot(to.1 - from.1) <= CLICK_SLOP_PIXELS
+                    && !camera_moved
                 {
                     let picked = running.pick(to);
                     let action = picked.map_or(Action::ChooseNone, Action::Choose);
@@ -6597,6 +6726,7 @@ impl App {
         };
         running.woken = true;
         running.surface_from = running.apart;
+        running.take_hand(at);
         let point = (at.0 as f32, at.1 as f32);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
@@ -6616,7 +6746,51 @@ impl App {
             // The icon of a panel on its rail, or its head: the menu of the panel, from the window
             // clicked (its head in a window of its own opens it there, at its density).
             Some(Hit::Rail(panel) | Hit::Head(panel)) => running.open_panel_menu(panel, at),
+            // The view, away from its bars: the head turns, or with Option the camera comes
+            // closer, while no other gesture of the camera goes on (`navigation.rs`).
+            None if running.in_scene(at) && running.drag.is_none() => {
+                running.start_camera(ViewButton::Right, at);
+            }
             _ => {}
+        }
+    }
+
+    /// `button` of the mouse went down or up, as its event plays it.
+    fn view_button(&mut self, button: ViewButton, state: ElementState) {
+        match (button, state) {
+            (ViewButton::Left, _) => self.left_button(state),
+            (ViewButton::Middle, _) => self.middle_button(state),
+            (ViewButton::Right, ElementState::Pressed) => self.right_button(),
+            (ViewButton::Right, ElementState::Released) => self.right_released(),
+        }
+    }
+
+    /// The right button of the mouse went up: the gesture of the camera it held ends.
+    fn right_released(&mut self) {
+        if let Some(running) = self.running.as_mut() {
+            running.end_camera(ViewButton::Right);
+        }
+    }
+
+    /// The middle button of the mouse went down or up: down in the view, away from its bars, it
+    /// slides the view while no other gesture of the camera goes on; it gives the hand as any
+    /// press does.
+    fn middle_button(&mut self, state: ElementState) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        running.woken = true;
+        match state {
+            ElementState::Pressed => {
+                let Some(at) = running.cursor else {
+                    return;
+                };
+                running.take_hand(at);
+                if running.in_scene(at) && running.ui.at(at).is_none() && running.drag.is_none() {
+                    running.start_camera(ViewButton::Middle, at);
+                }
+            }
+            ElementState::Released => running.end_camera(ViewButton::Middle),
         }
     }
 
@@ -7459,14 +7633,43 @@ impl App {
                 self.left_button(ElementState::Released);
                 Ok(())
             }
-            Gesture::Drag(across, down) => {
+            Gesture::Drag(gesture, across, down) => {
                 self.point_at(Target::Away)?;
-                self.left_button(ElementState::Pressed);
+                let (button, held) = gesture.press();
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = held;
+                }
+                self.view_button(button, ElementState::Pressed);
                 let start = self.running.as_ref().and_then(|running| running.cursor);
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
-                self.left_button(ElementState::Released);
+                self.view_button(button, ElementState::Released);
+                if let Some(running) = self.running.as_mut() {
+                    running.modifiers = ModifiersState::empty();
+                }
+                Ok(())
+            }
+            Gesture::HandToView => {
+                self.point_at(Target::Away)?;
+                self.view_button(ViewButton::Middle, ElementState::Pressed);
+                self.view_button(ViewButton::Middle, ElementState::Released);
+                Ok(())
+            }
+            Gesture::Fly(code, true) => {
+                self.point_at(Target::Away)?;
+                self.view_button(ViewButton::Right, ElementState::Pressed);
+                self.key(
+                    &Key::Unidentified(NativeKey::Unidentified),
+                    PhysicalKey::Code(code),
+                    None,
+                    KeysTo::Main,
+                );
+                Ok(())
+            }
+            Gesture::Fly(code, false) => {
+                self.key_up(PhysicalKey::Code(code));
+                self.view_button(ViewButton::Right, ElementState::Released);
                 Ok(())
             }
             Gesture::Wheel(lines) => {
@@ -8512,6 +8715,25 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Pl
     }
 }
 
+/// Where a press at `at` lands, as the hand reads it (`hand.rs`): in the window of its own of the
+/// panel `apart`, that panel; in the document, the document; in the zone of a panel, the panel
+/// `editor` has open there; elsewhere (a rail, the header, the status bar), a bar.
+fn pressed_for_hand(
+    zones: &Zones,
+    editor: &crate::session::Editor,
+    apart: Option<PanelId>,
+    at: (f64, f64),
+) -> Pressed {
+    match apart {
+        Some(panel) => Pressed::Panel(Some(panel)),
+        None if zones.document.contains(at.0, at.1) => Pressed::Document,
+        None => match zones.zone_at(at) {
+            Some(zone) => Pressed::Panel(editor.open_in(zone)),
+            None => Pressed::Bar,
+        },
+    }
+}
+
 /// The part of the frame a press at `at` gives the focus to: that of the panel pressed in, none in
 /// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
 /// stays.
@@ -8643,6 +8865,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
                 running.inputs.documents.open_document(document);
+                running.sync_front();
                 running.layer_stale = true;
             }
         }
@@ -8665,10 +8888,10 @@ fn play(running: &mut Running, hit: Hit) {
     }
 }
 
-/// How the button of `action` looks in `frame`, read from its pixels: its ground under the
-/// middle of its top edge.
-fn look_in(ui: &Ui, frame: &Canvas, action: Action) -> Option<Look> {
-    let rect = ui.rect_of(Hit::Act(action))?;
+/// How the button `hit` looks in `frame`, read from its pixels: its ground under the middle of
+/// its top edge (a button drawn on no ground, as those of the status bar, always reads at rest).
+fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
+    let rect = ui.rect_of(hit)?;
     let pixel = frame.pixel(rect.x + rect.width / 2, rect.y + 2)?;
     Some(if pixel == crate::theme::ACCENT {
         Look::Pressed
@@ -8952,6 +9175,16 @@ impl ApplicationHandler<Wake> for App {
                     },
                 ..
             } => self.key(&logical_key, physical_key, text.as_deref(), KeysTo::Main),
+            // A key let go: the flight of the camera stops going its way.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        state: ElementState::Released,
+                        physical_key,
+                        ..
+                    },
+                ..
+            } => self.key_up(physical_key),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = input::cursor_in_image(position);
                 // Over a window not in front, the pointer only goes: its controls are told once
@@ -8970,16 +9203,17 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => self.left_button(state),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.right_button(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => Some(ViewButton::Left),
+                    MouseButton::Middle => Some(ViewButton::Middle),
+                    MouseButton::Right => Some(ViewButton::Right),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    self.view_button(button, state);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it
@@ -9672,8 +9906,29 @@ fn restore_shortcuts(
     events: &mut EventsLog,
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
-    if let Some(kept) = read_kept(path, command::Shortcuts::read, named, log, events) {
-        *shortcuts = kept;
+    let (log, language) = log;
+    let Some((kept, left_out)) = read_kept(
+        path,
+        command::Shortcuts::read,
+        named,
+        (&mut *log, language),
+        events,
+    ) else {
+        return;
+    };
+    *shortcuts = kept;
+    // A combination of the file another row keeps, or taken from another action: said, with the
+    // action that loses it, as the window of the shortcuts would say it.
+    for (combination, action) in left_out {
+        let keys = command::combination_words(combination);
+        log.noted(
+            [
+                Label::ShortcutLeftOut.text(language),
+                &keys,
+                action.label().text(language),
+            ],
+            (command::LogLevel::Warning, command::LogTopic::Shell),
+        );
     }
 }
 
@@ -9777,6 +10032,60 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frame of the editor at its opening (its rails and its status bar) painted at 2 pixels
+    /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
+    /// the probe of the self-test reads of `hit`.
+    fn probed(hit: Hit, (hovered, pressed): (bool, bool)) -> Option<Look> {
+        let scale = 2.0;
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = Canvas::with_capacity((size.0 * size.1) as usize);
+        canvas.resize(size.0, size.1);
+        let mut ui = Ui::new();
+        ui.hovered = hovered.then_some(hit);
+        ui.pressed = pressed.then_some(hit);
+        let mut inputs = Inputs::new();
+        inputs.look = widgets::Look::chart(scale);
+        let state = FrameState {
+            editor: &editor,
+            project: "sample-project",
+            scene: "Main",
+            counts: "",
+        };
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            text: &text,
+            scale,
+            language: Language::French,
+            ui: &mut ui,
+            inputs: &mut inputs,
+        };
+        shell::rails(
+            &mut paint,
+            (zones.left_rail, zones.right_rail),
+            &editor,
+            None,
+        );
+        shell::status(&mut paint, zones.status, &state);
+        look_in(&ui, &canvas, hit)
+    }
+
+    /// The probe of the self-test reads the look a button of a rail is drawn in: at rest,
+    /// pointed at, held.
+    #[test]
+    fn the_probe_of_the_self_test_reads_the_look_a_button_of_a_rail_is_drawn_in() {
+        let log = Hit::Rail(PanelId::Log);
+        assert_eq!(probed(log, (false, false)), Some(Look::Resting));
+        assert_eq!(probed(log, (true, false)), Some(Look::Hovered));
+        assert_eq!(probed(log, (true, true)), Some(Look::Pressed));
+        // The button of the log of the status bar shows its state by its ink alone, as the web
+        // editor's: no ground the probe could read.
+        let status = Hit::Act(Action::Panel(PanelId::Log, true));
+        assert_eq!(probed(status, (true, false)), Some(Look::Resting));
+    }
 
     #[test]
     fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {
@@ -10411,6 +10720,40 @@ mod tests {
         );
         assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
+    }
+
+    /// After a press in the body of the details, Delete still removes the actor chosen; after one
+    /// in the content browser, it does not; a press in the view gives the view the hand back with
+    /// all its keys; after a button of a rail, of the status bar or of the header, Delete plays and
+    /// the letters of the tools wait for a press in the view.
+    #[test]
+    fn delete_plays_after_a_press_in_the_details_and_not_after_one_in_the_content_browser() {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
+        let in_zone = |panel: PanelId| {
+            let zone = editor.layout.zone(panel);
+            let Some(rect) = zones.of(zone) else {
+                panic!("{panel:?} shown at the opening");
+            };
+            assert_eq!(editor.open_in(zone), Some(panel));
+            middle(rect)
+        };
+        let press = |at| Hand::after_press(pressed_for_hand(&zones, &editor, None, at));
+        let details = press(in_zone(PanelId::Properties));
+        assert!(details.hears(Action::Remove), "Delete from the details");
+        assert!(!details.hears(Action::ToolMove), "G is the view's");
+        let browser = press(in_zone(PanelId::Files));
+        assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
+        assert_eq!(press(middle(zones.view)), Hand::View);
+        for bar in [zones.right_rail, zones.status, zones.header] {
+            let after = press(middle(bar));
+            assert!(after.hears(Action::Remove), "Delete after a bar");
+            assert!(!after.hears(Action::ToolMove), "G waits for the view");
+        }
+        let apart = pressed_for_hand(&zones, &editor, Some(PanelId::Properties), (0.0, 0.0));
+        assert!(Hand::after_press(apart).hears(Action::Remove), "detached");
     }
 
     #[test]

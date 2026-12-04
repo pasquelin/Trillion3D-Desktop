@@ -138,13 +138,18 @@ yet).
 | `preview.position.set`, `preview.entity.move` | a drag on an axis of the actor chosen (its moves, then one step of undo) |
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
+| `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the actor chosen hidden |
 | `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape |
-| `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z |
+| `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
 | `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
-| `preview.camera.move`, `.restore` | a drag in the view, the wheel, A D W S Z X; C |
+| `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
+| `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
+| `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
+| `preview.camera.step` | while a button holds the drag (the left, or the right alone): W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down, Shift faster, at the speed of the camera; out of it these letters are not the camera's |
+| `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
-| `preview.camera_target.set_chosen` | F, in the tree or in the view: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
-| `preview.tool.set` | the tools of the column, V and M |
+| `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
+| `preview.tool.set` | the tools of the column, V and G |
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
@@ -153,6 +158,19 @@ yet).
 | `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
 | `preview.app.close` | Quit of the menu of the system; Cmd+Q |
 
+The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
+and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
+itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
+the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
+last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
+from every panel of the scene (the tree, the details, the log…), never from the content browser
+nor the library, which keep them; the letters of the tools, the flight and the keys of the swarm
+play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
+band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
+of the header or of the status bar gives it to the editor of the scene (Delete still plays; the
+letters of the tools and the flight wait for the next press in the view). Backspace removes what is
+chosen as Delete does, from the same places, and Cmd+Z gives it back.
+
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
 actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the preview says how many.
@@ -160,9 +178,9 @@ are forgotten, and the preview says how many.
 ## At rest it draws nothing
 
 An image is composed only when something asks for it (EX-2, EX-3): an input, a command, a world made
-on its thread, a change of the window. While the swarm moves, or a world is being made, the view is
-drawn image after image; that demand has its reason (`Running::live_reason`) and ends with it. A
-test checks that a hundred turns of the loop without an event ask no image.
+on its thread, a change of the window. While the swarm moves, a world is being made, or a key of
+the flight is held, the view is drawn image after image; that demand has its reason
+(`Running::live_reason`) and ends with it. A test checks that a hundred turns of the loop without an event ask no image.
 
 ## Words and languages
 

@@ -370,8 +370,9 @@ pub(crate) const BAR_INLINE: (f64, f64) = (8.0, 6.0);
 /// The step of a field of a position, in metres per point dragged, and its decimals.
 pub(crate) const POSITION_STEP: f64 = 0.01;
 pub(crate) const POSITION_DECIMALS: usize = 2;
-/// The values the bar of the view shows of what the engine does not do yet (the speed of a
-/// camera that flies, the steps of an angle and of a scale): the defaults of their settings.
+/// The values the bar of the view starts on: the speed of the camera that flies and walks, in
+/// metres a second (the web editor's), and the steps of an angle and of a scale, which the engine
+/// does not use yet: the defaults of their settings.
 pub(crate) const CAMERA_SPEED: f64 = 4.0;
 pub(crate) const ANGLE_STEP: f64 = 15.0;
 pub(crate) const SCALE_STEP: f64 = 0.1;
@@ -383,17 +384,32 @@ pub(crate) const FIELD_OF_VIEW_DEGREES: f64 = 50.0;
 /// point it turns around at the start, in metres; its turn around the vertical axis and its height
 /// as an angle above the floor at the start, in radians, and its distance then, in metres; the
 /// highest and lowest it goes, in radians (never straight above nor below); the nearest and
-/// farthest it goes from its target, in metres; the turn of a drag, in radians a point; the
-/// factor of its distance at a step closer (a key, a line of the wheel); the half side of the box
-/// an entity with no shape is framed in, in metres.
+/// farthest it goes from its target, in metres; the factor of its distance at a step closer (a
+/// key, a line of the wheel); the half side of the box an entity with no shape is framed in, in
+/// metres.
 pub(crate) const VIEW_NEAR: f64 = 0.1;
 pub(crate) const CAMERA_TARGET: (f64, f64, f64) = (0.0, 0.5, 0.0);
 pub(crate) const CAMERA_START: (f64, f64, f64) = (0.65, 0.38, 12.0);
 pub(crate) const CAMERA_PITCH_MOST: f64 = 1.45;
 pub(crate) const CAMERA_DISTANCES: (f64, f64) = (0.5, 150.0);
-pub(crate) const CAMERA_DRAG_TURN: f64 = 0.006;
 pub(crate) const CAMERA_ZOOM_FACTOR: f64 = 1.12;
 pub(crate) const FRAME_SHAPELESS_HALF: f64 = 0.25;
+/// How the mouse and the keys drive the camera, as the web editor's navigation does: the turn
+/// around a drag of the whole height of the view (a full turn), in radians; the turn of the head
+/// at a point dragged, in radians; the seconds of flight a point dragged walks (a hundred points
+/// go as far as a second); the points dragged that bring the camera one step closer; how many
+/// times faster Shift flies; the longest a step of a flight counts, in seconds (an image late
+/// does not throw the camera away); the least and the most speed, in metres a second.
+pub(crate) const ORBIT_TURN_PER_HEIGHT: f64 = std::f64::consts::TAU;
+pub(crate) const LOOK_TURN_PER_POINT: f64 = 0.005;
+pub(crate) const WALK_SECONDS_PER_POINT: f64 = 0.01;
+pub(crate) const DOLLY_POINTS_PER_STEP: f64 = 60.0;
+pub(crate) const FLY_BOOST: f64 = 3.0;
+pub(crate) const FLY_STEP_MOST: f64 = 0.1;
+pub(crate) const CAMERA_SPEED_BOUNDS: (f64, f64) = (0.5, 200.0);
+/// The farthest the camera travels at a call of a command, each way, in metres: farther than any
+/// world of the preview is wide (its floor ends long before).
+pub(crate) const CAMERA_TRAVEL_MOST: f64 = 1.0e6;
 /// The view in space: the height of the lines of the floor above the ground, in metres; where the
 /// fixed light comes from (towards it) when the scene has no sun; past how many entities each is
 /// drawn as a dot rather than a box (the boxes of millions, filled by the processor, would take

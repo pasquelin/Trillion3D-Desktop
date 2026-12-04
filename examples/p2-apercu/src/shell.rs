@@ -53,8 +53,11 @@ pub(crate) struct Line {
     pub(crate) words: Label,
     /// The digit its words hold (`{}`), for a row of a bookmark.
     pub(crate) digit: Option<u8>,
-    /// Its keys, written as the editor of the style writes them (`Shift+Meta+KeyS`); empty when
-    /// it has none.
+    /// The keys of a row that plays no action of the shortcuts of the session, written as the
+    /// editor of the style writes them (`Shift+Meta+KeyS`): those of a box of the system, and those
+    /// a row the engine cannot play yet keeps for itself (no other action ever plays them); empty
+    /// when it has none. A row that plays an action has none here: its keys are the shortcuts' of
+    /// the session, written once in `command.rs`.
     pub(crate) keys: &'static str,
 }
 
@@ -68,9 +71,9 @@ const fn does(row: Row, words: Label, keys: &'static str) -> Line {
     }
 }
 
-/// A row that plays `action`.
-const fn act(action: Action, words: Label, keys: &'static str) -> Line {
-    does(Row::Act(action), words, keys)
+/// A row that plays `action`, its keys those of the shortcuts of the session.
+const fn act(action: Action, words: Label) -> Line {
+    does(Row::Act(action), words, "")
 }
 
 /// A row the engine cannot play yet.
@@ -133,7 +136,7 @@ const NEW_FILE: &[Line] = &[
 const SHOW: &[Line] = &[
     switch(Label::MenuGameView, false, "Shift+KeyG"),
     switch(Label::MenuImmersive, false, "Ctrl+F11"),
-    act(Action::ToggleMaximize, Label::MenuMaximize, "Shift+Space"),
+    act(Action::ToggleMaximize, Label::MenuMaximize),
     switch(Label::MenuGrid, true, ""),
     switch(Label::RowStats, false, ""),
     switch(Label::ViewIcons, true, ""),
@@ -183,15 +186,11 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
     (
         Label::Brand,
         &[
-            act(
-                Action::Window(WindowKind::About, true),
-                Label::MenuAbout,
-                "",
-            ),
+            act(Action::Window(WindowKind::About, true), Label::MenuAbout),
             RULE,
             does(Row::Shortcuts, Label::MenuShortcuts, ""),
             RULE,
-            act(Action::Quit, Label::Quit, "Meta+KeyQ"),
+            act(Action::Quit, Label::Quit),
         ],
     ),
     (
@@ -200,7 +199,6 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             act(
                 Action::Window(WindowKind::NewDocument, true),
                 Label::MenuNewDocument,
-                "",
             ),
             inert(Label::ProjectNew, "Alt+Meta+KeyN"),
             sub(Label::MenuNewFile, NEW_FILE),
@@ -216,15 +214,15 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             does(Row::Import, Label::ImportFiles, "Meta+KeyI"),
             RULE,
-            act(Action::Settings(true), Label::SetTitle, "Meta+Comma"),
+            act(Action::Settings(true), Label::SetTitle),
             inert(Label::ProjectClose, ""),
         ],
     ),
     (
         Label::MenuEdit,
         &[
-            act(Action::Undo, Label::Undo, "Meta+KeyZ"),
-            act(Action::Redo, Label::Redo, "Shift+Meta+KeyZ"),
+            act(Action::Undo, Label::Undo),
+            act(Action::Redo, Label::Redo),
             RULE,
             inert(Label::MenuCut, "Meta+KeyX"),
             inert(Label::McpCopy, "Meta+KeyC"),
@@ -237,19 +235,18 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::MenuSnapToFloor, "End"),
             inert(Label::MenuSnapToView, ""),
             inert(Label::MenuLockMovement, ""),
-            act(Action::Remove, Label::Delete, "Delete"),
+            act(Action::Remove, Label::Delete),
             RULE,
             inert(Label::MenuSelectAll, "Meta+KeyA"),
             inert(Label::MenuSelectChildren, "Ctrl+Alt+KeyD"),
             inert(Label::MenuSelectDescendants, "Shift+Meta+KeyD"),
             inert(Label::MenuSelectSameKind, "Shift+Meta+KeyA"),
-            act(Action::ChooseNone, Label::MenuDeselect, "Escape"),
+            act(Action::ChooseNone, Label::MenuDeselect),
             inert(Label::MenuFindInFiles, "Meta+KeyB"),
             RULE,
             act(
                 Action::Window(WindowKind::Modules, true),
                 Label::MenuModules,
-                "",
             ),
         ],
     ),
@@ -258,7 +255,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
         Label::MenuActor,
         &[
             heading(Label::GroupShapes),
-            act(Action::CreateBox, Label::NewCube, ""),
+            act(Action::CreateBox, Label::NewCube),
             inert(Label::PlaceSphere, ""),
             inert(Label::PlaceCylinder, ""),
             inert(Label::PlaceCone, ""),
@@ -304,15 +301,15 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             panel(PanelId::Problems),
             panel(PanelId::History),
             RULE,
-            inert(Label::MenuFrame, "KeyF"),
+            act(Action::FrameChosen, Label::MenuFrame),
             switch(Label::MenuFollow, false, "Shift+KeyF"),
             inert(Label::MenuPilot, "Shift+Meta+KeyP"),
             switch(Label::MenuProjection, false, "KeyO"),
             inert(Label::MenuIsolate, "Slash"),
-            inert(Label::MenuHide, "KeyH"),
+            act(Action::HideChosen, Label::MenuHide),
             inert(Label::MenuShowAll, "Alt+KeyH"),
-            act(Action::ToolSelect, Label::ToolSelect, "KeyV"),
-            act(Action::ToolMove, Label::ToolMove, "KeyG"),
+            act(Action::ToolSelect, Label::ToolSelect),
+            act(Action::ToolMove, Label::ToolMove),
             inert(Label::ToolRotate, "KeyR"),
             inert(Label::FieldScale, "KeyS"),
             switch(Label::MenuLocalSpace, false, "KeyL"),
@@ -323,7 +320,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             sub(Label::MenuBookmarkSet, MARK_SET),
             sub(Label::MenuBookmarkJump, MARK_JUMP),
             RULE,
-            act(Action::ResetLayout, Label::MenuResetLayout, ""),
+            act(Action::ResetLayout, Label::MenuResetLayout),
         ],
     ),
     (
@@ -355,11 +352,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             does(Row::Shortcuts, Label::MenuShortcuts, ""),
             RULE,
-            act(
-                Action::Window(WindowKind::Licences, true),
-                Label::Licences,
-                "",
-            ),
+            act(Action::Window(WindowKind::Licences, true), Label::Licences),
         ],
     ),
 ];
