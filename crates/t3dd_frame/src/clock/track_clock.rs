@@ -105,8 +105,10 @@ struct ExternalBeats {
     last: u64,
     seen: u64,
     /// The simulated instant the last beat reached, and the last step due at it under the
-    /// rate anchor: kept, computed again by `refresh` only when the origin, the last beat or
-    /// the rate anchor moves, never at a wake of the conductor.
+    /// rate anchor: kept at a fixed step, computed again by `refresh` only when the origin,
+    /// the last beat or the rate anchor moves, never at a wake of the conductor. Nobody reads
+    /// them at a variable step, and nothing computes them there: a new anchor, which every
+    /// change of the step mode sets, empties them.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
 }
@@ -158,6 +160,13 @@ impl ExternalBeats {
     fn refresh(&mut self, anchor: RateAnchor) {
         self.reached = self.reached_now();
         self.last_due = self.reached.map(|at| tick_at(anchor, at));
+    }
+
+    /// No beat counted since a new anchor: nothing reached, without a computation.
+    fn forget_origin(&mut self) {
+        self.origin = None;
+        self.reached = None;
+        self.last_due = None;
     }
 }
 
@@ -327,7 +336,17 @@ impl TrackClock {
         // The next step is the anchor's: due at `now`, without a division.
         self.next_due_at = now;
         if let Some(beats) = &mut self.external {
-            beats.origin = None;
+            beats.forget_origin();
+        }
+    }
+
+    /// Computes again what the last beat of the external source reached, at a fixed step
+    /// only: at a variable step nobody reads it.
+    #[inline]
+    fn refresh_external(&mut self) {
+        if self.step_mode == StepMode::Fixed
+            && let Some(beats) = &mut self.external
+        {
             beats.refresh(self.anchor);
         }
     }
@@ -466,12 +485,9 @@ impl TrackClock {
             };
             self.real.tick = self.next;
             self.real.sim = end;
-            // The rate anchor moved: the last step due at the last beat follows it.
-            if let Some(beats) = &mut self.external
-                && beats.origin.is_some()
-            {
-                beats.refresh(self.anchor);
-            }
+            // The rate anchor moved: the last step due at the last beat follows it, at a fixed
+            // step (one set while this lot was in flight).
+            self.refresh_external();
         }
         self.refresh_next_due();
     }
@@ -552,7 +568,7 @@ impl TrackClock {
         }
         beats.seen = beats.seen.saturating_add(1);
         beats.last = index;
-        beats.refresh(self.anchor);
+        self.refresh_external();
     }
 }
 
@@ -732,9 +748,14 @@ mod tests {
         assert_eq!(clock.next_tick(), TickIndex(15));
     }
 
-    /// The instant the last beat reached and the step due at it, as kept, against the same
-    /// computed afresh.
+    /// The instant the last beat reached and the step due at it, as kept at a fixed step,
+    /// against the same computed afresh.
     fn kept_external_is_fresh(clock: &TrackClock, after: &str) {
+        assert_eq!(
+            clock.step_mode,
+            StepMode::Fixed,
+            "{after}: kept at a fixed step"
+        );
         let Some(beats) = clock.external else {
             panic!("{after}: no source");
         };
@@ -818,43 +839,57 @@ mod tests {
         clock.set_speed(quarter, Nanos(5));
         kept_external_is_fresh(&clock, "a speed");
         beat(&mut clock);
-        // A variable step: the rate anchor moves to its end.
+        // Variable steps, their rate anchor moved at each, then a fixed step again.
         clock.set_step_mode(StepMode::Variable, Nanos(6));
-        kept_external_is_fresh(&clock, "a step mode");
         beat(&mut clock);
         beat(&mut clock);
         let plan = clock.plan_lot(Nanos(7), 0);
         assert!(plan.variable_ns.is_some());
         clock.complete_lot(&plan, 1);
-        kept_external_is_fresh(&clock, "a variable step");
+        clock.set_step_mode(StepMode::Fixed, Nanos(8));
+        kept_external_is_fresh(&clock, "a fixed step again");
+        beat(&mut clock);
+        kept_external_is_fresh(&clock, "a beat at a fixed step again");
         // A change of mode.
-        clock.set_mode(ClockMode::Realtime, Nanos(8));
+        clock.set_mode(ClockMode::Realtime, Nanos(9));
         kept_external_is_fresh(&clock, "a mode");
     }
 
     #[test]
-    fn kept_external_follows_the_anchor_of_a_variable_step() {
-        // At 3 per second the nominal step, 333 333 333 ns, falls short of the period: three
-        // variable steps end a nanosecond before step 3 starts under the rate anchor at birth.
+    fn kept_external_is_computed_at_a_fixed_step_only() {
         let rate = Rate::whole(3);
         let mut clock = TrackClock::new(
             rate,
-            StepMode::Variable,
+            StepMode::Fixed,
             settings(ClockMode::External, rate),
             Nanos(0),
         );
-        // A beat 999 999 999 ns after the first reaches that end exactly.
+        // A beat 999 999 999 ns after the first: within step 2, a nanosecond before step 3.
         clock.set_external_source(Rate::new_const(1_000_000_000, 999_999_999));
         clock.external_beat(Some(0));
         clock.external_beat(Some(1));
+        kept_external_is_fresh(&clock, "a fixed step");
         assert_eq!(clock.last_due_external(), Some(TickIndex(2)));
-        for _ in 0..3 {
+        // At a variable step under the source, nobody reads what a beat reached: nothing
+        // computes it, at a beat nor at a step whose end moves the rate anchor.
+        clock.set_step_mode(StepMode::Variable, Nanos(0));
+        let computed = reached_computed();
+        for image in 2..10 {
+            clock.external_beat(Some(image));
+            assert_eq!(clock.next_due(), Due::NextImage);
             let plan = clock.plan_lot(Nanos(0), 0);
+            assert!(plan.variable_ns.is_some());
             clock.complete_lot(&plan, plan.ticks);
-            kept_external_is_fresh(&clock, "a variable step");
         }
-        assert_eq!(clock.anchor().instant, SimInstant(999_999_999));
-        assert_eq!(clock.last_due_external(), Some(TickIndex(3)));
+        assert_eq!(reached_computed(), computed);
+        // Back to a fixed step: nothing left of before is kept, and the beats are followed
+        // again from the next one.
+        clock.set_step_mode(StepMode::Fixed, Nanos(0));
+        kept_external_is_fresh(&clock, "back to a fixed step");
+        assert_eq!(clock.next_due(), Due::NextBeat);
+        clock.external_beat(Some(10));
+        kept_external_is_fresh(&clock, "a beat at a fixed step again");
+        assert_eq!(clock.next_due(), Due::Now);
     }
 
     #[cfg(debug_assertions)]
