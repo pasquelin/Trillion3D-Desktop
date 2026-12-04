@@ -3016,10 +3016,16 @@ impl Registry {
         }
         // The step of its track lowered after the push (see `wake_sleepers`); the track looked
         // up after it too: one born since starts with its step due, and walks once.
-        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            inbound.sleepers_due.fetch_min(tick.0, Ordering::SeqCst);
-        }
+        self.lower_sleepers_due(track, tick.0);
         true
+    }
+
+    /// Lowers the step of the sleepers of `track` to `due`, after a push of an entry of that
+    /// track (see `wake_sleepers`); a track not born yet has nothing to lower.
+    fn lower_sleepers_due(&self, track: TrackId, due: u64) {
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+            inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
+        }
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
@@ -3064,8 +3070,8 @@ impl Registry {
                 self.wake_job(job);
             } else if let Err(back) = self.sleepers.push((job, on, due)) {
                 self.wake_job(back.0);
-            } else if let Some(sleeping) = self.tracks.get(usize::from(on.to_raw())) {
-                sleeping.sleepers_due.fetch_min(due, Ordering::SeqCst);
+            } else {
+                self.lower_sleepers_due(on, due);
             }
         }
     }

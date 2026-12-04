@@ -29,8 +29,8 @@ pub(crate) enum Probe {
     DeclLookup,
 }
 
-/// The number of probes.
-const PROBES: usize = 10;
+/// The number of probes: one past the last.
+const PROBES: usize = Probe::DeclLookup as usize + 1;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

@@ -323,24 +323,44 @@ fn node_s2_looks_at_the_head_of_the_global_queue_once_a_pass() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
-    let registry = registry()?;
+/// A runner that keeps the jobs of `registry` for the test to run.
+fn recording_runner(registry: &Registry) -> std::sync::Arc<RecordingRunner> {
     let runner = std::sync::Arc::new(RecordingRunner::default());
     registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
-    let held = || runner.jobs.lock().map_or(0, |jobs| jobs.len());
-    let mut main = Track::open(&registry, MAIN)?;
-    let mut other = Track::open(&registry, TrackId::from_raw(1))?;
-    let mut source = interface();
+    runner
+}
+
+/// The jobs `runner` holds.
+fn held(runner: &RecordingRunner) -> usize {
+    runner.jobs.lock().map_or(0, |jobs| jobs.len())
+}
+
+/// A job started from `source`, run once, then paused: kept aside by the registry.
+fn paused_job(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    source: &mut CallSource,
+) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
     let job = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
+        .call(source, CallRequest::json("demo.run", "{}"))
         .ready()
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
-    runner.run_once(&registry);
+    runner.run_once(registry);
     registry.pause_job(job)?;
-    runner.run_once(&registry);
-    assert_eq!(held(), 0);
+    runner.run_once(registry);
+    Ok(job)
+}
+
+#[test]
+fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
+    let registry = registry()?;
+    let runner = recording_runner(&registry);
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut other = Track::open(&registry, TrackId::from_raw(1))?;
+    let mut source = interface();
+    let job = paused_job(&registry, &runner, &mut source)?;
+    assert_eq!(held(&runner), 0);
     // The first boundary of a track walks once, for those asleep before it was born.
     main.step(&registry);
     other.step(&registry);
@@ -357,12 +377,12 @@ fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
         popped, 0,
         "sleepers walked before the step of the one asleep"
     );
-    assert_eq!(held(), 0);
+    assert_eq!(held(&runner), 0);
     // The boundary of its step wakes it, once.
     let popped = counted_during(Probe::SleeperPop, || {
         main.step(&registry);
     });
-    assert_eq!((popped, held()), (1, 1));
+    assert_eq!((popped, held(&runner)), (1, 1));
     let popped = counted_during(Probe::SleeperPop, || {
         main.step(&registry);
         other.step(&registry);
@@ -374,62 +394,47 @@ fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
 #[test]
 fn a_job_asleep_put_back_keeps_its_step() -> Outcome {
     let registry = registry()?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
-    let held = || runner.jobs.lock().map_or(0, |jobs| jobs.len());
+    let runner = recording_runner(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
-    let mut asleep = Vec::new();
-    for _ in 0..2 {
-        let job = registry
-            .call(&mut source, CallRequest::json("demo.run", "{}"))
-            .ready()
-            .and_then(|envelope| envelope.job)
-            .ok_or("a job")?;
-        runner.run_once(&registry);
-        registry.pause_job(job)?;
-        runner.run_once(&registry);
-        asleep.push(job);
-    }
-    assert_eq!(held(), 0);
+    let asleep = [
+        paused_job(&registry, &runner, &mut source)?,
+        paused_job(&registry, &runner, &mut source)?,
+    ];
+    assert_eq!(held(&runner), 0);
     // Two asleep on the main track, one due now, one two steps later: the walk that wakes
     // the first puts the second back, whose step must hold; a walk of another track too.
     assert!(registry.sleep_until(asleep[0], MAIN, TickIndex(main.tick)));
     assert!(registry.sleep_until(asleep[1], MAIN, TickIndex(main.tick + 2)));
     main.step(&registry);
-    assert_eq!(held(), 1, "the first woken at its step");
+    assert_eq!(held(&runner), 1, "the first woken at its step");
     other.step(&registry);
     main.step(&registry);
-    assert_eq!(held(), 1, "the second woken before its step");
+    assert_eq!(held(&runner), 1, "the second woken before its step");
     main.step(&registry);
-    assert_eq!(held(), 2, "the second woken at its step");
+    assert_eq!(held(&runner), 2, "the second woken at its step");
     Ok(())
 }
 
 #[test]
 fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
     let registry = registry()?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
-    let held = || runner.jobs.lock().map_or(0, |jobs| jobs.len());
+    let runner = recording_runner(&registry);
     let mut source = interface();
-    let job = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .and_then(|envelope| envelope.job)
-        .ok_or("a job")?;
-    runner.run_once(&registry);
-    registry.pause_job(job)?;
-    runner.run_once(&registry);
-    assert_eq!(held(), 0);
+    let job = paused_job(&registry, &runner, &mut source)?;
+    assert_eq!(held(&runner), 0);
     let late = TrackId::from_raw(2);
     assert!(registry.sleep_until(job, late, TickIndex(1)));
     let mut track = Track::open(&registry, late)?;
     track.step(&registry);
-    assert_eq!(held(), 0, "woken before its step");
+    assert_eq!(held(&runner), 0, "woken before its step");
     track.step(&registry);
-    assert_eq!(held(), 1, "asleep before its track was born, never woken");
+    assert_eq!(
+        held(&runner),
+        1,
+        "asleep before its track was born, never woken"
+    );
     Ok(())
 }
 

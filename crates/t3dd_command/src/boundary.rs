@@ -971,7 +971,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     if woke {
         registry.wake();
     }
-    // Without a limit, no deadline; under one, its end from the instant the boundary began.
     report
 }
 
