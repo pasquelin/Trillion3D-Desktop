@@ -983,19 +983,18 @@ impl Running {
     fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
         let (name, args) = action.request(self.session.swarm.paused());
-        self.log.called(source, step);
-        match self.host.call(name, args) {
-            Some(envelope) => {
-                self.events.fact(format_args!(
-                    "command {name} from {source:?}: refused at once, {:?}",
-                    envelope.status
-                ));
-                self.log.answered(name, &envelope, self.language);
-            }
+        let refused = self.host.call(name, args);
+        match &refused {
+            Some(envelope) => self.events.fact(format_args!(
+                "command {name} from {source:?}: refused at once, {:?}",
+                envelope.status
+            )),
             None => self
                 .events
                 .fact(format_args!("command {name} from {source:?}: queued")),
         }
+        self.log
+            .sent((name, source, step), refused.as_deref(), self.language);
         self.woken = true;
     }
 
@@ -3998,10 +3997,9 @@ impl Running {
                 Box::new(command::SettingNameArgs { name }),
             ),
         };
-        self.log.called(Source::Button, false);
-        if let Some(envelope) = self.host.call(command, args) {
-            self.log.answered(command, &envelope, self.language);
-        }
+        let refused = self.host.call(command, args);
+        self.log
+            .sent((command, Source::Button, false), refused.as_deref(), self.language);
     }
 
     /// What the panels and the frame show of the session, to know whether a command changed it:
@@ -4406,11 +4404,10 @@ impl Running {
             entity: command::entity_args(entity),
             name,
         };
-        self.log.called(Source::Key, false);
-        if let Some(envelope) = self.host.call("preview.entity_name.set", Box::new(args)) {
-            self.log
-                .answered("preview.entity_name.set", &envelope, self.language);
-        }
+        let command = "preview.entity_name.set";
+        let refused = self.host.call(command, Box::new(args));
+        self.log
+            .sent((command, Source::Key, false), refused.as_deref(), self.language);
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -5093,11 +5090,10 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        self.log.called(Source::Key, false);
-        if let Some(envelope) = self.host.call("preview.filter.set", Box::new(args)) {
-            self.log
-                .answered("preview.filter.set", &envelope, self.language);
-        }
+        let command = "preview.filter.set";
+        let refused = self.host.call(command, Box::new(args));
+        self.log
+            .sent((command, Source::Key, false), refused.as_deref(), self.language);
         self.woken = true;
     }
 

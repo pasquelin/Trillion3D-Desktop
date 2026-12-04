@@ -3387,22 +3387,46 @@ impl Log {
         self.version += 1;
     }
 
-    /// A call by `source` waits for its answer; `step`, a step of a gesture: a move of the
-    /// pointer that turns, slides or walks the camera, a turn of the wheel, an image of a flight,
-    /// an entity put or shown in a colour while a drag or a choice of a colour lasts. A put back
-    /// (a colour given up, a drag left) is no step.
-    pub(crate) fn called(&mut self, source: Source, step: bool) {
+    /// A call of the command `name` by `source` was sent; `step`, a step of a gesture: a move of
+    /// the pointer that turns, slides or walks the camera, a turn of the wheel, an image of a
+    /// flight, an entity put or shown in a colour while a drag or a choice of a colour lasts. A
+    /// put back (a colour given up, a drag left) is no step. Refused at once (`refused`, its
+    /// answer), it is written now, in `language`, the calls waiting left as they are; else it
+    /// waits for its answer at the boundary ([`Self::answered`]).
+    pub(crate) fn sent(
+        &mut self,
+        (name, source, step): (&str, Source, bool),
+        refused: Option<&Envelope>,
+        language: Language,
+    ) {
+        if let Some(envelope) = refused {
+            self.write(name, envelope, (source, step), language);
+            return;
+        }
         if self.sources.len() == self.room() {
             self.sources.pop_front();
         }
         self.sources.push_back((source, step));
     }
 
-    /// Writes the answer `envelope` of the command `name`, in `language`.
-    /// The step of a gesture done writes nothing: one a pointer move or an image of a flight would
-    /// fill the log and paint its panel again at every image.
+    /// Writes the answer `envelope` of the command `name` of the oldest call waiting, in
+    /// `language`.
     pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
-        let (source, step) = self.sources.pop_front().unwrap_or((Source::Mouse, false));
+        let called = self.sources.pop_front().unwrap_or((Source::Mouse, false));
+        self.write(name, envelope, called, language);
+    }
+
+    /// Writes the answer `envelope` of the command `name` called by `source`, a step of a
+    /// gesture or not (`step`), in `language`. The step of a gesture done writes nothing: one a
+    /// pointer move or an image of a flight would fill the log and paint its panel again at every
+    /// image.
+    fn write(
+        &mut self,
+        name: &str,
+        envelope: &Envelope,
+        (source, step): (Source, bool),
+        language: Language,
+    ) {
         let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
         if !refused && step {
             return;
@@ -4564,7 +4588,8 @@ mod tests {
 
     /// A step of a gesture done writes no line of the log; the same command called as no step
     /// (an entity put back where a drag left it, a colour given up) writes one, and a step
-    /// refused does too.
+    /// refused does too. A call refused at once is written by its own source, those that wait
+    /// keeping theirs.
     #[test]
     fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
         let (mut host, mut session) = opened();
@@ -4587,17 +4612,26 @@ mod tests {
         };
         let mut log = Log::new(LOG_ROOM);
         let (name, done) = answer(Action::Place(entity, Vec3::X), None);
-        log.called(Source::Mouse, true);
+        log.sent((name, Source::Mouse, true), None, Language::French);
         log.answered(name, &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
         let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
-        log.called(Source::Mouse, false);
+        log.sent((name, Source::Mouse, false), None, Language::French);
         log.answered(name, &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 1, "put back");
         let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
-        log.called(Source::Mouse, true);
+        log.sent((name, Source::Mouse, true), None, Language::French);
         log.answered(name, &refused, Language::French);
         assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
+        // A call refused at once while steps wait: written by its own source; the steps that wait
+        // keep theirs and, done, write nothing.
+        log.sent((name, Source::Mouse, true), None, Language::French);
+        log.sent((name, Source::Key, false), Some(&refused), Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "refused at once");
+        let by_key = Source::Key.label().text(Language::French);
+        assert!(log.lines().next_back().is_some_and(|line| line.text.contains(by_key)));
+        log.answered(name, &done, Language::French);
+        assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
     }
 
     /// The count of the lines a filter keeps is counted once, then read while the log and the
