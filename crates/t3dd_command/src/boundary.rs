@@ -246,7 +246,7 @@ impl GestureTable {
         closed
     }
 
-    /// The gesture of `source` on `document`.
+    /// The gesture `source` opened under `label`.
     fn of(&self, source: SourceId, label: &str) -> Option<&OpenGesture> {
         self.open
             .iter()
