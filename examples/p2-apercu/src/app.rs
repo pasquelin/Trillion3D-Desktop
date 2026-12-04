@@ -4565,6 +4565,15 @@ impl Running {
         }
     }
 
+    /// A press on `under`, another control than the one with the focus: its edit ends (it keeps
+    /// what was typed), and the focus is let go.
+    fn end_edit_off(&mut self, under: Option<Hit>) {
+        if self.focus.is_some() && self.focus != under {
+            self.give_focused(widgets::Event::FocusLost);
+            self.focus = None;
+        }
+    }
+
     /// Gives `event` to the control that has the focus, if any, and turns what it meant into
     /// commands: a line of the transform moves its actor ([`Self::give_vector`]); a search keeps
     /// its words. Whether a control took it.
@@ -6818,10 +6827,7 @@ impl App {
         let point = (at.0 as f32, at.1 as f32);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
-        if running.focus.is_some() && running.focus != under {
-            running.give_focused(widgets::Event::FocusLost);
-            running.focus = None;
-        }
+        running.end_edit_off(under);
         if running.inputs.panel_menu.is_open() {
             let _ = running.inputs.panel_menu.close();
             running.inputs.panel_menu_for = None;
@@ -6876,10 +6882,7 @@ impl App {
                 };
                 running.take_hand(at);
                 let under = running.ui.at(at);
-                if running.focus.is_some() && running.focus != under {
-                    running.give_focused(widgets::Event::FocusLost);
-                    running.focus = None;
-                }
+                running.end_edit_off(under);
                 if running.in_scene(at) && under.is_none() && running.drag.is_none() {
                     running.start_camera(ViewButton::Middle, at);
                 }

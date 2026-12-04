@@ -123,8 +123,8 @@ impl Gesture {
     }
 }
 
-/// A way the keys fly the camera: the actions of the shortcuts that fly it
-/// ([`crate::command::Action::FlyWay`]).
+/// A way the keys fly the camera: each the action of a shortcut of the flight (`FLY_WAYS`,
+/// `command.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Way {
     Forward,
@@ -135,8 +135,8 @@ pub(crate) enum Way {
     Down,
 }
 
-/// How many ways the keys fly.
-const WAY_COUNT: usize = 6;
+/// How many ways the keys fly: the last one and those before it.
+const WAY_COUNT: usize = Way::Down as usize + 1;
 
 /// The bit of `button` among the buttons that hold the flight.
 fn button_bit(button: ViewButton) -> u8 {

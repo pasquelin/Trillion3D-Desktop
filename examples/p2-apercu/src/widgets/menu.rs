@@ -449,18 +449,14 @@ fn seen<'l, L: Lines + ?Sized>(
     placed.chain(measured)
 }
 
-/// The line of an even list of `lines` seen at `view` under `point`, its index and its rectangle,
-/// found from where the point lies: no line is read. None in a gap between two lines, nor in a
-/// list that is not even.
+/// The line of an even list of `lines` ([`even`]) seen at `view` under `point`, its index and its
+/// rectangle, found from where the point lies: no line is read. None in a gap between two lines.
 fn even_line_at<L: Lines + ?Sized>(
     look: &Look,
     lines: &L,
     view: View,
     point: (f32, f32),
 ) -> Option<(usize, Rect)> {
-    if !even(lines) {
-        return None;
-    }
     let (pitch, gap) = even_pitch(look, lines);
     let top = view.rect.y - view.offset;
     let below = point.1.floor() as i64 - top - look.menu_padding;

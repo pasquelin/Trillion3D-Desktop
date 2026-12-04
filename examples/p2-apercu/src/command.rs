@@ -2675,8 +2675,7 @@ impl Shortcuts {
         // Every place put: a combination still held twice is taken from the other place.
         for rank in 0..BOUND_COUNT {
             for slot in 0..SLOTS {
-                if let Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
-                    let given = Held::Given(Some(combination));
+                if let given @ Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
                     shortcuts.give(BOUND[rank], slot, given, |holder| {
                         left_out.push((combination, holder));
                     });
