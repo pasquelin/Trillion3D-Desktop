@@ -398,16 +398,6 @@ impl MemorySettingsValues {
         }
     }
 
-    /// The policy of the direct buffers these values give.
-    pub fn direct_buffer_policy(&self) -> DirectBufferPolicy {
-        DirectBufferPolicy {
-            min_bytes: self.direct_min_bytes,
-            huge_pages: self.huge_pages,
-            prefault: self.prefault.covers_pools(),
-            page_bytes: self.facts.page_bytes,
-        }
-    }
-
     /// The trim the pressure `level` sets off with these values, if any.
     pub fn trim_for_pressure(&self, level: crate::pressure::MemoryPressure) -> Option<TrimScope> {
         use crate::pressure::MemoryPressure;
