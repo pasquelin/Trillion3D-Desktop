@@ -309,12 +309,21 @@ pub(crate) mod tests {
         assert_eq!(listed(&surface), Some((2, 3)));
         assert_eq!(surface.configure(&device, &asking(3)), Ok(()));
         assert_eq!(listed(&surface), Some((3, 3)));
-        // Past the images of the creation: refused, nothing changed.
+        // Past the images of the creation: refused, nothing changed, the message saying the
+        // number of the creation and that the surface is to be made again.
+        let refused = surface.configure(&device, &asking(4));
         assert_eq!(
-            surface
-                .configure(&device, &asking(4))
-                .map_err(|error| error.code()),
+            refused.map_err(|error| error.code()),
             Err(codes::INVALID_DESCRIPTION)
+        );
+        let said = refused
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            said.contains("the 3 the surface was made with")
+                && said.contains("make the surface again"),
+            "{said}"
         );
         assert_eq!(listed(&surface), Some((3, 3)));
     }

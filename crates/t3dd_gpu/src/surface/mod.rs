@@ -483,8 +483,8 @@ impl GpuSurface {
             .images
             .is_some_and(|images| images.get() > self.creation_images)
         {
-            return Err(GpuError::InvalidDescription {
-                reason: "more images than the surface was made with; make the surface again to go past them",
+            return Err(GpuError::MoreImagesThanMade {
+                made: self.creation_images,
             });
         }
         let Self {
