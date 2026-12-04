@@ -22,9 +22,9 @@
 //!
 //! A ring found pending: the loop disarms, posts the drain and sleeps all the same. The drain,
 //! at its end, arms again by the same steps and posts itself again while a ring is still
-//! pending, **only while the loop rests** (`RESTING`: no track of the loop awake, set by the
-//! conductor as it goes to rest after play, cleared as soon as one of its tracks is awake
-//! again, before any lot of steps leaves): a chain of drains never runs on into the play. A
+//! pending, **only while the loop rests** (`REST_TURNS` odd: no track of the loop awake, the
+//! count raised by the conductor as it goes to rest after play, and again as soon as one of its
+//! tracks is awake again, before any lot of steps leaves): a chain of drains never runs on into the play. A
 //! drain already at work elsewhere makes this one arm without draining (no check of the
 //! marks): a record written after that arming reads it and wakes the loop, one written before
 //! is in a ring the drain at work takes, and a drain of this kind arms again at its own end. A
@@ -32,16 +32,18 @@
 //! again by the retry of a refused lot, the wake armed meanwhile, so that a record into an
 //! empty ring still wakes it. Refused to a drain that posts the next one, the drain wakes the
 //! loop (`RESTING_LOOP`), which goes through its arming again at once: no record stays
-//! unwritten for want of a wake. The flag `RESTING`, the wake of the loop and the wake of the
-//! log are the process's, as the log is: one loop rests on them.
+//! unwritten for want of a wake. The count `REST_TURNS`, the wake of the loop and the wake of
+//! the log are the process's, as the log is: one loop rests on them. `rest_turns` reads the
+//! count for whoever spaces its work at rest: a reader that keeps the count of its last reading
+//! knows the loop rested through the whole interval when the count is odd and unchanged.
 //!
 //! **What it costs.** At rest, each wait arms — an exchange of the word, the fence, one relaxed
 //! load per ring —, and the cycle after it disarms — a relaxed load and an exchange: two
-//! exchanges per image when an output stage keeps the loop busy at rest. `RESTING` is written only when the loop goes from play to
-//! rest or back. While it plays, the writers read "wake armed" once at the first record after a
+//! exchanges per image when an output stage keeps the loop busy at rest. `REST_TURNS` is raised
+//! only when the loop goes from play to rest or back. While it plays, the writers read "wake armed" once at the first record after a
 //! drain, and nothing wakes. No allocation, no lock, no wait.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::Nanos;
@@ -78,10 +80,24 @@ pub fn arm_at_rest() -> RestArming {
     }
 }
 
-/// Whether the loop rests, no track of it awake: set by the conductor as it goes to wait at
-/// rest after play, cleared as soon as one of its tracks is awake again; read by the drain
-/// before it arms or posts itself again.
-static RESTING: AtomicBool = AtomicBool::new(false);
+/// The turns of the rest of the loop: raised by one by the conductor as it goes to wait at rest
+/// after play, and again as soon as one of its tracks is awake again; odd while the loop rests.
+/// Read by the drain before it arms or posts itself again, and by `rest_turns`.
+static REST_TURNS: AtomicU64 = AtomicU64::new(0);
+
+/// The turns of the rest of the loop: odd while it rests, no track of it awake; raised at each
+/// entry into the rest and at each exit, never in between. A reader that compares it with the
+/// count of its last reading knows whether the loop rested through the whole interval (odd and
+/// unchanged): one load, no lock.
+pub fn rest_turns() -> u64 {
+    REST_TURNS.load(Ordering::Acquire)
+}
+
+/// Whether the loop rests now: `REST_TURNS` odd.
+#[inline]
+fn resting() -> bool {
+    rest_turns() % 2 == 1
+}
 
 /// The wake of the loop that rests: given by the first conductor made, once in the process; a
 /// drain whose next drain is refused calls it. The wake of the log, unlike it, follows the hold
@@ -110,14 +126,10 @@ pub(crate) static JOURNAL_DRAIN: TaskKind = TaskKind {
 /// The body of `JOURNAL_DRAIN`.
 fn drain_at_rest(ctx: &TaskContext<'_>, payload: TaskPayload) {
     let busy = t3dd_journal::drain().busy;
-    if after_drain(
-        RESTING.load(Ordering::Acquire),
-        busy,
-        arm_at_rest,
-        t3dd_journal::arm_idle_wake,
-    ) && ctx
-        .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
-        .is_err()
+    if after_drain(resting(), busy, arm_at_rest, t3dd_journal::arm_idle_wake)
+        && ctx
+            .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
+            .is_err()
     {
         // The next drain refused: the loop drains at its next cycle, woken now.
         DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -148,7 +160,8 @@ fn after_drain(
     arm() == RestArming::Pending
 }
 
-/// The rest of the conductor: whether it armed the wake of the log, whether it set `RESTING`,
+/// The rest of the conductor: whether it armed the wake of the log, whether it raised
+/// `REST_TURNS` to odd,
 /// and how many tracks are awake, the count kept as their states change, and counted again
 /// once only after a change made from outside.
 #[derive(Default, Debug)]
@@ -220,7 +233,7 @@ impl Rest {
         }
         if !self.quiet {
             self.quiet = true;
-            RESTING.store(true, Ordering::Release);
+            REST_TURNS.fetch_add(1, Ordering::Release);
         }
         // Armed, or a drain posted that arms at its end: disarmed at the next cycle either way.
         self.armed = true;
@@ -258,20 +271,20 @@ impl Rest {
     }
 
     /// The loop stops, or its conductor goes: it leaves the rest, the wake disarmed and
-    /// `RESTING` cleared, so that neither outlives it.
+    /// `REST_TURNS` back to even, so that neither outlives it.
     #[inline]
     pub(crate) fn quit(&mut self) {
         let _ = self.leave();
         self.play();
     }
 
-    /// Whether the conductor rests: its wake of the log armed, or `RESTING` set by it.
+    /// Whether the conductor rests: its wake of the log armed, or `REST_TURNS` made odd by it.
     #[cfg(test)]
     pub(crate) fn rests(&self) -> bool {
         self.armed || self.quiet
     }
 
-    /// The rest of a conductor that armed the wake and set `RESTING`, made without writing
+    /// The rest of a conductor that armed the wake and made `REST_TURNS` odd, made without writing
     /// either, the process's: what a test leaves to the conductor to give back.
     #[cfg(test)]
     pub(crate) fn resting() -> Self {
@@ -287,7 +300,7 @@ impl Rest {
     #[inline]
     fn play(&mut self) {
         if core::mem::take(&mut self.quiet) {
-            RESTING.store(false, Ordering::Release);
+            REST_TURNS.fetch_add(1, Ordering::Release);
         }
     }
 }
@@ -304,7 +317,7 @@ mod tests {
     use core::cell::Cell;
     use core::sync::atomic::Ordering;
 
-    use super::{RESTING, Rest, RestArming, after_drain};
+    use super::{REST_TURNS, Rest, RestArming, after_drain};
 
     /// While the loop rests, a drain arms the wake again at its end, and asks for the next
     /// drain while a ring is still pending; with another drain at work, it arms without the
@@ -353,8 +366,8 @@ mod tests {
         assert_eq!((armed.get(), blind.get()), (2, 1));
     }
 
-    /// A conductor that goes while it rests leaves the rest: the flag of the rest no longer
-    /// set, its wake of the log disarmed.
+    /// A conductor that goes while it rests leaves the rest: the count of the turns of the
+    /// rest raised by `Rest::play` from odd to even, its wake of the log disarmed.
     #[test]
     fn a_conductor_gone_leaves_the_rest() {
         let rest = Rest {
@@ -362,8 +375,9 @@ mod tests {
             quiet: true,
             ..Rest::default()
         };
-        RESTING.store(true, Ordering::Release);
+        let before = REST_TURNS.load(Ordering::Acquire);
         drop(rest);
-        assert!(!RESTING.load(Ordering::Acquire));
+        // Other conductors of this binary may turn the count meanwhile: it moved at least once.
+        assert!(REST_TURNS.load(Ordering::Acquire) > before);
     }
 }
