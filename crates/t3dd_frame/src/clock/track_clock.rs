@@ -105,11 +105,11 @@ struct ExternalBeats {
     last: u64,
     seen: u64,
     /// The simulated instant the last beat reached, and the last step due at it under the
-    /// rate anchor: kept at a fixed step, computed again by `refresh` only when the origin or
-    /// the rate anchor moves, and once after a burst of beats (`TrackClock::settle_beats`),
-    /// never at a wake of the conductor. Nobody reads them at a variable step, and nothing
-    /// computes them there: a new anchor, which every change of the step mode sets, empties
-    /// them.
+    /// rate anchor: kept at a fixed step, computed by `refresh` when time is dropped
+    /// (`TrackClock::drop_lag`) and once after a burst of beats, the origin a beat moved
+    /// included (`TrackClock::settle_beats`); never at a wake of the conductor; emptied at
+    /// each new anchor. Nobody reads them at a variable step, and nothing computes them
+    /// there: a new anchor, which every change of the step mode sets, empties them.
     reached: Option<SimInstant>,
     last_due: Option<TickIndex>,
     /// Beats were recorded since `reached` and `last_due` were computed: a reader computes
@@ -577,8 +577,9 @@ impl TrackClock {
     /// source's rate, exactly. A source whose image number goes back (a source restarted,
     /// a number that wrapped) starts again from that beat: the next step is due at it.
     ///
-    /// Recorded only: what the beat reached is computed once after the burst it belongs to,
-    /// by `settle_beats`.
+    /// Recorded only: a caller settles the burst by `settle_beats` after its last beat, which
+    /// computes once what it reached. A read made before computes the value itself and keeps
+    /// nothing: right, but computed again at each read.
     pub fn external_beat(&mut self, image: Option<u64>) {
         let Some(beats) = &mut self.external else {
             return;
