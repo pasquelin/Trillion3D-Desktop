@@ -4812,7 +4812,10 @@ mod tests {
             if code == Some(codes::MAKING) {
                 assert!(!live, "{action:?} live, then refused");
                 // Its key, its button of the view and the palette read the same rule.
-                assert!(action.waits(&session.editor), "{action:?} played, then refused");
+                assert!(
+                    action.waits(&session.editor),
+                    "{action:?} played, then refused"
+                );
             }
             session.editor.making = Some(1);
             session.editor.closing = false;
