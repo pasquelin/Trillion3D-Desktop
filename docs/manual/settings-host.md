@@ -169,6 +169,12 @@ a place). At rest, each lot follows a sleep: a wake of the journal runs no lot a
 sleep, the loop posts the drain on its way back to sleep; nor does a drain posted again after a
 refusal of the scheduler, which counts in `drains_posted` once posted.
 
+The host also serves the commands of the engine core, as every host does: the journal
+(`journal.read`, `journal.channel.list`, `journal.clear`), the memory (`memory.status`,
+`memory.info`, `memory.tag.list`, `memory.pressure.get`), the error codes and their descriptions
+(`error.list`), the names (`name.status`, `name.get`), `profiling.status`, `engine.info`, and
+`engine.stop`, which stops the host in order once the lot that served it ends.
+
 ## What it costs
 
 - **At rest**, the program sleeps: no timer runs to see a call. Its service loop runs when a

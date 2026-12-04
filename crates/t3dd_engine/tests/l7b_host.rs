@@ -311,3 +311,300 @@ fn the_session_seed_of_the_builder_wins() {
         "id.session_seed without a seed given"
     );
 }
+
+/// What `registry` answers to `name` with `args`, as JSON; `None` when the call waits for a
+/// boundary.
+fn answer(registry: &Registry, name: &str, args: &str) -> Option<serde_json::Value> {
+    let envelope = match registry.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => envelope,
+        CallTicket::Queued(_) => return None,
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(registry, &mut bytes) {
+        panic!("the envelope of {name} is written: {error}");
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(error) => panic!("the envelope of {name} is JSON: {error}"),
+    }
+}
+
+/// The commands of the foundation that answer at once, with their arguments.
+const AT_ONCE: [(&str, &str); 12] = [
+    ("journal.read", r#"{"limit": 4}"#),
+    ("journal.channel.list", "{}"),
+    ("journal.clear", "{}"),
+    ("memory.status", "{}"),
+    ("memory.info", "{}"),
+    ("memory.tag.list", "{}"),
+    ("memory.pressure.get", "{}"),
+    ("error.list", r#"{"domain": "engine"}"#),
+    ("name.status", "{}"),
+    ("name.get", r#"{"texts": ["main"]}"#),
+    ("profiling.status", "{}"),
+    ("engine.info", "{}"),
+];
+
+/// Each command of the foundation that answers at once answers in `registry`, without a
+/// refusal.
+fn foundation_answers(registry: &Registry, host: &str) {
+    for (name, args) in AT_ONCE {
+        let value = answer(registry, name, args)
+            .unwrap_or_else(|| panic!("{name} answers at once in {host}"));
+        assert!(
+            value.get("error").is_none_or(serde_json::Value::is_null),
+            "{name} answers without a refusal in {host}: {value}"
+        );
+    }
+}
+
+/// The commands of the foundation answer in a host without a track and in a host with a
+/// conductor, and `engine.stop` stops both: the loop without a track returns after the lot that
+/// served it, the conductor returns from its run.
+#[test]
+fn the_socle_commands_answer_in_every_host() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    foundation_answers(host.commands(), "a host without a track");
+    assert!(
+        answer(host.commands(), "engine.stop", "{}").is_none(),
+        "engine.stop waits for the boundary"
+    );
+    // Returns only by the stop asked.
+    host.service_loop().run_until(&|_| false);
+    drop(host);
+    let (mut engine, lent, _declared) = watched(&project, &[]);
+    foundation_answers(&lent, "a host with a conductor");
+    assert!(answer(&lent, "engine.stop", "{}").is_none());
+    drop(lent);
+    let run = engine
+        .run()
+        .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
+    assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
+    assert!(engine.stop().stop.is_some());
+}
+
+/// A code of a module of the tests: in its own domain.
+static OWN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("coded.own_code");
+
+/// A code the foundation holds already.
+static TAKEN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("base.text_invalid");
+
+/// The code of its own, as a list.
+static OWN_CODES: [&t3dd_base::ErrorCode; 1] = [&OWN_CODE];
+
+/// The code of the foundation, as a list.
+static TAKEN_CODES: [&t3dd_base::ErrorCode; 1] = [&TAKEN_CODE];
+
+/// The codes the module of the tests that declares codes declares.
+static CODES: Mutex<&'static [&'static t3dd_base::ErrorCode]> = Mutex::new(&[]);
+
+/// A module of the tests that declares the codes of `CODES`, and is prepared as the watcher is.
+struct Coded;
+
+impl ModuleDefinition for Coded {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.error_codes(*CODES.lock().unwrap_or_else(PoisonError::into_inner));
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Watcher.prepare(context)
+    }
+}
+
+/// The module that declares codes, as the generated list of a program names it.
+static CODED: PresentModule = PresentModule {
+    name: ModuleName("coded"),
+    module: &Coded,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module declares codes.
+static CODED_LIST: [&PresentModule; 1] = [&CODED];
+
+/// The codes of the table `registry` serves, by `error.list`: each code, its description, its
+/// owner; and the version of the list.
+fn error_list(registry: &Registry) -> (Vec<(String, String, String)>, String) {
+    let value = answer(registry, "error.list", "{}")
+        .unwrap_or_else(|| panic!("error.list answers at once"));
+    let result = &value["result"];
+    let codes = result["codes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("error.list gives its codes: {value}"))
+        .iter()
+        .map(|entry| {
+            let text = |field: &str| entry[field].as_str().unwrap_or_default().to_owned();
+            (text("code"), text("about"), text("owner"))
+        })
+        .collect();
+    (
+        codes,
+        result["version"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// Every code of the table has a description and one owner; the version of the list changes
+/// when a module adds a code, which `error.list` gives under its module.
+#[test]
+fn error_list_describes_every_code_of_the_socle() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let (codes, version) = error_list(host.commands());
+    drop(host);
+    assert!(!codes.is_empty());
+    for pair in codes.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "each code once, sorted: {pair:?}");
+    }
+    for (code, about, owner) in &codes {
+        assert!(!about.is_empty(), "{code} has a description");
+        assert!(!owner.is_empty(), "{code} has an owner");
+    }
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &OWN_CODES;
+    let engine = started(builder(&project, &[]).modules(&CODED_LIST, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the module was prepared"));
+    let (with_module, version_with_module) = error_list(&lent);
+    drop(lent);
+    drop(engine);
+    assert_ne!(
+        version, version_with_module,
+        "a code added changes the version"
+    );
+    assert!(
+        with_module
+            .iter()
+            .any(|(code, _, owner)| code == "coded.own_code" && owner == "coded"),
+        "the code of the module is given under it"
+    );
+}
+
+/// A module that declares a code the foundation holds is refused at the start, the code, the
+/// crate that holds it and the module named.
+#[test]
+fn a_module_code_taken_by_the_socle_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &TAKEN_CODES;
+    let refused = builder(&project, &[])
+        .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
+        .start()
+        .err()
+        .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &[];
+    assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
+    let said = t3dd_engine::error_text(&refused);
+    for name in ["base.text_invalid", "t3dd_base", "coded"] {
+        assert!(said.contains(name), "{said} names {name}");
+    }
+}
+
+/// The texts of the codes the crates of the foundation the facade links declare, read in their
+/// sources: each `"text"` given to `error_code!`, to `error_codes!` or to `ErrorCode::declare`,
+/// out of the tests.
+fn declared_codes() -> Vec<String> {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = read_source(&crates.join("Cargo.toml"));
+    let dependencies = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap_or_default();
+    let mut folders = vec![crates.join("src")];
+    for line in dependencies.lines() {
+        if let Some((_, path)) = line.split_once("path = \"") {
+            let path = path.split('"').next().unwrap_or_default();
+            folders.push(crates.join(path).join("src"));
+        }
+    }
+    let mut codes = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() {
+                if name != "tests" {
+                    folders.push(path);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") && name != "tests.rs" {
+                codes.extend(codes_in(&read_source(&path)));
+            }
+        }
+    }
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// The text of the file at `path`.
+fn read_source(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("{} is read: {error}", path.display()))
+}
+
+/// The texts of the codes `source` declares, out of its module of tests.
+fn codes_in(source: &str) -> Vec<String> {
+    let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+    let mut codes = Vec::new();
+    let mut in_list = false;
+    for line in source.lines() {
+        let line = line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.contains("error_codes!") && !line.contains("macro_rules") {
+            in_list = true;
+            continue;
+        }
+        let literal = |after: &str| {
+            after
+                .split('"')
+                .nth(1)
+                .filter(|text| text.contains('.') && !text.contains('{'))
+                .map(str::to_owned)
+        };
+        if let Some((_, after)) = line.split_once("ErrorCode::declare(") {
+            codes.extend(literal(after));
+        } else if line.contains("error_code!(") && !line.contains("macro_rules") {
+            codes.extend(line.split_once(" = ").and_then(|(_, after)| literal(after)));
+        } else if in_list {
+            if line == "}" {
+                in_list = false;
+            } else if let Some((_, after)) = line.split_once(" = \"") {
+                codes.extend(literal(&format!("\"{after}")));
+            }
+        }
+    }
+    codes
+}
+
+/// Each code the foundation declares, read in its sources, is in the table of the host: no list
+/// forgotten, `link.interrupted` included.
+#[test]
+fn the_code_table_holds_every_code_of_the_socle() {
+    let _alone = alone();
+    let declared = declared_codes();
+    assert!(declared.iter().any(|code| code == "link.interrupted"));
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let (table, _version) = error_list(host.commands());
+    drop(host);
+    for code in &declared {
+        assert!(
+            table.iter().any(|(held, _, _)| held == code),
+            "{code} is declared and absent from the table"
+        );
+    }
+}

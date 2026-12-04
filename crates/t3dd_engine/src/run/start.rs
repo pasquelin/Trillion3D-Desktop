@@ -39,6 +39,7 @@ use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{Engine, ExitCause, Running};
 use crate::boot::{StartParts, apply_facts, error};
+use crate::engine_commands::StopAsk;
 use crate::settings::resolved;
 
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
@@ -215,6 +216,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         &scheduler,
         ConductorDrive::Owned,
     )?;
+    // `engine.stop` stops the loop of the conductor.
+    if let Some(ask) = t3dd_command::published::<StopAsk>(&commands) {
+        ask.follow_conductor(conductor.stop_handle());
+    }
     // Before any preparation is posted: a module that publishes or asks wakes the conductor.
     let board = host.board();
     board.set_wake(conductor.wake_handle());

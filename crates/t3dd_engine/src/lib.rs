@@ -19,6 +19,7 @@
 #![deny(clippy::print_stdout)]
 
 mod boot;
+mod engine_commands;
 mod host;
 mod run;
 mod service_only;

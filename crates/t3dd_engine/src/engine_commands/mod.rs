@@ -1,0 +1,589 @@
+//! The commands of the foundation (`docs/design/core.md` §9, amendment 28 point 2 (c)): those
+//! that read nothing of the conductor, inscribed in every host — a host without a track serves
+//! them too —: `journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`, `engine.stop` and
+//! `profiling.status`. What they read of the host is published with the registry at the start:
+//! the facts of the machine ([`SocleFacts`]), the table of the codes ([`codes::CodeTable`]) and
+//! the request of the stop ([`StopAsk`]).
+
+pub(crate) mod codes;
+mod forms;
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
+use t3dd_frame::conductor::ConductorStop;
+
+pub(crate) use set::SET as SOCLE_SET;
+
+/// What the commands of the foundation read of the host, fixed at its start.
+pub(crate) struct SocleFacts {
+    /// The facts of the memory of the machine, each with how it was known.
+    pub(crate) machine: MachineMemoryFacts,
+    /// The global allocator the build installs.
+    pub(crate) allocator: InstalledAllocator,
+    /// The class of the device (`device.class`).
+    pub(crate) device_class: String,
+    /// The resolution of the clock (`clock.resolution_ns`).
+    pub(crate) clock_resolution_ns: u64,
+}
+
+/// The request of the stop of a host, by `engine.stop`: a host without a track takes it after
+/// the lot that served the call; a host with a conductor is told through its conductor.
+#[derive(Default)]
+pub(crate) struct StopAsk {
+    asked: AtomicBool,
+    conductor: OnceLock<ConductorStop>,
+}
+
+impl StopAsk {
+    /// Asks the stop; false when it was asked already.
+    fn ask(&self) -> bool {
+        let first = !self.asked.swap(true, Ordering::AcqRel);
+        if let Some(conductor) = self.conductor.get() {
+            conductor.request();
+        }
+        first
+    }
+
+    /// Takes the request: true once after each stop asked.
+    pub(crate) fn take(&self) -> bool {
+        self.asked.swap(false, Ordering::AcqRel)
+    }
+
+    /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
+    /// stops its loop.
+    pub(crate) fn follow_conductor(&self, stop: ConductorStop) {
+        if self.conductor.set(stop).is_ok()
+            && self.asked.load(Ordering::Acquire)
+            && let Some(conductor) = self.conductor.get()
+        {
+            conductor.request();
+        }
+    }
+}
+
+#[t3dd_command::command_set]
+mod set {
+    use core::fmt::Write as _;
+
+    use t3dd_alloc::FactOrigin;
+    use t3dd_base::{RawHandle, TickIndex};
+    use t3dd_command::{
+        CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, codes as command_codes, published,
+    };
+    use t3dd_journal::{
+        JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
+    };
+
+    use super::codes::CodeTable;
+    use super::forms::{
+        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
+        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
+        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
+        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
+        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
+    };
+    use super::{SocleFacts, StopAsk};
+
+    /// A state the start publishes, or the refusal that says it is missing.
+    fn state<'a, T: 'static>(
+        registry: &'a t3dd_command::Registry,
+        what: &'static str,
+    ) -> Result<&'a T, CommandError> {
+        published::<T>(registry).ok_or_else(|| {
+            CommandError::new(
+                command_codes::UNAVAILABLE,
+                t3dd_base::message!("this host publishes no {what}", what = what),
+            )
+        })
+    }
+
+    /// What a read of the history gives, as lines.
+    struct Lines(Vec<JournalLine>);
+
+    impl JournalSink for Lines {
+        fn record(&mut self, entry: &JournalEntry<'_>) {
+            let mut text = String::new();
+            let _written = entry.write_line(&mut text);
+            self.0.push(JournalLine {
+                sequence: entry.sequence(),
+                gap: false,
+                text,
+            });
+        }
+
+        fn gap(&mut self, gap: &JournalGap) {
+            let mut text = String::new();
+            let _written = gap.write_line(&mut text);
+            self.0.push(JournalLine {
+                sequence: gap.sequence(),
+                gap: true,
+                text,
+            });
+        }
+    }
+
+    /// An argument refused, said by its name.
+    fn invalid(what: &'static str) -> CommandError {
+        CommandError::new(
+            command_codes::INVALID_ARGUMENTS,
+            t3dd_base::message!("{what}", what = what),
+        )
+    }
+
+    /// Read the history of the journal: records formatted, their numbers, the gaps.
+    ///
+    /// Reads after `after`, or from the mark of reading; keeps the level, the channel, the
+    /// subject (a handle, by its raw bits: its index below, its generation above) or the step
+    /// asked. Without a lock shared with the frame.
+    #[command(
+        name = "journal.read",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::INVALID_ARGUMENTS),
+        example(args = r#"{"level": "warn", "limit": 20}"#),
+    )]
+    fn journal_read(
+        args: &JournalReadArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<JournalReadResult, CommandError> {
+        let level = match args.level.as_deref() {
+            None => JournalLevel::Trace,
+            Some(text) => JournalLevel::from_text(text)
+                .ok_or_else(|| invalid("the level is one of trace, debug, info, warn and error"))?,
+        };
+        let subject = match (args.subject, args.tick) {
+            (Some(_), Some(_)) => return Err(invalid("a subject or a step, not both")),
+            (Some(bits), None) => {
+                let (index, generation) = (bits as u32, (bits >> 32) as u32);
+                let generation = core::num::NonZeroU32::new(generation)
+                    .ok_or_else(|| invalid("a handle has a generation above zero"))?;
+                Some(SubjectFilter::Handle(RawHandle::new(index, generation)))
+            }
+            (None, Some(tick)) => Some(SubjectFilter::Tick(TickIndex(tick))),
+            (None, None) => None,
+        };
+        let filter = JournalFilter {
+            level,
+            channel: args.channel.as_deref(),
+            subject,
+            limit: args.limit.map_or(usize::MAX, |limit| {
+                usize::try_from(limit).unwrap_or(usize::MAX)
+            }),
+        };
+        let mut lines = Lines(Vec::new());
+        let read = t3dd_journal::read_after(
+            args.after.unwrap_or_else(t3dd_journal::read_mark),
+            &filter,
+            &mut lines,
+        );
+        Ok(JournalReadResult {
+            lines: lines.0,
+            last: read.last,
+            missed: read.missed,
+        })
+    }
+
+    /// List the channels of the journal: each with its level in force and its module.
+    #[command(
+        name = "journal.channel.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn journal_channel_list(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<JournalChannelList, CommandError> {
+        Ok(JournalChannelList {
+            channels: t3dd_journal::channels()
+                .iter()
+                .map(|channel| JournalChannelEntry {
+                    name: channel.name().to_owned(),
+                    level: channel.level().as_str().to_owned(),
+                    module: channel.module().0.to_owned(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Move the mark of reading of the journal to its newest record; nothing is erased.
+    ///
+    /// `journal.read` without `after` then starts from this mark; a read after a number still
+    /// finds what the history holds, and the numbers go on.
+    #[command(
+        name = "journal.clear",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn journal_clear(
+        _args: &NoArgs,
+        _ctx: &mut ControlCtx<'_>,
+    ) -> Result<JournalClearResult, CommandError> {
+        Ok(JournalClearResult {
+            mark: t3dd_journal::clear(),
+        })
+    }
+
+    /// What `journal.clear` would move.
+    #[plan]
+    fn journal_clear_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: format!(
+                "the mark of reading moves to the record {}; nothing is erased",
+                t3dd_journal::newest_sequence()
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// List the error codes of the host: each with its description and its owner.
+    ///
+    /// Every code of the foundation and of the modules present, sorted by text; `domain` keeps
+    /// one domain. The version changes when a code is added or removed.
+    #[command(
+        name = "error.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = r#"{"domain": "memory"}"#),
+    )]
+    fn error_list(
+        args: &ErrorListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ErrorListResult, CommandError> {
+        let table = state::<CodeTable>(ctx.registry(), "table of error codes")?;
+        Ok(ErrorListResult {
+            codes: table
+                .entries()
+                .iter()
+                .filter(|entry| {
+                    args.domain
+                        .as_deref()
+                        .is_none_or(|domain| entry.code.domain() == domain)
+                })
+                .map(|entry| ErrorCodeEntry {
+                    code: entry.code.as_str().to_owned(),
+                    about: entry.about.clone(),
+                    owner: entry.owner.name().to_owned(),
+                })
+                .collect(),
+            version: table.version().to_owned(),
+        })
+    }
+
+    /// State of the table of names: names interned, the bytes of their texts, its shards.
+    #[command(
+        name = "name.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn name_status(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<NameStatusResult, CommandError> {
+        let status = t3dd_collections::name_status();
+        Ok(NameStatusResult {
+            names: status.names,
+            text_bytes: status.text_bytes,
+            shards: status.shards,
+        })
+    }
+
+    /// Read names: the text of each identifier, the identifier of each text.
+    ///
+    /// Never interns a name: a text never interned answers `interned: false`.
+    #[command(
+        name = "name.get",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::INVALID_ARGUMENTS),
+        example(args = r#"{"texts": ["main"]}"#),
+    )]
+    fn name_get(args: &NameGetArgs, _ctx: &ObserveCtx<'_>) -> Result<NameGetResult, CommandError> {
+        if args.ids.is_empty() == args.texts.is_empty() {
+            return Err(invalid("identifiers or texts, one of the two"));
+        }
+        let by_id = args.ids.iter().map(|&raw| {
+            let text = t3dd_collections::NameId::from_raw(raw).map(|id| id.text().to_owned());
+            NameEntry {
+                id: Some(raw),
+                interned: text.is_some(),
+                text,
+            }
+        });
+        let by_text = args.texts.iter().map(|text| {
+            let id = t3dd_collections::find_name(text).map(t3dd_collections::NameId::raw);
+            NameEntry {
+                id,
+                interned: id.is_some(),
+                text: Some(text.clone()),
+            }
+        });
+        Ok(NameGetResult {
+            names: by_id.chain(by_text).collect(),
+        })
+    }
+
+    /// State of the profiling: the instrumentation compiled, its mode, the profiler connected.
+    #[command(
+        name = "profiling.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn profiling_status(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<ProfilingStatusResult, CommandError> {
+        Ok(ProfilingStatusResult {
+            instrumented: t3dd_profiling::INSTRUMENTED,
+            mode: t3dd_profiling::INSTRUMENTATION_MODE.label().to_owned(),
+            connected: t3dd_profiling::is_profiler_connected(),
+            port: u32::from(t3dd_profiling::TRACY_FIRST_PORT),
+            protocol: t3dd_profiling::TRACY_RELEASE.to_owned(),
+        })
+    }
+
+    /// One fact of the memory of the machine, with how it was known.
+    fn fact(name: &str, value: Option<u64>, origin: FactOrigin) -> MemoryFactEntry {
+        let (origin, reason) = match origin {
+            FactOrigin::Read => ("read", ""),
+            FactOrigin::Fallback { reason } => ("fallback", reason),
+            FactOrigin::Given => ("given", ""),
+        };
+        MemoryFactEntry {
+            name: name.to_owned(),
+            value,
+            origin: origin.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    /// State of the memory: resident, held under the tags, the facts of the machine.
+    ///
+    /// The resident memory, the bytes the tags explain and the rest; each fact of the machine,
+    /// read, taken by default (and why) or given; the footprint, unavailable, with its reason.
+    #[command(
+        name = "memory.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn memory_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryStatusResult, CommandError> {
+        let facts = state::<SocleFacts>(ctx.registry(), "facts of the machine")?;
+        let status = t3dd_alloc::memory_status(&facts.machine);
+        let machine = &status.facts;
+        let mut warning = String::new();
+        if let Some(larger) = status.cache_line_warning {
+            let _written = write!(warning, "{larger}");
+        }
+        Ok(MemoryStatusResult {
+            resident_bytes: status.resident_bytes,
+            tagged_bytes: status.tagged_bytes,
+            untagged_bytes: status.untagged_bytes,
+            facts: vec![
+                fact(
+                    "memory.page_bytes",
+                    Some(u64::from(machine.page_bytes)),
+                    machine.how_read.page,
+                ),
+                fact(
+                    "memory.cache_line_bytes",
+                    machine.cache_line_bytes.map(u64::from),
+                    machine.how_read.cache_line,
+                ),
+                fact(
+                    "memory.total_bytes",
+                    machine.total_bytes,
+                    machine.how_read.total,
+                ),
+                fact(
+                    "memory.allowed_bytes",
+                    Some(machine.allowed_bytes),
+                    machine.how_read.allowed,
+                ),
+            ],
+            cache_line_warning: warning,
+            footprint_unavailable: status.footprint_unavailable.to_owned(),
+        })
+    }
+
+    /// The global allocator: its name, its version and its statistics.
+    ///
+    /// Where its readings are not taken, their absence and why
+    /// (`memory.allocator_readings_unavailable`).
+    #[command(
+        name = "memory.info",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn memory_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<MemoryInfoResult, CommandError> {
+        let facts = state::<SocleFacts>(ctx.registry(), "facts of the machine")?;
+        let info = t3dd_alloc::allocator_info(facts.allocator);
+        let mut unavailable = String::new();
+        if let Some(why) = info.readings_unavailable {
+            let _written = write!(unavailable, "{why}");
+        }
+        Ok(MemoryInfoResult {
+            allocator: info.installed.name().to_owned(),
+            version: info.version,
+            stats_json: info.stats_json.unwrap_or_default(),
+            readings_unavailable: unavailable,
+        })
+    }
+
+    /// List the tags of the memory: the bytes held, the most held, the blocks of each.
+    #[command(
+        name = "memory.tag.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn memory_tag_list(
+        args: &MemoryTagListArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryTagList, CommandError> {
+        Ok(MemoryTagList {
+            tags: t3dd_alloc::accounts()
+                .filter(|stats| {
+                    args.module.as_deref().is_none_or(|module| {
+                        stats
+                            .name
+                            .split_once('.')
+                            .is_some_and(|(owner, _)| owner == module)
+                    })
+                })
+                .map(|stats| MemoryTagEntry {
+                    name: stats.name.to_owned(),
+                    reserved_bytes: stats.reserved_bytes,
+                    high_water_bytes: stats.high_water_bytes,
+                    blocks: stats.blocks,
+                })
+                .collect(),
+        })
+    }
+
+    /// The pressure of the memory: the level in force, the level read, the level simulated.
+    #[command(
+        name = "memory.pressure.get",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn memory_pressure_get(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<MemoryPressureResult, CommandError> {
+        let (read, simulated) = t3dd_alloc::pressure_parts();
+        Ok(MemoryPressureResult {
+            level: simulated.unwrap_or(read).as_str().to_owned(),
+            read: read.as_str().to_owned(),
+            simulated: simulated
+                .map(|level| level.as_str().to_owned())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The engine: its version, the host, the platform, the build, the modules, the seed.
+    ///
+    /// Also the facts the facade publishes: whether a caller may wait, the class of the device,
+    /// the resolution of the clock.
+    #[command(
+        name = "engine.info",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn engine_info(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<EngineInfoResult, CommandError> {
+        let registry = ctx.registry();
+        let facts = state::<SocleFacts>(registry, "facts of the machine")?;
+        let host = registry.host();
+        Ok(EngineInfoResult {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            host: host.kind.as_str().to_owned(),
+            profile: host.profile.as_str().to_owned(),
+            capabilities: host.capabilities.names().map(str::to_owned).collect(),
+            platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            instrumented: t3dd_profiling::INSTRUMENTED,
+            allocator: facts.allocator.name().to_owned(),
+            modules: registry.modules().map(str::to_owned).collect(),
+            session_seed: host.session_seed.0,
+            caller_may_wait: host.caller_may_wait,
+            device_class: facts.device_class.clone(),
+            clock_resolution_ns: facts.clock_resolution_ns,
+        })
+    }
+
+    /// Stop the engine in order: the modules in the reverse order of the start, then the host.
+    ///
+    /// A host without a track stops once the lot that served the call ends; a host with a
+    /// conductor once its loop took back every lot. The copy of the changes not saved before
+    /// the stop comes with the modules that keep such work.
+    #[command(
+        name = "engine.stop",
+        effect = control,
+        scope = global,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn engine_stop(
+        _args: &EngineStopArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<EngineStopResult, CommandError> {
+        let ask = state::<StopAsk>(ctx.registry(), "request of the stop")?;
+        Ok(EngineStopResult { asked: ask.ask() })
+    }
+
+    /// What `engine.stop` would stop.
+    #[plan]
+    fn engine_stop_plan(
+        _args: &EngineStopArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let modules: Vec<&str> = ctx.registry().modules().collect();
+        Ok(Plan {
+            summary: String::from("the engine stops in order"),
+            changes: modules
+                .iter()
+                .rev()
+                .map(|module| format!("the module {module} stops"))
+                .collect(),
+            ..Plan::default()
+        })
+    }
+}

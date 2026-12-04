@@ -55,6 +55,7 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 pub use world::ServiceOnlyWorld;
 
 use crate::boot::facts::{energy_facts, topology_facts};
+use crate::engine_commands::StopAsk;
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -827,7 +828,7 @@ impl ServiceOnlyLoop {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
             self.lot();
-            if done(self) {
+            if done(self) || self.stop_taken() {
                 return;
             }
             while !self.has_work() {
@@ -858,6 +859,11 @@ impl ServiceOnlyLoop {
                 }
             }
         }
+    }
+
+    /// Whether `engine.stop` was asked since the last look: the loop then returns, once.
+    fn stop_taken(&self) -> bool {
+        t3dd_command::published::<StopAsk>(&self.commands).is_some_and(StopAsk::take)
     }
 
     /// From now on, the files of the player that wait are written at once, and the loop has a

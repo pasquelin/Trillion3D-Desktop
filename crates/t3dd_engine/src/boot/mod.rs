@@ -55,6 +55,8 @@ use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
 use self::folders::read_user_folders;
+use crate::engine_commands::codes::{CodeTable, SOCLE_LISTS};
+use crate::engine_commands::{SOCLE_SET, SocleFacts, StopAsk};
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
@@ -928,6 +930,7 @@ pub(crate) fn start_parts(
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
+        &SOCLE_SET,
     ];
     // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
     // modules and the sets of each module present, in the order of the start.
@@ -947,6 +950,15 @@ pub(crate) fn start_parts(
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
+    // The table of the codes of the host, and the refusal of a code of a module the foundation
+    // holds (point 173), before the registry freezes.
+    let code_table = CodeTable::build(
+        SOCLE_LISTS,
+        modules
+            .iter()
+            .flat_map(ModuleHost::declarations)
+            .map(|(module, declared)| (module, declared.codes())),
+    )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     builder.project(&project_name(&project));
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
@@ -954,6 +966,14 @@ pub(crate) fn start_parts(
         Box::new(search),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
+        Box::new(code_table),
+        Box::new(SocleFacts {
+            machine: machine.memory,
+            allocator: memory_values.allocator.resolve_for_this_target(),
+            device_class: memory_facts.device_class.as_str().to_owned(),
+            clock_resolution_ns: machine.resolution_ns,
+        }),
+        Box::new(StopAsk::default()),
     ];
     if let Some(place) = place {
         published.push(Box::new(place));
