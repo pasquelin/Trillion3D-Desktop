@@ -708,22 +708,16 @@ pub(crate) struct Look {
     pub(crate) menu_style: Style,
     /// The style of the title of a section.
     pub(crate) section_style: Style,
-    /// The accent written as text: a link.
-    pub(crate) accent_ink: Pixel,
     /// A refusal, an error.
     pub(crate) danger: Pixel,
     /// A warning, a document not saved.
     pub(crate) warning: Pixel,
-    /// A success.
-    pub(crate) success: Pixel,
     /// The colors of the axes x, y and z.
     pub(crate) axes: [Pixel; 3],
     /// The shadow of a bar of tools, its alpha its opacity, and its blur and drop.
     pub(crate) furniture_shadow: (Pixel, i64, i64),
     /// The space at the start of a band of tabs, and between two panels.
     pub(crate) gutter: i64,
-    /// The height of the band of the tabs of documents.
-    pub(crate) tab_band: i64,
     /// The space around a tab, down and across.
     pub(crate) tab_margin: (i64, i64),
     /// The space inside a tab, across.
@@ -766,8 +760,6 @@ pub(crate) struct Look {
     pub(crate) empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub(crate) sash_step: i64,
-    /// The milliseconds of one turn of a spinner.
-    pub(crate) spinner_period: u64,
     /// The height of the bar of the title of a window, of a header of a panel.
     pub(crate) title_bar: i64,
     /// The room the title of a window other than the main one keeps clear at each end of its bar.
@@ -806,28 +798,18 @@ pub(crate) struct Look {
     pub(crate) modified_mark: i64,
     /// The space at each end of a chip.
     pub(crate) chip_padding: i64,
-    /// The space across and down inside a tag.
-    pub(crate) tag_padding: (i64, i64),
     /// The style of the word of a chip.
     pub(crate) chip_style: Style,
-    /// The style of the word of a tag.
-    pub(crate) tag_style: Style,
     /// The style of the keys on the button of a shortcut.
     pub(crate) shortcut_style: Style,
     /// A quiet button under the pointer (its ground at rest the panel's).
     pub(crate) quiet_hover: Pixel,
-    /// The danger under the pointer.
-    pub(crate) danger_hover: Pixel,
     /// What is written on the danger's color.
     pub(crate) danger_content: Pixel,
     /// The widest the legend of a page runs before it wraps.
     pub(crate) legend_width: i64,
-    /// The width of a dialog, and the space inside it.
-    pub(crate) dialog_width: i64,
     /// The space inside a dialog.
     pub(crate) dialog_padding: i64,
-    /// The side of a swatch of a palette.
-    pub(crate) palette_swatch: i64,
     /// The height of a line with a tile (a picture, a title, a sentence).
     pub(crate) tile_row: i64,
     /// The side of the tile of such a line, and of its glyph.
@@ -863,10 +845,6 @@ pub(crate) struct Look {
     pub(crate) bar_list: (i64, i64),
     /// The space between the end of the words of the closed box of a list and its chevron.
     pub(crate) list_chevron_gap: i64,
-    /// The outline of a place a drag is over, and of a zone of a list (also the rule of insertion).
-    pub(crate) drop_edge: (i64, i64),
-    /// The milliseconds a drag rests on a folded folder before it opens.
-    pub(crate) drop_open_delay: u64,
     /// The width of a list to choose from at the end of a bar (the category of a panel of things
     /// to add).
     pub(crate) category_width: i64,
@@ -874,8 +852,6 @@ pub(crate) struct Look {
     pub(crate) axis_mark: AxisMarkLook,
 }
 
-/// Default (setting): the danger under the pointer, a little lighter.
-const DANGER_HOVER: Pixel = crate::canvas::rgb(0xff, 0x8a, 0x78);
 /// Default (setting): the shadow of a bar of tools, black at 25 % (the chart's `0 1px 2px`).
 const FURNITURE_SHADOW: Pixel = [0, 0, 0, 64];
 /// Default (setting): the accent under the pointer, as the chart gives it.
@@ -899,10 +875,6 @@ const SUBMENU_DELAY: u64 = 100;
 /// button and the menu, as the web editor waits: the pointer crosses from the button to the menu,
 /// a window of its own, in a few milliseconds; a menu left behind closes almost at once.
 const MENU_GRACE: u64 = 50;
-/// Default (setting): the milliseconds of one turn of a spinner.
-const SPINNER_PERIOD: u64 = 900;
-/// Default (setting): the milliseconds a drag rests on a folded folder before it opens.
-const DROP_OPEN_DELAY: u64 = 600;
 /// Default (setting): the steps a key moves a slider without a step across its whole length.
 const SLIDER_KEYBOARD_STEPS: f64 = 100.0;
 /// Default (setting): the most steps a bounded number of a form shows a slider for; beyond, it is
@@ -1022,10 +994,8 @@ impl Look {
             button_style: Style::Button,
             menu_style: Style::Label,
             section_style: Style::Section,
-            accent_ink: theme::ACCENT_INK,
             danger: theme::DANGER,
             warning: theme::WARNING,
-            success: theme::SUCCESS,
             axes: [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z],
             furniture_shadow: (
                 FURNITURE_SHADOW,
@@ -1033,7 +1003,6 @@ impl Look {
                 px(theme::FURNITURE_SHADOW_DROP),
             ),
             gutter: px(theme::GUTTER),
-            tab_band: px(theme::TAB),
             tab_margin: (px(theme::TAB_MARGIN.0), px(theme::TAB_MARGIN.1)),
             tab_padding: px(theme::TAB_PADDING),
             tab_close: (px(theme::TAB_CLOSE.0), px(theme::TAB_CLOSE.1)),
@@ -1063,7 +1032,6 @@ impl Look {
             empty_glyph: (px(theme::ICON_EMPTY), EMPTY_GLYPH_OPACITY),
             empty_width: px(theme::EMPTY_WIDTH),
             sash_step: px(theme::SASH_STEP),
-            spinner_period: SPINNER_PERIOD,
             title_bar: px(theme::TITLE_BAR),
             window_title_room: px(theme::WINDOW_TITLE_ROOM),
             window_bar: 0,
@@ -1094,17 +1062,12 @@ impl Look {
             folder_columns: (px(theme::FOLDER_COLUMNS.0), px(theme::FOLDER_COLUMNS.1)),
             modified_mark: px(theme::MODIFIED_MARK),
             chip_padding: px(theme::CHIP_PADDING),
-            tag_padding: (px(theme::TAG_PADDING.0), px(theme::TAG_PADDING.1)),
             chip_style: Style::Row,
-            tag_style: Style::Label,
             shortcut_style: Style::Shortcut,
             quiet_hover: crate::canvas::mix(theme::PANEL, rgb(0, 0, 0), theme::QUIET_HOVER_SHARE),
-            danger_hover: DANGER_HOVER,
             danger_content: theme::DANGER_CONTENT,
             legend_width: px(theme::LEGEND_WIDTH),
-            dialog_width: px(theme::DIALOG.0),
-            dialog_padding: px(theme::DIALOG.1),
-            palette_swatch: px(theme::PALETTE_SWATCH),
+            dialog_padding: px(theme::DIALOG_PADDING),
             tile_row: px(theme::TILE_ROW),
             tile_mark: (px(theme::TILE_MARK.0), px(theme::TILE_MARK.1)),
             row_gap: px(theme::ROW_GAP),
@@ -1121,8 +1084,6 @@ impl Look {
             labelled_tool: (px(theme::LABELLED_TOOL.0), px(theme::LABELLED_TOOL.1)),
             bar_list: (px(theme::BAR_LIST.0), px(theme::BAR_LIST.1)),
             list_chevron_gap: px(theme::LIST_CHEVRON_GAP),
-            drop_edge: (px(theme::EDGE), px(theme::DROP_EDGE)),
-            drop_open_delay: DROP_OPEN_DELAY,
             category_width: px(theme::CATEGORY_WIDTH),
             axis_mark: AxisMarkLook {
                 arm: (theme::AXIS_MARK_ARM * scale) as f32,
