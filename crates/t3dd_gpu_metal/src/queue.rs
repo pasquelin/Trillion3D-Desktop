@@ -35,7 +35,8 @@ impl MetalDevice {
 
     /// The refusal of the layer for a refusal of the boundary on a call that waited for `waits`:
     /// a wait not submitted says the first of them past the last value submitted on its queue,
-    /// and that value.
+    /// and that value. Submitted on another thread since the refusal, none is past it any more:
+    /// the first wait is said, with the value read on its queue.
     pub(crate) fn wait_refusal(
         &self,
         error: bridge::BridgeError,
@@ -44,10 +45,12 @@ impl MetalDevice {
         if error != bridge::BridgeError::WaitNotSubmitted {
             return refusal(error);
         }
+        let read = |wait: &bridge::NativeWait| (wait.value, self.bridge.submitted(wait.queue));
         waits
             .iter()
-            .map(|wait| (wait.value, self.bridge.submitted(wait.queue)))
+            .map(read)
             .find(|(value, submitted)| value > submitted)
+            .or_else(|| waits.first().map(read))
             .map_or(refusal(error), |(value, submitted)| {
                 GpuError::WaitNotSubmitted { value, submitted }
             })

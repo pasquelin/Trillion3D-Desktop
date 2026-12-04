@@ -21,6 +21,8 @@ use t3dd_gpu::{
     WaitOutcome,
 };
 
+use t3dd_metal_bridge as bridge;
+
 use crate::device::{MetalDevice, SLICE_US_UNTIL_DECLARED};
 use crate::table::Found;
 
@@ -679,6 +681,36 @@ fn refusals_say_what_only_their_caller_knows() {
             capacity: textures,
             setting: "gpu.objects.max_textures",
         })
+    );
+}
+
+#[test]
+fn a_wait_submitted_after_its_refusal_is_said_with_the_value_read() {
+    let card = Card::open();
+    let empty = card
+        .device
+        .begin_copy(&header(2))
+        .and_then(|pass| pass.finish())
+        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+    card.run(&[&empty]);
+    let metal = metal(&card.device);
+    let native = metal
+        .native_queue(card.device.queues().native(QueueRole::Main))
+        .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
+    let submitted = metal.bridge.submitted(native);
+    assert!(submitted > 0, "a value is submitted");
+    // Submitted between the refusal of the boundary and the reading of its queue: the first
+    // wait is said, with the value read.
+    let wait = bridge::NativeWait {
+        queue: native,
+        value: submitted,
+    };
+    assert_eq!(
+        metal.wait_refusal(bridge::BridgeError::WaitNotSubmitted, &[wait]),
+        GpuError::WaitNotSubmitted {
+            value: submitted,
+            submitted,
+        }
     );
 }
 
