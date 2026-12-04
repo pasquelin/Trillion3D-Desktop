@@ -151,7 +151,6 @@ pub fn build_environment(
 /// from every git command. The list is the one `git rev-parse --local-env-vars` prints
 /// (git 2.54), the variables local to a repository, which git itself clears when it moves to
 /// another one.
-// The conformity check holds the same list; a test of `xtask` keeps the two equal.
 pub const GIT_REDIRECTING_VARIABLES: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",

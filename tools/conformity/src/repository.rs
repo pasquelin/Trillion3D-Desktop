@@ -184,8 +184,6 @@ pub fn root_of(start: &Path) -> Result<PathBuf, CheckError> {
 /// git at another repository than the one of the folder it is given, or at another index: the
 /// variables local to a repository that `git rev-parse --local-env-vars` prints (git 2.54),
 /// which git itself clears when it moves to another one.
-// This package depends on no crate of the repository: the benches hold the same list
-// (`bench_runner`), and a test of `xtask` keeps the two equal.
 pub const GIT_REDIRECTING_VARIABLES: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
