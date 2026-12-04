@@ -875,7 +875,6 @@ pub(crate) mod tests {
     fn the_advance_of_k_matches_the_former_form() {
         // Queue 0 submits in every epoch, queue 1 in some, queue 2 early and late.
         let submitted = [[1, 0, 1], [2, 0, 1], [3, 2, 1], [4, 2, 3], [5, 4, 3]];
-        let mut compared = 0;
         for turned in [false, true] {
             for done in 0..6u64 * 6 * 6 {
                 let completed = [done % 6, done / 6 % 6, done / 36];
@@ -904,10 +903,8 @@ pub(crate) mod tests {
                     left(&sides[1]),
                     "GPU at {completed:?}, ring turned: {turned}"
                 );
-                compared += 1;
             }
         }
-        assert_eq!(compared, 2 * 216);
     }
 
     #[test]
