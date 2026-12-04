@@ -41,7 +41,8 @@
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
 //! | `AssetField` | a file of the project | `event_field` → `AssetIntent`; `draw`; its search and list: `surface`, `event_surface`, `draw_surface` |
 //! | `Button`, `ToolButton`, `ButtonState` | a button with words, with a glyph | `ButtonState::event` → `Pressed` |
-//! | `Toggle` | on or off | `event` → `Toggled` |
+//! | `Toggle` | on or off, acting where it stands | `event` → `Toggled` |
+//! | `Checkbox` | a box to check: a value on or off of a form | `event` → `Toggled`; `at_start`; `draw` |
 //! | `RadioList` | a question of a window: one answer out of a column of rounds, each with what it does under it | `event` → `Chosen`; `height`, `cursor_at` |
 //! | `BrowserBar` | the bar of a collection: the caller's tools, search, order, icons, list, tile size, « ⋯ » where each folds at its rank | `event_bar` → `BarIntent`; its menus: `surface`, `event_surface`, `draw_surface`; `search_tip_at` |
 //! | `ModelChoice` (with `Models`) | the model in use, and the list that floats to change it | `event_field` → `ModelIntent`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
@@ -200,7 +201,7 @@ pub(crate) use status::{StatusFlyout, StatusLine};
 pub(crate) use surface::Surface;
 pub(crate) use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub(crate) use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
-pub(crate) use tick::Toggle;
+pub(crate) use tick::{Checkbox, Toggle};
 pub(crate) use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
 pub(crate) use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
 pub(crate) use tooltip::{Placement, Tip, Tooltip};

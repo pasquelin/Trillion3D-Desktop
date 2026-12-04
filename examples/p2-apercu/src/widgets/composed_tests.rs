@@ -1813,7 +1813,7 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
     };
     // The switch, then its default back by the button at the end of its line.
     let switch = form_line(&look, 0);
-    let at = Toggle::at_end(&look, switch.control, 0);
+    let at = Checkbox::at_start(&look, switch.control);
     assert_eq!(
         clicked(&mut form, Rect::middle(at)),
         FormIntent::Committed(0)
@@ -2007,7 +2007,7 @@ fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_t
     };
     assert_eq!(cursor(&form), Cursor::ResizeHorizontal, "off: its number");
     let off = drawn(&mut form);
-    let switch = Toggle::at_end(&look, form_line(&look, 0).control, 0);
+    let switch = Checkbox::at_start(&look, form_line(&look, 0).control);
     for event in click(Rect::middle(switch)) {
         form.event_form(event, (&text, &look), rect, &fields);
     }
