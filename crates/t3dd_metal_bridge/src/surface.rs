@@ -39,7 +39,7 @@
 
 use core::cell::RefCell;
 use core::ffi::c_void;
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -89,6 +89,10 @@ pub const APPLE_LINK_LATENCY_FRAMES: [u8; 2] = [1, 2];
 /// normalized, and 16-bit float RGBA, the two of the crate's formats the page `pixelFormat` of
 /// `CAMetalLayer` names (P111); any other is refused.
 const LAYER_FORMATS: [TextureFormat; 2] = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float];
+
+/// Fixed (standard): the numbers of images a presentation layer takes, the only values the page of
+/// `maximumDrawableCount` of `CAMetalLayer` admits (A7); any other is refused before any message.
+const LAYER_IMAGE_COUNTS: [u32; 2] = [2, 3];
 
 /// AppKit resizes the child view with the view it was given (§3.20, step 3): width and height
 /// sizable, the typed constants of `objc2-app-kit`.
@@ -182,6 +186,17 @@ pub struct LayerDesc {
     /// ground, rounded corners and a shadow; the system then composes the layer with a
     /// **premultiplied** alpha, so the pass that writes its images writes premultiplied colors.
     pub opaque: bool,
+    /// The number of images of its chain (`setMaximumDrawableCount`): `None`, the layer's own;
+    /// `Some(2)` or `Some(3)`, set at the making of the surface, before the surface reads the
+    /// number that sizes its ways back. Any other number is refused
+    /// (`gpu.invalid_description`). Fixed for the life of the surface: [`BridgeSurface::configure`]
+    /// with another value is refused the same way (the surface is made again).
+    pub images: Option<NonZeroU32>,
+    /// Whether the layer waits for the display to show an image (`setDisplaySyncEnabled`): `true`,
+    /// the layer's default, is the mode `Fifo`; `false` is the mode `Immediate`, under macOS only,
+    /// refused elsewhere (`gpu.invalid_description`). Set at the making and by `configure`,
+    /// without making the chain again.
+    pub display_sync: bool,
 }
 
 /// The size of the images of a layer, in pixels.
@@ -985,7 +1000,9 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// visionOS), or a view of another class, is refused by its name before any message
 /// (`gpu.surface.window_kind_unsupported`).
 /// The layer is made for `device`, at `extent`, with `desc` (P84, P111; a color space the system
-/// does not make is refused, `gpu.path_blocked`); its child view (AppKit) or
+/// does not make is refused, `gpu.path_blocked`; a number of images or a mode the layer does not
+/// take, `gpu.invalid_description`, before any message); its number of images, given, is set
+/// before the surface reads the number that sizes its ways back; its child view (AppKit) or
 /// the layer itself (UIKit) goes in the table of the main thread. `times` says what the surface
 /// keeps of the times of its presentations (P149): the places of their history, and whether an
 /// image presented is kept until its time. Off the image: it allocates.
@@ -1008,6 +1025,10 @@ pub fn create_surface(
         // without a link (§3.20).
         layer.setAllowsNextDrawableTimeout(true);
         apply_desc(&layer, desc)?;
+        // Before the number of images is read, which sizes the ways back of the surface.
+        if let Some(images) = desc.images {
+            layer.setMaximumDrawableCount(images.get() as usize);
+        }
         let host = attach(window, &layer, main)?;
         // The size of the images after the frame and the scale, as `resize_layer` sets them.
         host.fit(&layer, extent.width)?;
@@ -1144,9 +1165,16 @@ fn metal4_queues(device: &BridgeDevice) -> Box<[Retained<ProtocolObject<dyn MTL4
         .collect()
 }
 
-/// A description a layer takes: a format of [`LAYER_FORMATS`] (P111).
+/// A description a layer takes: a format of [`LAYER_FORMATS`] (P111), no number of images or one
+/// of [`LAYER_IMAGE_COUNTS`], and the synchronisation with the display on, or off under macOS
+/// alone, the one system whose layer can turn it off.
 fn check_desc(desc: &LayerDesc) -> Result<(), BridgeError> {
-    if LAYER_FORMATS.contains(&desc.format) {
+    let format = LAYER_FORMATS.contains(&desc.format);
+    let images = desc
+        .images
+        .is_none_or(|images| LAYER_IMAGE_COUNTS.contains(&images.get()));
+    let sync = desc.display_sync || cfg!(target_os = "macos");
+    if format && images && sync {
         Ok(())
     } else {
         Err(BridgeError::InvalidDescription)
@@ -1164,15 +1192,20 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
 }
 
 /// Sets the layer to `desc`: its color space first (P191), then its format, `framebufferOnly` by
-/// the path (P84), its range and its opacity, either way. A color space the system does not make
-/// is refused before anything is set (`gpu.path_blocked`): the layer is as it was. Off the image;
-/// the color space is made here, in the pool of the call (P181).
+/// the path (P84), its range, its opacity and, under macOS, its synchronisation with the display,
+/// either way. A color space the system does not make is refused before anything is set
+/// (`gpu.path_blocked`): the layer is as it was. Its number of images is not set here: only the
+/// making of the surface sets it. Off the image; the color space is made here, in the pool of the
+/// call (P181).
 fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError> {
     set_color_space(layer, desc.color_space)?;
     layer.setPixelFormat(desc.format.native());
     layer.setFramebufferOnly(desc.final_copy == FinalCopy::Compose);
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
     layer.setOpaque(desc.opaque);
+    // Elsewhere the layer has no such setting, and `check_desc` refused it off.
+    #[cfg(target_os = "macos")]
+    layer.setDisplaySyncEnabled(desc.display_sync);
     Ok(())
 }
 
@@ -1336,7 +1369,10 @@ impl BridgeSurface {
     }
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
-    /// the surface: its format, its path, its range, its color space and its opacity; the images
+    /// the surface: its format, its path, its range, its color space, its opacity and its
+    /// synchronisation with the display. Its number of images is fixed for the life of the
+    /// surface: another `images` than the making's is refused, nothing changed
+    /// (`gpu.invalid_description`; the surface is made again to change it). The images
     /// taken before belong to the chain before, and are refused at their presentation (the
     /// generation moves on). A change of the color space or of the range takes off the metadata of
     /// extended range set before (P112): none stays on a space it does not describe. A color space
@@ -1347,6 +1383,9 @@ impl BridgeSurface {
     /// its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
+        if desc.images != self.desc.images {
+            return Err(BridgeError::InvalidDescription);
+        }
         let layer = &self.layer.0;
         // Metadata of extended range describe one space: none stays on another (P112).
         let clears = desc.color_space != self.desc.color_space

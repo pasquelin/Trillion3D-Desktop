@@ -1877,8 +1877,10 @@ impl NativeBatch {
     /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
     /// its chain now (`gpu.stale_handle`); its texture of the size and the format of the
     /// chain, else the image is let go, never held (`gpu.surface.image_stale`: made before a change
-    /// of the layer, delivered after it); the surface on the path `copy` (the path `compose` needs
-    /// the pass of a shader: `gpu.path_blocked`); the output a live texture of this device with the
+    /// of the layer, delivered after it); an output given on the path `copy` and none on the path
+    /// `compose`, the other way refused (`gpu.invalid_description`); the surface on the path `copy`
+    /// (the path `compose`, without an output, is not yet written: `gpu.path_blocked`); the output
+    /// a live texture of this device with the
     /// use of copy source, the format of the layer (`gpu.usage_mismatch`) and the size of the image
     /// (`gpu.out_of_bounds`); one image per batch (`gpu.invalid_description`). A time `at` is
     /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
@@ -1904,7 +1906,7 @@ impl NativeBatch {
         &mut self,
         device: &BridgeDevice,
         surface: &mut BridgeSurface,
-        output: NativeSlot,
+        output: Option<NativeSlot>,
         mut image: SurfaceImage,
         at: Option<f64>,
     ) -> Result<(), BridgeError> {
@@ -1918,9 +1920,13 @@ impl NativeBatch {
                 return Err(BridgeError::StaleHandle);
             }
             let desc = surface.desc();
-            if desc.final_copy != FinalCopy::Copy {
-                return Err(BridgeError::PathBlocked);
-            }
+            let output = match (desc.final_copy, output) {
+                (FinalCopy::Copy, Some(output)) => output,
+                (FinalCopy::Compose, None) => return Err(BridgeError::PathBlocked),
+                (FinalCopy::Copy, None) | (FinalCopy::Compose, Some(_)) => {
+                    return Err(BridgeError::InvalidDescription);
+                }
+            };
             if self.parts.presenting.is_some() {
                 return Err(BridgeError::InvalidDescription);
             }
