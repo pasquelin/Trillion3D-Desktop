@@ -80,13 +80,10 @@ impl RowItem {
     }
 }
 
-/// The keys to write to a row the session plays that shows `shown`, the keys it is to hold being
-/// `wanted` (none while a capture of a shortcut waits): none to write when it shows them already;
-/// then shown.
-fn keys_to_write<K: Clone + PartialEq>(
-    shown: &mut Option<K>,
-    wanted: Option<K>,
-) -> Option<Option<K>> {
+/// What to write to a row that shows `shown` so that it shows `wanted` (the keys a row the session
+/// plays is to hold, none while a capture of a shortcut waits; whether a row is active): none to
+/// write when it shows it already; then shown.
+fn to_write<T: Clone + PartialEq>(shown: &mut T, wanted: T) -> Option<T> {
     (*shown != wanted).then(|| {
         shown.clone_from(&wanted);
         wanted
@@ -543,7 +540,7 @@ impl SystemMenu {
                 .holding
                 .then(|| held_accelerator(line, shortcuts))
                 .flatten();
-            if let Some(write) = keys_to_write(shown, keys)
+            if let Some(write) = to_write(shown, keys)
                 && let Err(error) = item.hold(write)
             {
                 eprintln!("p2-apercu: a shortcut of the bar of menus: {error}");
@@ -558,7 +555,7 @@ impl SystemMenu {
     /// changed: only the rows that show otherwise are written, none asked to the system.
     pub(crate) fn follow(&mut self, editor: &Editor, shortcuts: &Shortcuts, recent: &[usize]) {
         for (line, item, shown) in &mut self.live {
-            if let Some(on) = enabled_to_write(shown, has_work(line, editor)) {
+            if let Some(on) = to_write(shown, has_work(line, editor)) {
                 item.enable(on);
             }
         }
@@ -597,15 +594,6 @@ impl SystemMenu {
             forget_clicked(ticks.map(|(line, _, shown)| (line.row, shown)), clicked.row);
         }
     }
-}
-
-/// Whether a row shown active (`shown`) is to be written so that it shows `now`: the state to
-/// write, then shown; none when it shows it already.
-fn enabled_to_write(shown: &mut bool, now: bool) -> Option<bool> {
-    (*shown != now).then(|| {
-        *shown = now;
-        now
-    })
 }
 
 /// Forgets the tick shown of each of `ticks` (its row, what it shows) that is the row `clicked`.
@@ -1144,15 +1132,15 @@ mod tests {
     fn a_row_of_the_bar_holds_no_key_while_a_capture_waits() {
         let keys = Some('i');
         let mut shown = keys;
-        assert_eq!(keys_to_write(&mut shown, keys), None, "shown already");
+        assert_eq!(to_write(&mut shown, keys), None, "shown already");
         // While the capture waits, the row is to hold none.
-        assert_eq!(keys_to_write(&mut shown, None), Some(None), "it waits");
-        assert_eq!(keys_to_write(&mut shown, None), None);
+        assert_eq!(to_write(&mut shown, None), Some(None), "it waits");
+        assert_eq!(to_write(&mut shown, None), None);
         // Given another while the capture waits: shown once it ends.
         let given = Some('u');
-        assert_eq!(keys_to_write(&mut shown, given), Some(given), "it ended");
-        assert_eq!(keys_to_write(&mut shown, given), None);
-        assert_eq!(keys_to_write(&mut shown, None), Some(None), "emptied");
+        assert_eq!(to_write(&mut shown, given), Some(given), "it ended");
+        assert_eq!(to_write(&mut shown, given), None);
+        assert_eq!(to_write(&mut shown, None), Some(None), "emptied");
     }
 
     /// The rows the session does not play keep the keys the table writes beside them with
@@ -1360,21 +1348,15 @@ mod tests {
         let mut shown = has_work(&undo, &editor);
         assert!(!shown, "nothing to undo");
         for _ in 0..10 {
-            assert_eq!(enabled_to_write(&mut shown, has_work(&undo, &editor)), None);
+            assert_eq!(to_write(&mut shown, has_work(&undo, &editor)), None);
         }
         let entity = t3dd_ecs::EntityHandle::DANGLING;
         editor
             .history
             .record(crate::history::Edit::Shown(entity, false));
-        assert_eq!(
-            enabled_to_write(&mut shown, has_work(&undo, &editor)),
-            Some(true)
-        );
+        assert_eq!(to_write(&mut shown, has_work(&undo, &editor)), Some(true));
         editor.history.set_in_front(false);
-        assert_eq!(
-            enabled_to_write(&mut shown, has_work(&undo, &editor)),
-            Some(false)
-        );
+        assert_eq!(to_write(&mut shown, has_work(&undo, &editor)), Some(false));
         editor.history.set_in_front(true);
         assert!(
             !has_work(&frame, &editor) && !has_work(&hide, &editor),

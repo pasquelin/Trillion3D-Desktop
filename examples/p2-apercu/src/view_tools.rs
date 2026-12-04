@@ -230,6 +230,9 @@ const OBJECTS: [Label; 13] = [
 const MODES: [Label; 3] = [Label::ModeSelect, Label::ModeTerrain, Label::ModePlants];
 /// How what is moved lies on a surface.
 const SURFACES: [Label; 2] = [Label::Oriented, Label::SurfaceFlat];
+/// The line the list of [`SURFACES`] shows: the first, the list greyed while nothing moved lies on
+/// a surface.
+const SURFACE_SHOWN: usize = 0;
 /// The count of the views of the engine in each of its families, family after family in the order
 /// of its table (their words: [`Label::EngineViewFamily`], [`Label::EngineView`]).
 const VIEW_FAMILIES: [usize; ENGINE_VIEW_FAMILY_COUNT] = [1, 9, 4, 11, 6, 12, 4, 9, 8, 12, 7];
@@ -381,12 +384,11 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
     })
 }
 
-/// What the lists chose.
+/// What the lists chose (the list of the surface, greyed, chooses nothing: [`SURFACE_SHOWN`]).
 #[derive(Debug, Clone, Copy)]
 struct Chosen {
     mode: usize,
     numbers: [usize; NUMBER_LISTS],
-    surface: usize,
 }
 
 impl Chosen {
@@ -471,14 +473,14 @@ impl<'a> Lines<'a> {
             surfaces: std::array::from_fn(|index| {
                 line(
                     SURFACES[index].text(language),
-                    tick(index, chosen.surface),
+                    tick(index, SURFACE_SHOWN),
                     false,
                 )
             }),
             numbers,
             shown: (
                 word(&MODES, chosen.mode),
-                word(&SURFACES, chosen.surface),
+                word(&SURFACES, SURFACE_SHOWN),
                 std::array::from_fn(shown_number),
             ),
             views: view_families(&words.views, language),
@@ -649,11 +651,7 @@ impl ViewTools {
                 Toolbar::new(ROW_ITEMS, ToolHost::Bar, Lay::Row),
             ],
             words: Words::new(),
-            chosen: Chosen {
-                mode: 0,
-                numbers,
-                surface: 0,
-            },
+            chosen: Chosen { mode: 0, numbers },
             speed_word: SpeedWord::default(),
             frames: [None; 2],
             keep: ROW_ITEMS - ENDING,
@@ -1030,11 +1028,11 @@ impl ViewTools {
             "views" => (Bar::Column, views(chosen)),
             "mode" => (Bar::Row, MODE),
             "surface" => (Bar::Row, SURFACE),
-            "speed" => (Bar::Row, NUMBERS[0]),
-            "field" => (Bar::Row, NUMBERS[1]),
-            "grid" => (Bar::Row, NUMBERS[2]),
-            "angle" => (Bar::Row, NUMBERS[3]),
-            "scale" => (Bar::Row, NUMBERS[4]),
+            "speed" => (Bar::Row, SPEED),
+            "field" => (Bar::Row, NUMBERS[FIELD_LIST]),
+            "grid" => (Bar::Row, NUMBERS[GRID_LIST]),
+            "angle" => (Bar::Row, NUMBERS[UNUSED_LISTS[0]]),
+            "scale" => (Bar::Row, NUMBERS[UNUSED_LISTS[1]]),
             _ => return None,
         })
     }
