@@ -7373,7 +7373,7 @@ de `t3dd_gpu`), portée par `gpu.md` amendement 17 ligne 6 en brouillon : les li
 sans étage « après » d'une soumission à une autre sur la même file (`gpu.md` amendement 17 lignes 4 et 6, `vulkan-L1`
 et `vulkan-L2`).
 
-**Amendement 19 (2026-12-04, BROUILLON, écrit par l'architecte ; validé par : )** : ce que `core.md` amendement 28 point 3 (b) change aux renvois de ce design ; validé avec lui. Le statut et le bloc « Validation » ne changent pas.
+**Amendement 19 (2026-12-04, écrit par l'architecte ; validé par : DEC-233, avec `core.md` amendement 28, le 2026-12-04)** : ce que `core.md` amendement 28 point 3 (b) change aux renvois de ce design ; validé avec lui. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
