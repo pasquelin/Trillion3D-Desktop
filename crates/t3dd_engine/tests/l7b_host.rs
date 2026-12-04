@@ -827,3 +827,63 @@ fn frame_status_answers_through_the_host_registry() {
         "{status}"
     );
 }
+
+/// The settings of the module of the tests whose threads may take a time to end, given in
+/// microseconds.
+#[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+#[reflect(name = "waiter.settings", version = 1, default)]
+#[settings(domain = "waiter", group = none)]
+pub struct WaiterSettings {
+    /// How long the threads of the module may take to end after its stop, in the wrong unit.
+    #[reflect(range(1..=600_000), unit = "us")]
+    #[setting(default = 1_000, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author, takes_effect = next_boundary)]
+    pub wait_us: u32,
+}
+
+/// A module of the tests that names a time of the end of its threads not in milliseconds.
+struct Waiter;
+
+impl ModuleDefinition for Waiter {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.settings(WaiterSettings::DECL);
+        declared.stop_wait("waiter.wait_us");
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Watcher.prepare(context)
+    }
+}
+
+/// The module that names a time of the end not in milliseconds.
+static WAITER: PresentModule = PresentModule {
+    name: ModuleName("waiter"),
+    module: &Waiter,
+    ..WATCHER
+};
+
+/// The modules of a program of the tests whose module names a time not in milliseconds.
+static WAITER_LIST: [&PresentModule; 1] = [&WAITER];
+
+/// The time of the end of the threads of a module is a setting in milliseconds: one in another
+/// unit is refused at the freeze, the module and the setting named.
+#[test]
+fn a_stop_wait_not_in_milliseconds_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let refused = builder(&project, &[])
+        .modules(&WAITER_LIST, &DIRECTORY, BuildMark(""))
+        .start()
+        .err()
+        .unwrap_or_else(|| panic!("a time of the end not in milliseconds is refused"));
+    assert_eq!(refused.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
+    let said = t3dd_engine::error_text(&refused);
+    for name in ["waiter", "waiter.wait_us"] {
+        assert!(said.contains(name), "{said} names {name}");
+    }
+}

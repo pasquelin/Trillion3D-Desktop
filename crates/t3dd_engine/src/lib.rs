@@ -10,6 +10,14 @@
 //! ([`RunningHost::serve_without_track`]), and gives its server what it serves with
 //! ([`ServedBy`]): the facade links no server of MCP, which never enters a game.
 //!
+//! A host that runs a conductor — a game, an editor, `p1-simulation` — is started by
+//! [`EngineBuilder`]: the same start, its modules declared before the freeze, then the conductor
+//! attached, the modules prepared and the main track added with the graphs of generation 1;
+//! [`Engine::run`] runs the conductor on the calling thread until a stop is asked
+//! (`engine.stop`), and [`Engine::stop`] stops the host in order. Every host serves the commands
+//! of the foundation (`journal.*`, `memory.*`, `error.list`, `name.*`, `engine.info`,
+//! `engine.stop`, `profiling.status`).
+//!
 //! - [`settings`]: the two sets the facade declares, `EngineCoreSettings` (the crates of layer
 //!   0 and the engine) and `CommandCoreSettings` (`t3dd_command`), the sets it inscribes as
 //!   their crates declare them, the values it puts in force, and the reader of the boundary.
