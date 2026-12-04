@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::SegQueue;
-use t3dd_gpu::{EXTENT_AXES, GpuError, NativeSlot, TextureFormat, TextureUsage};
+use t3dd_gpu::{BufferUsage, EXTENT_AXES, GpuError, NativeSlot, TextureFormat, TextureUsage};
 use t3dd_metal_bridge as bridge;
 
 /// What a cell of the table holds.
@@ -22,6 +22,8 @@ pub(crate) enum Native {
     Buffer {
         /// Its slot in the boundary.
         slot: bridge::NativeSlot,
+        /// Its bytes and the uses it was made with.
+        shape: BufferShape,
     },
     /// A 2D texture of one level, one layer and one sample.
     Texture {
@@ -50,7 +52,19 @@ pub(crate) enum Native {
     Ring {
         /// The ring.
         ring: Arc<bridge::UploadRing>,
+        /// The bytes of its buffer and the uses it was made with.
+        shape: BufferShape,
     },
+}
+
+/// The bytes of a buffer and the uses it was made with, which an encoding checks a copy by
+/// before the boundary is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BufferShape {
+    /// Its bytes.
+    pub(crate) bytes: u64,
+    /// The uses it was made with.
+    pub(crate) usage: BufferUsage,
 }
 
 impl Native {
@@ -58,8 +72,10 @@ impl Native {
     /// the service point gives back through its placer.
     pub(crate) fn bridge_slot(&self) -> Option<bridge::NativeSlot> {
         match self {
-            Self::Buffer { slot } | Self::Texture { slot, .. } | Self::View { slot } => Some(*slot),
-            Self::Ring { ring } => Some(ring.slot()),
+            Self::Buffer { slot, .. } | Self::Texture { slot, .. } | Self::View { slot } => {
+                Some(*slot)
+            }
+            Self::Ring { ring, .. } => Some(ring.slot()),
             Self::Heap { .. } => None,
         }
     }

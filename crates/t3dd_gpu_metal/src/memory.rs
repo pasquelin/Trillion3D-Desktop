@@ -15,7 +15,7 @@ use t3dd_gpu::{
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, refusal};
-use crate::table::{Found, Native, widen};
+use crate::table::{BufferShape, Found, Native, widen};
 
 /// Fixed (structure): the reason a path the boundary does not carry yet is refused with.
 const LATER_LOT: &str = "not carried by the boundary of Metal yet";
@@ -382,6 +382,10 @@ impl MetalDevice {
                     .map_err(refused)?;
                 Ok(Native::Ring {
                     ring: Arc::new(ring),
+                    shape: BufferShape {
+                        bytes: desc.bytes,
+                        usage: desc.usage,
+                    },
                 })
             }
             CreateRequest::Buffer { desc, at, .. } => {
@@ -394,7 +398,13 @@ impl MetalDevice {
                         })?
                     }
                 };
-                Ok(Native::Buffer { slot })
+                Ok(Native::Buffer {
+                    slot,
+                    shape: BufferShape {
+                        bytes: desc.bytes,
+                        usage: desc.usage,
+                    },
+                })
             }
             CreateRequest::Texture { desc, at } => {
                 let native = texture_of(desc)?;
@@ -420,7 +430,7 @@ impl MetalDevice {
             } => {
                 let held = self.objects.live(resource, "the resource of a view")?;
                 let named = match (desc.resource, held.as_deref()) {
-                    (ViewResource::Buffer(_), Some(Native::Buffer { slot }))
+                    (ViewResource::Buffer(_), Some(Native::Buffer { slot, .. }))
                     | (ViewResource::Texture(_), Some(Native::Texture { slot, .. })) => *slot,
                     _ => {
                         return Err(GpuError::UsageMismatch {
@@ -466,7 +476,7 @@ impl ObjectBackend for MetalDevice {
             Ok(native) => {
                 // The first upload ring of the device is the one its slices come from; a later
                 // one waits for `switch_upload_ring`.
-                if let Native::Ring { ring } = &native
+                if let Native::Ring { ring, .. } = &native
                     && self.upload.load().is_none()
                 {
                     self.upload.store(Some(Arc::clone(ring)));
@@ -669,7 +679,7 @@ impl ObjectBackend for MetalDevice {
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         let held = self.objects.live(ring, "an upload ring")?;
-        let Some(Native::Ring { ring }) = held.as_deref() else {
+        let Some(Native::Ring { ring, .. }) = held.as_deref() else {
             return Err(GpuError::UsageMismatch {
                 what: "a buffer without the mark of the upload ring",
             });

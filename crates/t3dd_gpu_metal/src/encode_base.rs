@@ -14,15 +14,15 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    BatchKind, BatchList, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError, HandleTable,
-    HandleWord, KeptBatch, KeptStale, LoadAction, NativeBatch, NativeQueue, NativeWait, Opcode,
-    PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend,
-    SyncCut, TextureFormat, TextureUsage, WaitOutcome, read_cuts,
+    BatchKind, BatchList, BufferUsage, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
+    HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, NativeBatch, NativeQueue,
+    NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason, SlotRead,
+    StageMask, SubmitBackend, SyncCut, TextureFormat, TextureUsage, WaitOutcome, read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, refusal};
-use crate::table::{Found, Native, widen};
+use crate::table::{BufferShape, Found, Native, widen};
 
 /// Fixed (structure): the reason a command the boundary does not encode yet is skipped with.
 const LATER_LOT: &str = "not carried by the boundary of Metal yet";
@@ -292,6 +292,22 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
     (reason, refusal(error))
 }
 
+/// A copy of rows of a buffer of `source` uses into `target`, refused unless the buffer may be
+/// read by a copy and the texture written by one, and the texture is of colour.
+fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
+    let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
+    if !source.contains(BufferUsage::COPY_SOURCE) {
+        return refused("a copy from a resource without copy_source");
+    }
+    if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
+        return refused("a copy into a resource without copy_destination");
+    }
+    if target.format == TextureFormat::Depth32Float {
+        return refused("a copy of rows into a texture of a depth format");
+    }
+    Ok(())
+}
+
 /// The refusal of a path the boundary does not carry yet.
 const fn blocked(capability: &'static str) -> GpuError {
     GpuError::PathBlocked {
@@ -370,15 +386,15 @@ impl MetalDevice {
         }
     }
 
-    /// The slot of the buffer a handle word names.
+    /// The buffer a handle word names: its slot, its bytes and its uses.
     fn buffer(
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<bridge::NativeSlot, Skip> {
+    ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
         match self.named(handles, word)?.as_deref() {
-            Some(Native::Buffer { slot }) => Ok(*slot),
-            Some(Native::Ring { ring }) => Ok(ring.slot()),
+            Some(Native::Buffer { slot, shape }) => Ok((*slot, *shape)),
+            Some(Native::Ring { ring, shape }) => Ok((ring.slot(), *shape)),
             _ => Err((
                 SkipReason::Faulty,
                 GpuError::UsageMismatch {
@@ -488,7 +504,7 @@ impl MetalDevice {
             ReadKind::Buffer => {
                 let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
                 bridge::ReadSource::Buffer {
-                    buffer: self.buffer(handles, buffer)?,
+                    buffer: self.buffer(handles, buffer)?.0,
                     offset,
                     bytes,
                 }
@@ -553,9 +569,9 @@ impl MetalDevice {
                 let to = words.handle().ok_or(OUTSIDE)?;
                 let to_offset = words.wide();
                 let copy = bridge::BufferCopy {
-                    source: self.buffer(handles, from)?,
+                    source: self.buffer(handles, from)?.0,
                     source_offset: offset,
-                    destination: self.buffer(handles, to)?,
+                    destination: self.buffer(handles, to)?.0,
                     destination_offset: to_offset,
                     bytes,
                 };
@@ -571,26 +587,35 @@ impl MetalDevice {
                 let extent = [words.word(), words.word()];
                 let destination = self.texture(handles, texture)?;
                 // Before what the boundary does not carry yet: the region inside the texture,
-                // of its one level and its one layer, and the rows read inside the range the
-                // tape declares, each as long as a row of the region, the last one tight.
+                // of its one level and its one layer, then the buffer of the rows found and the
+                // range the tape declares inside it, the rows read inside that range, each as
+                // long as a row of the region, the last one tight, then the uses of both and a
+                // texture of colour.
                 let [level, layer, x, y] = place;
                 let fits = |start: u32, axis: usize| {
                     u64::from(start) + u64::from(extent[axis])
                         <= u64::from(destination.extent[axis])
                 };
+                if !(level == 0 && layer == 0 && fits(x, 0) && fits(y, 1)) {
+                    return Err(OUTSIDE);
+                }
+                let (source, shape) = self.buffer(handles, rows)?;
                 let row = u64::from(extent[0]) * destination.format.texel_bytes();
                 let needed = u64::from(extent[1].saturating_sub(1))
                     .saturating_mul(u64::from(row_bytes))
                     .saturating_add(row);
-                let inside = level == 0 && layer == 0 && fits(x, 0) && fits(y, 1);
-                if !inside || u64::from(row_bytes) < row || bytes < needed {
+                let in_buffer = offset
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= shape.bytes);
+                if !in_buffer || u64::from(row_bytes) < row || bytes < needed {
                     return Err(OUTSIDE);
                 }
+                copy_uses(shape.usage, destination)?;
                 if place != [0; PLACE_FIELDS] || extent != destination.extent {
                     return Err(later("copy_texture_region"));
                 }
                 let copy = bridge::BufferToTexture {
-                    source: self.buffer(handles, rows)?,
+                    source,
                     source_offset: offset,
                     bytes_per_row: u64::from(row_bytes),
                     destination: destination.slot,

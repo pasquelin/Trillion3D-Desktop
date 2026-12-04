@@ -24,7 +24,7 @@ use t3dd_gpu::{
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, SLICE_US_UNTIL_DECLARED};
-use crate::table::{Found, Native};
+use crate::table::{BufferShape, Found, Native};
 
 /// How long a step waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -420,43 +420,70 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
 fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
     let mut card = Card::open();
     let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
+    let unwritable = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    let depth = card.texture(
+        TextureFormat::Depth32Float,
+        TextureUsage::COPY_DESTINATION.with(TextureUsage::RENDER_TARGET),
+    );
     let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
     card.settle();
-    // A part of the texture, which the boundary does not copy yet, from a range one byte short
-    // of its last row: the range is the fault.
+    // A part of a texture, which the boundary does not copy yet: everything the layer checks
+    // first is a fault, not a path blocked.
     let part = [EXTENT[0] / 2, EXTENT[1] / 2];
     let row = u64::from(part[0]) * TextureFormat::Rgba8Unorm.texel_bytes();
     let needed = u64::from(part[1] - 1) * u64::from(ROW_BYTES) + row;
-    let copy = TextureCopy::BufferToTexture {
-        from: BufferTexels {
-            range: BufferRange {
-                buffer: BufferRef::Buffer(rows),
-                offset: 0,
-                bytes: needed - 1,
+    let skip_of = |buffer: BufferId, offset: u64, bytes: u64, into: TextureId| {
+        let copy = TextureCopy::BufferToTexture {
+            from: BufferTexels {
+                range: BufferRange {
+                    buffer: BufferRef::Buffer(buffer),
+                    offset,
+                    bytes,
+                },
+                row_bytes: ROW_BYTES,
             },
-            row_bytes: ROW_BYTES,
-        },
-        to: corner(texture),
-        extent: part,
+            to: corner(into),
+            extent: part,
+        };
+        let mut pass = card
+            .device
+            .begin_copy(&header(2))
+            .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+        pass.copy_texture(&copy);
+        let tape = pass
+            .finish()
+            .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+        let report = metal(&card.device).encode_report(
+            &[&tape],
+            &card.device.handles(),
+            card.device.queues().native(QueueRole::Main),
+        );
+        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        // The pool of the batch thrown away back to its reservoir for the next copy.
+        metal(&card.device).service();
+        report.first_skip
     };
-    let mut pass = card
-        .device
-        .begin_copy(&header(2))
-        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-    pass.copy_texture(&copy);
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
-    let report = metal(&card.device).encode_report(
-        &[&tape],
-        &card.device.handles(),
-        card.device.queues().native(QueueRole::Main),
-    );
-    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+    // A range one byte short of its last row.
+    let short = skip_of(rows, 0, needed - 1, texture);
     assert!(
-        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
-        "{report:?}"
+        matches!(short, Some(GpuError::OutOfBounds { .. })),
+        "{short:?}"
     );
+    // A range long enough that ends past its buffer.
+    let past = skip_of(rows, BUFFER_BYTES - needed + 1, needed, texture);
+    assert!(
+        matches!(past, Some(GpuError::OutOfBounds { .. })),
+        "{past:?}"
+    );
+    // A buffer a copy may not read, a texture a copy may not write, a texture of depth.
+    for (buffer, into) in [(unreadable, texture), (rows, unwritable), (rows, depth)] {
+        let refused = skip_of(buffer, 0, needed, into);
+        assert!(
+            matches!(refused, Some(GpuError::UsageMismatch { .. })),
+            "{refused:?}"
+        );
+    }
 }
 
 #[test]
@@ -713,9 +740,16 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     let Some(rank) = metal.objects.reserve() else {
         panic!("a cell is free");
     };
-    let stale = metal
-        .objects
-        .fill(rank, Native::Buffer { slot: given_back });
+    let stale = metal.objects.fill(
+        rank,
+        Native::Buffer {
+            slot: given_back,
+            shape: BufferShape {
+                bytes: BUFFER_BYTES,
+                usage: BufferUsage::COPY_SOURCE,
+            },
+        },
+    );
     assert_eq!(metal.objects.mark_retiring(stale), Ok(()));
     metal.objects.end_marking(stale, true);
     assert_eq!(metal.release(stale), Ok(Released::Gone));
