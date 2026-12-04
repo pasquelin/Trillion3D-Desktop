@@ -154,11 +154,13 @@ yet).
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
 itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
-the bookmarks): no other command plays it. A key of the view plays only while the document has the
-hand: a press in the view, its bars or the band of the tabs gives it to the document, one in the
-body of a panel to that panel, and a button of a rail, of the header or of the status bar leaves
-it where it was; Delete, F and H play from the tree of the scene too; a key of the whole editor
-(Cmd+Z, Cmd+, …) plays wherever the hand is.
+the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
+last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
+from every panel of the scene (the tree, the details, the log…), never from the content browser
+nor the library, which keep them; the letters of the tools, the flight and the keys of the swarm
+play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
+band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
+of the header or of the status bar leaves it where it was.
 | `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |

@@ -651,6 +651,8 @@ struct Running {
     hand: Hand,
     /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
     flight: Flight,
+    /// Another document came in front since the last boundary: the rows of the menus follow.
+    front_moved: bool,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
@@ -973,12 +975,12 @@ impl Running {
     }
 
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
-    /// does nothing while the scene is not shown, one that acts on what is chosen nothing either
-    /// while nothing is chosen ([`Action::key_heard`]), and neither plays while the zone that has
-    /// the hand is not theirs ([`Hand::hears`]).
+    /// does nothing while the scene is not in front, one that acts on what is chosen nothing either
+    /// while nothing is chosen ([`Action::key_heard`], the rule its row and its button read too),
+    /// and neither plays while the zone that has the hand is not theirs ([`Hand::hears`]).
     fn call_key(&mut self, action: Action) {
-        let scene_shown = self.inputs.documents.scene_shown();
-        if action.key_heard(scene_shown, self.session.editor.chosen.is_some())
+        let editor = &self.session.editor;
+        if action.key_heard(editor.history.in_front(), editor.chosen.is_some())
             && self.hand.hears(action)
         {
             self.call(action, Source::Key);
@@ -988,14 +990,7 @@ impl Running {
     /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
     /// none for a button of a rail, of the header or of the status bar, which leaves it.
     fn take_hand(&mut self, at: (f64, f64)) {
-        let pressed = match self.apart {
-            Some(panel) => Pressed::Panel(Some(panel)),
-            None if self.zones.document.contains(at.0, at.1) => Pressed::Document,
-            None => match self.zones.zone_at(at) {
-                Some(zone) => Pressed::Panel(self.session.editor.open_in(zone)),
-                None => Pressed::Bar,
-            },
-        };
+        let pressed = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at);
         self.hand = self.hand.after_press(pressed);
     }
 
@@ -1605,9 +1600,8 @@ impl Running {
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.shown_by_panels();
         self.fly();
-        // Undo and Redo act on the document in front: the scene, or none (charte §5.6).
-        let scene_shown = self.inputs.documents.scene_shown();
-        let front_changed = self.session.editor.history.set_in_front(scene_shown);
+        // Another document came in front since: the rows of the menus follow it.
+        let front_changed = std::mem::take(&mut self.front_moved);
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
@@ -2001,7 +1995,16 @@ impl Running {
         if ask == crate::documents::DocumentAsk::Changed {
             self.layer_stale = true;
             self.woken = true;
+            self.sync_front();
         }
+    }
+
+    /// Tells the session whether the scene is the document in front, the moment the tabs change:
+    /// the one fact the keys, the rows of the menus, the buttons of the view and the commands read
+    /// (`History::in_front`); the menus follow it at the next boundary.
+    fn sync_front(&mut self) {
+        let scene_shown = self.inputs.documents.scene_shown();
+        self.front_moved |= self.session.editor.history.set_in_front(scene_shown);
     }
 
     /// The choices of the list of place `place`, their count, and the one chosen.
@@ -3768,6 +3771,7 @@ impl Running {
         // File › Recent documents: the document of the row opens again.
         if let Some(document) = sysmenu::recent_of(event) {
             self.inputs.documents.open_document(document);
+            self.sync_front();
             self.layer_stale = true;
             self.woken = true;
             return;
@@ -5777,6 +5781,7 @@ impl App {
             camera_moved: false,
             hand: Hand::View,
             flight: Flight::default(),
+            front_moved: false,
             making: None,
             rate_hz,
             period_ms,
@@ -8699,6 +8704,25 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Pl
     }
 }
 
+/// Where a press at `at` lands, as the hand reads it (`hand.rs`): in the window of its own of the
+/// panel `apart`, that panel; in the document, the document; in the zone of a panel, the panel
+/// `editor` has open there; elsewhere (a rail, the header, the status bar), a bar.
+fn pressed_for_hand(
+    zones: &Zones,
+    editor: &crate::session::Editor,
+    apart: Option<PanelId>,
+    at: (f64, f64),
+) -> Pressed {
+    match apart {
+        Some(panel) => Pressed::Panel(Some(panel)),
+        None if zones.document.contains(at.0, at.1) => Pressed::Document,
+        None => match zones.zone_at(at) {
+            Some(zone) => Pressed::Panel(editor.open_in(zone)),
+            None => Pressed::Bar,
+        },
+    }
+}
+
 /// The part of the frame a press at `at` gives the focus to: that of the panel pressed in, none in
 /// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
 /// stays.
@@ -8830,6 +8854,7 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
                 running.inputs.documents.open_document(document);
+                running.sync_front();
                 running.layer_stale = true;
             }
         }
@@ -10672,6 +10697,40 @@ mod tests {
         );
         assert_eq!(pressed_part(&zones, middle(zones.view)), Some(None));
         assert_eq!(pressed_part(&zones, middle(zones.right_rail)), None);
+    }
+
+    /// After a press in the body of the details, Delete still removes the actor chosen; after one
+    /// in the content browser, it does not; a press in the view gives the view the hand back with
+    /// all its keys; a button of a rail or of the status bar changes nothing.
+    #[test]
+    fn delete_plays_after_a_press_in_the_details_and_not_after_one_in_the_content_browser() {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::OPENING);
+        let middle = |rect: crate::ui::Rect| middle_of(rect.control());
+        let in_zone = |panel: PanelId| {
+            let zone = editor.layout.zone(panel);
+            let Some(rect) = zones.of(zone) else {
+                panic!("{panel:?} shown at the opening");
+            };
+            assert_eq!(editor.open_in(zone), Some(panel));
+            middle(rect)
+        };
+        let press = |hand: Hand, at| hand.after_press(pressed_for_hand(&zones, &editor, None, at));
+        let details = press(Hand::View, in_zone(PanelId::Properties));
+        assert!(details.hears(Action::Remove), "Delete from the details");
+        assert!(!details.hears(Action::ToolMove), "G is the view's");
+        let browser = press(Hand::View, in_zone(PanelId::Files));
+        assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
+        assert_eq!(press(browser, middle(zones.view)), Hand::View);
+        for bar in [zones.right_rail, zones.status, zones.header] {
+            assert_eq!(press(Hand::View, middle(bar)), Hand::View, "a bar keeps it");
+        }
+        let apart = pressed_for_hand(&zones, &editor, Some(PanelId::Properties), (0.0, 0.0));
+        assert!(
+            Hand::View.after_press(apart).hears(Action::Remove),
+            "detached"
+        );
     }
 
     #[test]

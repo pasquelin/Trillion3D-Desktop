@@ -1,13 +1,21 @@
-//! Who has the hand: where the keys that are no field's go (`docs/specs/editeur.md` §18.5: after a
-//! press, what can take the keys and lies under the pointer, nearest first, has them). A press in
-//! the document (the view, its bars, the band of its tabs) gives the hand to the document in front:
-//! the keys of the view play there while the scene is in front. A press in the tree of the scene
-//! gives it to the tree; one in the body of any other panel, to that panel, where no key of the
-//! view plays. A press on a button that takes no key (a rail, the header, the status bar) leaves
-//! the hand where it was, as a bar of tools of an application of the desktop does: the view keeps
-//! its keys, and no click in it is needed again, which would change what is chosen. A key that
-//! acts on what is chosen (remove it, frame it, hide it) plays from the tree too, which lists what
-//! the view shows; a key of the whole editor plays wherever the hand is.
+//! Who has the hand: where the keys that are no field's go (`docs/specs/editeur.md` §18.5,
+//! §18.19). A key a field taking typing does not take goes up to the editor of the scene, which
+//! holds three sorts of keys:
+//!
+//! - those that act on what is chosen in the scene (remove it, hide it, frame it, choose nothing)
+//!   play while the hand is in the view, in the tree of the scene, or in any other panel of the
+//!   editor of the scene (the details, the log, the history, the things to place…), in its zone or
+//!   in a window of its own;
+//! - the panels of content (the content browser, the library) keep these keys for themselves, even
+//!   while nothing is chosen in them, so that no actor is removed from there by the way;
+//! - those of the view alone (the letters of the tools, the flight of the camera, the keys of the
+//!   swarm) play only while the view has the hand.
+//!
+//! A key of the whole editor (undo and redo on the document in front, the settings) plays wherever
+//! the hand is. A press in the document (the view, its bars, the band of its tabs) gives the hand
+//! to the document in front; one in a panel, to that panel. A press on a button that takes no key
+//! (a rail, the header, the status bar) leaves the hand where it was: the view keeps even its
+//! letters of tools, and no click in it is needed again, which would change what is chosen.
 
 use crate::command::{Action, KeyContext};
 use crate::session::PanelId;
@@ -16,12 +24,13 @@ use crate::session::PanelId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hand {
     /// The document in front, the 3D view when it is the scene: it has the hand at the opening,
-    /// as the editor opens on it.
+    /// as the editor opens on it. Every key of the scene plays.
     View,
-    /// The tree of the scene, in its zone or in a window of its own.
-    SceneTree,
-    /// Another panel.
-    Elsewhere,
+    /// A panel of the editor of the scene, the tree among them: the keys that act on what is
+    /// chosen play, not those of the view alone.
+    ScenePanel,
+    /// A panel of content (the content browser, the library): no key of the scene plays.
+    ContentPanel,
 }
 
 /// Where a press lands, as the hand reads it.
@@ -40,21 +49,20 @@ impl Hand {
     pub(crate) fn after_press(self, pressed: Pressed) -> Self {
         match pressed {
             Pressed::Document => Self::View,
-            Pressed::Panel(Some(PanelId::SceneTree)) => Self::SceneTree,
-            Pressed::Panel(_) => Self::Elsewhere,
+            Pressed::Panel(Some(PanelId::Files | PanelId::Library)) => Self::ContentPanel,
+            Pressed::Panel(_) => Self::ScenePanel,
             Pressed::Bar => self,
         }
     }
 
     /// Whether the key of `action` plays while it has the hand.
     pub(crate) fn hears(self, action: Action) -> bool {
+        if action.acts_on_chosen() {
+            return self != Self::ContentPanel;
+        }
         match action.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => match self {
-                Self::View => true,
-                Self::SceneTree => action.acts_on_chosen(),
-                Self::Elsewhere => false,
-            },
+            KeyContext::View => self == Self::View,
         }
     }
 }
@@ -63,40 +71,65 @@ impl Hand {
 mod tests {
     use super::*;
 
-    /// After a press in a panel, Delete, F, S and the other keys of the view play nothing; in the
-    /// tree, those on what is chosen play; in the view, all; the keys of the whole editor always.
+    /// What acts on what is chosen plays from the view and from every panel of the scene (the
+    /// details as the tree), never from the content browser nor the library; the keys of the view
+    /// alone only from the view; those of the whole editor from everywhere.
     #[test]
-    fn a_key_of_the_view_plays_only_where_the_hand_is() {
-        for action in [Action::Remove, Action::FrameChosen, Action::HideChosen] {
+    fn a_key_plays_where_its_sort_of_hand_is() {
+        let on_chosen = [
+            Action::Remove,
+            Action::FrameChosen,
+            Action::HideChosen,
+            Action::ChooseNone,
+        ];
+        for action in on_chosen {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(Hand::SceneTree.hears(action), "{action:?} from the tree");
-            assert!(!Hand::Elsewhere.hears(action), "{action:?} from a panel");
+            assert!(
+                Hand::ScenePanel.hears(action),
+                "{action:?} from the details"
+            );
+            assert!(
+                !Hand::ContentPanel.hears(action),
+                "{action:?} from the browser"
+            );
         }
         for action in [Action::ToolMove, Action::CameraBack, Action::TogglePause] {
             assert!(Hand::View.hears(action), "{action:?}");
-            assert!(!Hand::SceneTree.hears(action), "{action:?} from the tree");
-            assert!(!Hand::Elsewhere.hears(action), "{action:?} from a panel");
-        }
-        for hand in [Hand::View, Hand::SceneTree, Hand::Elsewhere] {
+            assert!(!Hand::ScenePanel.hears(action), "{action:?} from a panel");
             assert!(
-                hand.hears(Action::Undo) && hand.hears(Action::Quit),
+                !Hand::ContentPanel.hears(action),
+                "{action:?} from the browser"
+            );
+        }
+        for hand in [Hand::View, Hand::ScenePanel, Hand::ContentPanel] {
+            assert!(
+                hand.hears(Action::Undo) && hand.hears(Action::Settings(true)),
                 "{hand:?}"
             );
         }
     }
 
-    /// A press in the document gives the hand to it; in the tree of the scene (its zone or its
-    /// window of its own), to the tree; in the body of another panel, to that panel; a button of
-    /// a rail, of the header or of the status bar leaves it where it was, whichever had it.
+    /// A press in the document gives the hand to it; in the tree, the details or any other panel
+    /// of the scene (its zone or its window of its own), to a panel of the scene; in the content
+    /// browser or the library, to a panel of content; a button of a rail, of the header or of the
+    /// status bar leaves it where it was, whichever had it.
     #[test]
     fn a_press_gives_the_hand_to_the_zone_it_lands_in_and_a_button_of_a_bar_leaves_it() {
-        let tree = Pressed::Panel(Some(PanelId::SceneTree));
-        let details = Pressed::Panel(Some(PanelId::Properties));
-        for before in [Hand::View, Hand::SceneTree, Hand::Elsewhere] {
+        let panel = |panel| Pressed::Panel(Some(panel));
+        for before in [Hand::View, Hand::ScenePanel, Hand::ContentPanel] {
             assert_eq!(before.after_press(Pressed::Document), Hand::View);
-            assert_eq!(before.after_press(tree), Hand::SceneTree);
-            assert_eq!(before.after_press(details), Hand::Elsewhere);
-            assert_eq!(before.after_press(Pressed::Panel(None)), Hand::Elsewhere);
+            for scene in [PanelId::SceneTree, PanelId::Properties, PanelId::Log] {
+                assert_eq!(
+                    before.after_press(panel(scene)),
+                    Hand::ScenePanel,
+                    "{scene:?}"
+                );
+            }
+            for content in [PanelId::Files, PanelId::Library] {
+                let after = before.after_press(panel(content));
+                assert_eq!(after, Hand::ContentPanel, "{content:?}");
+            }
+            assert_eq!(before.after_press(Pressed::Panel(None)), Hand::ScenePanel);
             assert_eq!(before.after_press(Pressed::Bar), before, "a bar keeps it");
         }
     }

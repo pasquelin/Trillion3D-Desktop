@@ -45,11 +45,13 @@ impl Bar {
 }
 
 /// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
-/// one is, and the speed of the camera, in metres a second.
+/// one is, whether the scene is the document in front, and the speed of the camera, in metres a
+/// second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Held {
     pub(crate) moving: bool,
     pub(crate) chosen: Option<EntityHandle>,
+    pub(crate) in_front: bool,
     pub(crate) speed: f32,
 }
 
@@ -59,6 +61,7 @@ impl Held {
         Self {
             moving: editor.moving,
             chosen: editor.chosen,
+            in_front: editor.history.in_front(),
             speed: editor.camera.speed(),
         }
     }
@@ -987,18 +990,30 @@ impl ViewTools {
     /// What the intent `intent` of the bar `bar` asks, as `held` holds: a tool armed, a box
     /// added, what is chosen removed or framed, a line kept.
     fn chose(&mut self, bar: Bar, intent: ToolIntent, held: Held) -> ToolAsk {
+        // A tool of the column plays by the rule its key and its row of a menu play by (the scene
+        // in front, something chosen for what acts on it): one rule for the three.
+        let by_rule = |action: Action, rule: Action| {
+            if rule.key_heard(held.in_front, held.chosen.is_some()) {
+                ToolAsk::Play(action)
+            } else {
+                ToolAsk::None
+            }
+        };
+        let plain = |action| by_rule(action, action);
         match (bar, intent) {
             (Bar::Column, ToolIntent::Pressed(index)) => {
                 match (column(held.chosen.is_some()).get(index), held.chosen) {
-                    (Some(Slot::Choose), _) => ToolAsk::Play(Action::ToolSelect),
-                    (Some(Slot::Move), _) => ToolAsk::Play(Action::ToolMove),
-                    (Some(Slot::Delete), Some(_)) => ToolAsk::Play(Action::Remove),
-                    (Some(Slot::Frame), Some(entity)) => ToolAsk::Play(Action::Frame(entity)),
-                    (Some(Slot::Hide), Some(_)) => ToolAsk::Play(Action::HideChosen),
+                    (Some(Slot::Choose), _) => plain(Action::ToolSelect),
+                    (Some(Slot::Move), _) => plain(Action::ToolMove),
+                    (Some(Slot::Delete), _) => plain(Action::Remove),
+                    (Some(Slot::Frame), Some(entity)) => {
+                        by_rule(Action::Frame(entity), Action::FrameChosen)
+                    }
+                    (Some(Slot::Hide), _) => plain(Action::HideChosen),
                     _ => ToolAsk::None,
                 }
             }
-            (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => ToolAsk::Play(Action::CreateBox),
+            (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => plain(Action::CreateBox),
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
                 self.chosen.mode = line;
                 ToolAsk::None
@@ -1066,6 +1081,7 @@ mod tests {
     const BARE: Held = Held {
         moving: false,
         chosen: None,
+        in_front: true,
         speed: theme::CAMERA_SPEED as f32,
     };
 
@@ -1073,6 +1089,7 @@ mod tests {
     const CHOSEN: Held = Held {
         moving: false,
         chosen: Some(EntityHandle::DANGLING),
+        in_front: true,
         speed: theme::CAMERA_SPEED as f32,
     };
 
@@ -1283,6 +1300,15 @@ mod tests {
         );
         for slot in [Slot::Duplicate, Slot::Group, Slot::Isolate] {
             assert_eq!(press(&mut tools, at(slot)), ToolAsk::None, "{slot:?}");
+        }
+        // The scene not in front: no tool plays, as neither its key nor its row of a menu does.
+        let behind = Held {
+            in_front: false,
+            ..CHOSEN
+        };
+        for slot in [Slot::Delete, Slot::Frame, Slot::Hide, Slot::Move] {
+            let ask = tools.chose(Bar::Column, ToolIntent::Pressed(at(slot)), behind);
+            assert_eq!(ask, ToolAsk::None, "{slot:?} behind");
         }
         // Nothing chosen, the same places are other tools: none plays the commands of a choice.
         for index in 0..COLUMN_BARE.len() {

@@ -2853,42 +2853,47 @@ impl Action {
             | Self::FewerBoxes
             | Self::Remove
             | Self::FrameChosen
-            | Self::HideChosen => KeyContext::View,
+            | Self::HideChosen
+            | Self::CreateBox
+            | Self::ToggleMaximize => KeyContext::View,
             _ => KeyContext::Everywhere,
         }
     }
 
-    /// Whether it acts on what is chosen in the scene: removes it, frames it, hides it. Its key
-    /// plays from the tree of the scene too (`hand.rs`).
+    /// Whether it acts on what is chosen in the scene: removes it, frames it, hides it, chooses
+    /// nothing instead. Its key plays from every panel of the editor of the scene (`hand.rs`).
     pub(crate) fn acts_on_chosen(self) -> bool {
-        matches!(self, Self::Remove | Self::FrameChosen | Self::HideChosen)
+        matches!(
+            self,
+            Self::Remove | Self::FrameChosen | Self::HideChosen | Self::ChooseNone
+        )
     }
 
-    /// Whether the key of this action is heard: one of the view only while the scene is shown, as
-    /// the page of the shortcuts says; one that acts on what is chosen there only while something
-    /// is chosen too (its row of a menu is greyed otherwise, and the key of a greyed row does
-    /// nothing); any other always.
-    pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
+    /// Whether it can play with the scene in front or not (`in_front`) and something chosen in it
+    /// or not (`chosen`): **the one rule** its key, its row of a menu and its button of the view
+    /// read. What acts on what is chosen, while the scene is in front and something is chosen in
+    /// it; the rest of the view while the scene is in front; any other always (undo and redo say
+    /// themselves why they refuse; their rows also want a step: [`Self::has_work`]).
+    pub(crate) fn key_heard(self, in_front: bool, chosen: bool) -> bool {
+        if self.acts_on_chosen() {
+            return in_front && chosen;
+        }
         match self.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => scene_shown && (chosen || !self.acts_on_chosen()),
+            KeyContext::View => in_front,
         }
     }
 
     /// Whether its row of a menu has anything to do with `editor` as it stands: greyed otherwise
-    /// (charte §7.1). Undo and redo while the document in front keeps a step to undo or to redo;
-    /// what acts on what is chosen, and choosing nothing, while the scene is in front and something
-    /// is chosen in it; the rest of the view while the scene is in front; any other always.
+    /// (charte §7.1). The rule of [`Self::key_heard`], undo and redo besides wanting a step to undo
+    /// or to redo.
     pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
         let in_front = editor.history.in_front();
-        let (undo, redo) = editor.history.depths();
+        let heard = self.key_heard(in_front, editor.chosen.is_some());
         match self {
-            Self::Undo => in_front && undo > 0,
-            Self::Redo => in_front && redo > 0,
-            Self::ChooseNone => in_front && editor.chosen.is_some(),
-            _ if self.acts_on_chosen() => in_front && editor.chosen.is_some(),
-            Self::CreateBox | Self::ToggleMaximize => in_front,
-            _ => self.context() == KeyContext::Everywhere || in_front,
+            Self::Undo => heard && in_front && editor.history.depths().0 > 0,
+            Self::Redo => heard && in_front && editor.history.depths().1 > 0,
+            _ => heard,
         }
     }
 
@@ -3613,11 +3618,12 @@ mod tests {
         // Every command a key plays on the view, those on what is chosen among them.
         for action in BOUND {
             let heard_off_the_scene = action.key_heard(false, true);
-            match action.context() {
-                KeyContext::View => assert!(!heard_off_the_scene, "{action:?}"),
-                KeyContext::Everywhere => assert!(heard_off_the_scene, "{action:?}"),
-            }
+            let of_the_scene = action.context() == KeyContext::View || action.acts_on_chosen();
+            assert_eq!(heard_off_the_scene, !of_the_scene, "{action:?}");
         }
+        // Choosing nothing acts on what is chosen in the scene: off the scene, nothing to do.
+        assert!(!Action::ChooseNone.key_heard(false, true));
+        assert!(Action::ChooseNone.key_heard(true, true));
         // Removing what is chosen plays on the view.
         assert_eq!(Action::Remove.context(), KeyContext::View);
         assert_eq!(Action::CameraBack.context(), KeyContext::View);
