@@ -8,6 +8,7 @@ use core::time::Duration;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
+use crossbeam_utils::CachePadded;
 use t3dd_gpu::{
     DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, ObjectSizes, QueueMap,
 };
@@ -49,8 +50,9 @@ pub struct MetalDevice {
     pub(crate) rings: ReadRings,
     /// The upload ring the slices come from.
     pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
-    /// Each region of the upload ring: its state, its writes in progress, its bytes taken.
-    pub(crate) upload_regions: Box<[UploadRegion]>,
+    /// Each region of the upload ring, on a cache line of its own: its state, its writes in
+    /// progress, its bytes taken.
+    pub(crate) upload_regions: Box<[CachePadded<UploadRegion>]>,
     /// The native objects, as the layer names them.
     pub(crate) objects: ObjectTable,
     /// The service point, taken and given back by the one thread of the service point.
@@ -157,7 +159,9 @@ pub(crate) fn open(
         batches: Batches::new(tag, natives, pools.max_per_queue),
         rings: ReadRings::new(max_rings),
         upload: ArcSwapOption::empty(),
-        upload_regions: (0..regions).map(|_| UploadRegion::new()).collect(),
+        upload_regions: (0..regions)
+            .map(|_| CachePadded::new(UploadRegion::new()))
+            .collect(),
         objects: ObjectTable::new(tag, capacity),
         service,
         watch: Watch::new(opened.watcher, natives, SLICE_US_UNTIL_DECLARED),

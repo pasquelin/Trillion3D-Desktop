@@ -450,6 +450,7 @@ impl MetalDevice {
     fn region(&self, region: u32) -> Result<&UploadRegion, GpuError> {
         self.upload_regions
             .get(widen(region))
+            .map(|padded| &**padded)
             .ok_or(GpuError::OutOfBounds {
                 what: "a region of the upload ring",
             })
