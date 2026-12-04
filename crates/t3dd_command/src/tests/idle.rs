@@ -62,6 +62,31 @@ fn an_idle_boundary_pops_no_queue() -> Outcome {
 }
 
 #[test]
+fn a_boundary_looks_at_its_queue_once_a_round_not_once_a_call() -> Outcome {
+    /// The calls queued before the boundary.
+    const CALLS: usize = 8;
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let looked = counted_during(Probe::InboundLook, || {
+        track.step(&registry);
+    });
+    assert_eq!(looked, 1, "looks at the inbound queue with nothing in it");
+    let mut source = interface();
+    for value in 1..=CALLS {
+        queue_set(&registry, &mut source, i64::try_from(value)?)?;
+    }
+    // One look at the count, the calls popped, one look again: two looks, not one per call.
+    let before = counted(Probe::InboundPop);
+    let looked = counted_during(Probe::InboundLook, || {
+        track.step(&registry);
+    });
+    assert_eq!(counted(Probe::InboundPop) - before, u64::try_from(CALLS)?);
+    assert_eq!(looked, 2, "looks at the inbound queue for {CALLS} calls");
+    assert_eq!(track.world.value, i64::try_from(CALLS)?);
+    Ok(())
+}
+
+#[test]
 fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
     let mut values = settings();
     least_queues(&mut values);
@@ -82,11 +107,18 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
             .all(|envelope| envelope.invocation != invocation),
         "the read found room"
     );
-    // The next boundary puts it out, popped once.
+    // The next boundary puts it out, popped once, after a look at the count; one look again
+    // after the pop, not one per pop.
+    let before = counted(Probe::FinishedLook);
     let finished = counted_during(Probe::FinishedPop, || {
         track.step(&registry);
     });
     assert_eq!(finished, 1);
+    assert_eq!(
+        counted(Probe::FinishedLook) - before,
+        2,
+        "looks at the reads finished"
+    );
     assert!(
         drain(&registry)
             .iter()

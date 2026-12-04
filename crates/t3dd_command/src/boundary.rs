@@ -723,16 +723,28 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         #[cfg(test)]
         crate::probe::count(crate::probe::Probe::ReadsLookup);
         crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
-            // A look before each pop: a pop that finds the queue empty passes a full barrier.
-            while !reads.finished.is_empty() {
+            // One look at the count, then as many pops, never one that finds the queue empty
+            // (it would pass a full barrier): this boundary is the one consumer of the queue,
+            // so what it counted stays until it pops it. A look again after them: a read
+            // finished meanwhile is put out in this boundary, and the last look, which finds
+            // none, is the count of the finished still there that admission takes.
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::FinishedLook);
+            let mut ready = reads.finished.len();
+            while ready > 0 {
+                for _ in 0..ready {
+                    #[cfg(test)]
+                    crate::probe::count(crate::probe::Probe::FinishedPop);
+                    let Some(envelope) = reads.finished.pop() else {
+                        break;
+                    };
+                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                }
                 #[cfg(test)]
-                crate::probe::count(crate::probe::Probe::FinishedPop);
-                let Some(envelope) = reads.finished.pop() else {
-                    break;
-                };
-                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                crate::probe::count(crate::probe::Probe::FinishedLook);
+                ready = reads.finished.len();
             }
-            reads.pending.len() + reads.finished.len()
+            reads.pending.len() + ready
         })
         .unwrap_or(0)
     } else {
@@ -747,43 +759,59 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The calls held before the read, whatever becomes of them: places the read cannot take.
     let held = commands.deferred.len();
     registry.calls_about_to_be_read(inbound);
-    // A look before each pop, as for the reads finished. The look reads the head and the
-    // tail of the queue in the one total order of `BoundedQueue`: a deposit whose barrier
-    // comes before the barrier of `calls_about_to_be_read` is seen by it as a pop would see
-    // it, so the proof of `wake_service_for` holds; while the track is open this boundary is
-    // the one consumer of the queue, so a queue seen with a call keeps it until the pop.
-    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get()
-        && !inbound.inbound.is_empty()
-    {
-        #[cfg(test)]
-        crate::probe::count(crate::probe::Probe::InboundPop);
-        let Some(envelope) = inbound.inbound.pop() else {
-            break;
-        };
-        if envelope.kind == CallKind::SourceEnded {
-            let source = envelope.invocation.source;
-            crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
-                table.source_ended(source);
-            })
-            .ok();
-            continue;
-        }
-        let is_play = envelope.stamp.is_some()
-            && envelope
-                .command
-                .and_then(|id| registry.decl(id))
-                .is_some_and(|decl| decl.play == PlayKind::Input);
-        if is_play {
-            if commands.dated.len() < commands.dated.capacity() {
-                commands.date(envelope);
-            } else {
-                let mut envelope = envelope;
-                envelope.fail(play_error(Admission::TooManySources, true));
-                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+    // One look at the count, then as many pops, then one look at the count again, for what
+    // came meanwhile, as for the reads finished: a look per round, never a look per call;
+    // the room of the boundary is checked before each pop, and a boundary out of room looks
+    // no more. The first look reads the head and the tail of the queue in the one
+    // total order of `BoundedQueue`: a deposit whose barrier comes before the barrier of
+    // `calls_about_to_be_read` is counted by it as a pop would see it, so the proof of
+    // `wake_service_for` holds; while the track is open this boundary is the one consumer of
+    // the queue, so a call counted stays until its pop. A call deposited during the pops is
+    // seen by the look after them and read in this boundary; one deposited after that look
+    // has seen the mark lowered, and the wake it asks brings the next boundary.
+    #[cfg(test)]
+    crate::probe::count(crate::probe::Probe::InboundLook);
+    let mut ready = inbound.inbound.len();
+    'read: while ready > 0 {
+        for _ in 0..ready {
+            if commands.waiting.len() + commands.deferred.len() + in_flight
+                >= commands.capacity.get()
+            {
+                break 'read;
             }
-        } else {
-            commands.deferred.push_back(envelope);
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::InboundPop);
+            let Some(envelope) = inbound.inbound.pop() else {
+                break 'read;
+            };
+            if envelope.kind == CallKind::SourceEnded {
+                let source = envelope.invocation.source;
+                crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
+                    table.source_ended(source);
+                })
+                .ok();
+                continue;
+            }
+            let is_play = envelope.stamp.is_some()
+                && envelope
+                    .command
+                    .and_then(|id| registry.decl(id))
+                    .is_some_and(|decl| decl.play == PlayKind::Input);
+            if is_play {
+                if commands.dated.len() < commands.dated.capacity() {
+                    commands.date(envelope);
+                } else {
+                    let mut envelope = envelope;
+                    envelope.fail(play_error(Admission::TooManySources, true));
+                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                }
+            } else {
+                commands.deferred.push_back(envelope);
+            }
         }
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::InboundLook);
+        ready = inbound.inbound.len();
     }
     // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget;
     // none in a lot without a step, whose step is still to open.
