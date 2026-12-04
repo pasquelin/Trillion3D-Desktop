@@ -418,6 +418,61 @@ fn a_job_asleep_put_back_keeps_its_step() -> Outcome {
 }
 
 #[test]
+fn a_walk_lowers_the_step_of_each_track_once_whatever_it_puts_back() -> Outcome {
+    /// The jobs asleep later on each track.
+    const LATER: usize = 3;
+    /// How many steps later they sleep.
+    const AHEAD: u64 = 4;
+    let registry = registry()?;
+    let runner = recording_runner(&registry);
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut other = Track::open(&registry, TrackId::from_raw(1))?;
+    // Their first boundaries, which walk once.
+    main.step(&registry);
+    other.step(&registry);
+    let mut source = interface();
+    let now = paused_job(&registry, &runner, &mut source)?;
+    assert!(registry.sleep_until(now, MAIN, TickIndex(main.tick)));
+    for (on, tick) in [(MAIN, main.tick), (TrackId::from_raw(1), other.tick)] {
+        for _ in 0..LATER {
+            let job = paused_job(&registry, &runner, &mut source)?;
+            assert!(registry.sleep_until(job, on, TickIndex(tick + AHEAD)));
+        }
+    }
+    // The walk wakes one and puts back the others: one lowering for those of the main track,
+    // one for the row of the other track, not one per entry.
+    let lowered = counted_during(Probe::SleepersLower, || {
+        main.step(&registry);
+    });
+    assert_eq!(held(&runner), 1);
+    assert_eq!(
+        lowered, 2,
+        "lowerings of the steps of the sleepers put back"
+    );
+    // The steps lowered hold: each woken at its step, none before (the other track has not
+    // stepped yet since they slept).
+    for _ in 1..AHEAD {
+        main.step(&registry);
+        other.step(&registry);
+    }
+    other.step(&registry);
+    assert_eq!(held(&runner), 1, "woken before their step");
+    main.step(&registry);
+    assert_eq!(
+        held(&runner),
+        1 + LATER,
+        "those of the main track at their step"
+    );
+    other.step(&registry);
+    assert_eq!(
+        held(&runner),
+        1 + 2 * LATER,
+        "those of the other track at their step"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
     let registry = registry()?;
     let runner = recording_runner(&registry);

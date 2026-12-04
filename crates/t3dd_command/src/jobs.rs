@@ -3053,19 +3053,24 @@ impl Registry {
     ///
     /// Nothing due on the track (`TrackInbound::sleepers_due` past `tick`): one atomic read,
     /// no entry touched. Otherwise the step is raised to none, then every entry is walked: one
-    /// of the track that is due wakes, every other is put back and lowers again the step of
-    /// its own track.
+    /// of the track that is due wakes, every other is put back, and the step of its own track
+    /// is lowered again to the least step put back on it. Once per track and walk, not once
+    /// per entry: the entries of this track lower its step once, after the walk, through
+    /// `inbound`, never looked up; those of another track in a row look it up once, after the
+    /// first push of the row, and lower its step once, at the end of the row (a track found
+    /// keeps its place for good: the later pushes of the row need no lookup of their own, and
+    /// the lowering at the end follows them all).
     ///
     /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
-    /// followed, on the same thread, by the lookup of its track (`track_after_push`), then by
-    /// the lowering of the step of that track, a read-modify-write; the raise is a
-    /// read-modify-write too (an exchange), so that the only plain write of the step is its
-    /// first value, due. A lookup that finds no track lowers nothing: then the first boundary
-    /// of the track, due at its birth, counts the entry (the proof is at `track_after_push`),
-    /// and what follows holds of that walk. Take an entry's last push and the lowering after
-    /// it. If the lowering comes after the
-    /// raise in the order of the step, the step stays due and a later boundary walks. If it
-    /// comes before, the exchange reads it or a later read-modify-write, so the push happens
+    /// followed, on the same thread, by the lookup of its track (`track_after_push`; or by
+    /// none, when this walk found that track already), then by a lowering of the step of that
+    /// track to the step of the entry or below, a read-modify-write: the lowering of a row, or
+    /// of this track, comes after the walk has pushed every entry it covers; the raise is a read-modify-write too (an exchange), so that the only
+    /// plain write of the step is its first value, due. A lookup that finds no track lowers
+    /// nothing: then the first boundary of the track, due at its birth, counts the entry (the
+    /// proof is at `track_after_push`), and what follows holds of that walk. Take an entry's
+    /// last push and the lowering after it. If the lowering comes after the raise in the order
+    /// of the step, the step stays due and a later boundary walks. If it comes before, the exchange reads it or a later read-modify-write, so the push happens
     /// before the walk: the entry is in the list when the walk counts it, and no one takes it
     /// after (a take would be followed by a later push, or by its wake). The list is first in,
     /// first out and every push goes to its back, so the walk, whose takes and the others'
@@ -3083,6 +3088,10 @@ impl Registry {
             return;
         }
         inbound.sleepers_due.swap(u64::MAX, Ordering::SeqCst);
+        // The least step put back on this track; the other track of the row being put back,
+        // found, and the least step put back on it.
+        let mut own_least = u64::MAX;
+        let mut row: Option<(TrackId, &crate::registry::TrackInbound, u64)> = None;
         for _ in 0..self.sleepers.len() {
             #[cfg(test)]
             crate::probe::count(crate::probe::Probe::SleeperPop);
@@ -3091,11 +3100,33 @@ impl Registry {
             };
             if on == track && due <= tick.0 {
                 self.wake_job(job);
-            } else if let Err(back) = self.sleepers.push((job, on, due)) {
-                self.wake_job(back.0);
-            } else if let Some(sleeping) = self.track_after_push(on) {
-                lower_sleepers_due(sleeping, due);
+                continue;
             }
+            if let Err(back) = self.sleepers.push((job, on, due)) {
+                self.wake_job(back.0);
+                continue;
+            }
+            if on == track {
+                own_least = own_least.min(due);
+                continue;
+            }
+            match &mut row {
+                Some((of, _, least)) if *of == on => *least = (*least).min(due),
+                _ => {
+                    if let Some((_, sleeping, least)) = row.take() {
+                        lower_sleepers_due(sleeping, least);
+                    }
+                    row = self
+                        .track_after_push(on)
+                        .map(|sleeping| (on, sleeping, due));
+                }
+            }
+        }
+        if let Some((_, sleeping, least)) = row {
+            lower_sleepers_due(sleeping, least);
+        }
+        if own_least != u64::MAX {
+            lower_sleepers_due(inbound, own_least);
         }
     }
 
@@ -3441,6 +3472,8 @@ impl Registry {
 /// Lowers the step of the sleepers of the track of `inbound` to `due`, after the push of an
 /// entry of that track asleep until `due` or later (see `Registry::wake_sleepers`).
 fn lower_sleepers_due(inbound: &crate::registry::TrackInbound, due: u64) {
+    #[cfg(test)]
+    crate::probe::count(crate::probe::Probe::SleepersLower);
     inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
 }
 

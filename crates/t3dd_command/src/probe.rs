@@ -27,10 +27,12 @@ pub(crate) enum Probe {
     SleeperPop,
     /// A lookup in the registry of the command of a declaration sent by a system.
     DeclLookup,
+    /// A lowering of the step of the sleepers of a track.
+    SleepersLower,
 }
 
 /// The number of probes: one past the last.
-const PROBES: usize = Probe::DeclLookup as usize + 1;
+const PROBES: usize = Probe::SleepersLower as usize + 1;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
