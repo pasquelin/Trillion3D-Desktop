@@ -145,7 +145,7 @@ impl SnapshotRing {
     /// Writes the snapshot of `epoch`: the submitted value of every queue, read now. The ring
     /// has room (the caller checked).
     fn push(&self, epoch: u64, values: &dyn TimelineValues) {
-        let entry = (self.head.load(Ordering::Relaxed) + self.len()) % self.capacity();
+        let entry = self.entry(self.len());
         self.epochs[entry].store(epoch, Ordering::Relaxed);
         for queue in 0..self.queues {
             let submitted = values.submitted(NativeQueue::from_index(queue));
@@ -160,9 +160,14 @@ impl SnapshotRing {
         (self.head.load(Ordering::Relaxed) + offset) % self.capacity()
     }
 
+    /// The submitted value of `queue` in the snapshot `offset` places after the oldest.
+    fn submitted_at(&self, offset: usize, queue: usize) -> u64 {
+        self.values[self.entry(offset) * self.queues + queue].load(Ordering::Relaxed)
+    }
+
     /// The number of snapshots, oldest first, whose every value the GPU reached: what the GPU
-    /// reached on each queue is read once, never once per snapshot (it never goes back on a
-    /// queue). For each queue, the snapshots it covers from the oldest; the count is the
+    /// reached on each queue is read at most once, never once per snapshot (it never goes back
+    /// on a queue). For each queue, the snapshots it covers from the oldest; the count is the
     /// smallest of these.
     fn reached_count(&self, values: &dyn TimelineValues) -> usize {
         let mut count = self.len();
@@ -172,11 +177,7 @@ impl SnapshotRing {
             }
             let completed = values.completed(NativeQueue::from_index(queue));
             count = (0..count)
-                .take_while(|&offset| {
-                    let submitted = self.values[self.entry(offset) * self.queues + queue]
-                        .load(Ordering::Relaxed);
-                    completed >= submitted
-                })
+                .take_while(|&offset| completed >= self.submitted_at(offset, queue))
                 .count();
         }
         count
@@ -433,7 +434,7 @@ impl Epochs {
 
     /// Moves `K` to the highest closed epoch whose snapshot the GPU reached, and lets go of the
     /// snapshots up to it. The GPU moves in order on each queue: a snapshot reached stands for
-    /// those before it. What the GPU reached is read once per queue and per call.
+    /// those before it. What the GPU reached is read at most once per queue and per call.
     pub(crate) fn advance_reached(&self, values: &dyn TimelineValues) {
         let count = self.snapshots.reached_count(values);
         if count == 0 {
@@ -813,10 +814,8 @@ pub(crate) mod tests {
     fn advance_reached_one_snapshot_at_a_time(epochs: &Epochs, values: &dyn TimelineValues) {
         let ring = &epochs.snapshots;
         while ring.len() > 0 {
-            let entry = ring.entry(0);
             let reached = (0..ring.queues).all(|queue| {
-                let submitted = ring.values[entry * ring.queues + queue].load(Ordering::Relaxed);
-                values.completed(NativeQueue::from_index(queue)) >= submitted
+                values.completed(NativeQueue::from_index(queue)) >= ring.submitted_at(0, queue)
             });
             if !reached {
                 break;
