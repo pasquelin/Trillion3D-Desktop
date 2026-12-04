@@ -304,4 +304,97 @@ mod tests {
         assert_eq!(account.stats().events, 0);
         Ok(())
     }
+
+    /// The names several threads declare at once, each one by every thread.
+    const RACED_NAMES: usize = 64;
+
+    #[test]
+    fn threads_that_declare_at_once_share_one_tag_per_name() -> Result<(), AccountsFull> {
+        let names: Vec<&'static str> = (0..RACED_NAMES)
+            .map(|at| &*Box::leak(format!("test.account.raced.{at}").into_boxed_str()))
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+        let barrier = std::sync::Barrier::new(threads);
+        let seen: Vec<Vec<super::MemoryAccount>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        names
+                            .iter()
+                            .map(|name| declare_account(name))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Result<_, _>>()
+        })?;
+        for accounts in &seen {
+            assert_eq!(accounts, &seen[0]);
+        }
+        for (account, name) in seen[0].iter().zip(&names) {
+            assert_eq!(account.stats().name, *name);
+        }
+        let mut distinct = seen[0].clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), names.len());
+        Ok(())
+    }
+
+    #[test]
+    fn the_high_water_mark_is_the_peak_under_threads() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.peak_threads")?;
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+        let blocks_per_thread = 10_000_u64;
+        let barrier = std::sync::Barrier::new(threads);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..blocks_per_thread {
+                        account.block_taken(1);
+                    }
+                });
+            }
+        });
+        let taken = u64::try_from(threads).unwrap_or(u64::MAX) * blocks_per_thread;
+        let stats = account.stats();
+        // Only growth: the peak is the total, whatever the order of the threads.
+        assert_eq!(
+            (stats.reserved_bytes, stats.high_water_bytes),
+            (taken, taken)
+        );
+        assert_eq!(stats.blocks, taken);
+        // Everything given back, then a small block taken: the peak stays.
+        for _ in 0..taken {
+            account.block_given_back(1);
+        }
+        account.block_taken(1);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.high_water_bytes), (1, taken));
+        account.block_given_back(1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_name_is_a_name_like_any_other() -> Result<(), AccountsFull> {
+        let account = declare_account("")?;
+        assert_eq!(declare_account("")?, account);
+        account.block_taken(64);
+        let stats = account.stats();
+        assert_eq!(
+            (stats.name, stats.reserved_bytes, stats.blocks),
+            ("", 64, 1)
+        );
+        account.block_given_back(64);
+        Ok(())
+    }
 }
