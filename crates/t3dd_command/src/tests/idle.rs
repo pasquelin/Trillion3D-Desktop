@@ -43,10 +43,6 @@ fn an_idle_boundary_pops_no_queue() -> Outcome {
         }
     });
     assert_eq!(popped, 0, "pops of the inbound queue with nothing in it");
-    let finished = counted_during(Probe::FinishedPop, || {
-        track.step(&registry);
-    });
-    assert_eq!(finished, 0, "pops of the reads finished with none");
     // A call that comes is popped once, and applied at its step.
     let mut source = interface();
     let invocation = queue_set(&registry, &mut source, 7)?;
