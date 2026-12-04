@@ -7,6 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 
+use super::HALF_WORD;
+
 /// Participants in a word: a bit each.
 const PER_WORD: usize = u64::BITS as usize;
 
@@ -271,7 +273,7 @@ impl Reservoir {
 /// `bound / 2^32`.
 #[inline]
 fn below(random: u64, bound: u64) -> u64 {
-    ((random >> u32::BITS) * bound) >> u32::BITS
+    ((random >> HALF_WORD) * bound) >> HALF_WORD
 }
 
 /// Fixed (math): the shift that halves the part of a word searched at each step of the
@@ -284,7 +286,7 @@ const HALVING: u32 = 1;
 #[inline]
 fn nth_bit(bits: u64, rank: u64) -> usize {
     let (mut bits, mut rank, mut at) = (bits, rank, 0_u32);
-    let mut half = u64::BITS >> HALVING;
+    let mut half = HALF_WORD;
     while half > 0 {
         let low = bits & ((1_u64 << half) - 1);
         let below_half = u64::from(low.count_ones());
