@@ -1431,10 +1431,11 @@ pub mod preview {
 
     /// Go back, or forward, to a step of the history of the document in front.
     ///
-    /// Its row among the steps, the oldest first: the scene stands as just after it, every edit
-    /// after it undone, every one before it and itself done, as many undos or redos as that takes,
-    /// each played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in
-    /// front, or for a row the history does not hold.
+    /// Its row in the history: 0 the oldest the history reaches (the scene as it opened, or the
+    /// oldest step kept), then a row an edit, the oldest first. The scene then stands on it, every
+    /// edit after it undone, every one up to it done, as many undos or redos as that takes, each
+    /// played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
+    /// or for a row the history does not hold.
     #[command(name = "preview.history_step.set", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
               example(args = r#"{"row": 0}"#))]
@@ -1444,8 +1445,7 @@ pub mod preview {
         let (done, undone) = session.editor.history.depths();
         let wanted = usize::try_from(args.row)
             .ok()
-            .filter(|row| *row < done + undone)
-            .map(|row| row + 1)
+            .filter(|row| *row <= done + undone)
             .ok_or_else(|| {
                 refuse(
                     &codes::UNKNOWN,
@@ -1971,7 +1971,8 @@ pub(crate) enum Action {
     ClearLog,
     /// Every step of undo and redo forgotten.
     ClearHistory,
-    /// The scene back, or forward, to just after the step of the history of this row.
+    /// The scene back, or forward, to the row of the history of this number (0: before every
+    /// edit kept; then just after the edit of that rank).
     HistoryGo(u32),
     /// A place of the shortcut of an action a key plays (both by their numbers, [`BOUND`] and
     /// [`SLOTS`]) given a combination, emptied, or given back its keys by default.
@@ -4625,17 +4626,20 @@ mod tests {
         play(Action::CreateBox);
         play(Action::CreateBox);
         // Back to just after the first: two undone.
-        let (status, depths, made) = play(Action::HistoryGo(0));
+        let (status, depths, made) = play(Action::HistoryGo(1));
         assert_eq!((status, depths), (Some(Status::Done), (1, 2)));
         assert_eq!(made, opening + 1, "the two last boxes undone");
         // Forward to the last: both redone.
-        let (_, depths, made) = play(Action::HistoryGo(2));
+        let (_, depths, made) = play(Action::HistoryGo(3));
         assert_eq!((depths, made), ((3, 0), opening + 3));
-        // The step it stands on: nothing changes.
-        assert_eq!(play(Action::HistoryGo(2)).1, (3, 0));
-        let (status, depths, _) = play(Action::HistoryGo(3));
-        assert_ne!(status, Some(Status::Done), "no such step: refused");
-        assert_eq!(depths, (3, 0));
+        // The row it stands on: nothing changes.
+        assert_eq!(play(Action::HistoryGo(3)).1, (3, 0));
+        // The first row: the scene as it opened, every edit undone.
+        let (_, depths, made) = play(Action::HistoryGo(0));
+        assert_eq!((depths, made), ((0, 3), opening));
+        let (status, depths, _) = play(Action::HistoryGo(4));
+        assert_ne!(status, Some(Status::Done), "no such row: refused");
+        assert_eq!(depths, (0, 3));
     }
 
     #[test]

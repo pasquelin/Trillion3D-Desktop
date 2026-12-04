@@ -145,8 +145,8 @@ registry yet (both are steps of `docs/design/editeur.md` §13.1).
 | `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the actor chosen hidden |
 | `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the details of the actor chosen, kept by Enter, Tab or a press elsewhere |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
-| `preview.history_step.set` | a click on a step of the history: the scene back, or forward, to just after it |
-| `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
+| `preview.history_step.set` | a click on a row of the history: the scene back, or forward, to it; its first row is the scene as it opened, or « Plus ancienne étape gardée » once older steps were forgotten past the room of the history |
+| `preview.history.clear` | « Effacer l’historique » in the head of the history, once the person agreed in an alert of the system that says it cannot be undone (greyed, saying why, while it is empty) |
 | `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
 | `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
 | `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |

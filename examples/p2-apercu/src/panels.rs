@@ -652,9 +652,14 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
     let row = paint.p(theme::CONTROL);
     let area = lines_area(paint, body);
     let shown = usize::try_from((area.height / row).max(0)).unwrap_or(0);
-    let skip = (done + undone).saturating_sub(shown);
-    let look = paint.inputs.look;
-    for (rank, (edit, is_done)) in (0..).zip(history.steps().skip(skip)) {
+    // The first row, before every edit: the scene as it opened, or, once older steps were
+    // forgotten, the oldest step kept, as the web editor says it.
+    let first = if history.trimmed() {
+        Label::HistoryTrimmed
+    } else {
+        Label::HistoryStart
+    };
+    let rows = std::iter::once((first, true)).chain(history.steps().map(|(edit, is_done)| {
         let label = match edit {
             Edit::Made(..) => Label::NewCube,
             Edit::Removed(..) => Label::Delete,
@@ -663,6 +668,12 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             Edit::Shown(..) => Label::ToggleShown,
             Edit::Renamed(..) => Label::RenameObject,
         };
+        (label, is_done)
+    }));
+    let skip = (done + undone + 1).saturating_sub(shown);
+    let look = paint.inputs.look;
+    for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
+        // The row of the edits done that many: the scene stands on the row of all of them.
         let step = skip + usize::try_from(rank).unwrap_or(0);
         let spec = TreeSpec {
             depth: 0,
@@ -670,12 +681,12 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, history: &crate::histor
             icon: None,
             name: paint.word(label),
             suffix: "",
-            chosen: step + 1 == done,
+            chosen: step == done,
             shown: None,
             greyed: !is_done,
         };
         let line = Rect::new(area.x, area.y + rank * row, area.width, row);
-        // A click on a step brings the scene back, or forward, to just after it.
+        // A click on a row brings the scene back, or forward, to it.
         if let Ok(step) = u32::try_from(step) {
             paint.note(line, Hit::Act(Action::HistoryGo(step)));
         }

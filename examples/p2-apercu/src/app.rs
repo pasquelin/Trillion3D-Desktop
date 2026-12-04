@@ -347,6 +347,8 @@ enum Asker {
     Settings,
     /// The window of the modules, switching off the module of this place.
     Module(usize),
+    /// The history of the scene, to forget.
+    History,
 }
 
 /// A question open.
@@ -3630,6 +3632,24 @@ impl Running {
         }
     }
 
+    /// Asks, in an alert of the system, whether to forget the history of the scene, which cannot
+    /// be undone: forgotten only once the person agrees ([`Self::answer_question`]).
+    fn ask_clear_history(&mut self) {
+        let language = self.language;
+        let question = Question {
+            title: Label::HistoryClear.text(language).to_owned(),
+            message: format!(
+                "{}\n\n{}",
+                Label::HistoryClearHelp.text(language),
+                Label::CannotBeUndone.text(language)
+            ),
+            confirm: Label::HistoryClear.text(language),
+            cancel: Label::SetCancel.text(language),
+        };
+        self.asked = Some((question, Asker::History));
+        self.woken = true;
+    }
+
     /// The language the line of the language of the window of settings asks: the one the editor
     /// opened in for « System », else the one chosen.
     fn language_asked(&self) -> Language {
@@ -3829,6 +3849,7 @@ impl Running {
                 .iter()
                 .find(|window| window.kind == WindowKind::Modules)
                 .map(|window| &window.pane.window),
+            Asker::History => None,
         };
         self.question = Some(if testing {
             Open::Test
@@ -3856,6 +3877,12 @@ impl Running {
             return;
         }
         self.woken = true;
+        if self.asker == Asker::History {
+            if drop {
+                self.call(Action::ClearHistory, Source::Button);
+            }
+            return;
+        }
         if let Asker::Module(place) = self.asker {
             if let Some(window) = self
                 .windows
@@ -8732,6 +8759,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
         Hit::Act(action @ Action::ClearHistory) => {
             (action.label(), None, Some(Label::HistoryClearHelp))
         }
+        // A step of the history: its row says what it did.
+        Hit::Act(Action::HistoryGo(_)) => return None,
         // The chooser of the project: what its menu offers.
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), Some(action), None),
@@ -8773,6 +8802,8 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
 /// Plays the piece `hit` the mouse released over.
 fn play(running: &mut Running, hit: Hit) {
     match hit {
+        // Forgetting the history cannot be undone: the person agrees first, in an alert.
+        Hit::Act(Action::ClearHistory) => running.ask_clear_history(),
         Hit::Act(action) => running.call(action, Source::Button),
         // A click on the icon of a rail opens its panel, or closes it.
         Hit::Rail(panel) => {

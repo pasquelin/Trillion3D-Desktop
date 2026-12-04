@@ -68,6 +68,9 @@ pub(crate) struct History {
     undone: VecDeque<Edit>,
     depth: usize,
     in_front: bool,
+    /// Whether an edit done was forgotten (past the room of the pile, or with the boxes of a world
+    /// made again): undoing everything no longer goes back to the scene as it opened.
+    trimmed: bool,
 }
 
 impl History {
@@ -80,7 +83,14 @@ impl History {
             undone: VecDeque::with_capacity(depth),
             depth,
             in_front: true,
+            trimmed: false,
         }
+    }
+
+    /// Whether an edit done was forgotten since the opening or the last clearing: the oldest
+    /// step kept is then not the scene as it opened.
+    pub(crate) fn trimmed(&self) -> bool {
+        self.trimmed
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -97,13 +107,15 @@ impl History {
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
         self.undone.clear();
-        push_bounded(&mut self.done, edit, self.depth);
+        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
     }
 
-    /// Every edit forgotten, to undo and to redo; their room is kept.
+    /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
+    /// the oldest step from now: nothing was forgotten since.
     pub(crate) fn clear(&mut self) {
         self.done.clear();
         self.undone.clear();
+        self.trimmed = false;
     }
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
@@ -123,7 +135,7 @@ impl History {
 
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
     pub(crate) fn redone(&mut self, edit: Edit) {
-        push_bounded(&mut self.done, edit, self.depth);
+        self.trimmed |= push_bounded(&mut self.done, edit, self.depth);
     }
 
     /// An entity removed was made again under the handle `new` in place of `old`: every edit
@@ -140,7 +152,7 @@ impl History {
         &mut self,
         kept: impl Fn(EntityHandle) -> Option<EntityHandle>,
     ) -> usize {
-        let before = self.done.len() + self.undone.len();
+        let (done, before) = (self.done.len(), self.done.len() + self.undone.len());
         for pile in [&mut self.done, &mut self.undone] {
             pile.retain_mut(|edit| match kept(edit.entity()) {
                 Some(new) => {
@@ -150,6 +162,7 @@ impl History {
                 None => false,
             });
         }
+        self.trimmed |= self.done.len() < done;
         before - self.done.len() - self.undone.len()
     }
 
@@ -169,12 +182,14 @@ impl History {
 }
 
 /// Pushes `edit` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
-/// without moving the others.
-fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) {
-    if pile.len() >= depth {
+/// without moving the others. Whether one was forgotten.
+fn push_bounded(pile: &mut VecDeque<Edit>, edit: Edit, depth: usize) -> bool {
+    let full = pile.len() >= depth;
+    if full {
         pile.pop_front();
     }
     pile.push_back(edit);
+    full
 }
 
 #[cfg(test)]
@@ -248,5 +263,29 @@ mod tests {
         assert_eq!(history.depths(), (DEPTH, 0));
         assert_eq!(history.done.capacity(), room, "never grown");
         assert_eq!(history.undo(), Some(edit(depth + 9)));
+    }
+
+    #[test]
+    fn the_history_says_when_its_oldest_steps_were_forgotten() {
+        let mut history = History::new(2);
+        history.record(edit(1));
+        history.record(edit(2));
+        assert!(
+            !history.trimmed(),
+            "the scene as it opened is still reached"
+        );
+        history.record(edit(3));
+        assert!(history.trimmed(), "the first edit forgotten past the room");
+        history.clear();
+        assert!(
+            !history.trimmed(),
+            "cleared: the scene as it stands is the oldest"
+        );
+        history.record(edit(4));
+        assert_eq!(history.carry_over(|_| None), 1);
+        assert!(
+            history.trimmed(),
+            "an edit done forgotten with a world made again"
+        );
     }
 }
