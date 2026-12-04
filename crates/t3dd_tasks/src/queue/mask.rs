@@ -457,11 +457,9 @@ mod tests {
             let at = (start / PER_WORD + step) % count;
             let bits = mask.word(at);
             (bits != 0).then(|| {
-                mask.remove(
-                    at * PER_WORD + bits.trailing_zeros() as usize,
-                    Ordering::SeqCst,
-                );
-                at * PER_WORD + bits.trailing_zeros() as usize
+                let participant = at * PER_WORD + bits.trailing_zeros() as usize;
+                mask.remove(participant, Ordering::SeqCst);
+                participant
             })
         })
     }
