@@ -98,6 +98,16 @@ const fn whole(buffer: BufferId) -> BufferRange {
     }
 }
 
+/// The header of the pass `pass` on the main queue, without uploads nor declared accesses.
+const fn header(pass: u32) -> PassHeader<'static> {
+    PassHeader {
+        pass,
+        queue: QueueRole::Main,
+        region: PassRegion::without(),
+        accesses: &[],
+    }
+}
+
 /// The first texel of `texture`.
 const fn corner(texture: TextureId) -> TextureRegion {
     TextureRegion {
@@ -258,12 +268,7 @@ fn buffers_round_trip(bench: &mut Bench) -> Outcome {
     bench.settle()?;
     let mut pass = bench
         .device
-        .begin_copy(&PassHeader {
-            pass: 1,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        })
+        .begin_copy(&header(1))
         .map_err(failed("a pass of copies begins"))?;
     pass.copy_buffer(&BufferCopy {
         from: whole(first),
@@ -304,24 +309,14 @@ fn texture_cleared(bench: &mut Bench) -> Outcome {
                 resumes: false,
                 suspends: false,
             },
-            &PassHeader {
-                pass: 1,
-                queue: QueueRole::Main,
-                region: PassRegion::without(),
-                accesses: &[],
-            },
+            &header(1),
         )
         .map_err(failed("a pass of render begins"))?
         .finish()
         .map_err(failed("the pass ends"))?;
     let mut reads = bench
         .device
-        .begin_copy(&PassHeader {
-            pass: 2,
-            queue: QueueRole::Main,
-            region: PassRegion::without(),
-            accesses: &[],
-        })
+        .begin_copy(&header(2))
         .map_err(failed("a pass of copies begins"))?;
     reads.cuts(&[AFTER_COLOUR]);
     let ticket = reads
@@ -470,12 +465,7 @@ fn a_background_round_allocates_nothing() {
         let record = |bench: &Bench| -> Outcome<CommandTape> {
             let mut pass = bench
                 .device
-                .begin_copy(&PassHeader {
-                    pass: 1,
-                    queue: QueueRole::Main,
-                    region: PassRegion::without(),
-                    accesses: &[],
-                })
+                .begin_copy(&header(1))
                 .map_err(failed("a pass of copies begins"))?;
             pass.copy_buffer(&BufferCopy {
                 from: whole(first),

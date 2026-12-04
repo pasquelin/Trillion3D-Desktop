@@ -70,10 +70,10 @@ impl Batches {
     /// The cases of a device tagged `device` with `queues` native queues, each with at most
     /// `per_queue` pools alive (`gpu.pools.max_per_queue`): as many batches open. Off the image.
     pub(crate) fn new(device: u32, queues: u32, per_queue: NonZeroU32) -> Self {
+        let count = queues.saturating_mul(per_queue.get()).max(1);
         let per_queue = widen(per_queue.get());
-        let count = widen(queues).saturating_mul(per_queue).max(1);
-        let free = ArrayQueue::new(count);
-        for case in 0..u32::try_from(count).unwrap_or(u32::MAX) {
+        let free = ArrayQueue::new(widen(count));
+        for case in 0..count {
             // The queue holds every case: none is refused.
             let _ = free.push(case);
         }
@@ -218,15 +218,17 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
     (reason, refusal(error))
 }
 
+/// The refusal of a path the boundary does not carry yet.
+const fn blocked(capability: &'static str) -> GpuError {
+    GpuError::PathBlocked {
+        capability,
+        reason: LATER_LOT,
+    }
+}
+
 /// The skip of a command the boundary does not encode yet.
 const fn later(capability: &'static str) -> (SkipReason, GpuError) {
-    (
-        SkipReason::PathBlocked,
-        GpuError::PathBlocked {
-            capability,
-            reason: LATER_LOT,
-        },
-    )
+    (SkipReason::PathBlocked, blocked(capability))
 }
 
 /// The skip of a command whose words do not hold its format.
@@ -237,18 +239,20 @@ const OUTSIDE: (SkipReason, GpuError) = (
     },
 );
 
+/// The stages of the layer a render pass of the boundary covers.
+const RENDER_STAGES: u32 = StageMask::INDIRECT.0
+    | StageMask::VERTEX.0
+    | StageMask::FRAGMENT.0
+    | StageMask::COLOR_OUTPUT.0
+    | StageMask::DEPTH.0;
+
 /// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
 fn pass_stages(mask: StageMask) -> bridge::PassStages {
-    let render = StageMask::INDIRECT.0
-        | StageMask::VERTEX.0
-        | StageMask::FRAGMENT.0
-        | StageMask::COLOR_OUTPUT.0
-        | StageMask::DEPTH.0;
     let mut stages = bridge::PassStages::default();
     if mask.0 & StageMask::COPY.0 != 0 {
         stages = stages.with(bridge::PassStages::COPY);
     }
-    if mask.0 & render != 0 {
+    if mask.0 & RENDER_STAGES != 0 {
         stages = stages.with(bridge::PassStages::RENDER);
     }
     stages
@@ -532,6 +536,34 @@ impl MetalDevice {
         }
     }
 
+    /// The batch `out` names, taken out of its case for an encoding, or opened in a new case and
+    /// named in `out` when `out` is empty.
+    fn take_open(&self, out: &mut NativeBatch) -> Result<(u32, OpenBatch), GpuError> {
+        // The reserves of an image wait for the decision on their cases (stop of the author of
+        // `metal-L1`, `docs/design/gpu.md` amendment 10 line 218): an image batch is refused.
+        if out.kind() == BatchKind::Image {
+            return Err(blocked("image_batch"));
+        }
+        let Some((case, generation, device)) = out.named() else {
+            let (case, open) = self.open_background(out.queue())?;
+            out.fill(case, self.batches.generation(case), self.batches.device)?;
+            return Ok((case, open));
+        };
+        let held = self.batches.case(case, generation, device)?;
+        match held.open.pop() {
+            Some(open) if open.queue == out.queue() => Ok((case, open)),
+            Some(open) => {
+                let _ = held.open.push(open);
+                Err(GpuError::UsageMismatch {
+                    what: "a batch continued on another queue",
+                })
+            }
+            None => Err(GpuError::UsageMismatch {
+                what: "a batch encoded by two threads at once",
+            }),
+        }
+    }
+
     /// Ends the batches taken out of their cases for a submission refused: each thrown away in
     /// its pool, its case free again.
     fn throw_away(&self, scratch: &mut Scratch) {
@@ -554,54 +586,11 @@ impl SubmitBackend for MetalDevice {
         out: &mut NativeBatch,
     ) -> EncodeReport {
         let mut report = EncodeReport::default();
-        // The reserves of an image wait for the decision on their cases (stop of the author of
-        // `metal-L1`, `docs/design/gpu.md` amendment 10 line 218): an image batch is refused.
-        if out.kind() == BatchKind::Image {
-            report.refused = Some(GpuError::PathBlocked {
-                capability: "image_batch",
-                reason: LATER_LOT,
-            });
-            return report;
-        }
-        let (case, mut open) = match out.named() {
-            None => match self.open_background(out.queue()) {
-                Ok((case, open)) => {
-                    let filled = out.fill(case, self.batches.generation(case), self.batches.device);
-                    if let Err(error) = filled {
-                        report.refused = Some(error);
-                        return report;
-                    }
-                    (case, open)
-                }
-                Err(error) => {
-                    report.refused = Some(error);
-                    return report;
-                }
-            },
-            Some((case, generation, device)) => {
-                let held = match self.batches.case(case, generation, device) {
-                    Ok(held) => held,
-                    Err(error) => {
-                        report.refused = Some(error);
-                        return report;
-                    }
-                };
-                match held.open.pop() {
-                    Some(open) if open.queue == out.queue() => (case, open),
-                    Some(open) => {
-                        let _ = held.open.push(open);
-                        report.refused = Some(GpuError::UsageMismatch {
-                            what: "a batch continued on another queue",
-                        });
-                        return report;
-                    }
-                    None => {
-                        report.refused = Some(GpuError::UsageMismatch {
-                            what: "a batch encoded by two threads at once",
-                        });
-                        return report;
-                    }
-                }
+        let (case, mut open) = match self.take_open(out) {
+            Ok(taken) => taken,
+            Err(error) => {
+                report.refused = Some(error);
+                return report;
             }
         };
         for tape in block {
@@ -620,10 +609,7 @@ impl SubmitBackend for MetalDevice {
         _handles: &HandleTable<'_>,
         _queue: NativeQueue,
     ) -> Result<KeptBatch, GpuError> {
-        Err(GpuError::PathBlocked {
-            capability: "kept_tape",
-            reason: LATER_LOT,
-        })
+        Err(blocked("kept_tape"))
     }
 
     fn submit(
@@ -667,10 +653,7 @@ impl SubmitBackend for MetalDevice {
     }
 
     fn verify_kept(&self, _queue: NativeQueue, _kept: &KeptBatch) -> Result<(), KeptStale> {
-        Err(KeptStale::Refused(GpuError::PathBlocked {
-            capability: "kept_tape",
-            reason: LATER_LOT,
-        }))
+        Err(KeptStale::Refused(blocked("kept_tape")))
     }
 
     fn wait_any(&self, armed: &[NativeWait], timeout: t3dd_base::NanoDuration) -> WaitOutcome {
@@ -762,10 +745,7 @@ impl MetalDevice {
     ) -> Result<u64, GpuError> {
         if !batches.kept().is_empty() {
             let _ = self.discard(batches);
-            return Err(GpuError::PathBlocked {
-                capability: "kept_tape",
-                reason: LATER_LOT,
-            });
+            return Err(blocked("kept_tape"));
         }
         if waits.len() > scratch.waits.capacity() {
             let _ = self.discard(batches);
@@ -832,9 +812,7 @@ impl MetalDevice {
                 for case in scratch.cases.drain(..) {
                     self.batches.end(case);
                 }
-                for mut batch in batches.drain() {
-                    let _ = batch.take();
-                }
+                let _ = batches.drain();
                 Ok(value)
             }
             Err(bridge::BridgeError::QueueBusy) if carrier => {
@@ -858,9 +836,7 @@ impl MetalDevice {
             }
             Err(error) => {
                 self.throw_away(scratch);
-                for mut batch in batches.drain() {
-                    let _ = batch.take();
-                }
+                let _ = batches.drain();
                 Err(refusal(error))
             }
         }
