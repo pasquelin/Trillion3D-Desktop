@@ -37,14 +37,18 @@ pub(crate) fn text(most: usize, past_blanks: bool) -> Option<String> {
     let whole = board.stringForType(&kind)?;
     let length = whole.length();
     let (lead, end) = kept(length, (most, past_blanks), |at| whole.characterAtIndex(at));
-    let text = if end == length {
+    let mut text = if end == length {
         whole.to_string()
     } else {
         whole.substringToIndex(end).to_string()
     };
-    // The blanks left out are signs of one byte, as many as their units.
-    let text = text.get(lead..).unwrap_or_default();
-    (!text.is_empty()).then(|| text.to_owned())
+    // The blanks left out are signs of one byte, as many as their units: taken off in place, the
+    // text read never copied a second time.
+    if !text.is_char_boundary(lead) {
+        return None;
+    }
+    text.drain(..lead);
+    (!text.is_empty()).then_some(text)
 }
 
 /// Whether the unit of UTF-16 `unit` is a blank at the start of a text: a space, a tab, a break.
