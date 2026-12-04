@@ -16,7 +16,7 @@ use t3dd_gpu::{
     DeviceOptions, GpuDevice, GpuError, GpuSystem, HeapDesc, LoadAction, MemoryKind,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, PassHeader,
     PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RegionOutcome,
-    Released, RenderPassDesc, ResourceDesc, ResourceState, StageMask, StoreAction, SubmitBackend,
+    Released, RenderPassDesc, ResourceDesc, ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend,
     SyncCut, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
     WaitOutcome,
 };
@@ -412,6 +412,49 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
     let (outcome, read) = card.read(ticket);
     assert_eq!(outcome, ReadOutcome::Ready);
     assert!(all_texels(&read, FIRST.1), "the copy is skipped: {read:?}");
+}
+
+#[test]
+fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
+    let mut card = Card::open();
+    let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
+    let rows = card.buffer(BufferUsage::COPY_SOURCE);
+    card.settle();
+    // A part of the texture, which the boundary does not copy yet, from a range one byte short
+    // of its last row: the range is the fault.
+    let part = [EXTENT[0] / 2, EXTENT[1] / 2];
+    let row = u64::from(part[0]) * TextureFormat::Rgba8Unorm.texel_bytes();
+    let needed = u64::from(part[1] - 1) * u64::from(ROW_BYTES) + row;
+    let copy = TextureCopy::BufferToTexture {
+        from: BufferTexels {
+            range: BufferRange {
+                buffer: BufferRef::Buffer(rows),
+                offset: 0,
+                bytes: needed - 1,
+            },
+            row_bytes: ROW_BYTES,
+        },
+        to: corner(texture),
+        extent: part,
+    };
+    let mut pass = card
+        .device
+        .begin_copy(&header(2))
+        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
+    pass.copy_texture(&copy);
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("a pass ends: {error:?}"));
+    let report = metal(&card.device).encode_report(
+        &[&tape],
+        &card.device.handles(),
+        card.device.queues().native(QueueRole::Main),
+    );
+    assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+    assert!(
+        matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
+        "{report:?}"
+    );
 }
 
 #[test]

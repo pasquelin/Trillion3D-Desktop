@@ -560,17 +560,24 @@ impl MetalDevice {
                 let (texture, place) = words.region().ok_or(OUTSIDE)?;
                 let extent = [words.word(), words.word()];
                 let destination = self.texture(handles, texture)?;
-                if place != [0; PLACE_FIELDS] || extent != destination.extent {
-                    return Err(later("copy_texture_region"));
-                }
-                // The rows read stay inside the range the tape declares: each as long as a row
-                // of the texture, the last one tight.
+                // Before what the boundary does not carry yet: the region inside the texture,
+                // of its one level and its one layer, and the rows read inside the range the
+                // tape declares, each as long as a row of the region, the last one tight.
+                let [level, layer, x, y] = place;
+                let fits = |start: u32, axis: usize| {
+                    u64::from(start) + u64::from(extent[axis])
+                        <= u64::from(destination.extent[axis])
+                };
                 let row = u64::from(extent[0]) * destination.format.texel_bytes();
                 let needed = u64::from(extent[1].saturating_sub(1))
                     .saturating_mul(u64::from(row_bytes))
                     .saturating_add(row);
-                if u64::from(row_bytes) < row || bytes < needed {
+                let inside = level == 0 && layer == 0 && fits(x, 0) && fits(y, 1);
+                if !inside || u64::from(row_bytes) < row || bytes < needed {
                     return Err(OUTSIDE);
+                }
+                if place != [0; PLACE_FIELDS] || extent != destination.extent {
+                    return Err(later("copy_texture_region"));
                 }
                 let copy = bridge::BufferToTexture {
                     source: self.buffer(handles, rows)?,
@@ -732,6 +739,28 @@ impl MetalDevice {
         for case in scratch.cases.drain(..) {
             self.batches.end(case);
         }
+    }
+}
+
+#[cfg(test)]
+impl MetalDevice {
+    /// The report of `tapes` encoded into a background batch of `queue`, thrown away after.
+    pub(crate) fn encode_report(
+        &self,
+        tapes: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+    ) -> EncodeReport {
+        let (case, mut open) = self
+            .open_background(queue)
+            .unwrap_or_else(|error| panic!("a batch opens: {error:?}"));
+        let mut report = EncodeReport::default();
+        for tape in tapes {
+            self.encode_tape(tape, handles, &mut open, &mut report);
+        }
+        let _ = open.pool.discard(open.batch);
+        self.batches.end(case);
+        report
     }
 }
 
