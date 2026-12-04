@@ -59,7 +59,11 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "read.md\n");
     Ok(())
 }
