@@ -330,8 +330,6 @@ pub(crate) const MENU_PADDING: f64 = 4.0;
 /// most the menus of macOS show of one (a larger one is shrunk to it); its glyph is
 /// [`ICON_SMALL`], at its middle.
 pub(crate) const SYSTEM_MENU_PICTURE: f64 = 18.0;
-/// A search in a line of title, at most.
-pub(crate) const HEADER_SEARCH: f64 = 260.0;
 /// A button of a glyph with its words: the room at each end, and between the glyph and the words.
 pub(crate) const LABELLED_TOOL: (f64, f64) = (6.0, 6.0);
 /// A list of a bar of tools (`px-1`, `gap-0.5`): the room at each end, and between its glyph, its
