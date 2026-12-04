@@ -760,7 +760,7 @@ const COLOUR_DEFAULTS: [Option<Pixel>; 2] = [None, Some(theme::VIEWPORT)];
 
 /// The places of the colour of the entity chosen and of that of the viewport among the fields of
 /// colour ([`COLOUR_LABELS`]).
-const ENTITY_COLOUR: u8 = 0;
+pub(crate) const ENTITY_COLOUR: u8 = 0;
 pub(crate) const VIEWPORT_COLOUR: u8 = 1;
 
 /// The count of the lists of the panels: the background, the preset and the eight groups of the

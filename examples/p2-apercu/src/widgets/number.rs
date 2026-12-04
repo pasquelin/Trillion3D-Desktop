@@ -344,6 +344,19 @@ impl NumberField {
         self.field.is_editing()
     }
 
+    /// Gives up the press, the run of keys or the typing under way, if one is: the value it
+    /// started from is shown again, none of it given. Whether one was.
+    pub(crate) fn give_up(&mut self) -> bool {
+        let typed = self.field.give_up();
+        let pressed = self.press.take().is_some();
+        let run = std::mem::take(&mut self.run);
+        let under_way = typed || pressed || run;
+        if under_way {
+            self.value = self.before;
+        }
+        under_way
+    }
+
     /// Its window got the focus back: typed, it keeps the keys with all its text selected
     /// ([`TextField::focus_back`]).
     pub(crate) fn focus_back(&mut self) {

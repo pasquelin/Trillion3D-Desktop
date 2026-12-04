@@ -1335,7 +1335,7 @@ impl Running {
         let Some(entity) = entity else {
             return;
         };
-        let rgb = |[blue, green, red, _]: crate::canvas::Pixel| [red, green, blue];
+        let rgb = rgb_of;
         match intent {
             ColorIntent::Changed(colour) => {
                 if self.colour_before.is_none() {
@@ -1349,10 +1349,11 @@ impl Running {
                 self.call_step(Action::ColourShown(entity, rgb(colour)), Source::Mouse);
             }
             ColorIntent::Committed(colour) => {
-                // The colour before shown again first: the step goes from it.
+                // The colour before shown again first, a step of the gesture: the step of undo
+                // goes from it, and the line of the log is the colour's.
                 let typed = self.colour_before.take().map(|(_, before)| before);
                 if let Some(before) = opened_with.map(rgb).or(typed) {
-                    self.call(Action::ColourShown(entity, before), Source::Mouse);
+                    self.call_step(Action::ColourShown(entity, before), Source::Mouse);
                 }
                 self.call(Action::Colour(entity, rgb(colour)), Source::Mouse);
             }
@@ -1635,14 +1636,14 @@ impl Running {
         // Another document came in front, or a world was made, since: the rows of the menus
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
-        let applied = self.host.boundary(&mut self.session);
-        while let Some(envelope) = self.host.answer() {
-            let name = self.host.name_of(&envelope);
-            self.events.fact(format_args!(
-                "command {name} applied: {:?}",
-                envelope.status
-            ));
-            self.log.answered(name, &envelope, self.language);
+        let mut applied = self.apply_calls();
+        // A world asked: what edits the world under way is given up first, what it showed put
+        // back before the world is read, then the world is made; from there the rule that refuses
+        // edits holds, and what it greys is painted below.
+        if let Some(asked) = self.session.editor.asked_world.take() {
+            self.give_up_edits();
+            applied += self.apply_calls();
+            self.make_world(asked);
         }
         // Cleared once the answers are written: the answer of the command that clears it too.
         if std::mem::take(&mut self.session.editor.log_cleared) {
@@ -1705,9 +1706,6 @@ impl Running {
                 self.fullscreen_from_window();
             }
         }
-        if let Some(asked) = self.session.editor.asked_world.take() {
-            self.make_world(asked);
-        }
         self.follow_settings(event_loop);
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
@@ -1716,6 +1714,54 @@ impl Running {
             &self.session.shortcuts,
             self.inputs.documents.recent(),
         );
+    }
+
+    /// Applies the calls waiting on the session and writes their answers in the log: how many were
+    /// applied.
+    fn apply_calls(&mut self) -> u32 {
+        let applied = self.host.boundary(&mut self.session);
+        while let Some(envelope) = self.host.answer() {
+            let name = self.host.name_of(&envelope);
+            self.events.fact(format_args!(
+                "command {name} applied: {:?}",
+                envelope.status
+            ));
+            self.log.answered(name, &envelope, self.language);
+        }
+        applied
+    }
+
+    /// Gives up what edits the world under way ([`give_up_edits`]), as a world starts to be made:
+    /// what it showed is put back by its command, a field it was typed in lets the focus go, a
+    /// handle let go chooses nothing at its release.
+    fn give_up_edits(&mut self) {
+        let given_up = give_up_edits(
+            &mut self.inputs,
+            UnderWay {
+                gesture: &mut self.gesture,
+                drag: &mut self.drag,
+                colour_before: &mut self.colour_before,
+                chosen: self.session.editor.chosen,
+            },
+        );
+        if given_up.handle.is_some() {
+            self.pressed_at = None;
+        }
+        for action in [given_up.position, given_up.handle, given_up.colour]
+            .into_iter()
+            .flatten()
+        {
+            self.call(action, Source::Mouse);
+        }
+        if matches!(
+            self.focus,
+            Some(Hit::ActorName | Hit::Vector(_) | Hit::Colour(_))
+        ) {
+            self.focus = None;
+        }
+        self.naming = None;
+        self.layer_stale = true;
+        self.woken = true;
     }
 
     /// The editor's flag of the full screen, and the one last asked, as the window says it: the
@@ -9927,7 +9973,77 @@ fn apply(window: &Window, order: WindowOrder) {
 /// The entity whose handles are armed in the view: the one chosen, with the tool that moves; none
 /// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
 fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
-    editor.chosen.filter(|_| editor.moving)
+    editor
+        .chosen
+        .filter(|_| editor.moving && editor.edits_refused().is_none())
+}
+
+/// The red, green and blue of `pixel`, as the commands of a colour take them.
+fn rgb_of([blue, green, red, _]: crate::canvas::Pixel) -> [u8; 3] {
+    [red, green, blue]
+}
+
+/// What edits the world under way, beside the fields ([`give_up_edits`]): the gesture of the field
+/// of the position, a drag, the colour of the entity before its field changed it, and the entity
+/// chosen.
+struct UnderWay<'a> {
+    gesture: &'a mut Option<(EntityHandle, Vec3, Vec3)>,
+    drag: &'a mut Option<Drag>,
+    colour_before: &'a mut Option<(EntityHandle, [u8; 3])>,
+    chosen: Option<EntityHandle>,
+}
+
+/// The commands that put back what the edits given up showed of the world: the entity the field
+/// of its position or a handle of the view moved, the colour its field changed.
+#[derive(Debug, PartialEq)]
+struct GivenUp {
+    position: Option<Action>,
+    handle: Option<Action>,
+    colour: Option<Action>,
+}
+
+/// Gives up, in `inputs` and `under_way`, all that edits the world under way, as a world being
+/// made refuses it from now: the name typed in the details or over a row of the tree, the
+/// position typed or dragged in its field, the colour typed or chosen in its picker, a handle of
+/// the view dragged. Each is left as it was before, no step of undo; what it showed of the world
+/// on the way is to be put back by the commands it gives. The one writing of that moment.
+fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
+    inputs.actor_name.give_up();
+    inputs.rename.give_up();
+    inputs.renaming = None;
+    if let Some(field) = inputs
+        .vectors
+        .get_mut(usize::from(panels::VECTOR_POSITION))
+    {
+        field.give_up();
+    }
+    let position = under_way
+        .gesture
+        .take()
+        .map(|(entity, from, _)| Action::Place(entity, from));
+    let handle = match under_way.drag.take() {
+        Some(Drag::Axis { entity, from, .. }) => Some(Action::Place(entity, from)),
+        other => {
+            *under_way.drag = other;
+            None
+        }
+    };
+    let given_up = inputs
+        .colours
+        .get_mut(usize::from(panels::ENTITY_COLOUR))
+        .map_or(widgets::ColorIntent::None, widgets::ColorField::give_up);
+    let shown_on = under_way.colour_before.take().map(|(entity, _)| entity);
+    let colour = match given_up {
+        widgets::ColorIntent::Cancelled(colour) => shown_on
+            .or(under_way.chosen)
+            .map(|entity| Action::ColourShown(entity, rgb_of(colour))),
+        _ => None,
+    };
+    GivenUp {
+        position,
+        handle,
+        colour,
+    }
 }
 
 /// What the controls of a window are told when the pointer leaves it, `open` whether a menu or a
@@ -10762,6 +10878,125 @@ mod tests {
         );
         editor.chosen = None;
         assert_eq!(armed(editor), None, "nothing chosen, nothing armed");
+        // While a world is being made, no handle: it would move what the world refuses to move.
+        editor.chosen = Some(cube);
+        editor.making = Some(1);
+        assert_eq!(armed(editor), None, "a world being made: nothing armed");
+    }
+
+    /// As a world starts to be made, what edits the world under way is given up: the name typed
+    /// in the details and over a row of the tree, the position typed or dragged, the colour typed,
+    /// a handle dragged. Their commands put back what they showed, no step of undo; a drag of
+    /// another sort goes on.
+    #[test]
+    fn what_edits_the_world_under_way_is_given_up_and_put_back_as_a_world_starts_to_be_made() {
+        let swarm = match crate::swarm::Swarm::new(0, Some(120)) {
+            Ok(swarm) => swarm,
+            Err(message) => panic!("{message}"),
+        };
+        let (mut host, mut session) = match crate::session::Host::open(swarm, 120, 64) {
+            Ok(opened) => opened,
+            Err(message) => panic!("{message}"),
+        };
+        let mut cube = None;
+        let walked = session.swarm.visit(|entity, seen| {
+            if seen.kind == EntityKind::Cube {
+                cube = Some(entity);
+            }
+        });
+        assert!(walked.is_ok());
+        let Some(cube) = cube else {
+            panic!("the box of the scene");
+        };
+        let read = |session: &mut Session| match session.swarm.read(cube) {
+            Some(values) => (values.position.at, values.tint),
+            None => panic!("the box is there"),
+        };
+        let (from, tint) = read(&mut session);
+        let mut play = |session: &mut Session, action: Action| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            while host.answer().is_some() {}
+        };
+        // The box dragged by the field of its position, shown in red by its field of colour.
+        let to = from + Vec3::X;
+        play(&mut session, Action::Place(cube, to));
+        play(&mut session, Action::ColourShown(cube, [255, 0, 0]));
+        let depths = session.editor.history.depths();
+        let look = widgets::Look::chart(1.0);
+        let text = crate::widgets::test_kit::text(1.0);
+        let mut inputs = Inputs::new();
+        inputs.actor_name.start_selected();
+        inputs.rename.open("Box");
+        inputs.renaming = Some(cube);
+        let spec = widgets::NumberSpec::new(theme::POSITION_STEP, theme::POSITION_DECIMALS);
+        inputs.vectors[usize::from(panels::VECTOR_POSITION)].start_typing(false, &spec, &look);
+        let colour = &mut inputs.colours[usize::from(panels::ENTITY_COLOUR)];
+        colour.set(crate::canvas::rgb(tint.red, tint.green, tint.blue));
+        colour.start_typing();
+        let rect = widgets::Rect::new(0, 0, 400, look.control);
+        let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
+        assert!(matches!(typed, widgets::ColorIntent::Changed(_)), "{typed:?}");
+        let mut gesture = Some((cube, from, to));
+        let mut colour_before = Some((cube, [tint.red, tint.green, tint.blue]));
+        let mut drag = Some(Drag::Axis {
+            entity: cube,
+            axis: 0,
+            from,
+            grab: 0.0,
+        });
+        let given_up = give_up_edits(
+            &mut inputs,
+            UnderWay {
+                gesture: &mut gesture,
+                drag: &mut drag,
+                colour_before: &mut colour_before,
+                chosen: Some(cube),
+            },
+        );
+        let place = Some(Action::Place(cube, from));
+        let shown = Some(Action::ColourShown(cube, [tint.red, tint.green, tint.blue]));
+        assert_eq!(
+            given_up,
+            GivenUp {
+                position: place,
+                handle: place,
+                colour: shown,
+            }
+        );
+        assert!(drag.is_none() && gesture.is_none() && colour_before.is_none());
+        assert!(!inputs.actor_name.is_editing(), "the name typed");
+        assert!(inputs.renaming.is_none(), "the name typed over a row");
+        assert_eq!(inputs.vectors[0].editing(), None, "the position typed");
+        assert!(!inputs.colours[0].is_typing(), "the colour typed");
+        // Put back before the world is made, which then refuses edits: as it was, no step.
+        for action in [given_up.position, given_up.colour].into_iter().flatten() {
+            play(&mut session, action);
+        }
+        session.editor.making = Some(1);
+        assert_eq!(read(&mut session), (from, tint));
+        assert_eq!(session.editor.history.depths(), depths, "no step of undo");
+        // Nothing under way: nothing to put back. A drag of a handle between zones goes on.
+        let mut drag = Some(Drag::Edge(Edge::ALL[0]));
+        let given_up = give_up_edits(
+            &mut inputs,
+            UnderWay {
+                gesture: &mut None,
+                drag: &mut drag,
+                colour_before: &mut None,
+                chosen: Some(cube),
+            },
+        );
+        assert_eq!(
+            given_up,
+            GivenUp {
+                position: None,
+                handle: None,
+                colour: None,
+            }
+        );
+        assert!(matches!(drag, Some(Drag::Edge(_))));
     }
 
     #[test]

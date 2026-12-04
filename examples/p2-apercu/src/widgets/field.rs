@@ -202,6 +202,17 @@ impl TextField {
         }
     }
 
+    /// Gives up its edit, if one is under way: its text of before the edit comes back, none of it
+    /// kept. Whether one was.
+    pub(crate) fn give_up(&mut self) -> bool {
+        self.selecting = false;
+        let editing = std::mem::take(&mut self.editing);
+        if editing {
+            self.edit.revert();
+        }
+        editing
+    }
+
     /// Whether it is being edited.
     pub(crate) fn is_editing(&self) -> bool {
         self.editing
@@ -261,13 +272,12 @@ impl TextField {
         text: &Text,
     ) -> Intent {
         if self.disabled {
-            self.selecting = false;
             // Greyed while it was edited: the edit is undone, never left open.
-            if std::mem::take(&mut self.editing) {
-                self.edit.revert();
-                return Intent::Reverted;
-            }
-            return Intent::None;
+            return if self.give_up() {
+                Intent::Reverted
+            } else {
+                Intent::None
+            };
         }
         let clear = self.clear_button(rect, look);
         match event {

@@ -315,6 +315,19 @@ impl VectorField {
         }
     }
 
+    /// Gives up what is under way in its values (a drag, a run of keys, a typing): each shows the
+    /// value it started from, the others following it as they were. Whether one was.
+    pub(crate) fn give_up(&mut self) -> bool {
+        let mut under_way = false;
+        for field in &mut self.fields {
+            under_way |= field.give_up();
+        }
+        if let Some(base) = self.base.take().filter(|_| under_way) {
+            self.set(base);
+        }
+        under_way
+    }
+
     /// The axis whose value is being typed, if any.
     pub(crate) fn editing(&self) -> Option<usize> {
         self.fields.iter().position(NumberField::is_editing)
