@@ -4044,8 +4044,11 @@ impl Running {
             ),
         };
         let refused = self.host.call(command, args);
-        self.log
-            .sent((command, Source::Button, false), refused.as_deref(), self.language);
+        self.log.sent(
+            (command, Source::Button, false),
+            refused.as_deref(),
+            self.language,
+        );
     }
 
     /// What the panels and the frame show of the session, to know whether a command changed it:
@@ -4452,8 +4455,11 @@ impl Running {
         };
         let command = "preview.entity_name.set";
         let refused = self.host.call(command, Box::new(args));
-        self.log
-            .sent((command, Source::Key, false), refused.as_deref(), self.language);
+        self.log.sent(
+            (command, Source::Key, false),
+            refused.as_deref(),
+            self.language,
+        );
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -4612,8 +4618,10 @@ impl Running {
         }
         self.layer_stale = true;
         self.woken = true;
+        // What it places waits while a world is being made, as its key does.
         if let widgets::ShelfIntent::Take(category, index) = intent
             && let Some(action) = panels::placed(category, index)
+            && !action.waits(&self.session.editor)
         {
             self.call(action, Source::Button);
         }
@@ -5138,8 +5146,11 @@ impl Running {
         };
         let command = "preview.filter.set";
         let refused = self.host.call(command, Box::new(args));
-        self.log
-            .sent((command, Source::Key, false), refused.as_deref(), self.language);
+        self.log.sent(
+            (command, Source::Key, false),
+            refused.as_deref(),
+            self.language,
+        );
         self.woken = true;
     }
 
@@ -10011,10 +10022,7 @@ fn give_up_edits(inputs: &mut Inputs, under_way: UnderWay<'_>) -> GivenUp {
     inputs.actor_name.give_up();
     inputs.rename.give_up();
     inputs.renaming = None;
-    if let Some(field) = inputs
-        .vectors
-        .get_mut(usize::from(panels::VECTOR_POSITION))
-    {
+    if let Some(field) = inputs.vectors.get_mut(usize::from(panels::VECTOR_POSITION)) {
         field.give_up();
     }
     let position = under_way
@@ -10937,7 +10945,10 @@ mod tests {
         colour.start_typing();
         let rect = widgets::Rect::new(0, 0, 400, look.control);
         let typed = colour.event_field(widgets::Event::Text("#FF0000"), rect, &look, &text);
-        assert!(matches!(typed, widgets::ColorIntent::Changed(_)), "{typed:?}");
+        assert!(
+            matches!(typed, widgets::ColorIntent::Changed(_)),
+            "{typed:?}"
+        );
         let mut gesture = Some((cube, from, to));
         let mut colour_before = Some((cube, [tint.red, tint.green, tint.blue]));
         let mut drag = Some(Drag::Axis {

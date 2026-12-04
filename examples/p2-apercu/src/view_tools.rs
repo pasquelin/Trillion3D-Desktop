@@ -45,14 +45,16 @@ impl Bar {
 }
 
 /// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
-/// one is, whether the scene is the document in front, and the speed of the camera, in metres a
-/// second.
+/// one is, whether the scene is the document in front, the speed of the camera, in metres a
+/// second, and whether what edits the world is refused for now
+/// ([`crate::session::Editor::edits_refused`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Held {
     pub(crate) moving: bool,
     pub(crate) chosen: Option<EntityHandle>,
     pub(crate) in_front: bool,
     pub(crate) speed: f32,
+    pub(crate) refused: bool,
 }
 
 impl Held {
@@ -63,6 +65,7 @@ impl Held {
             chosen: editor.chosen,
             in_front: editor.history.in_front(),
             speed: editor.camera.speed(),
+            refused: editor.edits_refused().is_some(),
         }
     }
 }
@@ -988,9 +991,12 @@ impl ViewTools {
     /// added, what is chosen removed or framed, a line kept.
     fn chose(&mut self, bar: Bar, intent: ToolIntent, held: Held) -> ToolAsk {
         // A tool of the column plays by the rule its key and its row of a menu play by (the scene
-        // in front, something chosen for what acts on it): one rule for the three.
+        // in front, something chosen for what acts on it, the world not being made for what edits
+        // it): one rule for the three.
         let by_rule = |action: Action, rule: Action| {
-            if rule.key_heard(held.in_front, held.chosen.is_some()) {
+            if rule.key_heard(held.in_front, held.chosen.is_some())
+                && !rule.waits_while(held.refused)
+            {
                 ToolAsk::Play(action)
             } else {
                 ToolAsk::None
@@ -1086,6 +1092,7 @@ mod tests {
         chosen: None,
         in_front: true,
         speed: theme::CAMERA_SPEED as f32,
+        refused: false,
     };
 
     /// The tool that chooses armed, an entity chosen.
@@ -1094,6 +1101,7 @@ mod tests {
         chosen: Some(EntityHandle::DANGLING),
         in_front: true,
         speed: theme::CAMERA_SPEED as f32,
+        refused: false,
     };
 
     #[test]
@@ -1313,6 +1321,20 @@ mod tests {
             let ask = tools.chose(Bar::Column, ToolIntent::Pressed(at(slot)), behind);
             assert_eq!(ask, ToolAsk::None, "{slot:?} behind");
         }
+        // While a world is being made, what edits it plays nothing, as neither its key nor its row
+        // of a menu does; the rest plays.
+        let making = Held {
+            refused: true,
+            ..CHOSEN
+        };
+        for slot in [Slot::Delete, Slot::Hide] {
+            let ask = tools.chose(Bar::Column, ToolIntent::Pressed(at(slot)), making);
+            assert_eq!(ask, ToolAsk::None, "{slot:?} while making");
+        }
+        let frame = tools.chose(Bar::Column, ToolIntent::Pressed(at(Slot::Frame)), making);
+        assert_eq!(frame, ToolAsk::Play(Action::Frame(EntityHandle::DANGLING)));
+        let add = tools.chose(Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0), making);
+        assert_eq!(add, ToolAsk::None, "a box added while making");
         // Nothing chosen, the same places are other tools: none plays the commands of a choice.
         for index in 0..COLUMN_BARE.len() {
             let ask = tools.chose(Bar::Column, ToolIntent::Pressed(index), BARE);

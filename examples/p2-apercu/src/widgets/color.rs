@@ -1169,7 +1169,11 @@ mod tests {
         }
         play(&mut field, Event::Key(Key::Letter('a'), test_kit::COMMAND));
         play(&mut field, Event::Text("#ff0000"));
-        assert_eq!(field.give_up(), ColorIntent::Cancelled(before), "the picker");
+        assert_eq!(
+            field.give_up(),
+            ColorIntent::Cancelled(before),
+            "the picker"
+        );
         assert!(!field.is_open() && field.color() == before);
         field.start_typing();
         play(&mut field, Event::Text("#00ff00"));

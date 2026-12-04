@@ -3126,7 +3126,13 @@ impl Action {
     /// Whether it waits, its command refusing it for now: what edits the world while one is
     /// being made ([`crate::session::Editor::edits_refused`]).
     pub(crate) fn waits(self, editor: &crate::session::Editor) -> bool {
-        self.edits_the_world() && editor.edits_refused().is_some()
+        self.waits_while(editor.edits_refused().is_some())
+    }
+
+    /// [`Self::waits`], what edits the world `refused` for now or not: for what holds that much of
+    /// the editor (the bars of tools over the view).
+    pub(crate) fn waits_while(self, refused: bool) -> bool {
+        refused && self.edits_the_world()
     }
 
     /// Whether its command edits the world, and so is refused while a world is being made.
@@ -4629,7 +4635,11 @@ mod tests {
         log.sent((name, Source::Key, false), Some(&refused), Language::French);
         assert_eq!(log.kept_count((0, 0)), 3, "refused at once");
         let by_key = Source::Key.label().text(Language::French);
-        assert!(log.lines().next_back().is_some_and(|line| line.text.contains(by_key)));
+        assert!(
+            log.lines()
+                .next_back()
+                .is_some_and(|line| line.text.contains(by_key))
+        );
         log.answered(name, &done, Language::French);
         assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
     }
