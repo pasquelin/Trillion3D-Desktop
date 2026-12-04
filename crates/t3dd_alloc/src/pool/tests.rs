@@ -674,9 +674,9 @@ fn the_tag_follows_a_block_taken_back_and_a_pool_dropped_with_blocks_given_back(
     for handle in &handles[..32] {
         pool.remove(*handle);
     }
-    // Two blocks given back: each keeps 4 bytes a slot.
+    // Two blocks given back: each keeps a generation a slot.
     pool.release_free_blocks();
-    let generations_bytes = (16 * 4) as u64;
+    let generations_bytes = (16 * size_of::<u32>()) as u64;
     let two_back = full_bytes - 2 * (16 * slot) as u64 + 2 * generations_bytes;
     assert_eq!(account.stats().reserved_bytes, two_back);
     // One taken back: its slots again.

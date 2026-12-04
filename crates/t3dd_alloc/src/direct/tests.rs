@@ -278,13 +278,14 @@ fn a_value_aligned_on_16_bytes_has_its_view_in_a_mapping() -> Outcome {
 #[test]
 fn a_heap_buffer_counts_its_bytes_from_birth_to_release_and_drop() -> Outcome {
     let account = declare_account("test.direct.heap_count")?;
+    let len = 1 << 10;
     let mut buffer = DirectBuffer::<u32>::with_policy(
         account,
-        1 << 10,
+        len,
         &policy(DirectMinBytes::Never, HugePages::Off, false),
     )?;
     assert!(!buffer.is_direct());
-    let bytes = (4 << 10) as u64;
+    let bytes = (len * size_of::<u32>()) as u64;
     assert_eq!(tag_holds(account), (bytes, 1));
     assert_eq!(buffer.release() as u64, bytes);
     assert_eq!(tag_holds(account), (0, 1));
