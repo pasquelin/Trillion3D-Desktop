@@ -21,11 +21,11 @@ couche = 2
 design = "docs/design/gpu.md"
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
-# Metal and the presentation layer of the system, and nothing of the engine. It uses no crate
-# of the engine. Its code exists only on the Apple systems that have Metal (macOS, iOS and
-# iPadOS, tvOS, visionOS; not watchOS): the crate is behind the same condition, at the root of
-# `src/lib.rs`, and empty on every other system. No Cargo feature is tied to a
-# platform (DEC-117): the target alone chooses.
+# Metal and the presentation layer of the system, and nothing of the engine. Its library uses
+# no crate of the engine; its tests use `t3dd_platform`. Its code exists only on the Apple
+# systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
+# behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
+# Cargo feature is tied to a platform (DEC-117): the target alone chooses.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
@@ -57,7 +57,9 @@ raw-window-handle = { workspace = true }
 # The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
 # of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
-# style and its three standard buttons (F35, P210).
+# style and its three standard buttons (F35, P210); in full screen, the application and its main
+# menu, the screen of the window and the heights read on them (`CGFloat`, under
+# `objc2-core-foundation`), for the head of the window (F36, P211).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = [
     "std",
@@ -68,6 +70,10 @@ objc2-app-kit = { workspace = true, features = [
     "NSWindow",
     "NSButton",
     "NSControl",
+    "NSApplication",
+    "NSMenu",
+    "NSScreen",
+    "objc2-core-foundation",
     "objc2-core-graphics",
     "objc2-quartz-core",
 ] }
@@ -84,15 +90,23 @@ allocation-counter = { workspace = true }
 # The dates the test binary of the surface runs the main run loop until.
 objc2-foundation = { workspace = true, features = ["NSDate"] }
 
-# The screens the tests of the display link look for: without one, they say "skipped"
-# (docs/design/gpu.md §12). The test binary of the buttons of a window (F35): the windows of the
-# application, an alert shown as a sheet and its block; its windows are made by winit, with the
+# The screens the tests of the display link look for (without one, they say "skipped",
+# docs/design/gpu.md §12) and the windows of the application come with the features of the code
+# above. The test binary of the buttons of a window (F35, F36): an alert shown as a sheet and its
+# block; its windows are made by winit, with the
 # options of the window of the editor, so that the binary holds no `unsafe`
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
-# not use it.
+# not use it. The plan of the place of the buttons the binary drives the bridge with is the real
+# one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
+# only, which ships nothing; the library of the crate uses no crate of the engine. A click of a
+# person on the head's green is played by two events of the mouse made and posted to the
+# application (`NSEvent`; `NSGraphicsContext` only for the signature of their maker, the context
+# passed empty; docs/design/gpu.md amendment 15 line 13 (b)): the code of the crate does not take
+# these options.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { workspace = true, features = ["NSScreen", "NSApplication", "NSAlert", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
+t3dd_platform = { path = "../t3dd_platform" }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).
