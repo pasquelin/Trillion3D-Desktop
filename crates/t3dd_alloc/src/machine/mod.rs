@@ -63,6 +63,9 @@ pub(crate) use system::PressureProbe;
 pub(crate) struct ProbeReading {
     pub(crate) pressure: crate::pressure::PressureReading,
     pub(crate) allowed_bytes: u64,
+    /// As each system's `read_system` gives it, the system's own origin; every caller
+    /// reads through `PressureProbe::read`, the one reading of a probe, which says it by
+    /// the rule of `allowance_origin`.
     pub(crate) allowed_origin: FactOrigin,
 }
 

@@ -257,6 +257,12 @@ pub struct ArenaStats {
 
 /// The arena of a worker, lent to one task for the time it runs (`'t`). Neither `Send`
 /// nor `Sync`: it never leaves the worker's thread.
+///
+/// # Panics
+///
+/// Each placement, and each growth of a [`ScratchVec`], panics when the size asked
+/// overflows what an allocation can name or the system refuses the memory, as the global
+/// heap's collections do.
 pub struct TaskScratch<'t> {
     bump: &'t Bump,
 }
@@ -313,8 +319,11 @@ impl<'t> TaskScratch<'t> {
     }
 }
 
-/// A growable vector in a task's arena. Growing copies into a larger place of the same
-/// arena; the old place is reclaimed at the reset, with the rest.
+/// A growable vector in a task's arena. It grows in place while it is the last allocation
+/// of its chunk and the chunk has room; else it copies into a larger place of the same
+/// arena, and the old place is reclaimed only at the reset: grown so, step by step, without
+/// its capacity asked up front (`TaskScratch::vec_with_capacity`), it may hold up to twice
+/// its size until the end of the stage.
 pub struct ScratchVec<'t, T> {
     inner: bumpalo::collections::Vec<'t, T>,
 }
@@ -332,7 +341,7 @@ impl<'t, T> ScratchVec<'t, T> {
         self.inner.pop()
     }
 
-    /// Empties the vector, keeping its room.
+    /// Empties the vector, keeping its room; the destructor of each value runs.
     #[inline]
     pub fn clear(&mut self) {
         self.inner.clear();
