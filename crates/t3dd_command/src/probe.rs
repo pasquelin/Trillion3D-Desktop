@@ -33,10 +33,12 @@ pub(crate) enum Probe {
     InboundLook,
     /// A look at the queue of the reads node 2 finished (its count), by node 1.
     FinishedLook,
+    /// A lookup of a track after a push on the list of the sleepers.
+    SleepersTrackLookup,
 }
 
 /// The number of probes: one past the last.
-const PROBES: usize = Probe::FinishedLook as usize + 1;
+const PROBES: usize = Probe::SleepersTrackLookup as usize + 1;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };

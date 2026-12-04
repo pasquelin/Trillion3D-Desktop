@@ -3049,6 +3049,8 @@ impl Registry {
     /// good: the barrier is paid only for a track not born, never on the path of a boundary
     /// of a track that is.
     fn track_after_push(&self, track: TrackId) -> Option<&crate::registry::TrackInbound> {
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::SleepersTrackLookup);
         let index = usize::from(track.to_raw());
         self.tracks.get(index).or_else(|| {
             fence(Ordering::SeqCst);
@@ -3062,21 +3064,19 @@ impl Registry {
     /// Nothing due on the track (`TrackInbound::sleepers_due` past `tick`): one atomic read,
     /// no entry touched. Otherwise the step is raised to none, then every entry is walked: one
     /// of the track that is due wakes, every other is put back, and the step of its own track
-    /// is lowered again to the least step put back on it. Once per track and walk, not once
-    /// per entry: the entries of this track lower its step once, after the walk, through
-    /// `inbound`, never looked up; those of another track in a row look it up once, after the
-    /// first push of the row, and lower its step once, at the end of the row (a track found
-    /// keeps its place for good: the later pushes of the row need no lookup of their own, and
-    /// the lowering at the end follows them all; a track not found is looked up again after
-    /// each push of the row, since a lookup covers only the pushes before it).
+    /// is lowered again to the least step put back on it. Not once per entry: the entries of
+    /// this track lower its step once, after the walk, through `inbound`, never looked up;
+    /// a run of consecutive entries of another track looks it up once and lowers its step
+    /// once, both at the end of the run, after its last push (a lookup covers every push
+    /// before it, whether it finds the track or not).
     ///
     /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
-    /// followed, on the same thread, by the lookup of its track (`track_after_push`; or by
-    /// none, when this walk found that track already), then by a lowering of the step of that
-    /// track to the step of the entry or below, a read-modify-write: the lowering of a row, or
-    /// of this track, comes after the walk has pushed every entry it covers; the raise is a
-    /// read-modify-write too (an exchange), so that the only plain write of the step is its
-    /// first value, due. A lookup that finds no track lowers nothing: then the first boundary
+    /// followed, on the same thread, by a lookup of its track (`track_after_push`; for this
+    /// track, its place is in hand), then, when the track is found, by a lowering of its step
+    /// to the step of the entry or below, a read-modify-write: the lookup and the lowering of
+    /// a run, or of this track, come after the walk has pushed every entry they cover; the
+    /// raise is a read-modify-write too (an exchange), so that the only plain write of the
+    /// step is its first value, due. A lookup that finds no track lowers nothing: then the first boundary
     /// of the track, due at its birth, counts the entry (the proof is at `track_after_push`),
     /// and what follows holds of that walk. Take an entry's last push and the lowering after
     /// it. If the lowering comes after the raise in the order of the step, the step stays due
@@ -3101,10 +3101,10 @@ impl Registry {
             return;
         }
         inbound.sleepers_due.swap(u64::MAX, Ordering::SeqCst);
-        // The least step put back on this track; the other track of the row being put back,
-        // found, and the least step put back on it.
+        // The least step put back on this track; the other track of the run being put back,
+        // and the least step put back on it.
         let mut own_least = u64::MAX;
-        let mut row: Option<(TrackId, &crate::registry::TrackInbound, u64)> = None;
+        let mut run: Option<(TrackId, u64)> = None;
         for _ in 0..self.sleepers.len() {
             #[cfg(test)]
             crate::probe::count(crate::probe::Probe::SleeperPop);
@@ -3123,23 +3123,29 @@ impl Registry {
                 own_least = own_least.min(due);
                 continue;
             }
-            match &mut row {
-                Some((of, _, least)) if *of == on => *least = (*least).min(due),
+            match &mut run {
+                Some((of, least)) if *of == on => *least = (*least).min(due),
                 _ => {
-                    if let Some((_, sleeping, least)) = row.take() {
-                        lower_sleepers_due(sleeping, least);
+                    if let Some((of, least)) = run.replace((on, due)) {
+                        self.lower_after_run(of, least);
                     }
-                    row = self
-                        .track_after_push(on)
-                        .map(|sleeping| (on, sleeping, due));
                 }
             }
         }
-        if let Some((_, sleeping, least)) = row {
-            lower_sleepers_due(sleeping, least);
+        if let Some((of, least)) = run {
+            self.lower_after_run(of, least);
         }
         if own_least != u64::MAX {
             lower_sleepers_due(inbound, own_least);
+        }
+    }
+
+    /// The end of a run of entries of `track` a walk put back: the track looked up once,
+    /// after the last push of the run, and its step lowered to `least`, the least step put
+    /// back on it; a track not born yet has nothing to lower.
+    fn lower_after_run(&self, track: TrackId, least: u64) {
+        if let Some(sleeping) = self.track_after_push(track) {
+            lower_sleepers_due(sleeping, least);
         }
     }
 

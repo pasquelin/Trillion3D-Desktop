@@ -503,6 +503,37 @@ fn a_walk_lowers_the_step_of_each_track_once_whatever_it_puts_back() -> Outcome 
 }
 
 #[test]
+fn a_walk_looks_up_a_track_not_born_once_a_run() -> Outcome {
+    /// The jobs asleep on the track not born.
+    const LATER: usize = 3;
+    let registry = registry()?;
+    let runner = recording_runner(&registry);
+    let mut main = Track::open(&registry, MAIN)?;
+    main.step(&registry);
+    let mut source = interface();
+    let now = paused_job(&registry, &runner, &mut source)?;
+    assert!(registry.sleep_until(now, MAIN, TickIndex(main.tick)));
+    let late = TrackId::from_raw(3);
+    for _ in 0..LATER {
+        let job = paused_job(&registry, &runner, &mut source)?;
+        assert!(registry.sleep_until(job, late, TickIndex(1)));
+    }
+    // The walk of the main track wakes its own and puts back the run of the track not born:
+    // one lookup for the run, not one per entry.
+    let looked = counted_during(Probe::SleepersTrackLookup, || {
+        main.step(&registry);
+    });
+    assert_eq!(held(&runner), 1);
+    assert_eq!(looked, 1, "lookups of the track not born");
+    // Born, it wakes them at their step.
+    let mut track = Track::open(&registry, late)?;
+    track.step(&registry);
+    track.step(&registry);
+    assert_eq!(held(&runner), 1 + LATER);
+    Ok(())
+}
+
+#[test]
 fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
     let registry = registry()?;
     let runner = recording_runner(&registry);
