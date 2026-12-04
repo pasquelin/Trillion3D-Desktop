@@ -25,6 +25,7 @@ mod indirect;
 mod readback;
 mod residency;
 mod retire;
+mod surface;
 mod timelines;
 
 use core::time::Duration;
@@ -92,11 +93,25 @@ pub enum ConformanceCase {
     /// A resource of an allocation of its own, named in the batch of its creation: executed,
     /// or skipped and counted as not resident yet; the case says which.
     OwnAllocationInItsCreationImage,
+    /// A surface off screen acquires and presents a cleared output on `copy`: one time per
+    /// present, at the number of its ticket.
+    SurfacePresentsWithItsTimes,
+    /// An image of a surface let go comes back at the next acquisition, the takes never
+    /// growing.
+    SurfaceImageLetGoComesBack,
+    /// An image of a chain recreated is refused (`gpu.stale_handle`), never presented.
+    SurfaceImageOfAChainPassedIsRefused,
+    /// An output without the use of a source of copies or of another format is refused
+    /// (`gpu.usage_mismatch`), one of another size too (`gpu.out_of_bounds`), the image held
+    /// and taken back at the next acquisition.
+    SurfaceOutputIsChecked,
+    /// A number of images and a mode asked at the creation are kept, or refused by their name.
+    SurfaceImagesAndModeAtCreation,
 }
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 20] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -112,6 +127,11 @@ impl ConformanceCase {
         Self::DiscardedKeptEntry,
         Self::ReadOnceWritten,
         Self::OwnAllocationInItsCreationImage,
+        Self::SurfacePresentsWithItsTimes,
+        Self::SurfaceImageLetGoComesBack,
+        Self::SurfaceImageOfAChainPassedIsRefused,
+        Self::SurfaceOutputIsChecked,
+        Self::SurfaceImagesAndModeAtCreation,
     ];
 
     /// Its name, as a report of the suite says it.
@@ -132,6 +152,11 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => "a_discarded_kept_entry_touches_only_its_token",
             Self::ReadOnceWritten => "a_slot_is_read_once_its_writer_is_done",
             Self::OwnAllocationInItsCreationImage => "own_allocation_named_in_its_creation_image",
+            Self::SurfacePresentsWithItsTimes => "an_offscreen_surface_presents_with_its_times",
+            Self::SurfaceImageLetGoComesBack => "an_image_let_go_comes_back",
+            Self::SurfaceImageOfAChainPassedIsRefused => "an_image_of_a_chain_passed_is_refused",
+            Self::SurfaceOutputIsChecked => "an_output_is_checked_before_its_copy",
+            Self::SurfaceImagesAndModeAtCreation => "images_and_mode_kept_or_refused_by_name",
         }
     }
 
@@ -170,6 +195,11 @@ impl ConformanceCase {
             Self::DiscardedKeptEntry => retire::discarded_kept_entry(stage),
             Self::ReadOnceWritten => readback::read_once_written(stage),
             Self::OwnAllocationInItsCreationImage => residency::own_allocation(stage),
+            Self::SurfacePresentsWithItsTimes => surface::presents_with_its_times(stage),
+            Self::SurfaceImageLetGoComesBack => surface::image_let_go_comes_back(stage),
+            Self::SurfaceImageOfAChainPassedIsRefused => surface::chain_passed_is_refused(stage),
+            Self::SurfaceOutputIsChecked => surface::output_is_checked(stage),
+            Self::SurfaceImagesAndModeAtCreation => surface::images_and_mode(stage),
         }
     }
 }

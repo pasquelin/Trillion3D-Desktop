@@ -6,15 +6,19 @@
 //! A read checks the resource before anything is made (its use `copy_source`, its format for a
 //! file, its bytes against `gpu.read.max_bytes`), makes a ring of reading back of one case of
 //! its own, records a pass of copy without a region, submits it off the image on the main queue
-//! (`submit_background`), waits for its value (`wait_until`), takes its bytes in a callback that
-//! copies the rows tight, and gives its ring back. Every wait of the job is bounded by
+//! (`submit_background`), after the highest value submitted on each other native queue that the
+//! card has not reached, so that it reads what every queue submitted before it, waits for its
+//! value (`wait_until`), takes its bytes in a callback that copies the rows tight, and gives its
+//! ring back. Every wait of the job is bounded by
 //! `gpu.wait.max_ms`, counted once from its start.
 
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use t3dd_base::{ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, NanoDuration};
-use t3dd_command::{CommandError, ControlCtx, JobCtx, Prepared};
+use t3dd_command::{
+    CommandError, ControlCtx, FileWrite, JobCtx, Prepared, StoragePath, StorageRoot,
+};
 
 use crate::commands::memory::{Described, handle_named, refusal_without_device};
 use crate::commands::refusal_without_state;
@@ -29,6 +33,7 @@ use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::submit::{BackgroundState, BackgroundSubmit};
 use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
+use crate::watch::nanos_of;
 
 /// Fixed (structure): the name of the pass of copy of a read, in the reports of a skipped
 /// command: the commands record no other pass.
@@ -42,12 +47,21 @@ const PNG_TEXEL_BYTES: usize = 4;
 /// order of a PNG file.
 const SWAPPED_CHANNELS: (usize, usize) = (0, 2);
 
+/// Fixed (format): the longest handle of a resource or of a surface named in an argument of
+/// the commands of the layer, in bytes: `<kind>:<index>v<generation>`, its kind a word and its
+/// two numbers of 32 bits, holds under it.
+pub(crate) const HANDLE_ARG_MAX_BYTES: u32 = 64;
+
+/// Fixed (format): the longest path of a file named in an argument of the commands of the
+/// layer, in bytes, the bound the commands of the base give their paths.
+pub(crate) const PATH_ARG_MAX_BYTES: u32 = 4096;
+
 /// A refusal of the layer, as a command answers it: its code, and its text.
 static GPU_REFUSAL: MessageTemplate =
     MessageTemplate::checked("{refusal}", &["refusal"], None, None);
 
 /// `error` as the answer of a command, its code kept.
-fn gpu_refusal(error: &GpuError) -> CommandError {
+pub(crate) fn gpu_refusal(error: &GpuError) -> CommandError {
     refusal_said(error.code(), error.to_string())
 }
 
@@ -63,7 +77,7 @@ struct DeviceOfJob(Weak<GpuDevice>);
 /// The preparation of every command of this file, at node S2: the device of the module,
 /// handed weakly to the job; without a state of the module or a device, the refusal of the
 /// call, and no job.
-fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
+pub(crate) fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
     let device = ctx
         .with_module_state::<GpuState, _>(|state| {
             state
@@ -77,7 +91,7 @@ fn hand_the_device(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
 
 /// The device the preparation handed to the job, for the time of its step; `unavailable` once
 /// the module that owned it is gone.
-fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, CommandError> {
+pub(crate) fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, CommandError> {
     ctx.handed()
         .and_then(|handed| handed.downcast_ref::<DeviceOfJob>())
         .and_then(|handed| handed.0.upgrade())
@@ -332,9 +346,7 @@ fn left_before(until: Instant, point: TimelinePoint) -> Result<NanoDuration, Gpu
             reached: 0,
         });
     }
-    Ok(NanoDuration(
-        u64::try_from(left.as_nanos()).unwrap_or(u64::MAX),
-    ))
+    Ok(NanoDuration(nanos_of(left)))
 }
 
 /// A ring of reading back of a command, given back as it drops, whatever became of the read.
@@ -442,7 +454,37 @@ fn lost() -> CommandError {
     )
 }
 
-/// Submits `tape` off the image on the main queue, and gives the point of its value; queued
+/// What the copy of a read waits for, written into `waits`: for each role whose native queue is
+/// not the main one, the highest value the layer submitted on that queue while the card has not
+/// reached it, so that the copy reads what every queue submitted before it (§9). At most the
+/// roles less one; none when those queues have nothing in flight. Two roles on one native queue
+/// give the same point, which `submit_background` keeps once.
+fn other_queues_in_flight<'a>(
+    device: &GpuDevice,
+    waits: &'a mut [TimelinePoint; QueueRole::COUNT],
+) -> &'a [TimelinePoint] {
+    let queues = device.queues();
+    let main = queues.native(QueueRole::Main);
+    let mut count = 0;
+    for role in QueueRole::ALL {
+        let native = queues.native(role);
+        let point = TimelinePoint {
+            role,
+            value: device.last_submitted(native),
+        };
+        if native != main
+            && !device.reached(point)
+            && let Some(wait) = waits.get_mut(count)
+        {
+            *wait = point;
+            count += 1;
+        }
+    }
+    waits.get(..count).unwrap_or(&[])
+}
+
+/// Submits `tape` off the image on the main queue, after the highest value submitted on each
+/// other native queue that the card has not reached, and gives the point of its value; queued
 /// behind a token held, waits for service points until it leaves, at most until `until`. A
 /// background reservoir empty, or no case of ticket free, is tried again after the next service
 /// point, the tape never encoded twice.
@@ -451,8 +493,13 @@ fn submitted(
     tape: &CommandTape,
     until: Instant,
 ) -> Result<TimelinePoint, CommandError> {
+    let mut waits = [TimelinePoint {
+        role: QueueRole::Main,
+        value: 0,
+    }; QueueRole::COUNT];
+    let waits = other_queues_in_flight(device, &mut waits);
     let ticket = loop {
-        match device.submit_background(QueueRole::Main, &[tape], &[], None) {
+        match device.submit_background(QueueRole::Main, &[tape], waits, None) {
             Ok(BackgroundSubmit::Submitted(point)) => return Ok(point),
             Ok(BackgroundSubmit::Queued(ticket)) => break ticket,
             Err(GpuError::PoolExhausted { .. } | GpuError::QueueBusy) => {
@@ -572,6 +619,21 @@ fn png_file(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, png::Enc
     Ok(file)
 }
 
+/// The path `text` names: `<root>:<path>`, or a path in the project.
+pub(crate) fn export_path(text: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::parse(text)
+        .or_else(|| StoragePath::new(StorageRoot::Project, text))
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the path {path} climbs out of its root or is empty",
+                    path = text
+                ),
+            )
+        })
+}
+
 /// The resource a command names by `handle`.
 fn named(handle: &str) -> Result<DeviceObject, CommandError> {
     handle_named(handle).ok_or_else(|| {
@@ -604,24 +666,70 @@ fn role_named(name: &str) -> Result<QueueRole, CommandError> {
 }
 
 /// The instant past which a job of `device` stops waiting: `gpu.wait.max_ms` from now.
-fn deadline_of(device: &GpuDevice) -> Instant {
+pub(crate) fn deadline_of(device: &GpuDevice) -> Instant {
     let now = Instant::now();
     now.checked_add(core::time::Duration::from_nanos(device.watch.wait_max().0))
         .unwrap_or(now)
 }
 
+/// What an export into a PNG file wrote.
+pub(crate) struct PngExported {
+    /// The path written; empty in a dry run.
+    pub(crate) path: String,
+    /// The width of the image.
+    pub(crate) width: u32,
+    /// The height of the image.
+    pub(crate) height: u32,
+    /// The bytes of the file.
+    pub(crate) bytes: u64,
+    /// The hash of the content of the file.
+    pub(crate) hash: String,
+}
+
+/// Writes the level `mip` of the layer `layer` of `texture` on `device` into a PNG file at
+/// `path`, by `ctx`, waiting at most `gpu.wait.max_ms`: the device let go before the file is
+/// written, which never holds it.
+///
+/// # Errors
+///
+/// Those of `texture_png`, then those of the writing of the file.
+pub(crate) fn export_png(
+    device: Arc<GpuDevice>,
+    texture: TextureId,
+    (mip, layer): (u32, u32),
+    path: &StoragePath,
+    ctx: &mut JobCtx<'_>,
+) -> Result<PngExported, CommandError> {
+    let (file, [width, height]) =
+        texture_png(&device, texture, (mip, layer), deadline_of(&device))?;
+    drop(device);
+    let written = ctx.replace_files(&[FileWrite { path, bytes: &file }])?;
+    let (bytes, hash) = written.files.first().map_or((0, String::new()), |file| {
+        (file.bytes, file.hash.to_string())
+    });
+    Ok(PngExported {
+        path: if written.dry_run {
+            String::new()
+        } else {
+            path.to_text()
+        },
+        width,
+        height,
+        bytes,
+        hash,
+    })
+}
+
 #[t3dd_command::command_set(module = "gpu")]
 mod set {
-    use t3dd_command::{
-        CommandError, ControlCtx, FileWrite, JobCtx, JobStep, ObserveCtx, Plan, Prepared,
-        StoragePath, StorageRoot,
-    };
+    use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan, Prepared};
 
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::{
-        DeviceObject, ReadPart, deadline_of, device_of_job, gpu_refusal, hand_the_device, named,
-        read_of, read_tight, role_named, texture_png,
+        DeviceObject, HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, ReadPart, deadline_of,
+        device_of_job, export_path, export_png, gpu_refusal, hand_the_device, named, read_of,
+        read_tight, role_named,
     };
     use crate::model::error::GpuError;
     use crate::queue::QueueRole;
@@ -643,15 +751,6 @@ mod set {
         assert!(longest <= u32::MAX as usize);
         longest as u32
     };
-
-    /// Fixed (format): the longest handle of a resource named in an argument, in bytes:
-    /// `<kind>:<index>v<generation>`, its kind a word and its two numbers of 32 bits, holds
-    /// under it.
-    const HANDLE_ARG_MAX_BYTES: u32 = 64;
-
-    /// Fixed (format): the longest path of a file named in an argument, in bytes, the bound the
-    /// commands of the base give their paths.
-    const PATH_ARG_MAX_BYTES: u32 = 4096;
 
     /// The arguments of `gpu.queue.wait`.
     #[t3dd_command::command_args]
@@ -888,21 +987,6 @@ mod set {
         pub(crate) hash: String,
     }
 
-    /// The path `text` names: `<root>:<path>`, or a path in the project.
-    fn export_path(text: &str) -> Result<StoragePath, CommandError> {
-        StoragePath::parse(text)
-            .or_else(|| StoragePath::new(StorageRoot::Project, text))
-            .ok_or_else(|| {
-                CommandError::new(
-                    t3dd_command::codes::INVALID_ARGUMENTS,
-                    t3dd_base::message!(
-                        "the path {path} climbs out of its root or is empty",
-                        path = text
-                    ),
-                )
-            })
-    }
-
     /// Write a level of a texture into a PNG file, once its copy back from the card is done.
     ///
     /// A background job, never on a thread of the image: the texture checked (made with
@@ -932,28 +1016,20 @@ mod set {
                 what: "an export of a resource that is not a texture",
             }));
         };
-        let (file, extent) = texture_png(
-            &device,
-            texture,
-            (args.mip, args.layer),
-            deadline_of(&device),
-        )?;
-        // The device let go before the file is written: a write never holds it.
-        drop(device);
-        let written = ctx.replace_files(&[FileWrite {
-            path: &path,
-            bytes: &file,
-        }])?;
-        result.path = if written.dry_run {
-            String::new()
-        } else {
-            path.to_text()
+        let PngExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
+        } = export_png(device, texture, (args.mip, args.layer), &path, ctx)?;
+        *result = TextureExported {
+            path,
+            width,
+            height,
+            bytes,
+            hash,
         };
-        [result.width, result.height] = extent;
-        if let Some(file) = written.files.first() {
-            result.bytes = file.bytes;
-            result.hash = file.hash.to_string();
-        }
         Ok(JobStep::Done)
     }
 

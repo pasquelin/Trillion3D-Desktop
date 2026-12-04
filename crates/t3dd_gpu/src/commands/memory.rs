@@ -582,7 +582,7 @@ fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<
 
 /// Runs `read` on the device of the module from a command that observes it: without a state of
 /// the module, or without a device, the refusal of the call.
-fn observe_device<R>(
+pub(crate) fn observe_device<R>(
     ctx: &ObserveCtx<'_>,
     read: impl FnOnce(&GpuDevice) -> Result<R, CommandError>,
 ) -> Result<R, CommandError> {
@@ -874,7 +874,7 @@ fn resource_handle(object: DeviceObject) -> Option<(ResourceSort, RawHandle)> {
 }
 
 /// The handle of a resource of `sort` as the commands write it: `buffer:12v3`.
-fn handle_text(sort: ResourceSort, raw: RawHandle) -> String {
+pub(crate) fn handle_text(sort: ResourceSort, raw: RawHandle) -> String {
     format!("{}:{}v{}", sort.as_str(), raw.index(), raw.generation())
 }
 

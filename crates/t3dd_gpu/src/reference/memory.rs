@@ -406,6 +406,7 @@ impl ObjectBackend for ReferenceDevice {
 
     fn service(&self) {
         self.readback.service(&self.objects);
+        self.settle_reserves();
     }
 
     fn is_ready(&self, _slot: NativeSlot) -> bool {

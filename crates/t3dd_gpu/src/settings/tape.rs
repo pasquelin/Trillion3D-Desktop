@@ -18,6 +18,7 @@ use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::module::GPU_CHANNEL;
 use crate::settings::memory::{GpuFlightSettings, PERMILLE, setting_key, within};
+use crate::settings::surface::surface_max_rule;
 use crate::tape::format::TYPICAL_COMMAND_WORDS;
 
 /// Carries a change of `gpu.encode.min_block_words` to the open `device`: at the service point
@@ -133,6 +134,8 @@ const POOL_SPARE: &str = "gpu.pools.spare";
 const POOL_BACKGROUND: &str = "gpu.pools.background";
 /// The most times a reservoir of reserves grows.
 const POOL_GROWTH: &str = "gpu.pools.max_growth_factor";
+/// The records of the table of the surfaces.
+const SURFACE_MAX: &str = "gpu.surface.max";
 /// The share of the memory allowed the reservoir of chunks takes at most.
 const RESERVOIR_PERMILLE: &str = "gpu.tape.reservoir_memory_permille";
 /// The ceiling of the reservoir of chunks.
@@ -617,18 +620,33 @@ pub(crate) fn pool_background_of(service: Option<u32>, images: u32) -> u32 {
     count_within(batches, POOL_BACKGROUND_LOWEST..=POOL_BACKGROUND_HIGHEST)
 }
 
+/// The reserves of a reservoir of a family of queues: its spare and background ones,
+/// (`spare` + `background`) × `growth`, and those its surfaces bring, `surfaces` × `images`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FamilyReserves {
+    /// `gpu.pools.spare`.
+    pub(crate) spare: u32,
+    /// `gpu.pools.background`.
+    pub(crate) background: u32,
+    /// `gpu.pools.max_growth_factor`.
+    pub(crate) growth: u32,
+    /// `gpu.surface.max`.
+    pub(crate) surfaces: u32,
+    /// `gpu.images_in_flight_capacity`: the reserves each surface brings.
+    pub(crate) images: u32,
+}
+
 /// `gpu.pools.max_per_queue`: one reserve per participant, plus the bounds of the two
-/// reservoirs of the family, (`spare` + `background`) × `growth`, within the bounds.
-pub(crate) fn pool_max_per_queue_of(
-    participants: u32,
-    spare: u32,
-    background: u32,
-    growth: u32,
-) -> u32 {
-    let reservoirs = u64::from(spare)
-        .saturating_add(u64::from(background))
-        .saturating_mul(u64::from(growth));
-    let reserves = u64::from(participants).saturating_add(reservoirs);
+/// reservoirs of the family, (`spare` + `background`) × `growth`, plus the reserves of the
+/// surfaces, `surfaces` × `images`, within the bounds.
+pub(crate) fn pool_max_per_queue_of(participants: u32, family: FamilyReserves) -> u32 {
+    let reservoirs = u64::from(family.spare)
+        .saturating_add(u64::from(family.background))
+        .saturating_mul(u64::from(family.growth));
+    let surfaces = u64::from(family.surfaces).saturating_mul(u64::from(family.images));
+    let reserves = u64::from(participants)
+        .saturating_add(reservoirs)
+        .saturating_add(surfaces);
     count_within(reserves, PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST)
 }
 
@@ -655,7 +673,7 @@ fn pool_background_rule(view: &FactView<'_>) -> u32 {
 
 /// `gpu.pools.max_per_queue` on the settings the view reads: an absent `task.max_participants`
 /// takes the lowest bound of its declaration; an absent `gpu.pools.*`, its own rule on the
-/// same view, or its default for the growth.
+/// same view, or its default for the growth; an absent `gpu.surface.max`, its own rule.
 fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
     pool_max_per_queue_of(
         setting_or(
@@ -663,13 +681,22 @@ fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
             MAX_PARTICIPANTS,
             *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
-        setting_u32(view, POOL_SPARE).unwrap_or_else(|| pool_spare_rule(view)),
-        setting_u32(view, POOL_BACKGROUND).unwrap_or_else(|| pool_background_rule(view)),
-        setting_or(
-            view,
-            POOL_GROWTH,
-            GpuPoolSettings::MAX_GROWTH_FACTOR_DEFAULT,
-        ),
+        FamilyReserves {
+            spare: setting_u32(view, POOL_SPARE).unwrap_or_else(|| pool_spare_rule(view)),
+            background: setting_u32(view, POOL_BACKGROUND)
+                .unwrap_or_else(|| pool_background_rule(view)),
+            growth: setting_or(
+                view,
+                POOL_GROWTH,
+                GpuPoolSettings::MAX_GROWTH_FACTOR_DEFAULT,
+            ),
+            surfaces: setting_u32(view, SURFACE_MAX).unwrap_or_else(|| surface_max_rule(view)),
+            images: setting_or(
+                view,
+                IMAGES,
+                GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
+            ),
+        },
     )
 }
 
@@ -730,15 +757,17 @@ pub struct GpuPoolSettings {
 
     /// The most reserves a queue holds alive, so the most batches one submission carries:
     /// `task.max_participants` + (`gpu.pools.spare` + `gpu.pools.background`) ×
-    /// `gpu.pools.max_growth_factor`. A value under `spare` + `background` refuses the
-    /// preparation of the module.
+    /// `gpu.pools.max_growth_factor` + `gpu.surface.max` × `gpu.images_in_flight_capacity`
+    /// (the reserves of presentation each surface brings to the main family). A value under
+    /// `spare` + `background` refuses the preparation of the module.
     #[reflect(range(PER_QUEUE_LOWEST..=PER_QUEUE_HIGHEST), unit = "count(reserves)")]
     #[setting(default = derived(pool_max_per_queue_setting_rule,
                                 reads = ["task.max_participants", "gpu.pools.spare", "gpu.pools.background",
                                          "gpu.pools.max_growth_factor", "task.frame_workers",
-                                         "task.service_workers", "gpu.images_in_flight_capacity"]),
+                                         "task.service_workers", "gpu.images_in_flight_capacity",
+                                         "gpu.surface.max", "window.max"]),
               machine = none,
-              origin = "reasoning: one reserve per participant plus the bounds of the two reservoirs of the family",
+              origin = "reasoning: one reserve per participant plus the bounds of the two reservoirs of the family, plus the reserves of presentation each surface brings",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the array of each queue is reserved at the opening and never grows"))]
     pub max_per_queue: u32,
@@ -892,6 +921,39 @@ impl TapeOptions {
         )
     }
 
+    /// The background reservoir of a family at its largest, `gpu.pools.background` ×
+    /// `gpu.pools.max_growth_factor`, each checked against its range only: what a realization
+    /// that bounds its background reserves without growing them holds, before the reserves its
+    /// surfaces bring.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    #[cfg(any(test, feature = "reference-backend"))]
+    pub(crate) fn background_reserves(&self) -> Result<NonZeroU32, GpuError> {
+        let (background, growth) = self.background_and_growth()?;
+        Ok(background.saturating_mul(growth))
+    }
+
+    /// `gpu.pools.background` and `gpu.pools.max_growth_factor`, each checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    fn background_and_growth(&self) -> Result<(NonZeroU32, NonZeroU32), GpuError> {
+        let background = nonzero_within(
+            GpuPoolSettings::BACKGROUND,
+            GpuPoolSettings::BACKGROUND_RANGE,
+            self.pools.background,
+        )?;
+        let growth = nonzero_within(
+            GpuPoolSettings::MAX_GROWTH_FACTOR,
+            GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
+            self.pools.max_growth_factor,
+        )?;
+        Ok((background, growth))
+    }
+
     /// The tapes kept, `gpu.kept.max_tapes`, checked against its range: the forms a device
     /// holds and puts in retreat, reserved at its opening.
     ///
@@ -935,16 +997,7 @@ impl TapeOptions {
             GpuPoolSettings::SPARE_RANGE,
             self.pools.spare,
         )?;
-        let background = nonzero_within(
-            GpuPoolSettings::BACKGROUND,
-            GpuPoolSettings::BACKGROUND_RANGE,
-            self.pools.background,
-        )?;
-        let max_growth_factor = nonzero_within(
-            GpuPoolSettings::MAX_GROWTH_FACTOR,
-            GpuPoolSettings::MAX_GROWTH_FACTOR_RANGE,
-            self.pools.max_growth_factor,
-        )?;
+        let (background, max_growth_factor) = self.background_and_growth()?;
         let max_per_queue = self.max_per_queue()?;
         let starting = u64::from(spare.get()) + u64::from(background.get());
         if u64::from(max_per_queue.get()) < starting {
@@ -1270,13 +1323,13 @@ mod tests {
         assert_eq!(effective(&registry, POOL_SPARE), Some(8));
         assert_eq!(effective(&registry, POOL_BACKGROUND), Some(6));
         assert_eq!(effective(&registry, POOL_GROWTH), Some(4));
-        // 8 + (8 + 6) × 4.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(64));
+        // 8 + (8 + 6) × 4, plus the surfaces of the rule of `gpu.surface.max`, 32, × 3.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(160));
         // No frame worker: the service workers alone.
         let registry = pools_registry(0, 2, 8);
         assert_eq!(effective(&registry, POOL_SPARE), Some(2));
-        // 8 + (2 + 6) × 4.
-        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(40));
+        // 8 + (2 + 6) × 4 + 32 × 3.
+        assert_eq!(effective(&registry, "gpu.pools.max_per_queue"), Some(136));
     }
 
     #[test]
@@ -1296,8 +1349,9 @@ mod tests {
             "task.service_workers",
             "gpu.images_in_flight_capacity",
         ]);
-        // 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero.
-        assert_eq!(pool_max_per_queue_rule(&per_queue), 10);
+        // 2 + (1 + 1) × 4: the lowest participants of the scheduler, never zero; plus the
+        // surfaces of the rule of `gpu.surface.max` on the same view, 32, × 3 images.
+        assert_eq!(pool_max_per_queue_rule(&per_queue), 106);
         // The default of the set is each rule on a view that reads nothing.
         let default = GpuPoolSettings::default();
         assert_eq!(
@@ -1307,7 +1361,7 @@ mod tests {
                 default.max_growth_factor,
                 default.max_per_queue
             ),
-            (1, 1, 4, 10)
+            (1, 1, 4, 106)
         );
     }
 
