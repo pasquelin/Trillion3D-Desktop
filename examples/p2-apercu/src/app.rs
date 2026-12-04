@@ -6095,6 +6095,7 @@ impl App {
                         folder: running.windows.iter().find_map(EditorWindow::folder_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
+                        focus: running.focus,
                         typed: running
                             .inputs
                             .forms
@@ -7833,6 +7834,15 @@ impl App {
                 Ok(())
             }
             Gesture::Field(axis, words) => self.type_into_axis(usize::from(axis), words),
+            Gesture::ActorName(words) => {
+                let point = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.ui.rect_of(Hit::ActorName))
+                    .map(|rect| rect.middle())
+                    .ok_or("no name of the actor drawn")?;
+                self.type_at((Hit::ActorName, point), (words, true), ENTER)
+            }
             Gesture::PositionLine(part) => {
                 self.point_at(Target::PositionLine(part))?;
                 self.left_button(ElementState::Pressed);
@@ -8017,6 +8027,15 @@ impl App {
                 }
                 Ok(())
             }
+            Gesture::HistoryBack => {
+                let running = self.running.as_ref().ok_or("no window")?;
+                let (done, _) = running.session.editor.history.depths();
+                let row = done
+                    .checked_sub(1)
+                    .and_then(|row| u32::try_from(row).ok())
+                    .ok_or("no step of the history to go back to")?;
+                self.play_as_a_person(Gesture::ClickPiece(Hit::Act(Action::HistoryGo(row))))
+            }
             Gesture::ClickPiece(hit) => {
                 let point = self
                     .running
@@ -8058,17 +8077,27 @@ impl App {
                         ModifiersState::empty()
                     };
                 }
-                // Escape and the arrows up and down are read by their meaning, as a control reads
-                // them; the others by their place.
-                let logical = match code {
-                    winit::keyboard::KeyCode::Escape => {
+                // Escape, the arrows up and down and the letters are read by their meaning, as a
+                // control reads them (the letter of a key of letter, in its small case, as a
+                // keyboard of the Latin alphabet types it); the others by their place.
+                let named = format!("{code:?}");
+                let letter = named
+                    .strip_prefix("Key")
+                    .filter(|letter| letter.len() == 1)
+                    .map(str::to_lowercase);
+                let logical = match (code, letter) {
+                    (_, Some(letter)) => Key::Character(letter.into()),
+                    (winit::keyboard::KeyCode::Escape, None) => {
                         Key::Named(winit::keyboard::NamedKey::Escape)
                     }
-                    winit::keyboard::KeyCode::ArrowDown => {
+                    (winit::keyboard::KeyCode::ArrowDown, None) => {
                         Key::Named(winit::keyboard::NamedKey::ArrowDown)
                     }
-                    winit::keyboard::KeyCode::ArrowUp => {
+                    (winit::keyboard::KeyCode::ArrowUp, None) => {
                         Key::Named(winit::keyboard::NamedKey::ArrowUp)
+                    }
+                    (winit::keyboard::KeyCode::Tab, None) => {
+                        Key::Named(winit::keyboard::NamedKey::Tab)
                     }
                     _ => Key::Unidentified(NativeKey::Unidentified),
                 };

@@ -148,6 +148,9 @@ pub(crate) enum Gesture {
     Field(u8, &'static str),
     /// Clicks this part of the line of the position of the actor chosen.
     PositionLine(LinePart),
+    /// Clicks the field of the name of the actor chosen, chooses all its words, types these
+    /// instead, presses Enter.
+    ActorName(&'static str),
     /// Clicks the search of the bar of a collection of this place, chooses all its words, types
     /// these instead.
     BarSearch(u8, &'static str),
@@ -190,6 +193,8 @@ pub(crate) enum Gesture {
     Swatch,
     /// Clicks the middle of this piece of the main window, as the mouse would.
     ClickPiece(Hit),
+    /// Clicks the row of the panel of the history just above the one the scene stands on.
+    HistoryBack,
     /// The system's box of files open answers this path (none: cancelled), as a person choosing
     /// in it would.
     FileBox(Option<&'static str>),
@@ -330,6 +335,8 @@ pub(crate) struct Seen {
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
+    /// The piece of the main window that has the focus of the keys, if one has.
+    pub(crate) focus: Option<Hit>,
     /// The kind chosen in the library, and its template chosen, if any.
     pub(crate) library: (usize, Option<usize>),
     /// Whose control has a surface open, if one has; whether it passes an edge of the window
@@ -413,6 +420,8 @@ enum Expect {
     Played(&'static str),
     /// Images where the first line of the form of this place holds these words.
     Typed(u8, &'static str),
+    /// Images where this piece of the main window has the focus of the keys.
+    Focus(Hit),
     /// Images where the library has chosen this kind and this template.
     Library(usize, Option<usize>),
     /// Images where this control has a surface open (none: no surface open).
@@ -808,6 +817,12 @@ impl SelfTest {
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
+            // The name of the actor typed in the details, by its command; undone.
+            step(
+                Gesture::ActorName("Lampe"),
+                Expect::Played("preview.entity_name.set"),
+            ),
+            step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
             // of undo; unfolded, the padlock of X holds X (typed in, it does not move), and lets
             // it go.
@@ -828,6 +843,17 @@ impl SelfTest {
             step(Gesture::PositionLine(LinePart::Hold(0)), Expect::Calm),
             step(Gesture::PositionLine(LinePart::Name), Expect::Calm),
             step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
+            // Its words cut through the clipboard of the system, then pasted back; Tab passes to
+            // the next field typed in: the name of the actor chosen, then its position.
+            step(command(KeyCode::KeyA), Expect::Rows(2)),
+            step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
+            step(command(KeyCode::KeyV), Expect::Rows(2)),
+            step(key(KeyCode::Tab), Expect::Focus(Hit::ActorName)),
+            step(
+                key(KeyCode::Tab),
+                Expect::Focus(Hit::Vector(crate::panels::VECTOR_POSITION)),
+            ),
+            step(key(KeyCode::Escape), Expect::Rows(2)),
             step(
                 Gesture::BarSearch(BAR_SCENE, ""),
                 Expect::Rows(entities as usize),
@@ -1204,6 +1230,15 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::History, true)),
                 Expect::Panel(PanelId::History, true),
             ),
+            // A click on a row of the history: the box hidden is shown again, as it stood.
+            step(Gesture::ChooseNearest, Expect::Chosen),
+            step(Gesture::HandToView, Expect::Calm),
+            step(key(KeyCode::KeyC), Expect::ViewNoted),
+            step(
+                Gesture::SystemMenu(Row::Act(Action::HideChosen)),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::HistoryBack, Expect::ViewBack),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
@@ -1620,6 +1655,7 @@ impl SelfTest {
             Expect::EdgeMoved(edge) => self.before.as_ref().is_some_and(|before| {
                 before.zone_sizes[edge.rank()] != seen.zone_sizes[edge.rank()]
             }),
+            Expect::Focus(hit) => seen.focus == Some(hit),
             Expect::Typed(place, words) => seen
                 .typed
                 .get(usize::from(place))
@@ -1743,6 +1779,7 @@ mod tests {
             language: Language::French,
             opening_language: Language::French,
             typed: Vec::new(),
+            focus: None,
             library: (0, None),
             opened: None,
             opened_passes: false,
