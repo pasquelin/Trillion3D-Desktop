@@ -653,7 +653,11 @@ mod tests {
             panic!("a press");
         };
         let double = widgets::Event::Down(point, mods.with_double(true));
-        crate::panels::library_tiles_event(&mut inputs, tiles_at, (double, &text), found);
+        assert_eq!(
+            crate::panels::library_tiles_event(&mut inputs, tiles_at, (double, &text), found),
+            DocumentAsk::Changed,
+            "opened: the caller tells the session which document is in front"
+        );
         assert_eq!(inputs.documents.shown(), Some(1));
         assert_eq!(inputs.documents.recent()[..2], [1, 0]);
     }

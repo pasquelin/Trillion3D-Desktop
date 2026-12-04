@@ -4807,7 +4807,8 @@ impl Running {
 
     /// Gives `event` to the tiles of the library at `place`, as last laid: the tile under the
     /// pointer lit, a template chosen, a recent document picked or opened again. Drawn again only
-    /// when what they show changed. Whether they changed.
+    /// when what they show changed, the session told which document is in front. Whether they
+    /// changed.
     fn give_library_tiles(
         &mut self,
         place: crate::ui::LibraryPlace,
@@ -4821,17 +4822,14 @@ impl Running {
             panels::library_searched(&self.session, place),
             self.language,
         );
-        let changed = panels::library_tiles_event(
+        let ask = panels::library_tiles_event(
             &mut self.inputs,
             (place, (rect.control(), side)),
             (event, &self.text),
             found,
         );
-        if changed {
-            self.layer_stale = true;
-            self.woken = true;
-        }
-        changed
+        self.take_documents(ask);
+        ask == crate::documents::DocumentAsk::Changed
     }
 
     /// Gives `event` to the line of the vector of place `place` and turns what it meant into

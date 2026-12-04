@@ -2134,13 +2134,15 @@ pub(crate) fn library_tile_count(
 
 /// Takes `event` for the tiles of the library at `place`, laid at `rect`, `side` large: a click
 /// chooses a template, or picks a recent document when they are in front (never both), which a
-/// second click or Enter opens again. Whether it changed what is shown.
+/// second click or Enter opens again. Whether it changed what is shown: a document opened changes
+/// the one in front, which the caller tells the session.
 pub(crate) fn library_tiles_event(
     inputs: &mut crate::ui::Inputs,
     (place, (rect, side)): (LibraryPlace, (crate::widgets::Rect, i64)),
     (event, text): (crate::widgets::Event<'_>, &crate::text::Text),
     found: (&str, Language),
-) -> bool {
+) -> crate::documents::DocumentAsk {
+    use crate::documents::DocumentAsk;
     let look = inputs.look;
     let count = library_tile_count(inputs, place, found);
     let (recent, shown) = library_recent(inputs, place);
@@ -2161,7 +2163,7 @@ pub(crate) fn library_tiles_event(
             && let Some(document) = recent.get(rank)
         {
             inputs.documents.open_document(*document);
-            return true;
+            return DocumentAsk::Changed;
         }
     } else {
         view.tiles.chosen = library_tile(view, found.0, found.1);
@@ -2171,7 +2173,11 @@ pub(crate) fn library_tiles_event(
             view.picked = None;
         }
     }
-    *view != before
+    if *view == before {
+        DocumentAsk::None
+    } else {
+        DocumentAsk::Changed
+    }
 }
 
 /// The templates of the kind of place `kind` of the library whose name holds `searched`, as

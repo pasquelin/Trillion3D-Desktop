@@ -68,8 +68,9 @@ pub(crate) struct History {
     undone: VecDeque<Edit>,
     depth: usize,
     in_front: bool,
-    /// Whether an edit done was forgotten (past the room of the pile, or with the boxes of a world
-    /// made again): undoing everything no longer goes back to the scene as it opened.
+    /// Whether an edit done was forgotten since the opening (past the room of the pile, with the
+    /// boxes of a world made again, or by clearing the history): undoing everything no longer goes
+    /// back to the scene as it opened. Clearing never sets it back.
     trimmed: bool,
 }
 
@@ -87,16 +88,17 @@ impl History {
         }
     }
 
-    /// Whether an edit done was forgotten since the opening or the last clearing: the oldest
-    /// step kept is then not the scene as it opened.
+    /// Whether an edit done was forgotten since the opening: the oldest step kept is then not the
+    /// scene as it opened.
     pub(crate) fn trimmed(&self) -> bool {
         self.trimmed
     }
 
-    /// Whether the scene was edited and not saved since: an edit is left to undo (the preview
-    /// saves nothing yet). The one rule the header and the tab of the scene read for their mark.
+    /// Whether the scene was edited and not saved since: an edit is left to undo, or one done was
+    /// forgotten (the preview saves nothing yet). The one rule the header and the tab of the scene
+    /// read for their mark.
     pub(crate) fn unsaved(&self) -> bool {
-        !self.done.is_empty()
+        !self.done.is_empty() || self.trimmed
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -117,11 +119,12 @@ impl History {
     }
 
     /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
-    /// the oldest step from now: nothing was forgotten since.
+    /// the oldest step from now: an edit done forgotten leaves it apart from the scene as it
+    /// opened.
     pub(crate) fn clear(&mut self) {
+        self.trimmed |= !self.done.is_empty();
         self.done.clear();
         self.undone.clear();
-        self.trimmed = false;
     }
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
@@ -282,16 +285,40 @@ mod tests {
         );
         history.record(edit(3));
         assert!(history.trimmed(), "the first edit forgotten past the room");
-        history.clear();
+        history.undo();
+        history.undo();
         assert!(
-            !history.trimmed(),
-            "cleared: the scene as it stands is the oldest"
+            history.unsaved(),
+            "all undone, the scene still apart from the one opened"
         );
+        let mut history = History::new(2);
         history.record(edit(4));
         assert_eq!(history.carry_over(|_| None), 1);
         assert!(
             history.trimmed(),
             "an edit done forgotten with a world made again"
+        );
+        assert!(history.unsaved());
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_the_scene_unsaved_when_it_was_edited() {
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        if let Some(undone) = history.undo() {
+            history.undone(undone);
+        }
+        history.clear();
+        assert!(
+            !history.unsaved() && !history.trimmed(),
+            "all undone then cleared: the scene as it opened"
+        );
+        history.record(edit(2));
+        history.clear();
+        assert!(history.unsaved(), "edited then cleared: still not saved");
+        assert!(
+            history.trimmed(),
+            "its oldest step is no longer the scene as it opened"
         );
     }
 }
