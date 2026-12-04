@@ -1,12 +1,16 @@
 //! The surfaces of the reference backend: off screen always, it reads no window and shows
-//! nothing; its images stay in the memory of the processor. A chain of `images` cases (a bound
-//! of its own, `REFERENCE_IMAGES_MAX`), each image free, taken, held or in a batch. Its present
-//! puts the entry of the output into the case of the batch; the submission copies the bytes of
-//! the output into the image and writes its time, at the instant of the submission, said
-//! estimated (the reference never waits for a time aimed at, whose way it does not carry); a
-//! batch thrown away gives the image back, held. The path `copy` only: `compose` and `direct`
-//! are refused by their name until the acquired image is a target. Each surface brings its
-//! background reserves to the reservoir of the main queue, and takes them out at its end.
+//! nothing; its images stay in the memory of the processor. A chain of as many cases as the
+//! images of its creation (a bound of its own, `REFERENCE_IMAGES_MAX`), each image free, taken,
+//! held or in a batch; the number in service, set by `configure` within that bound, changes no
+//! case. Its present notes, in the case of the batch, the cuts around its copy and the copy
+//! itself; the submission copies the bytes of the output into the image and writes its time, at
+//! the instant of the submission, said estimated (the reference never waits for a time aimed
+//! at, whose way it does not carry); a batch thrown away gives the image back, held. Its chain
+//! is remade only by a configuration that changes what a chain fixes at its making (the path,
+//! the format, the colour space, the range, the opacity, the mode) and by a recreation. The
+//! path `copy` only: `compose` and `direct` are refused by their name until the acquired image
+//! is a target. Each surface brings its background reserves to the reservoir of the main queue,
+//! and takes them out at its end.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -18,10 +22,10 @@ use t3dd_collections::BoundedQueue;
 use crate::backend::objects::NativeSlot;
 use crate::backend::submit::NativeBatch;
 use crate::backend::surface::{
-    ChainImage, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    FinalPath, HdrMetadata, LinkUpdate, PresentMode, PresentedKind, PresentedTime, SurfaceBackend,
-    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    TargetTime, WindowKind,
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, FinalPath, HdrMetadata, LinkUpdate, OutputLastWrite, PresentMode,
+    PresentedKind, PresentedTime, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget, TargetTime, WindowKind,
 };
 use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
@@ -29,14 +33,18 @@ use crate::reference::ReferenceDevice;
 use crate::reference::execute::PresentReach;
 use crate::retire::widen;
 use crate::surface::present::ACQUIRED_IMAGE_TARGET;
+use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
 use crate::tape::format::EXTENT_AXES;
 
-/// Fixed (structure): the images of a chain of the reference when the caller leaves the
-/// choice to it, three, the images in flight of the engine by default.
-const REFERENCE_IMAGES_DEFAULT: u32 = 3;
 /// Fixed (structure): the least images of a chain of the reference: one to show, one to
 /// draw.
 const REFERENCE_IMAGES_MIN: u32 = 2;
+/// Fixed (structure): the images of a chain of the reference when the caller leaves the
+/// choice to it, the least it takes, as `None` takes the least the API takes elsewhere.
+const REFERENCE_IMAGES_DEFAULT: u32 = REFERENCE_IMAGES_MIN;
+/// Fixed (structure): the mode of a surface of the reference when the caller leaves the choice
+/// to it, the one mode every API announces.
+const REFERENCE_MODE_DEFAULT: PresentMode = PresentMode::Fifo;
 /// Fixed (structure): the most images of a chain of the reference, its bound of cases.
 const REFERENCE_IMAGES_MAX: u32 = 8;
 
@@ -67,6 +75,75 @@ const IN_BATCH: u8 = 3;
 /// Fixed (structure): the history of the times is reserved at this many times its window, and
 /// slid back once full.
 const HISTORY_SPAN: usize = 2;
+/// Fixed (structure): the steps of a present on `copy`: the two cuts of the entry of the
+/// output, the copy, the two cuts of its return.
+pub(crate) const COPY_STEPS: usize = 5;
+/// Fixed (structure): the output entire, one level and one layer, as the output is made.
+const WHOLE_OUTPUT: SubresourceRange = SubresourceRange {
+    first_mip: 0,
+    mips: 1,
+    first_layer: 0,
+    layers: 1,
+};
+
+/// A step a present of the reference notes in the case of its batch, in its order: a cut on its
+/// output, or the copy of the output into the image.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CopyStep {
+    /// A cut of stages.
+    Stages {
+        /// The stages waited for.
+        before: StageMask,
+        /// The stages that wait.
+        after: StageMask,
+        /// The accesses made visible.
+        before_access: AccessMask,
+        /// The accesses that see them.
+        after_access: AccessMask,
+    },
+    /// A change of the layout of the output.
+    Layout {
+        /// Its levels and layers.
+        range: SubresourceRange,
+        /// Its layout now.
+        from: Layout,
+        /// Its layout after.
+        to: Layout,
+    },
+    /// The copy of the output into the image.
+    Copy,
+}
+
+/// The steps of a present on `copy` from an output whose last write is `last_write`: the copy
+/// ordered after that write, the output in `CopySource` for it, then given back in the layout of
+/// that write, the copy its stage after, so that the next write of the output waits for it.
+fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
+    [
+        CopyStep::Stages {
+            before: last_write.stages,
+            after: StageMask::COPY,
+            before_access: last_write.accesses,
+            after_access: AccessMask::COPY_READ,
+        },
+        CopyStep::Layout {
+            range: WHOLE_OUTPUT,
+            from: last_write.layout,
+            to: Layout::CopySource,
+        },
+        CopyStep::Copy,
+        CopyStep::Stages {
+            before: StageMask::COPY,
+            after: StageMask::COPY,
+            before_access: AccessMask(0),
+            after_access: AccessMask(0),
+        },
+        CopyStep::Layout {
+            range: WHOLE_OUTPUT,
+            from: Layout::CopySource,
+            to: last_write.layout,
+        },
+    ]
+}
 
 /// The chain of a surface of the reference, shared with the cases of the batches its presents
 /// are in.
@@ -108,13 +185,15 @@ impl ReferenceChain {
     }
 }
 
-/// The entry of an output into an image, put into the case of a batch by a present.
+/// The entry of an output into an image, put into the case of a batch by a present, with the
+/// steps it notes there.
 #[derive(Debug)]
 pub(super) struct CasePresent {
     chain: Arc<ReferenceChain>,
     image: ChainImage,
     output: NativeSlot,
     frame: FrameIndex,
+    steps: [CopyStep; COPY_STEPS],
 }
 
 impl CasePresent {
@@ -123,18 +202,29 @@ impl CasePresent {
         self.output
     }
 
-    /// Its submission: the bytes of the output, `bytes`, copied into the image, its time
-    /// written, the image at the system again.
+    /// The steps it notes, in their order: what the submission runs around the copy.
+    #[cfg(test)]
+    pub(super) fn steps(&self) -> [CopyStep; COPY_STEPS] {
+        self.steps
+    }
+
+    /// Its submission: its steps in their order, the copy of the bytes of the output, `bytes`,
+    /// into the image among them (a cut orders nothing on the processor), its time written,
+    /// the image at the system again.
     pub(super) fn run(&self, bytes: &[u8]) {
         let chain = &self.chain;
         if chain.generation.load(Ordering::SeqCst) != self.image.generation {
             return;
         }
-        if let Some(image) = chain.images.get(widen(self.image.case)) {
-            let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
-            let len = image.len().min(bytes.len());
-            if let (Some(into), Some(from)) = (image.get_mut(..len), bytes.get(..len)) {
-                into.copy_from_slice(from);
+        for step in &self.steps {
+            if *step == CopyStep::Copy
+                && let Some(image) = chain.images.get(widen(self.image.case))
+            {
+                let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
+                let len = image.len().min(bytes.len());
+                if let (Some(into), Some(from)) = (image.get_mut(..len), bytes.get(..len)) {
+                    into.copy_from_slice(from);
+                }
             }
         }
         let time = PresentedTime {
@@ -160,15 +250,44 @@ impl CasePresent {
     }
 }
 
+/// What a chain of the reference fixes at its making, as a chain of Vulkan does: a
+/// configuration that changes any of it remakes the chain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ChainMaking {
+    path: FinalPath,
+    format: TextureFormat,
+    color_space: SurfaceColorSpace,
+    extended_range: bool,
+    opaque: bool,
+    mode: PresentMode,
+}
+
+impl ChainMaking {
+    /// What `desc` asks on `path`, the mode `mode` kept when it asks none.
+    fn of(desc: &SurfaceDesc, path: FinalPath, mode: PresentMode) -> Self {
+        Self {
+            path,
+            format: desc.format,
+            color_space: desc.color_space,
+            extended_range: desc.extended_range,
+            opaque: desc.opaque,
+            mode: desc.present_mode.unwrap_or(mode),
+        }
+    }
+}
+
 /// A surface of the reference.
 #[derive(Debug)]
 struct ReferenceSurface {
     chain: Arc<ReferenceChain>,
     reach: PresentReach,
-    format: TextureFormat,
+    /// What its chain was made with: a configuration that changes one of them remakes it.
+    made: ChainMaking,
     extent: [u32; EXTENT_AXES],
+    /// Its cases, the images of its creation.
     cases: u32,
-    mode: PresentMode,
+    /// The images in service, at most `cases`.
+    images: u32,
     /// The history of the times, in one piece: the window of the last `history_images` ones
     /// at its end, the vector reserved at twice that size and slid back once full.
     history: Vec<PresentedTime>,
@@ -184,7 +303,8 @@ fn image_bytes(extent: [u32; EXTENT_AXES], format: TextureFormat) -> usize {
 }
 
 /// Checks `desc` against what the reference announces: its format and space, a size, its
-/// number of images within its bounds, its mode. The number of cases it gives.
+/// number of images within its bounds, its mode. The number of images it asks, the default when
+/// it asks none.
 fn checked(desc: &SurfaceDesc) -> Result<u32, GpuError> {
     let announced = REFERENCE_FORMATS
         .iter()
@@ -268,10 +388,10 @@ impl ReferenceDevice {
         Ok(ReferenceSurface {
             chain: Arc::new(chain),
             reach,
-            format: desc.format,
+            made: ChainMaking::of(desc, path, REFERENCE_MODE_DEFAULT),
             extent: desc.extent,
             cases,
-            mode: desc.present_mode.unwrap_or(PresentMode::Fifo),
+            images: cases,
             history: Vec::with_capacity(history_images.saturating_mul(HISTORY_SPAN)),
             history_images,
             counters: SurfaceCounters::default(),
@@ -341,6 +461,14 @@ impl SurfaceBackend for ReferenceSurface {
         self.cases
     }
 
+    fn images(&self) -> u32 {
+        self.images
+    }
+
+    fn present_mode(&self) -> PresentMode {
+        self.made.mode
+    }
+
     fn acquire(
         &mut self,
         _lent: &SurfaceTarget,
@@ -385,7 +513,7 @@ impl SurfaceBackend for ReferenceSurface {
         batch: &mut NativeBatch,
         frame: FrameIndex,
         image: ChainImage,
-        output: Option<NativeSlot>,
+        output: Option<CopiedOutput>,
         target: Option<Nanos>,
     ) -> Result<TargetTime, GpuError> {
         if image.generation != self.chain.generation.load(Ordering::SeqCst) {
@@ -406,13 +534,14 @@ impl SurfaceBackend for ReferenceSurface {
             })
             .map_err(held)?;
         self.reach
-            .check_output(output, self.format, self.extent)
+            .check_output(output.slot, self.made.format, self.extent)
             .map_err(held)?;
         let present = CasePresent {
             chain: Arc::clone(&self.chain),
             image,
-            output,
+            output: output.slot,
             frame,
+            steps: copy_steps(output.last_write),
         };
         self.reach.put_present(batch, present).map_err(held)?;
         state.store(IN_BATCH, Ordering::SeqCst);
@@ -430,21 +559,21 @@ impl SurfaceBackend for ReferenceSurface {
         path: FinalPath,
     ) -> Result<(), GpuError> {
         path_carried(path)?;
-        let cases = checked(desc)?;
-        if desc.images.is_some() && cases != self.cases {
-            return Err(GpuError::InvalidDescription {
-                reason: "the number of images is fixed for the life of the surface; make the surface again",
-            });
-        }
-        if desc.format != self.format {
+        let images = checked(desc)?;
+        let made = ChainMaking::of(desc, path, self.made.mode);
+        if made.format != self.made.format {
             self.chain
-                .resize_images(image_bytes(self.extent, desc.format));
+                .resize_images(image_bytes(self.extent, made.format));
         }
-        self.format = desc.format;
-        if let Some(mode) = desc.present_mode {
-            self.mode = mode;
+        if made != self.made {
+            self.made = made;
+            self.new_chain();
         }
-        self.new_chain();
+        // A number asked is in service, within the cases the layer checked it against; none
+        // asked keeps the number in service.
+        if desc.images.is_some() {
+            self.images = images;
+        }
         Ok(())
     }
 
@@ -467,7 +596,8 @@ impl SurfaceBackend for ReferenceSurface {
             });
         }
         if extent != self.extent {
-            self.chain.resize_images(image_bytes(extent, self.format));
+            self.chain
+                .resize_images(image_bytes(extent, self.made.format));
             self.extent = extent;
         }
         self.new_chain();
@@ -539,7 +669,7 @@ mod tests {
     use crate::handle_table::Resolved;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
-    use crate::surface::tests::{SIDE, desc, output};
+    use crate::surface::tests::{COLOR_WRITTEN, SIDE, desc, output};
     use crate::tape::format::{HandleKind, HandleWord};
 
     #[test]
@@ -576,7 +706,10 @@ mod tests {
             &mut batch,
             FrameIndex(1),
             image,
-            Some(slot),
+            Some(CopiedOutput {
+                slot,
+                last_write: COLOR_WRITTEN,
+            }),
             None,
         );
         assert_eq!(presented, Ok(TargetTime::NotGiven));

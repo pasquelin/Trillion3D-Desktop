@@ -20,7 +20,9 @@ use crate::backend::submit::NativeBatch;
 use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
 use crate::settings::metal::PresentedTimes;
+use crate::tape::cut::{AccessMask, Layout, StageMask};
 use crate::tape::format::EXTENT_AXES;
+use crate::tape::recorder::CommandTape;
 
 /// A window a surface owns: it gives the handles of a window and of its display, read by the
 /// realization only during the calls the window is lent to. No blanket implementation: the
@@ -286,10 +288,13 @@ pub struct SurfaceDesc {
     pub opaque: bool,
     /// What the caller will do at `present`: read under `gpu.surface.final_copy = auto` only.
     pub wants: FinalPath,
-    /// The images of the chain, fixed for the life of the surface; `None`, the realization
-    /// chooses.
+    /// The images in service. At the making, the number of the creation, fixed with the bound
+    /// of the cases for the life of the surface; `None`, the least the API takes (on `direct`,
+    /// enough to hold the images in flight; under Metal, the layer's). At `configure`, under
+    /// Metal and on the reference, a number at most the one of the creation is set, beyond
+    /// refused; under Vulkan and DXGI, another number is refused; `None`, nothing changes.
     pub images: Option<NonZeroU32>,
-    /// The starting mode; `None`, the realization chooses.
+    /// The starting mode; `None`, the realization chooses, and says it by `present_mode()`.
     pub present_mode: Option<PresentMode>,
 }
 
@@ -431,14 +436,62 @@ pub struct SurfaceMaking {
 }
 
 /// An image of a chain as the realization gives it to the layer: its case, under
-/// `case_bound()`, and the generation of its chain, which moves at each recreation and each
-/// configuration.
+/// `case_bound()`, and the generation of its chain, which moves at each recreation and at each
+/// configuration that remakes the chain (never under Metal, whose layer has no chain to remake).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ChainImage {
     /// Its case.
     pub case: u32,
     /// The generation of its chain.
     pub generation: u32,
+}
+
+/// The last write of the output of an image: the layout it leaves the output in, its stages and
+/// its accesses. On `copy`, the realization orders its copy after it, and gives the output back
+/// in that layout.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct OutputLastWrite {
+    /// The layout the last write leaves the output in.
+    pub layout: Layout,
+    /// The stages of that write.
+    pub stages: StageMask,
+    /// Its accesses.
+    pub accesses: AccessMask,
+}
+
+/// The final step of a present, one per path: what the caller gives `present` on the path of
+/// the surface, and only that.
+#[derive(Clone, Copy, Debug)]
+pub enum FinalStep<'t> {
+    /// On `copy`: the last write of the output, which the copy waits for.
+    Copy {
+        /// The last write of the output.
+        last_write: OutputLastWrite,
+    },
+    /// On `compose`: the tape of the final pass, drawn into the acquired image.
+    Compose(&'t CommandTape),
+    /// On `direct`: nothing, the image rendered into the acquired image itself.
+    Direct,
+}
+
+impl FinalStep<'_> {
+    /// The path it is the step of.
+    pub(crate) const fn path(&self) -> FinalPath {
+        match self {
+            Self::Copy { .. } => FinalPath::Copy,
+            Self::Compose(_) => FinalPath::Compose,
+            Self::Direct => FinalPath::Direct,
+        }
+    }
+}
+
+/// The output a present copies into the acquired image, on `copy`: its slot and its last write.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CopiedOutput {
+    /// The slot of the output.
+    pub slot: NativeSlot,
+    /// Its last write.
+    pub last_write: OutputLastWrite,
 }
 
 /// The device's part of the presentation: makes a surface, and says whether the current thread
@@ -490,6 +543,14 @@ pub trait SurfaceBackend: Send {
     /// The bound of its cases, fixed for its life: every `ChainImage::case` is under it.
     fn case_bound(&self) -> u32;
 
+    /// The number of images in service: right after the making, the number of the creation,
+    /// which the layer notes once. Under Metal and on the reference, `configure` lowers or
+    /// raises it within the number of the creation, and `recreate` keeps it.
+    fn images(&self) -> u32;
+
+    /// The mode in service: the one asked, or the one the realization chose.
+    fn present_mode(&self) -> PresentMode;
+
     /// Acquires an image, an image held first, without acquiring another; `None` when none is
     /// free within `timeout`, counted.
     ///
@@ -506,9 +567,12 @@ pub trait SurfaceBackend: Send {
     /// before any new one; an image of a chain passed is retired with its chain.
     fn abandon(&mut self, image: ChainImage);
 
-    /// Puts into `batch`, opened on the main queue, the entry of `output` into `image` and its
-    /// presentation, which leave at the submission of the batch; `output` is `Some` on `copy`
-    /// only. A batch thrown away gives the image back, held.
+    /// Puts into `batch`, opened on the main queue, the presentation of `image`, which leaves
+    /// at the submission of the batch. On `copy` (`output` is `Some` there only): before it, the
+    /// cut that orders the copy after the last write of the output and changes its layout to
+    /// `CopySource`, the copy of the output into `image`, then the cut that gives the output
+    /// back in the layout of its last write, its stage after being the copy. A batch thrown away
+    /// gives the image back, held.
     ///
     /// # Errors
     ///
@@ -522,16 +586,19 @@ pub trait SurfaceBackend: Send {
         batch: &mut NativeBatch,
         frame: FrameIndex,
         image: ChainImage,
-        output: Option<NativeSlot>,
+        output: Option<CopiedOutput>,
         target: Option<Nanos>,
     ) -> Result<TargetTime, GpuError>;
 
-    /// Configures the chain as `desc` says, on `path`: its generation moves on.
+    /// Configures the chain as `desc` says, on `path`: its generation moves on when it remakes
+    /// the chain; a configuration that changes nothing the chain fixes at its making keeps the
+    /// chain, its images and their layouts. Under Metal and on the reference, `desc.images` at
+    /// most the number of the creation is set as the number in service, without a recreation.
     ///
     /// # Errors
     ///
-    /// `gpu.invalid_description` for what it does not announce, or another number of images;
-    /// what the API refused.
+    /// `gpu.invalid_description` for what it does not announce, or a number of images it does
+    /// not take (under Vulkan and DXGI, another one); what the API refused.
     fn configure(
         &mut self,
         lent: &SurfaceTarget,
