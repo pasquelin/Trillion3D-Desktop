@@ -4066,6 +4066,11 @@ impl Running {
             return Ok(());
         };
         self.session.editor.making = None;
+        // Made or not, what was greyed while it was made follows at the next boundary, which no
+        // command may reach: the rows of the menus, the hand and the choice.
+        self.moved_outside = true;
+        self.layer_stale = true;
+        self.woken = true;
         let (mut made, new) = made?;
         if self.session.swarm.paused() {
             made.toggle_pause();
@@ -4090,11 +4095,6 @@ impl Running {
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
-        // The rows of the menus, the hand and the choice follow at the next boundary, which no
-        // command may reach.
-        self.moved_outside = true;
-        self.layer_stale = true;
-        self.woken = true;
         Ok(())
     }
 
