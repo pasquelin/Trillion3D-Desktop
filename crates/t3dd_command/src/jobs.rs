@@ -3015,17 +3015,37 @@ impl Registry {
             return false;
         }
         // The step of its track lowered after the push (see `wake_sleepers`); the track looked
-        // up after it too: one born since starts with its step due, and walks once.
-        self.lower_sleepers_due(track, tick.0);
+        // up after it too (see `track_after_push`).
+        if let Some(inbound) = self.track_after_push(track) {
+            lower_sleepers_due(inbound, tick.0);
+        }
         true
     }
 
-    /// Lowers the step of the sleepers of `track` to `due`, after a push of an entry of that
-    /// track (see `wake_sleepers`); a track not born yet has nothing to lower.
-    fn lower_sleepers_due(&self, track: TrackId, due: u64) {
-        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
-        }
+    /// The place of `track`, looked up after a push of an entry of that track on the list of
+    /// the sleepers; `None` when the track is not born yet, and then its first boundary walks
+    /// the list with the entry in it.
+    ///
+    /// Why a birth and a push never miss each other. The lookup reads the slot of the track
+    /// (an acquire read of its `OnceLock`); the birth writes that slot (a release write), then
+    /// passes a full barrier (`Registry::open_inbound`) before its first boundary reads the
+    /// length of the list. A lookup that finds no track passes a full barrier too, then looks
+    /// again. Say the second lookup misses the birth and the first boundary misses the push:
+    /// the read that misses the slot comes before its write in the order of that slot, the
+    /// barrier of the lookup before the read and the write before the barrier of the birth,
+    /// so the barrier of the lookup comes first in the one total order of the barriers; the
+    /// read of the length misses the push in the order of the list, the barrier of the birth
+    /// before that read and the push before the barrier of the lookup, so the barrier of the
+    /// birth comes first: both cannot hold. So the lookup finds the track and lowers its step
+    /// after the push, or its first boundary counts the entry. A track found has its slot for
+    /// good: the barrier is paid only for a track not born, never on the path of a boundary
+    /// of a track that is.
+    fn track_after_push(&self, track: TrackId) -> Option<&crate::registry::TrackInbound> {
+        let index = usize::from(track.to_raw());
+        self.tracks.get(index).or_else(|| {
+            fence(Ordering::SeqCst);
+            self.tracks.get(index)
+        })
     }
 
     /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
@@ -3037,10 +3057,13 @@ impl Registry {
     /// its own track.
     ///
     /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
-    /// followed, on the same thread, by the lowering of the step of its track, a read-modify-
-    /// write; the raise is a read-modify-write too (an exchange), so that the only plain write
-    /// of the step is its first value, due (a track born after an entry was pushed walks once).
-    /// Take an entry's last push and the lowering after it. If the lowering comes after the
+    /// followed, on the same thread, by the lookup of its track (`track_after_push`), then by
+    /// the lowering of the step of that track, a read-modify-write; the raise is a
+    /// read-modify-write too (an exchange), so that the only plain write of the step is its
+    /// first value, due. A lookup that finds no track lowers nothing: then the first boundary
+    /// of the track, due at its birth, counts the entry (the proof is at `track_after_push`),
+    /// and what follows holds of that walk. Take an entry's last push and the lowering after
+    /// it. If the lowering comes after the
     /// raise in the order of the step, the step stays due and a later boundary walks. If it
     /// comes before, the exchange reads it or a later read-modify-write, so the push happens
     /// before the walk: the entry is in the list when the walk counts it, and no one takes it
@@ -3070,8 +3093,8 @@ impl Registry {
                 self.wake_job(job);
             } else if let Err(back) = self.sleepers.push((job, on, due)) {
                 self.wake_job(back.0);
-            } else {
-                self.lower_sleepers_due(on, due);
+            } else if let Some(sleeping) = self.track_after_push(on) {
+                lower_sleepers_due(sleeping, due);
             }
         }
     }
@@ -3413,6 +3436,12 @@ impl Registry {
             .slot(id)
             .is_some_and(|slot| slot.cancel.load(Ordering::Acquire))
     }
+}
+
+/// Lowers the step of the sleepers of the track of `inbound` to `due`, after the push of an
+/// entry of that track asleep until `due` or later (see `Registry::wake_sleepers`).
+fn lower_sleepers_due(inbound: &crate::registry::TrackInbound, due: u64) {
+    inbound.sleepers_due.fetch_min(due, Ordering::SeqCst);
 }
 
 /// Thousandths of a finished job: the whole of it.

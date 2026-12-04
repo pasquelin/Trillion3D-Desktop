@@ -6,7 +6,7 @@
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::OnceLock;
 
 use t3dd_base::{HostKind, HostProfile, KnownModule, MonotonicClock, SessionSeed, TrackId};
@@ -114,8 +114,8 @@ pub(crate) struct TrackSlots<T> {
 const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
 
 /// Fixed (structure): the step of the sleepers of a track at its birth, the first: its first
-/// boundary walks the sleepers once, for those that slept until one of its steps before it
-/// was born.
+/// boundary walks the sleepers once, for those whose lookup of the track, after their push,
+/// found it not born (`Registry::track_after_push` says why the walk counts them).
 const FIRST_STEP_DUE: u64 = 0;
 
 impl<T> TrackSlots<T> {
@@ -188,7 +188,8 @@ pub(crate) struct TrackInbound {
     /// step: `u64::MAX` when none sleeps. Lowered by the job that sleeps and by a boundary
     /// that puts an entry back, raised only by the boundary of the track as it walks the
     /// sleepers (`Registry::wake_sleepers`), so that a boundary before it walks nothing.
-    /// Due at the birth of the track: a job may have slept until one of its steps before.
+    /// Due at the birth of the track: a job may have slept until one of its steps without
+    /// finding it (`Registry::track_after_push`).
     pub(crate) sleepers_due: AtomicU64,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
@@ -1405,6 +1406,10 @@ impl Registry {
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(FIRST_STEP_DUE),
             })?;
+        // The place published, a full barrier before any boundary of the track reads the list
+        // of the sleepers: a job that slept until one of its steps and did not find it is
+        // counted by its first walk (`Registry::track_after_push`). Paid at an opening only.
+        fence(Ordering::SeqCst);
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, is no wake its new boundary owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
