@@ -1921,16 +1921,17 @@ pub fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     output_of("git", git_command(folder).args(args))
 }
 
-/// A git command to run in `folder`, with no optional lock (it never takes `index.lock`, never
-/// rewrites the index: another session's `git add` or `git commit` there is not disturbed), and
-/// none of the variables that would point it elsewhere: the one way the benches run git, for
-/// [`git`] and for a bench that reads git's output as a stream.
+/// A git command that acts on the repository of `folder` (given as `-C`, so that an error of
+/// git names it), with no optional lock (it never takes `index.lock`, never rewrites the index:
+/// another session's `git add` or `git commit` there is not disturbed), and none of the
+/// variables that would point it elsewhere: the one way the benches and the build-time tool run
+/// git, for [`git`] and for a bench that reads git's output as a stream.
 pub fn git_command(folder: &Path) -> Command {
     let mut command = Command::new("git");
     for variable in GIT_REDIRECTING_VARIABLES {
         command.env_remove(variable);
     }
-    command.arg("--no-optional-locks").current_dir(folder);
+    command.arg("--no-optional-locks").arg("-C").arg(folder);
     command
 }
 
@@ -2584,6 +2585,25 @@ impl<'a> ParamsReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_acts_on_the_folder_it_is_given_with_no_optional_lock() {
+        use std::ffi::OsStr;
+        let command = git_command(Path::new("/w"));
+        let removed: Vec<&OsStr> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(removed.len(), GIT_REDIRECTING_VARIABLES.len());
+        for variable in GIT_REDIRECTING_VARIABLES {
+            assert!(removed.contains(&OsStr::new(variable)), "{variable}");
+        }
+        // The folder is in the command, as `-C`: an error of git names it.
+        let arguments: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
+        assert_eq!(command.get_current_dir(), None);
+    }
 
     #[test]
     fn quantiles_are_interpolated_between_ranks() {
