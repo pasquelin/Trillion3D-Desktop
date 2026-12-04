@@ -5,55 +5,35 @@
 use std::fmt::Write as _;
 
 pub use t3dd_base::EngineError;
-use t3dd_base::{ErrorMessage, MessageTemplate, error_code};
+use t3dd_base::{ErrorMessage, MessageTemplate, error_codes};
 use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
 
-error_code!(
+error_codes! {
     /// An argument of the launch the facade does not read, or reads wrong.
-    pub ARGUMENT_INVALID = "engine.argument_invalid"
-);
-error_code!(
+    pub ARGUMENT_INVALID = "engine.argument_invalid";
     /// A key of settings declared by two sets.
-    pub KEY_DECLARED_TWICE = "engine.key_declared_twice"
-);
-error_code!(
+    pub KEY_DECLARED_TWICE = "engine.key_declared_twice";
     /// A set of settings the registry refuses.
-    pub DECLARATION_REFUSED = "engine.declaration_refused"
-);
-error_code!(
+    pub DECLARATION_REFUSED = "engine.declaration_refused";
     /// The folder of the project cannot be read.
-    pub PROJECT_UNREADABLE = "engine.project_unreadable"
-);
-error_code!(
+    pub PROJECT_UNREADABLE = "engine.project_unreadable";
     /// A file of settings refused at the start.
-    pub FILE_REFUSED = "engine.file_refused"
-);
-error_code!(
+    pub FILE_REFUSED = "engine.file_refused";
     /// A fact of the machine given wrong.
-    pub FACT_INVALID = "engine.fact_invalid"
-);
-error_code!(
+    pub FACT_INVALID = "engine.fact_invalid";
     /// The registry of settings or of commands does not freeze.
-    pub FREEZE_REFUSED = "engine.freeze_refused"
-);
-error_code!(
+    pub FREEZE_REFUSED = "engine.freeze_refused";
     /// A part of the host refuses to start once the registries froze: the main track, the
     /// watcher of the pressure, the global commands.
-    pub PART_REFUSED = "engine.part_refused"
-);
-error_code!(
+    pub PART_REFUSED = "engine.part_refused";
     /// The machine gives the process less memory than the lowest budget.
-    pub MEMORY_TOO_SMALL = "engine.memory_too_small"
-);
-error_code!(
+    pub MEMORY_TOO_SMALL = "engine.memory_too_small";
     /// The scheduler does not start.
-    pub SCHEDULER_REFUSED = "engine.scheduler_refused"
-);
-error_code!(
+    pub SCHEDULER_REFUSED = "engine.scheduler_refused";
     /// Another host runs in the process: one at a time. Nothing of the process was touched.
-    pub HOST_ALREADY_RUNNING = "engine.host_already_running"
-);
+    pub HOST_ALREADY_RUNNING = "engine.host_already_running";
+}
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
 macro_rules! refusal {

@@ -55,18 +55,14 @@ pub const FAMILY_BUDGET_DEFAULT_PERMILLE: u32 = 100;
 
 /// The codes of the domain `frame` the families give.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A family of this name is already declared.
-        pub FAMILY_DUPLICATE = "frame.family_duplicate"
-    );
-    t3dd_base::error_code!(
+        pub FAMILY_DUPLICATE = "frame.family_duplicate";
         /// A system names a family no module declared.
-        pub FAMILY_UNKNOWN = "frame.family_unknown"
-    );
-    t3dd_base::error_code!(
+        pub FAMILY_UNKNOWN = "frame.family_unknown";
         /// A family of several passes whose systems declare several phases.
-        pub FAMILY_ACROSS_PHASES = "frame.family_across_phases"
-    );
+        pub FAMILY_ACROSS_PHASES = "frame.family_across_phases";
+    }
 }
 
 /// When the systems of a family run.

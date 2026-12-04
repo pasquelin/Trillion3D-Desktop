@@ -19,290 +19,155 @@ const FAMILY_ON_EXCLUSIVE: &str = t3dd_ecs_macros::refusal_text!(family_on_exclu
 pub mod codes {
     use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A handle whose entity was destroyed, or that never named one
         /// (`EntityHandle::DANGLING`): never another entity. The same for a reader of events
         /// and a writer of deferred changes retired with their node, when the graph was
         /// prepared again without it: never another's.
-        pub STALE = "ecs.stale"
-    );
-    t3dd_base::error_code!(
+        pub STALE = "ecs.stale";
         /// A handle reserved in advance whose entity is not created yet.
-        pub RESERVED = "ecs.reserved"
-    );
-    t3dd_base::error_code!(
+        pub RESERVED = "ecs.reserved";
         /// A share of the storage asked inside a step: shares are taken when a graph is
         /// bound, in the service batch, out of a step.
-        pub SHARE_IN_STEP = "ecs.share_in_step"
-    );
-    t3dd_base::error_code!(
+        pub SHARE_IN_STEP = "ecs.share_in_step";
         /// A step opened while a binding of the storage still lives.
-        pub BINDING_OPEN = "ecs.binding_open"
-    );
-    t3dd_base::error_code!(
+        pub BINDING_OPEN = "ecs.binding_open";
         /// The entity does not have the component.
-        pub NO_COMPONENT = "ecs.no_component"
-    );
-    t3dd_base::error_code!(
+        pub NO_COMPONENT = "ecs.no_component";
         /// No type of this world has this stable name or alias, nor this key.
-        pub UNKNOWN_TYPE = "ecs.unknown_type"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_TYPE = "ecs.unknown_type";
         /// The type is not the one the store holds: a typed access with another type.
-        pub WRONG_TYPE = "ecs.wrong_type"
-    );
-    t3dd_base::error_code!(
+        pub WRONG_TYPE = "ecs.wrong_type";
         /// The stable name names a module absent from this build or this world.
-        pub MODULE_ABSENT = "component.module_absent"
-    );
-    t3dd_base::error_code!(
+        pub MODULE_ABSENT = "component.module_absent";
         /// A stable identity already held by another entity of the world: refused, never
         /// overwritten.
-        pub IDENTITY_TAKEN = "ecs.identity_taken"
-    );
-    t3dd_base::error_code!(
+        pub IDENTITY_TAKEN = "ecs.identity_taken";
         /// A copy of rows of a type that is not `Clone`.
-        pub NOT_COPYABLE = "ecs.not_copyable"
-    );
-    t3dd_base::error_code!(
+        pub NOT_COPYABLE = "ecs.not_copyable";
         /// The table of entities holds `ecs.entity.max` entities, or a count passed a format.
-        pub FULL = "ecs.full"
-    );
-    t3dd_base::error_code!(
+        pub FULL = "ecs.full";
         /// A cell of the world is borrowed elsewhere: a defect of ordering, never a race,
         /// and never a wait.
-        pub BUSY = "ecs.busy"
-    );
-    t3dd_base::error_code!(
+        pub BUSY = "ecs.busy";
         /// A type is declared twice: one stable name by two modules, or one type under two
         /// stable names.
-        pub DUPLICATE_TYPE = "ecs.duplicate_type"
-    );
-    t3dd_base::error_code!(
+        pub DUPLICATE_TYPE = "ecs.duplicate_type";
         /// A declaration of a type that the registry refuses: its stable name outside its
         /// module, a combination of storage and flags that cannot hold.
-        pub DECLARATION_REFUSED = "ecs.declaration_refused"
-    );
-    t3dd_base::error_code!(
+        pub DECLARATION_REFUSED = "ecs.declaration_refused";
         /// More types than a key of 16 bits numbers.
-        pub TOO_MANY_TYPES = "ecs.too_many_types"
-    );
-    t3dd_base::error_code!(
+        pub TOO_MANY_TYPES = "ecs.too_many_types";
         /// A level or a coordinate outside the bits of the key of a cell.
-        pub CELL_KEY_OUT_OF_RANGE = "ecs.cell_key_out_of_range"
-    );
-    t3dd_base::error_code!(
+        pub CELL_KEY_OUT_OF_RANGE = "ecs.cell_key_out_of_range";
         /// The type is not a switch (`toggle`).
-        pub NOT_TOGGLE = "ecs.not_toggle"
-    );
-    t3dd_base::error_code!(
+        pub NOT_TOGGLE = "ecs.not_toggle";
         /// The type is not a link between entities (`relation`).
-        pub NOT_RELATION = "ecs.not_relation"
-    );
-    t3dd_base::error_code!(
+        pub NOT_RELATION = "ecs.not_relation";
         /// A row that a column or an archetype does not have.
-        pub NO_SUCH_ROW = "ecs.no_such_row"
-    );
-    t3dd_base::error_code!(
+        pub NO_SUCH_ROW = "ecs.no_such_row";
         /// A parent refused to an entity: not live, the entity itself, one of its descendants,
         /// or a tree too deep (`ParentRefusal`); nothing changed.
-        pub PARENT_REFUSED = "ecs.parent_refused"
-    );
-    t3dd_base::error_code!(
+        pub PARENT_REFUSED = "ecs.parent_refused";
         /// The same type of component given twice for one entity.
-        pub DUPLICATE_COMPONENT = "ecs.duplicate_component"
-    );
-    t3dd_base::error_code!(
+        pub DUPLICATE_COMPONENT = "ecs.duplicate_component";
         /// A number of archetype that this world does not have.
-        pub UNKNOWN_ARCHETYPE = "ecs.unknown_archetype"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_ARCHETYPE = "ecs.unknown_archetype";
         /// A memory account of the world that could not be opened: the table of accounts of
         /// the process is full.
-        pub NO_MEMORY_ACCOUNT = "ecs.no_memory_account"
-    );
-    t3dd_base::error_code!(
+        pub NO_MEMORY_ACCOUNT = "ecs.no_memory_account";
         /// A column, a keyed store or a store of links that passes the rows its addresses
         /// number.
-        pub COLUMN_FULL = "ecs.column_full"
-    );
-    t3dd_base::error_code!(
+        pub COLUMN_FULL = "ecs.column_full";
         /// A step opened, or the types its nodes write declared, while a step is open: the
         /// step's write summary (`written_in`) or `abandon_step` closes a step first.
-        pub STEP_OPEN = "ecs.step_open"
-    );
-    t3dd_base::error_code!(
+        pub STEP_OPEN = "ecs.step_open";
         /// A version out of the step open (or past the version of the boundary out of a
         /// step), a step that does not start after the boundary or holds no version, a node
         /// entered out of a step, or a run that compares with a version after its own: the
         /// versions of a world never go back.
-        pub VERSION_OUT_OF_STEP = "ecs.version_out_of_step"
-    );
-    t3dd_base::error_code!(
+        pub VERSION_OUT_OF_STEP = "ecs.version_out_of_step";
         /// A query the world cannot run: a type outside the archetypes, without a column, or
         /// read and written at once; a filter over too many types.
-        pub QUERY_REFUSED = "ecs.query_refused"
-    );
-
-    /// Every code of the world.
-    pub static ALL: &[&ErrorCode] = &[
-        &STALE,
-        &RESERVED,
-        &SHARE_IN_STEP,
-        &BINDING_OPEN,
-        &NO_COMPONENT,
-        &UNKNOWN_TYPE,
-        &WRONG_TYPE,
-        &MODULE_ABSENT,
-        &IDENTITY_TAKEN,
-        &NOT_COPYABLE,
-        &FULL,
-        &BUSY,
-        &DUPLICATE_TYPE,
-        &DECLARATION_REFUSED,
-        &TOO_MANY_TYPES,
-        &CELL_KEY_OUT_OF_RANGE,
-        &NOT_TOGGLE,
-        &NOT_RELATION,
-        &NO_SUCH_ROW,
-        &PARENT_REFUSED,
-        &DUPLICATE_COMPONENT,
-        &UNKNOWN_ARCHETYPE,
-        &NO_MEMORY_ACCOUNT,
-        &COLUMN_FULL,
-        &STEP_OPEN,
-        &VERSION_OUT_OF_STEP,
-        &QUERY_REFUSED,
-        &BIND_WRONG_VALUE,
-        &NODE_INPUT_NOT_WORLD,
-        &RUN_WRONG_WORLD,
-        &NODE_NOT_BOUND,
-        &ACCESS_CONFLICT,
-        &ACCESS_CONTRADICTION,
-        &FAMILY_ON_EXCLUSIVE,
-        &COSMETIC_READ_BY_PREDICTED,
-        &COSMETIC_WRITE_REFUSED,
-        &DERIVED_WRITE_REFUSED,
-        &UI_TYPE_PREDICTED,
-        &RULES_OUT_OF_RANGE,
-        &PASSES_REFUSED,
-        &REKEY_REFUSED,
-        &TYPES_CHANGED,
-        &EVENT_READER_NAME_TAKEN,
-        &ARCHETYPE_TAIL_FRAGMENTED,
-    ];
-
-    /// The codes the world says in its journal without refusing anything: the end of `ALL`,
-    /// after the codes of its errors.
-    pub static WARNED: &[&ErrorCode] = &[&ARCHETYPE_TAIL_FRAGMENTED];
-
-    t3dd_base::error_code!(
+        pub QUERY_REFUSED = "ecs.query_refused";
         /// A node of the world bound with a value that is not the binding of its world, or a
         /// graph built for another mode of authority than the world's, prepared for it or
         /// bound to it (`AuthorityMismatch`, which names both): the graph is refused.
-        pub BIND_WRONG_VALUE = "ecs.bind_wrong_value"
-    );
-    t3dd_base::error_code!(
+        pub BIND_WRONG_VALUE = "ecs.bind_wrong_value";
+        /// An exclusive node of the world run with an owned input that is not a world.
+        pub NODE_INPUT_NOT_WORLD = "ecs.node_input_not_world";
         /// An exclusive node of the world run on another world than the one its graph was
         /// compiled for.
-        pub RUN_WRONG_WORLD = "ecs.run_wrong_world"
-    );
-    t3dd_base::error_code!(
+        pub RUN_WRONG_WORLD = "ecs.run_wrong_world";
         /// A node of a store of the world run without the share its binding gives.
-        pub NODE_NOT_BOUND = "ecs.node_not_bound"
-    );
-    t3dd_base::error_code!(
-        /// An exclusive node of the world run with an owned input that is not a world.
-        pub NODE_INPUT_NOT_WORLD = "ecs.node_input_not_world"
-    );
-    t3dd_base::error_code!(
+        pub NODE_NOT_BOUND = "ecs.node_not_bound";
         /// A task of a system refused a borrow at run time, without waiting: a store or a chunk
         /// held elsewhere, which only a defect of declaration makes. In the domain of the
         /// tasks, which the user sees refused; declared here, by the checks of access that
         /// make it (docs/design/ecs.md amendment 24 point 7).
-        pub ACCESS_CONFLICT = "task.access_conflict"
-    );
-    t3dd_base::error_code!(
+        pub ACCESS_CONFLICT = "task.access_conflict";
         /// Two accesses of one system that contradict each other (a type written by one
         /// parameter and read or written by another): refused when the system is built.
-        pub ACCESS_CONTRADICTION = "ecs.access_contradiction"
-    );
-    t3dd_base::error_code!(
+        pub ACCESS_CONTRADICTION = "ecs.access_contradiction";
         /// An exclusive system declared in a family of systems with a cadence and a budget:
         /// an exclusive node is a barrier, never cut by a quota. Refused when it is built.
-        pub FAMILY_ON_EXCLUSIVE = "ecs.family_on_exclusive"
-    );
-    t3dd_base::error_code!(
+        pub FAMILY_ON_EXCLUSIVE = "ecs.family_on_exclusive";
         /// A system `predicted` that reads a type `cosmetic` or filters on one (`With<T>`,
         /// `Without<T>`), or reads an event a system `cosmetic` emits or a resource it writes:
         /// what is replayed never reads what is local to each machine. Refused when the system
         /// is built, and when its graph is compiled and prepared.
-        pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted"
-    );
-    t3dd_base::error_code!(
+        pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted";
         /// A system `cosmetic` that writes, touches or destroys with a type that is not
         /// `cosmetic` (whether it takes the deferred writer or not), or writes a resource
         /// `predicted`, or takes the deferred writer without `touches(…)` and
         /// `destroys_with(…)` of types `cosmetic`. Refused when it is built; a type of
         /// `touches(…)` or `destroys_with(…)` by the derivation too.
-        pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused"
-    );
-    t3dd_base::error_code!(
+        pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused";
         /// A system `derived` that writes, touches or destroys with a type that is not of the
         /// role `derived` (whether it takes the deferred writer or not), or takes the deferred
         /// writer without `touches(…)` and `destroys_with(…)` of types `derived`. Refused when
         /// it is built; a type of `touches(…)` or `destroys_with(…)` by the derivation too.
-        pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused"
-    );
-    t3dd_base::error_code!(
+        pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused";
         /// A type of the module of the interface declared `predicted`: the interface lives out
         /// of the photo of the world. Refused by the derivation, and at the freeze for a
         /// declaration written by hand.
-        pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted"
-    );
-    t3dd_base::error_code!(
+        pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted";
         /// The rules a world is made with, or that it is given while it runs
         /// (`World::apply_rules`), hold a value out of the range its setting declares, a real
         /// that is not a number, or a least count of rows of a chunk above the most; or a
         /// reader of the structure log asks for a window past the bound of
         /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
         /// range, never brought back within it; the world is left as it was.
-        pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
-    );
-    t3dd_base::error_code!(
+        pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range";
         /// A system compiled in passes (`#[system(passes = "…")]`) that cannot be: exclusive,
         /// a member of a family, a key of setting that breaks the grammar, refused when it is
         /// built; or a setting the index does not hold, or that is not an integer with bounds,
         /// refused when its graph is compiled (docs/design/ecs.md amendment 27 point 22 (b)).
-        pub PASSES_REFUSED = "ecs.passes_refused"
-    );
-    t3dd_base::error_code!(
+        pub PASSES_REFUSED = "ecs.passes_refused";
         /// The types of a world not given new keys (`World::rekey`), nothing changed: a step
         /// open, a binding or a share of the storage that lives, a deferred change that waits, a
         /// type of another shape or declared otherwise in the new types, or a type the new types
         /// forget that the world still holds (`RekeyRefusal`).
-        pub REKEY_REFUSED = "ecs.rekey_refused"
-    );
-    t3dd_base::error_code!(
+        pub REKEY_REFUSED = "ecs.rekey_refused";
         /// A graph, a node or a query built for the types of another freeze than the world's,
         /// such as its types before they were given new keys (`World::rekey`), prepared for it,
         /// bound to it or run on it: build it again from the types of the world.
-        pub TYPES_CHANGED = "ecs.types_changed"
-    );
-    t3dd_base::error_code!(
+        pub TYPES_CHANGED = "ecs.types_changed";
         /// A reader of events added by hand under a name a reader added by hand of the same
         /// type already holds: the name is what finds the reader again after new keys
         /// (`World::event_reader`), so it is held once per type.
-        pub EVENT_READER_NAME_TAKEN = "ecs.event_reader_name_taken"
-    );
-    t3dd_base::error_code!(
+        pub EVENT_READER_NAME_TAKEN = "ecs.event_reader_name_taken";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
         /// one line: the bytes left empty, the bytes of the chunks used, the share and the
         /// floor; `world.archetype.list` gives each archetype.
-        pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented"
-    );
+        pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented";
+    }
+
+    /// The codes the world says in its journal without refusing anything: the end of `ALL`,
+    /// after the codes of its errors.
+    pub static WARNED: &[&ErrorCode] = &[&ARCHETYPE_TAIL_FRAGMENTED];
 }
 
 /// Which part of a key of a cell is out of its bits.

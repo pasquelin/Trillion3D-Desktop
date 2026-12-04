@@ -54,24 +54,18 @@ pub use waiter::{
 
 /// The codes of the domain `frame` that the conductor gives.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The lockstep mode needs an output stage: its images pace its steps.
-        pub LOCKSTEP_NEEDS_OUTPUT = "frame.lockstep_needs_output"
-    );
-    t3dd_base::error_code!(
+        pub LOCKSTEP_NEEDS_OUTPUT = "frame.lockstep_needs_output";
         /// `run_one_image` called on a conductor that owns its loop, or `run` on one a host
         /// drives.
-        pub WRONG_DRIVE = "frame.wrong_drive"
-    );
-    t3dd_base::error_code!(
+        pub WRONG_DRIVE = "frame.wrong_drive";
         /// No output stage has this identifier.
-        pub UNKNOWN_OUTPUT = "frame.unknown_output"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_OUTPUT = "frame.unknown_output";
         /// The scheduler refused what the conductor asked at its start or when a track or a
         /// stage was added: a slot of graph, an installation, the port, a thread.
-        pub SCHEDULER_REFUSED = "frame.scheduler_refused"
-    );
+        pub SCHEDULER_REFUSED = "frame.scheduler_refused";
+    }
 }
 
 /// The errors of the conductor, built off the frame.

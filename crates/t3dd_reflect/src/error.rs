@@ -7,75 +7,36 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 /// The codes of the reflection, in the domain `ecs` that owns it: a closed list, and `ALL`
 /// holds it.
 pub mod codes {
-    use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A value of another kind than the field holds: a text for a number, a float for
         /// an integer, a list for a table.
-        pub TYPE_MISMATCH = "ecs.reflect_type_mismatch"
-    );
-    t3dd_base::error_code!(
+        pub TYPE_MISMATCH = "ecs.reflect_type_mismatch";
         /// A field, a variant or a rank that the type does not have, or a variant that is
         /// not the current one.
-        pub NO_SUCH_FIELD = "ecs.reflect_no_such_field"
-    );
-    t3dd_base::error_code!(
+        pub NO_SUCH_FIELD = "ecs.reflect_no_such_field";
         /// A number outside the declared range, or outside what its type holds.
-        pub OUT_OF_RANGE = "ecs.reflect_out_of_range"
-    );
-    t3dd_base::error_code!(
+        pub OUT_OF_RANGE = "ecs.reflect_out_of_range";
         /// A text or a list longer than its declared length.
-        pub TOO_LONG = "ecs.reflect_too_long"
-    );
-    t3dd_base::error_code!(
+        pub TOO_LONG = "ecs.reflect_too_long";
         /// A text or a list shorter than its declared length.
-        pub TOO_SHORT = "ecs.reflect_too_short"
-    );
-    t3dd_base::error_code!(
+        pub TOO_SHORT = "ecs.reflect_too_short";
         /// A text that does not match the pattern of its field.
-        pub PATTERN_MISMATCH = "ecs.reflect_pattern_mismatch"
-    );
-    t3dd_base::error_code!(
+        pub PATTERN_MISMATCH = "ecs.reflect_pattern_mismatch";
         /// A text that is not a valid form of its kind: a rate, a time code, an identity.
-        pub TEXT_INVALID = "ecs.reflect_text_invalid"
-    );
-    t3dd_base::error_code!(
+        pub TEXT_INVALID = "ecs.reflect_text_invalid";
         /// A write to a field declared read-only.
-        pub READ_ONLY = "ecs.reflect_read_only"
-    );
-    t3dd_base::error_code!(
+        pub READ_ONLY = "ecs.reflect_read_only";
         /// A path to a field longer than a field path holds (a recursive type only).
-        pub PATH_TOO_LONG = "ecs.reflect_path_too_long"
-    );
-    t3dd_base::error_code!(
+        pub PATH_TOO_LONG = "ecs.reflect_path_too_long";
         /// An item or a variant to create, of a type that has no starting value.
-        pub NO_DEFAULT = "ecs.reflect_no_default"
-    );
-    t3dd_base::error_code!(
+        pub NO_DEFAULT = "ecs.reflect_no_default";
         /// The same field given twice in one table.
-        pub DUPLICATE_FIELD = "ecs.reflect_duplicate_field"
-    );
-    t3dd_base::error_code!(
+        pub DUPLICATE_FIELD = "ecs.reflect_duplicate_field";
         /// An event out of its place: a key outside a table, an end without a start, a value
         /// after the whole value.
-        pub UNEXPECTED_EVENT = "ecs.reflect_unexpected_event"
-    );
-
-    /// Every code of the reflection.
-    pub static ALL: &[&ErrorCode] = &[
-        &TYPE_MISMATCH,
-        &NO_SUCH_FIELD,
-        &OUT_OF_RANGE,
-        &TOO_LONG,
-        &TOO_SHORT,
-        &PATTERN_MISMATCH,
-        &TEXT_INVALID,
-        &READ_ONLY,
-        &PATH_TOO_LONG,
-        &NO_DEFAULT,
-        &DUPLICATE_FIELD,
-        &UNEXPECTED_EVENT,
-    ];
+        pub UNEXPECTED_EVENT = "ecs.reflect_unexpected_event";
+    }
 }
 
 /// What the reflection refuses. Small and `Copy`: it never allocates. The reader adds the

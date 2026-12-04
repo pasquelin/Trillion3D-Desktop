@@ -72,6 +72,58 @@ macro_rules! error_code {
     };
 }
 
+/// A list of codes with the description of each: `about[i]` is the documentation comment of
+/// `codes[i]`, its lines joined by line breaks, as written (the blank that starts each line is
+/// taken off by whoever builds a table of them). Made by `error_codes!`, never by hand.
+#[derive(Debug)]
+pub struct CodeList {
+    /// The codes, in the order of their declaration.
+    pub codes: &'static [&'static ErrorCode],
+    /// The description of each code, at the same rank.
+    pub about: &'static [&'static str],
+}
+
+/// Declares a list of error codes, each with its documentation comment (at least one line:
+/// a code without one does not match), and the two lists of them: `ALL`, the codes in the
+/// order of their declaration, and `LIST`, the same codes with their descriptions
+/// (`CodeList`):
+///
+/// ```
+/// t3dd_base::error_codes! {
+///     /// The pool has no free block left.
+///     pub POOL_FULL = "memory.pool_full";
+/// }
+/// assert_eq!(ALL.len(), 1);
+/// assert_eq!(LIST.about[0], " The pool has no free block left.");
+/// ```
+///
+/// Written `error_codes! { list NAME; ... }`, it makes only the `CodeList` named `NAME`: a
+/// second list in the same module, outside `ALL` and `LIST`.
+#[macro_export]
+macro_rules! error_codes {
+    (list $list:ident; $(#[doc = $first:literal] $(#[doc = $more:literal])* $vis:vis $name:ident = $text:literal;)+) => {
+        $($crate::error_code!(#[doc = $first] $(#[doc = $more])* $vis $name = $text);)+
+
+        /// These codes, with their descriptions.
+        pub static $list: $crate::CodeList = $crate::CodeList {
+            codes: &[$(&$name),+],
+            about: &[$(concat!($first $(, "\n", $more)*)),+],
+        };
+    };
+    ($(#[doc = $first:literal] $(#[doc = $more:literal])* $vis:vis $name:ident = $text:literal;)+) => {
+        $($crate::error_code!(#[doc = $first] $(#[doc = $more])* $vis $name = $text);)+
+
+        /// Every code of this list, in the order of its declaration.
+        pub static ALL: &[&$crate::ErrorCode] = &[$(&$name),+];
+
+        /// Every code of this list, with its description.
+        pub static LIST: $crate::CodeList = $crate::CodeList {
+            codes: ALL,
+            about: &[$(concat!($first $(, "\n", $more)*)),+],
+        };
+    };
+}
+
 /// An error that gives its stable code without allocating: the small `Copy` errors of the
 /// hot functions of the engine.
 pub trait HasErrorCode: Copy {
@@ -81,79 +133,37 @@ pub trait HasErrorCode: Copy {
 
 /// The codes of the domain `base`, owned by this crate: a closed list, and `ALL` holds it.
 pub mod codes {
-    use crate::ErrorCode;
 
-    crate::error_code!(
+    crate::error_codes! {
         /// A text form could not be read: the error says which form was expected.
-        pub TEXT_INVALID = "base.text_invalid"
-    );
-    crate::error_code!(
+        pub TEXT_INVALID = "base.text_invalid";
         /// A rate of zero images per second, or a zero denominator.
-        pub RATE_ZERO = "base.rate_zero"
-    );
-    crate::error_code!(
+        pub RATE_ZERO = "base.rate_zero";
         /// A rate written as a decimal number; the exact fraction is given as a hint.
-        pub RATE_DECIMAL = "base.rate_decimal"
-    );
-    crate::error_code!(
+        pub RATE_DECIMAL = "base.rate_decimal";
         /// A rate whose period is under one nanosecond: two images would share an instant.
-        pub RATE_PERIOD_UNDER_NS = "base.rate_period_under_ns"
-    );
-    crate::error_code!(
+        pub RATE_PERIOD_UNDER_NS = "base.rate_period_under_ns";
         /// A time code at a rate that gives no whole count of images per time code second,
         /// or more than 65535 of them.
-        pub TIMECODE_RATE_INVALID = "base.timecode_rate_invalid"
-    );
-    crate::error_code!(
+        pub TIMECODE_RATE_INVALID = "base.timecode_rate_invalid";
         /// Dropped frame numbers asked at a rate other than 30000/1001 and 60000/1001.
-        pub TIMECODE_DROP_FRAME_INVALID = "base.timecode_drop_frame_invalid"
-    );
-    crate::error_code!(
+        pub TIMECODE_DROP_FRAME_INVALID = "base.timecode_drop_frame_invalid";
         /// A time code field out of its range, or a count of days past 32 bits.
-        pub TIMECODE_OUT_OF_RANGE = "base.timecode_out_of_range"
-    );
-    crate::error_code!(
+        pub TIMECODE_OUT_OF_RANGE = "base.timecode_out_of_range";
         /// A time code that names a frame number skipped by the drop-frame rule.
-        pub TIMECODE_SKIPPED = "base.timecode_skipped"
-    );
-    crate::error_code!(
+        pub TIMECODE_SKIPPED = "base.timecode_skipped";
         /// A short name outside `[a-z][a-z0-9_]*` or longer than 31 bytes; never truncated.
-        pub NAME_KEY_INVALID = "base.name_key_invalid"
-    );
-    crate::error_code!(
+        pub NAME_KEY_INVALID = "base.name_key_invalid";
         /// A range of extension interface versions that holds no version.
-        pub EXTENSION_API_RANGE_EMPTY = "base.extension_api_range_empty"
-    );
-    crate::error_code!(
+        pub EXTENSION_API_RANGE_EMPTY = "base.extension_api_range_empty";
         /// An extension interface version outside the range an extension accepts.
-        pub EXTENSION_API_OUT_OF_RANGE = "base.extension_api_out_of_range"
-    );
-    crate::error_code!(
+        pub EXTENSION_API_OUT_OF_RANGE = "base.extension_api_out_of_range";
         /// A step that does not fit in a field path: refused, never cut in silence.
-        pub FIELD_PATH_FULL = "base.field_path_full"
-    );
-    crate::error_code!(
+        pub FIELD_PATH_FULL = "base.field_path_full";
         /// A session seed whose highest bit is set: the seed of derived identities, never a
         /// drawn one.
-        pub SESSION_SEED_NOT_DRAWN = "base.session_seed_not_drawn"
-    );
-
-    /// Fixed (format): every code of the domain `base`.
-    pub static ALL: &[&ErrorCode] = &[
-        &TEXT_INVALID,
-        &RATE_ZERO,
-        &RATE_DECIMAL,
-        &RATE_PERIOD_UNDER_NS,
-        &TIMECODE_RATE_INVALID,
-        &TIMECODE_DROP_FRAME_INVALID,
-        &TIMECODE_OUT_OF_RANGE,
-        &TIMECODE_SKIPPED,
-        &NAME_KEY_INVALID,
-        &EXTENSION_API_RANGE_EMPTY,
-        &EXTENSION_API_OUT_OF_RANGE,
-        &FIELD_PATH_FULL,
-        &SESSION_SEED_NOT_DRAWN,
-    ];
+        pub SESSION_SEED_NOT_DRAWN = "base.session_seed_not_drawn";
+    }
 }
 
 /// The errors of this crate. Each gives its stable code (`HasErrorCode`) and carries only
@@ -324,6 +334,18 @@ mod tests {
                 "{code} twice"
             );
         }
+        assert_eq!(codes::LIST.codes, codes::ALL);
+        assert_eq!(codes::LIST.about.len(), codes::ALL.len());
+        let rank = codes::ALL
+            .iter()
+            .position(|code| **code == codes::TIMECODE_RATE_INVALID)
+            .unwrap_or(usize::MAX);
+        assert_eq!(
+            codes::LIST.about.get(rank).copied(),
+            Some(
+                " A time code at a rate that gives no whole count of images per time code second,\n or more than 65535 of them."
+            )
+        );
         assert_eq!(BaseError::TimecodeSkipped.code(), codes::TIMECODE_SKIPPED);
         assert_eq!(
             BaseError::RateDecimal { hint: None }.code(),

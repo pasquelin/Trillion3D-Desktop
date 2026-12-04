@@ -67,36 +67,24 @@ pub use variant::{ActionFeed, ActionSource, PublishPolicy, SideNodes, StepVarian
 
 /// The codes of the domain `frame` that the graph of a step gives.
 pub mod codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// An exclusive node of a step received an input that is not the lot of a track.
-        pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot"
-    );
-    t3dd_base::error_code!(
+        pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot";
         /// A system declares a phase the template of the step does not have.
-        pub UNKNOWN_PHASE = "frame.unknown_phase"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_PHASE = "frame.unknown_phase";
         /// The constraints of order of the systems of a phase make a cycle.
-        pub ORDER_CYCLE = "frame.order_cycle"
-    );
-    t3dd_base::error_code!(
+        pub ORDER_CYCLE = "frame.order_cycle";
         /// A step closed past the room its slot reserved for the steps of a lot.
-        pub SEGMENT_INDEX_FULL = "frame.segment_index_full"
-    );
-    t3dd_base::error_code!(
+        pub SEGMENT_INDEX_FULL = "frame.segment_index_full";
         /// Node 1 found the list of returns of its track full with a version due: the list
         /// holds twice the mailbox, so it is a fault, never a version put off.
-        pub RETURNS_FULL = "frame.returns_full"
-    );
-    t3dd_base::error_code!(
+        pub RETURNS_FULL = "frame.returns_full";
         /// The lot of a track is out, in flight: what waits for it to be home is tried again
         /// when it comes back.
-        pub TRACK_LOT_OUT = "frame.track_lot_out"
-    );
-    t3dd_base::error_code!(
+        pub TRACK_LOT_OUT = "frame.track_lot_out";
         /// A track whose graph of steps plays no command: its boundary has no table to open.
-        pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands"
-    );
+        pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands";
+    }
 }
 
 /// The errors of the graph of a step, built off the frame.
