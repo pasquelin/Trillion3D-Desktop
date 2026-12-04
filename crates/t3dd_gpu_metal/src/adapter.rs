@@ -1,0 +1,250 @@
+//! The adapters of Metal and their capabilities, by family (`docs/design/gpu.md` §3.5, §3.6,
+//! F1): what the boundary reads of each, turned into the identity and the profile of the layer.
+
+use core::any::Any;
+
+use t3dd_collections::intern;
+use t3dd_gpu::{
+    AdapterId, AdapterKind, AdapterMemory, ApiFamily, BackendOptions, CapabilityProfile,
+    DeviceBackend, DeviceOptions, DriverIdentity, FloorVerdict, GpuAdapterInfo, GpuApiLevel,
+    GpuBackend, GpuCapabilities, GpuError, GpuLimits, LinkSet, Technique,
+};
+use t3dd_metal_bridge as bridge;
+
+/// The realization of Metal: the adapters the boundary listed, and their identities.
+#[derive(Debug)]
+pub(crate) struct MetalBackend {
+    /// What the boundary read of each adapter, in the order of the layer's list.
+    read: Vec<bridge::AdapterInfo>,
+}
+
+/// Makes the realization: its adapters listed once (F1). Off the image.
+///
+/// # Errors
+///
+/// None today: a system without an adapter lists none, and the layer says so by name.
+pub(crate) fn make(_options: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+    Ok(Box::new(MetalBackend {
+        read: bridge::adapters(),
+    }))
+}
+
+impl GpuBackend for MetalBackend {
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError> {
+        self.read = bridge::adapters();
+        self.read.iter().map(adapter_info).collect()
+    }
+
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        capabilities: &GpuCapabilities,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError> {
+        let read = self
+            .read
+            .iter()
+            .find(|read| read.registry_id == adapter.0)
+            .ok_or(GpuError::AdapterNotFound {
+                asked: t3dd_gpu::AdapterAsked::Id(adapter),
+            })?;
+        let device = crate::device::open(read.registry_id, adapter, capabilities, options)?;
+        Ok(Box::new(device))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The identity and the profile of an adapter the boundary read.
+fn adapter_info(read: &bridge::AdapterInfo) -> Result<GpuAdapterInfo, GpuError> {
+    let name = intern(&read.name).map_err(|error| GpuError::NameRefused {
+        what: "the name of an adapter",
+        error,
+    })?;
+    Ok(GpuAdapterInfo {
+        id: AdapterId(read.registry_id),
+        kind: if read.unified_memory {
+            AdapterKind::Integrated
+        } else {
+            AdapterKind::Discrete
+        },
+        name,
+        driver: DriverIdentity {
+            vendor: 0,
+            device: 0,
+            driver_version: 0,
+            // The layer puts the version of the system in it as it lists (§3.6).
+            os_version: 0,
+            api: if read.metal4 {
+                GpuApiLevel::Metal4
+            } else {
+                GpuApiLevel::Metal3
+            },
+        },
+        unified_memory: read.unified_memory,
+        floor: floor_of(read),
+        displays: Box::default(),
+        profile: profile_of(read),
+    })
+}
+
+/// The verdict of an adapter against the floor, by name (§3.6): a Mac with an Intel processor,
+/// without an Apple family, is refused by the family it misses, with its reason.
+fn floor_of(read: &bridge::AdapterInfo) -> FloorVerdict {
+    match (read.floor, read.family) {
+        (bridge::FloorVerdict::Meets, _) => FloorVerdict::Meets,
+        (bridge::FloorVerdict::Below { missing }, None) => FloorVerdict::Below {
+            missing,
+            reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+        },
+        (bridge::FloorVerdict::Below { missing }, Some(_)) => FloorVerdict::Below {
+            missing,
+            reason: "the version of the system is under its floor",
+        },
+    }
+}
+
+/// The name of a family, as `gpu.family` publishes it.
+fn family_name(family: Option<bridge::AppleFamily>) -> &'static str {
+    match family {
+        Some(bridge::AppleFamily::Apple7) => "apple7",
+        Some(bridge::AppleFamily::Apple8) => "apple8",
+        Some(bridge::AppleFamily::Apple9) => "apple9",
+        Some(bridge::AppleFamily::Apple10) => "apple10",
+        None => "mac2",
+    }
+}
+
+/// The links of the Metal column an adapter carries, technique by technique: every link of
+/// its cell, the links of Metal 4 only on an adapter that takes Metal 4, but for what its family
+/// lacks: the 64-bit atomics, whole from Apple9 on (§3.5, table of paths); the session of a
+/// headset, whose option the realization does not take.
+fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
+    Technique::ALL.map(|technique| {
+        let lacks = match technique {
+            Technique::Atomic64 => read
+                .family
+                .is_none_or(|family| family < bridge::AppleFamily::Apple9),
+            Technique::XrSession => true,
+            _ => false,
+        };
+        if lacks {
+            return LinkSet::NONE;
+        }
+        technique
+            .row()
+            .cell(ApiFamily::Metal)
+            .iter()
+            .enumerate()
+            .filter(|(_, link)| read.metal4 || !link.metal4_only)
+            .fold(LinkSet::NONE, |links, (rank, _)| links.with(rank))
+    })
+}
+
+/// The profile of an adapter: the Metal column, its family, its links, its memory and the
+/// limits the boundary reads. A GPU of Apple renders by tiles. The limits the boundary does not
+/// read yet (the cases of the tables, the threads of a group, the side of a texture, which it
+/// checks at each creation) are left at the most a field holds, so that no rule of the layer
+/// is cut by a number this realization would make up.
+fn profile_of(read: &bridge::AdapterInfo) -> CapabilityProfile {
+    CapabilityProfile {
+        column: ApiFamily::Metal,
+        family: family_name(read.family),
+        links: links_of(read),
+        tile_based: true,
+        render_pass_tier: None,
+        memory: AdapterMemory {
+            device_bytes: read.recommended_working_set_bytes,
+            budget_bytes: read.recommended_working_set_bytes,
+        },
+        limits: GpuLimits {
+            resource_slots: u32::MAX,
+            sampler_slots: u32::MAX,
+            max_buffer_bytes: read.max_buffer_bytes,
+            max_texture_2d_side: u32::MAX,
+            max_group_threads: u32::MAX,
+            descriptor_bytes: 0,
+            upload_align_bytes: bridge::upload_slice_alignment(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An adapter as the boundary would read it.
+    fn read(family: Option<bridge::AppleFamily>, metal4: bool) -> bridge::AdapterInfo {
+        bridge::AdapterInfo {
+            registry_id: 7,
+            name: "an adapter".into(),
+            unified_memory: true,
+            low_power: false,
+            removable: false,
+            headless: false,
+            family,
+            metal4,
+            max_buffer_bytes: 1 << 30,
+            recommended_working_set_bytes: 1 << 32,
+            floor: match family {
+                Some(_) => bridge::FloorVerdict::Meets,
+                None => bridge::FloorVerdict::Below {
+                    missing: "gpu.family.apple7",
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn mac_with_intel_processor_is_refused_by_name() {
+        let intel = read(None, false);
+        let listed = adapter_info(&intel);
+        let Ok(listed) = listed else {
+            panic!("the adapter is listed: {listed:?}");
+        };
+        assert_eq!(
+            listed.floor,
+            FloorVerdict::Below {
+                missing: "gpu.family.apple7",
+                reason: "Mac with an Intel processor (family Mac2), or an Apple family under Apple7",
+            }
+        );
+        assert_eq!(listed.profile.family, "mac2");
+    }
+
+    #[test]
+    fn metal4_links_follow_the_adapter() {
+        let binding = Technique::Binding.rank();
+        let cell = Technique::Binding.row().cell(ApiFamily::Metal);
+        let metal4 = links_of(&read(Some(bridge::AppleFamily::Apple8), true));
+        let metal3 = links_of(&read(Some(bridge::AppleFamily::Apple8), false));
+        for (rank, link) in cell.iter().enumerate() {
+            assert!(metal4[binding].carries(rank));
+            assert_eq!(metal3[binding].carries(rank), !link.metal4_only);
+        }
+        let atomic = Technique::Atomic64.rank();
+        assert_eq!(
+            metal4[atomic],
+            LinkSet::NONE,
+            "Apple8 lacks the 64-bit atomics"
+        );
+        let apple9 = links_of(&read(Some(bridge::AppleFamily::Apple9), true));
+        assert_ne!(apple9[atomic], LinkSet::NONE);
+    }
+
+    #[test]
+    fn the_adapters_of_the_machine_are_listed() {
+        let mut backend = MetalBackend { read: Vec::new() };
+        let listed = backend.adapters();
+        let Ok(listed) = listed else {
+            panic!("the adapters are listed: {listed:?}");
+        };
+        assert!(
+            listed
+                .iter()
+                .all(|adapter| adapter.profile.column == ApiFamily::Metal)
+        );
+    }
+}

@@ -13,5 +13,30 @@ chantier = "P2"
 couche = 2
 design = "docs/design/gpu.md"
 
+# The realization exists only on the Apple systems that have Metal, as its boundary does: the
+# target alone chooses (DEC-117), and the crate is empty everywhere else.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+# The contract the realization fills.
+t3dd_gpu = { path = "../t3dd_gpu" }
+# Every native call goes through the boundary: this crate holds no `unsafe` (§10).
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# The interned name of an adapter.
+t3dd_collections = { path = "../t3dd_collections" }
+# The durations of the contract.
+t3dd_base = { path = "../t3dd_base" }
+# The cells taken and given back by possession, without a lock (§3.10): a batch open, the
+# service point, the watcher, the scratch of a submission.
+crossbeam-queue = { workspace = true }
+# The objects of the table, read on the path of an image without a lock (§3.12).
+arc-swap = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+# The conformance suite of the contract (§3.23), played on this realization.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
+# The allocations counted on the path of an image.
+allocation-counter = { workspace = true }
+# The accounts and the names of the objects the tests make.
+t3dd_alloc = { path = "../t3dd_alloc" }
+
 [lints]
 workspace = true

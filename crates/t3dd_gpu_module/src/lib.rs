@@ -15,7 +15,15 @@ use t3dd_gpu::{GpuModule, Realization};
 /// each enters as one element under the condition of its target
 /// (`#[cfg(target_os = "…")] t3dd_gpu_<api>::REALIZATION`). A platform whose list is empty
 /// refuses `auto`, and every realization it does not hold, by its name (`gpu.backend_absent`).
-const PLATFORM_REALIZATIONS: &[Realization] = &[];
+const PLATFORM_REALIZATIONS: &[Realization] = &[
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    ))]
+    t3dd_gpu_metal::REALIZATION,
+];
 
 // The reference backend, held under the option `reference-backend` alone: `auto` never tries
 // it, `gpu.backend = reference` names it.
