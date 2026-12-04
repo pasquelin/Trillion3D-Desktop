@@ -10,9 +10,10 @@ use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_collections::intern;
 use t3dd_gpu::reference::{ALL_LINKS, ReferenceBackend, simulated_adapter, simulated_profile};
 use t3dd_gpu::{
-    AdapterId, AdapterKind, ApiFamily, DeviceOptions, FinalPath, FloorVerdict, GpuDevice,
-    GpuSurface, GpuSystem, MemoryKind, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureDesc,
-    TextureFormat, TextureId, TextureUsage,
+    AccessMask, AdapterId, AdapterKind, ApiFamily, DeviceOptions, FinalPath, FinalStep,
+    FloorVerdict, GpuDevice, GpuSurface, GpuSystem, Layout, MemoryKind, OutputLastWrite, StageMask,
+    SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -29,6 +30,15 @@ const COUNTED_TURNS: u64 = 128;
 const LET_GO_EVERY: u64 = 4;
 /// Fixed (test): a delay of acquisition the reference never waits for.
 const NO_WAIT: NanoDuration = NanoDuration(0);
+/// Fixed (test): the final step of the presents, on `copy`: the output was last written by a
+/// copy of its texels.
+const COPIED: FinalStep<'static> = FinalStep::Copy {
+    last_write: OutputLastWrite {
+        layout: Layout::CopyDestination,
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+    },
+};
 
 /// One turn of `surface` of `device` at the number `frame`: the update of the link, an image
 /// acquired and presented from `output`, the counts and the times read; every fourth turn, an
@@ -44,7 +54,7 @@ fn turn(surface: &mut GpuSurface, device: &GpuDevice, output: TextureId, frame: 
         .unwrap_or_else(|error| panic!("an acquisition: {error}"))
         .unwrap_or_else(|| panic!("an image free"));
     let ticket = surface
-        .present(device, FrameIndex(frame), output, image, None, None)
+        .present(device, FrameIndex(frame), output, image, COPIED, None)
         .unwrap_or_else(|error| panic!("a present: {error}"));
     assert_eq!(ticket.frame, FrameIndex(frame));
     let counters = surface.counters();

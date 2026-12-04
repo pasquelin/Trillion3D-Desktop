@@ -63,6 +63,8 @@ use crate::reference::open::ReferenceDevice;
 use crate::reference::readback::{CHAIN_END, ReadRing, ReferenceReadback};
 use crate::reference::retire::ReferenceObjects;
 use crate::reference::surface::CasePresent;
+#[cfg(test)]
+use crate::reference::surface::{COPY_STEPS, CopyStep};
 use crate::retire::widen;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
@@ -697,6 +699,9 @@ pub(super) struct ReferenceExecution {
     /// For the tests: per native queue, whether `submit` refuses its next submission.
     #[cfg(test)]
     refused_next: Box<[AtomicBool]>,
+    /// For the tests: the steps the last present submitted noted in the case of its batch.
+    #[cfg(test)]
+    last_copy: Mutex<Option<[CopyStep; COPY_STEPS]>>,
     /// The cases of the kept forms, `gpu.kept.max_tapes`.
     kept: Box<[Mutex<KeptCase>]>,
     /// The free cases of the kept forms.
@@ -833,6 +838,8 @@ impl ReferenceExecution {
             held_tokens: (0..queues).map(|_| AtomicBool::new(false)).collect(),
             #[cfg(test)]
             refused_next: (0..queues).map(|_| AtomicBool::new(false)).collect(),
+            #[cfg(test)]
+            last_copy: Mutex::new(None),
             kept: (0..kept_tapes)
                 .map(|_| {
                     Mutex::new(KeptCase {
@@ -1390,6 +1397,17 @@ impl ReferenceDevice {
         if let Some(flag) = self.execution.refused_next.get(widen(queue.0)) {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// For the tests: the steps the last present submitted noted in the case of its batch, in
+    /// their order; `None` before any.
+    #[cfg(test)]
+    pub(crate) fn last_copy_steps(&self) -> Option<[CopyStep; COPY_STEPS]> {
+        *self
+            .execution
+            .last_copy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For the tests: whether a thread sleeps in `wait_any` now.
@@ -2399,6 +2417,13 @@ impl SubmitBackend for ReferenceDevice {
                 let present = held.present.take();
                 drop(held);
                 if let Some(present) = present {
+                    #[cfg(test)]
+                    {
+                        *execution
+                            .last_copy
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = Some(present.steps());
+                    }
                     self.run_present(&present);
                 }
             }

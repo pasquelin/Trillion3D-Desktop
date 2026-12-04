@@ -18,8 +18,6 @@ use crate::surface::table::SurfaceSnapshot;
 const SURFACE_SORT: &str = "surface";
 /// Fixed (format): the state of a record a live surface holds.
 const LIVE: &str = "live";
-/// Fixed (format): the mode in service written while the realization chose it.
-const MODE_CHOSEN: &str = "chosen by the realization";
 
 /// The handle of the surface of `snapshot`: `surface:<rank>v<generation>`.
 fn handle_of(snapshot: &SurfaceSnapshot) -> String {
@@ -91,8 +89,7 @@ mod set {
         CommandError, ControlCtx, JobCtx, JobStep, NoArgs, ObserveCtx, Plan, Prepared,
     };
 
-    use super::{LIVE, MODE_CHOSEN, handle_of, last_output, mode_names};
-    use crate::backend::surface::PresentMode;
+    use super::{LIVE, handle_of, last_output, mode_names};
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
         HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
@@ -137,12 +134,15 @@ mod set {
         /// The path taken: `compose`, `copy` or `direct`.
         #[reflect(trusted)]
         pub(crate) path: String,
-        /// The images of its chain, the bound of its cases.
+        /// The images in service, which a configuration lowers or raises within the images of
+        /// the creation under Metal and on the reference.
         pub(crate) images: u32,
+        /// The bound of the cases of its images, fixed for its life.
+        pub(crate) cases: u32,
         /// The modes it announces.
         #[reflect(trusted)]
         pub(crate) modes: Vec<String>,
-        /// The mode in service; `chosen by the realization` while the realization chose it.
+        /// The mode in service, as the realization says it.
         #[reflect(trusted)]
         pub(crate) mode: String,
         /// The bound of its last acquisition, in nanoseconds; absent before any acquisition, or
@@ -198,7 +198,8 @@ mod set {
     ///
     /// One entry per surface alive: its handle, its name and the kind of its window, its size,
     /// format, colour space, range and opacity, the path its output takes (`compose`, `copy`,
-    /// `direct`), its images, the modes it announces and the one in service, the bound of its
+    /// `direct`), its images in service and the bound of its cases, the modes it announces and
+    /// the one in service, the bound of its
     /// last acquisition (or that the layer of the API bounds it), the output it presented last
     /// and its counts. Each entry reads whole; its counts may come from two turns side by side.
     #[command(
@@ -236,12 +237,10 @@ mod set {
                             extended_range: snapshot.extended_range,
                             opaque: snapshot.opaque,
                             path: snapshot.path.as_str().to_owned(),
-                            images: snapshot.cases,
+                            images: snapshot.images,
+                            cases: snapshot.cases,
                             modes: mode_names(snapshot.modes),
-                            mode: snapshot
-                                .mode
-                                .map_or(MODE_CHOSEN, PresentMode::as_str)
-                                .to_owned(),
+                            mode: snapshot.mode.as_str().to_owned(),
                             acquire_bound_ns: snapshot.acquire_bound.given_ns(),
                             acquire_bound_of_the_layer: snapshot.acquire_bound
                                 == AcquireBound::OfTheLayer,

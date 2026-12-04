@@ -7,7 +7,7 @@
 use t3dd_base::{FrameIndex, Nanos};
 
 use crate::backend::submit::{BatchKind, NativeBatch};
-use crate::backend::surface::FinalPath;
+use crate::backend::surface::{CopiedOutput, FinalStep};
 use crate::device::GpuDevice;
 use crate::handle_table::Resolved;
 use crate::model::error::GpuError;
@@ -17,7 +17,6 @@ use crate::queue::timeline::TimelinePoint;
 use crate::surface::times::PresentTicket;
 use crate::surface::{GpuSurface, SurfaceImage};
 use crate::tape::format::{HandleKind, HandleWord};
-use crate::tape::recorder::CommandTape;
 use crate::watch::image_thread;
 
 /// Fixed (format): the capability the paths that need the acquired image as a target name,
@@ -25,29 +24,31 @@ use crate::watch::image_thread;
 pub(crate) const ACQUIRED_IMAGE_TARGET: &str = "acquired_image_target";
 
 impl GpuSurface {
-    /// Presents `image`: on `copy`, the entry of `output` into the acquired image, in a small
-    /// submission of its own on the main queue of `device`, lent for the call, after the
-    /// deposits of the image; `frame` is the number of the image of the engine the ticket and
-    /// the time of presentation carry; `target`, the time aimed at.
+    /// Presents `image`: on `copy`, the copy of `output` into the acquired image, ordered after
+    /// the last write of `output` that `step` gives, in a small submission of its own on the
+    /// main queue of `device`, lent for the call, after the deposits of the image; the output
+    /// is given back in the layout of that write. `frame` is the number of the image of the
+    /// engine the ticket and the time of presentation carry; `target`, the time aimed at.
     ///
     /// # Errors
     ///
     /// Before any native call, the image held (`present` consumed it: acquire again, which gives
     /// it back at once, then present): `gpu.background_in_frame` on a thread of the image;
     /// `gpu.wrong_device` for another device; `gpu.stale_handle` for an image of another
-    /// surface or an output gone; `gpu.usage_mismatch` for a `compose` given on `copy`;
-    /// `gpu.path_blocked` on `compose` and `direct`, whose acquired image as a target is not
-    /// written yet; `gpu.queue_busy` when the token or the flag of the main queue is held while
-    /// images are deposited; what the encoding refused. What the realization refused, the image
-    /// held by it, but `gpu.surface.image_stale` (let go) and an image of a chain passed
-    /// (retired); `gpu.queue_busy` at the submission, the list thrown away, the image held.
+    /// surface or an output gone; `gpu.usage_mismatch` for a step of another path than the
+    /// surface's; `gpu.path_blocked` on `compose` and `direct`, whose acquired image as a
+    /// target is not written yet; `gpu.queue_busy` when the token or the flag of the main queue
+    /// is held while images are deposited; what the encoding refused. What the realization
+    /// refused, the image held by it, but `gpu.surface.image_stale` (let go) and an image of a
+    /// chain passed (retired); `gpu.queue_busy` at the submission, the list thrown away, the
+    /// image held.
     pub fn present(
         &mut self,
         device: &GpuDevice,
         frame: FrameIndex,
         output: TextureId,
         image: SurfaceImage,
-        compose: Option<&CommandTape>,
+        step: FinalStep<'_>,
         target: Option<Nanos>,
     ) -> Result<PresentTicket, GpuError> {
         if let Some(thread) = image_thread() {
@@ -59,20 +60,20 @@ impl GpuSurface {
                 object: "image of another surface",
             });
         }
-        match (self.path, compose) {
-            (FinalPath::Copy, None) => {}
-            (FinalPath::Copy, Some(_)) => {
+        let last_write = match step {
+            _ if step.path() != self.path => {
                 return Err(GpuError::UsageMismatch {
-                    what: "a pass of composition given to a surface on the path copy",
+                    what: "a final step of another path than the surface's",
                 });
             }
-            (FinalPath::Compose | FinalPath::Direct, _) => {
+            FinalStep::Copy { last_write } => last_write,
+            FinalStep::Compose(_) | FinalStep::Direct => {
                 return Err(GpuError::PathBlocked {
                     capability: ACQUIRED_IMAGE_TARGET,
                     reason: "the acquired image as a target is not written yet",
                 });
             }
-        }
+        };
         let word = HandleWord::of(HandleKind::Texture, output.raw());
         let Resolved::Live(slot) = device.handles().resolve(word) else {
             return Err(GpuError::StaleHandle {
@@ -94,7 +95,7 @@ impl GpuSurface {
             &mut batch,
             frame,
             chain_image,
-            Some(slot),
+            Some(CopiedOutput { slot, last_write }),
             target,
         );
         let target = match kept {
@@ -144,6 +145,7 @@ impl GpuSurface {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use core::num::NonZeroU32;
     use core::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
@@ -154,12 +156,17 @@ pub(crate) mod tests {
     };
 
     use crate::backend::DeviceOptions;
+    use crate::backend::surface::{FinalStep, SurfaceDesc};
     use crate::device::GpuDevice;
     use crate::model::error::codes;
     use crate::model::handles::TextureId;
-    use crate::retire::tests::{SurfaceProbe, device_probing_surfaces};
-    use crate::surface::tests::{NO_WAIT, acquired, desc, output, surface};
+    use crate::queue::QueueRole;
+    use crate::reference::CopyStep;
+    use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
+    use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
     use crate::surface::{GpuSurface, SurfaceImage};
+    use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
+    use crate::tape::recorder::{PassHeader, PassRecorder, PassRegion};
     use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the bound of a step of a test.
@@ -186,7 +193,7 @@ pub(crate) mod tests {
                 .err()
                 .map(|error| error.code()),
             surface
-                .present(device, FrameIndex(1), target, image, None, None)
+                .present(device, FrameIndex(1), target, image, COPIED, None)
                 .err()
                 .map(|error| error.code()),
         ]
@@ -226,7 +233,7 @@ pub(crate) mod tests {
         let (device, calls) =
             device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
         let device = Arc::new(device);
-        let mut surface = surface(&device);
+        let mut surface = surface_of(&device, 3);
         let target = output(&device, 1);
         let mut images = (0..3).map(|_| acquired(&mut surface, &device));
         let mut image = || images.next().ok_or("an image");
@@ -283,6 +290,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn configure_lowers_images_within_the_creation_count() {
+        let device = device(&DeviceOptions::default());
+        let mut surface = surface_of(&device, 3);
+        let listed = |surface: &GpuSurface| {
+            surface
+                .snapshot()
+                .map(|record| (record.images, record.cases))
+        };
+        let asking = |images: u32| SurfaceDesc {
+            images: NonZeroU32::new(images),
+            ..desc()
+        };
+        assert_eq!(surface.configure(&device, &asking(2)), Ok(()));
+        assert_eq!(listed(&surface), Some((2, 3)));
+        // A recreation keeps the number in service.
+        assert_eq!(surface.recreate(&device, desc().extent), Ok(()));
+        assert_eq!(listed(&surface), Some((2, 3)));
+        assert_eq!(surface.configure(&device, &asking(3)), Ok(()));
+        assert_eq!(listed(&surface), Some((3, 3)));
+        // Past the images of the creation: refused, nothing changed.
+        assert_eq!(
+            surface
+                .configure(&device, &asking(4))
+                .map_err(|error| error.code()),
+            Err(codes::INVALID_DESCRIPTION)
+        );
+        assert_eq!(listed(&surface), Some((3, 3)));
+    }
+
+    #[test]
+    fn copy_is_cut_from_the_last_write_of_its_output() {
+        let device = device(&DeviceOptions::default());
+        let mut surface = surface(&device);
+        let target = output(&device, 11);
+        let image = acquired(&mut surface, &device);
+        let ticket = surface.present(&device, FrameIndex(1), target, image, COPIED, None);
+        assert!(ticket.is_ok());
+        let whole = SubresourceRange {
+            first_mip: 0,
+            mips: 1,
+            first_layer: 0,
+            layers: 1,
+        };
+        assert_eq!(
+            reference(&device).last_copy_steps(),
+            Some([
+                CopyStep::Stages {
+                    before: StageMask::COLOR_OUTPUT,
+                    after: StageMask::COPY,
+                    before_access: AccessMask::COLOR_WRITE,
+                    after_access: AccessMask::COPY_READ,
+                },
+                CopyStep::Layout {
+                    range: whole,
+                    from: Layout::ColorTarget,
+                    to: Layout::CopySource,
+                },
+                CopyStep::Copy,
+                CopyStep::Stages {
+                    before: StageMask::COPY,
+                    after: StageMask::COPY,
+                    before_access: AccessMask::default(),
+                    after_access: AccessMask::default(),
+                },
+                CopyStep::Layout {
+                    range: whole,
+                    from: Layout::CopySource,
+                    to: Layout::ColorTarget,
+                },
+            ])
+        );
+        // The step of another path: refused, the image held and given back next.
+        let header = PassHeader {
+            pass: 1,
+            queue: QueueRole::Main,
+            region: PassRegion::without(),
+            accesses: &[],
+        };
+        let tape = device
+            .begin_copy(&header)
+            .and_then(PassRecorder::finish)
+            .unwrap_or_else(|error| panic!("a tape: {error}"));
+        let image = acquired(&mut surface, &device);
+        let case = image.image.case;
+        let refused = surface.present(
+            &device,
+            FrameIndex(2),
+            target,
+            image,
+            FinalStep::Compose(&tape),
+            None,
+        );
+        assert_eq!(
+            refused.map(drop).map_err(|error| error.code()),
+            Err(codes::USAGE_MISMATCH)
+        );
+        assert_eq!(acquired(&mut surface, &device).image.case, case);
+    }
+
+    #[test]
     fn a_surface_refuses_another_device() {
         let (device, calls) =
             device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
@@ -306,7 +413,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             surface
-                .present(&other, FrameIndex(1), target, image, None, None)
+                .present(&other, FrameIndex(1), target, image, COPIED, None)
                 .map(drop)
                 .map_err(code),
             Err(codes::WRONG_DEVICE)

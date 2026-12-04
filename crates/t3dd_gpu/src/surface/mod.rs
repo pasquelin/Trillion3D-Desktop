@@ -164,6 +164,9 @@ pub struct GpuSurface {
     /// Whether its realization takes the delay of `acquire`: read once, at its creation, fixed
     /// for its life.
     takes_timeout: bool,
+    /// The images in service its realization gave right after its making, noted once: a
+    /// configuration never asks more.
+    creation_images: u32,
 }
 
 impl core::fmt::Debug for GpuSurface {
@@ -265,10 +268,12 @@ fn record_shape(
         extent: backend.extent(),
         path,
         cases: backend.case_bound(),
+        images: backend.images(),
         modes: backend
             .present_modes()
             .iter()
             .fold(0, |mask, mode| mask | mode.bit()),
+        mode: backend.present_mode(),
     }
 }
 
@@ -354,6 +359,7 @@ impl GpuDevice {
             list: BatchList::with_places(1, 0),
             acquire_bound: AcquireBound::NotYet,
             takes_timeout,
+            creation_images: shape.images,
         })
     }
 }
@@ -451,19 +457,32 @@ impl GpuSurface {
     }
 
     /// Configures it as `desc` says: the path resolved again, the mode set, the name written
-    /// into its record. The realization takes the metadata of a high dynamic range off at a
-    /// change of space or range.
+    /// into its record with the images and the mode in service its realization says. The
+    /// realization takes the metadata of a high dynamic range off at a change of space or range.
+    /// `desc.images`: `None`, or the number in service, changes nothing; a number at most the
+    /// one of its creation is set under Metal and on the reference, refused under Vulkan and
+    /// DXGI.
     ///
     /// # Errors
     ///
-    /// `gpu.wrong_device` before any call of the realization; `gpu.invalid_description` when
-    /// `desc.extent` is not its size (the size changes by `resize_layer` then `recreate`);
-    /// what the realization refused. Nothing changed.
+    /// `gpu.wrong_device` before any call of the realization; `gpu.invalid_description`, before
+    /// any call of the realization too, when `desc.extent` is not its size (the size changes by
+    /// `resize_layer` then `recreate`) or when `desc.images` is more than the images of its
+    /// creation (to go past them, make the surface again); what the realization refused.
+    /// Nothing changed.
     pub fn configure(&mut self, device: &GpuDevice, desc: &SurfaceDesc) -> Result<(), GpuError> {
         self.check_device(device)?;
         if desc.extent != self.backend.extent() {
             return Err(GpuError::InvalidDescription {
                 reason: "a configuration keeps the size of the surface; change it by resize_layer, then recreate",
+            });
+        }
+        if desc
+            .images
+            .is_some_and(|images| images.get() > self.creation_images)
+        {
+            return Err(GpuError::InvalidDescription {
+                reason: "more images than the surface was made with; make the surface again to go past them",
             });
         }
         let Self {
@@ -474,7 +493,8 @@ impl GpuSurface {
         })?;
         self.path = path;
         self.desc = *desc;
-        // The mode asked, if any, written with the shape: one write.
+        // The images and the mode in service, as the realization says them, written with the
+        // shape: one write.
         self.write_shape();
         Ok(())
     }
@@ -541,9 +561,11 @@ impl GpuSurface {
     /// `gpu.path_blocked` where the API changes no mode so; `gpu.invalid_description`.
     pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), GpuError> {
         self.backend.set_present_mode(&self.target, mode)?;
-        // Kept in its description: a shape written again after it says this mode.
+        // Kept in its description; the record says the mode in service, as the realization
+        // says it.
         self.desc.present_mode = Some(mode);
-        self.table.write_mode(self.record, Some(mode));
+        self.table
+            .write_mode(self.record, self.backend.present_mode());
         Ok(())
     }
 }
@@ -571,7 +593,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::backend::submit::{BatchKind, NativeBatch, SubmitBackend};
-    use crate::backend::surface::{PresentedKind, SurfaceColorSpace, SurfaceWindow, TargetTime};
+    use crate::backend::surface::{
+        FinalStep, OutputLastWrite, PresentedKind, SurfaceColorSpace, SurfaceWindow, TargetTime,
+    };
     use crate::commands::read::tests::texture_sent;
     use crate::memory::kinds::{TextureFormat, TextureUsage};
     use crate::model::error::codes;
@@ -581,6 +605,7 @@ pub(crate) mod tests {
     use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
     use crate::surface::present::tests::BOUND;
+    use crate::tape::cut::{AccessMask, Layout, StageMask};
     use crate::watch::tests::{Outcome, scheduler};
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
@@ -589,6 +614,16 @@ pub(crate) mod tests {
     pub(crate) const NO_WAIT: NanoDuration = NanoDuration(0);
     /// Fixed (test): the steps of the sequence of a record at one write: odd, then even again.
     const ONE_WRITE: u32 = 2;
+    /// Fixed (test): the last write of the outputs of the tests, a colour attachment written.
+    pub(crate) const COLOR_WRITTEN: OutputLastWrite = OutputLastWrite {
+        layout: Layout::ColorTarget,
+        stages: StageMask::COLOR_OUTPUT,
+        accesses: AccessMask::COLOR_WRITE,
+    };
+    /// Fixed (test): the final step of the presents of the tests, on `copy`.
+    pub(crate) const COPIED: FinalStep<'static> = FinalStep::Copy {
+        last_write: COLOR_WRITTEN,
+    };
 
     /// The description of a surface of the tests: `rgba8_unorm` in sRGB, on `copy`.
     pub(crate) fn desc() -> SurfaceDesc {
@@ -610,6 +645,17 @@ pub(crate) mod tests {
         device
             .create_surface(SurfaceTarget::Offscreen, &desc())
             .unwrap_or_else(|error| panic!("a surface: {error}"))
+    }
+
+    /// A surface off screen of `device`, of `desc()` made with `images` images.
+    pub(crate) fn surface_of(device: &GpuDevice, images: u32) -> GpuSurface {
+        let asked = SurfaceDesc {
+            images: NonZeroU32::new(images),
+            ..desc()
+        };
+        device
+            .create_surface(SurfaceTarget::Offscreen, &asked)
+            .unwrap_or_else(|error| panic!("a surface of {images} images: {error}"))
     }
 
     /// An output of `device`, of the size of the surfaces, each byte `byte`.
@@ -645,7 +691,7 @@ pub(crate) mod tests {
         image: SurfaceImage,
     ) -> PresentTicket {
         surface
-            .present(device, FrameIndex(frame), output, image, None, None)
+            .present(device, FrameIndex(frame), output, image, COPIED, None)
             .unwrap_or_else(|error| panic!("a present: {error}"))
     }
 
@@ -754,7 +800,7 @@ pub(crate) mod tests {
         let aimed = Nanos(before.0.saturating_add(3_600_000_000_000));
         let image = acquired(&mut surface, &device);
         let ticket = surface
-            .present(&device, FrameIndex(7), target, image, None, Some(aimed))
+            .present(&device, FrameIndex(7), target, image, COPIED, Some(aimed))
             .unwrap_or_else(|error| panic!("a present: {error}"));
         assert_eq!(ticket.target, TargetTime::Ignored);
         let _ = surface.link_update();
@@ -817,7 +863,7 @@ pub(crate) mod tests {
         // A present refused under a held token: held again, the same case next.
         let main = device.queues().native(QueueRole::Main);
         reference(&device).hold_token(main, true);
-        let refused = surface.present(&device, FrameIndex(1), target, image, None, None);
+        let refused = surface.present(&device, FrameIndex(1), target, image, COPIED, None);
         assert_eq!(
             refused.map_err(|error| error.code()),
             Err(codes::QUEUE_BUSY)
@@ -938,27 +984,9 @@ pub(crate) mod tests {
 
     #[test]
     fn surface_images_and_mode_are_kept_or_refused_by_name() {
-        let device = device(&DeviceOptions::default());
-        let two = SurfaceDesc {
-            images: NonZeroU32::new(2),
-            present_mode: Some(PresentMode::Mailbox),
-            ..desc()
-        };
-        let mut surface = device
-            .create_surface(SurfaceTarget::Offscreen, &two)
-            .unwrap_or_else(|error| panic!("a surface: {error}"));
-        assert_eq!(surface.case_bound(), 2);
-        let record = surface.snapshot();
-        assert_eq!(
-            record.map(|record| (record.cases, record.mode)),
-            Some((2, Some(PresentMode::Mailbox)))
-        );
-        // Its record written once at the creation, the mode asked among its words: a reader
-        // never sees it without its mode.
-        assert_eq!(
-            device.surfaces.sequence(surface.record.rank),
-            Some(ONE_WRITE)
-        );
+        let mut options = DeviceOptions::default();
+        options.surfaces.surface.max = 1;
+        let device = device(&options);
         // Out of the bounds of the reference.
         let nine = SurfaceDesc {
             images: NonZeroU32::new(9),
@@ -969,17 +997,46 @@ pub(crate) mod tests {
             refused.map(drop).map_err(|error| error.code()),
             Err(codes::INVALID_DESCRIPTION)
         );
-        // Another number at a configuration.
         let three = SurfaceDesc {
             images: NonZeroU32::new(3),
+            present_mode: Some(PresentMode::Mailbox),
+            ..desc()
+        };
+        let mut surface = device
+            .create_surface(SurfaceTarget::Offscreen, &three)
+            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        assert_eq!(surface.case_bound(), 3);
+        let listed = |surface: &GpuSurface| {
+            surface
+                .snapshot()
+                .map(|record| (record.cases, record.images, record.mode))
+        };
+        assert_eq!(listed(&surface), Some((3, 3, PresentMode::Mailbox)));
+        // Its record written once at the creation, the mode in service among its words: a
+        // reader never sees it without its mode.
+        let written = device.surfaces.sequence(surface.record.rank);
+        assert_eq!(written, Some(ONE_WRITE));
+        // At a configuration, more than the images of the creation: refused, nothing changed.
+        let asking = |images: u32| SurfaceDesc {
+            images: NonZeroU32::new(images),
             ..desc()
         };
         assert_eq!(
             surface
-                .configure(&device, &three)
+                .configure(&device, &asking(4))
                 .map_err(|error| error.code()),
             Err(codes::INVALID_DESCRIPTION)
         );
+        assert_eq!(listed(&surface), Some((3, 3, PresentMode::Mailbox)));
+        assert_eq!(device.surfaces.sequence(surface.record.rank), written);
+        // Fewer: set, and read by `gpu.surface.list`.
+        assert_eq!(surface.configure(&device, &asking(2)), Ok(()));
+        assert_eq!(listed(&surface), Some((3, 2, PresentMode::Mailbox)));
+        // Made without a mode, in the record the first surface gave back (one record): the
+        // record says the mode the realization chose, never the one it held before.
+        drop(surface);
+        let chosen = surface_of(&device, 2);
+        assert_eq!(listed(&chosen), Some((2, 2, PresentMode::Fifo)));
         // A realization that carries neither refuses each by its name.
         let (without, _calls) =
             device_probing_surfaces(SurfaceProbe::WithoutChoices, &DeviceOptions::default());
@@ -1008,18 +1065,69 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn configure_keeps_the_chain_unless_it_remakes_it() {
+        let device = device(&DeviceOptions::default());
+        let made = SurfaceDesc {
+            images: NonZeroU32::new(3),
+            ..desc()
+        };
+        let mut surface = device
+            .create_surface(SurfaceTarget::Offscreen, &made)
+            .unwrap_or_else(|error| panic!("a surface: {error}"));
+        let target = output(&device, 10);
+        // An image acquired then let go: held.
+        let held = acquired(&mut surface, &device);
+        let kept = held.image;
+        drop(held);
+        // The same description, then fewer images: the chain kept, the held image given back.
+        let fewer = SurfaceDesc {
+            images: NonZeroU32::new(2),
+            ..made
+        };
+        for asked in [made, fewer] {
+            assert_eq!(surface.configure(&device, &asked), Ok(()));
+            let again = acquired(&mut surface, &device);
+            assert_eq!(again.image, kept, "{asked:?}");
+            drop(again);
+        }
+        // Another format, then another mode, each with an image acquired and kept: the chain
+        // remade, the kept image refused, the next one of the next generation.
+        let other_format = SurfaceDesc {
+            format: TextureFormat::Bgra8Unorm,
+            ..fewer
+        };
+        let other_mode = SurfaceDesc {
+            present_mode: Some(PresentMode::Mailbox),
+            ..other_format
+        };
+        let mut generation = kept.generation;
+        for asked in [other_format, other_mode] {
+            let image = acquired(&mut surface, &device);
+            assert_eq!(surface.configure(&device, &asked), Ok(()));
+            let refused = surface.present(&device, FrameIndex(1), target, image, COPIED, None);
+            assert_eq!(
+                refused.map(drop).map_err(|error| error.code()),
+                Err(codes::STALE_HANDLE),
+                "{asked:?}"
+            );
+            generation += 1;
+            assert_eq!(acquired(&mut surface, &device).image.generation, generation);
+        }
+    }
+
+    #[test]
     fn swapchain_always_recreates_and_old_chain_is_released() -> Outcome {
         let scheduler = scheduler()?;
         let (device, _) =
             device_probing_surfaces(SurfaceProbe::FirstPresentLost, &DeviceOptions::default());
         let device = Arc::new(device);
-        let mut surface = surface(&device);
+        let mut surface = surface_of(&device, 3);
         let target = output(&device, 8);
         let held = acquired(&mut surface, &device);
         let lost = acquired(&mut surface, &device);
         let taken = acquired(&mut surface, &device);
         // An image lost: the native call of its present fails.
-        let failed = surface.present(&device, FrameIndex(1), target, lost, None, None);
+        let failed = surface.present(&device, FrameIndex(1), target, lost, COPIED, None);
         assert_eq!(
             failed.map(drop).map_err(|error| error.code()),
             Err(codes::NATIVE_REFUSED)
@@ -1043,7 +1151,7 @@ pub(crate) mod tests {
         assert_eq!(recreated, Ok(()), "a recreation on a frame worker");
         assert_eq!(surface.extent(), [SIDE, SIDE]);
         // The image of the former chain still taken is retired: refused, never presented.
-        let refused = surface.present(&device, FrameIndex(2), target, taken, None, None);
+        let refused = surface.present(&device, FrameIndex(2), target, taken, COPIED, None);
         assert_eq!(
             refused.map(drop).map_err(|error| error.code()),
             Err(codes::STALE_HANDLE)

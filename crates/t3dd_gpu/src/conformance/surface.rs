@@ -8,7 +8,8 @@ use std::time::Instant;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration};
 
 use crate::backend::surface::{
-    FinalPath, PresentMode, PresentedTime, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
+    FinalPath, FinalStep, OutputLastWrite, PresentMode, PresentedTime, SurfaceColorSpace,
+    SurfaceDesc, SurfaceTarget,
 };
 use crate::conformance::cuts::layout;
 use crate::conformance::{CaseFailure, CaseOutcome, Stage, footprint};
@@ -18,7 +19,7 @@ use crate::model::handles::TextureId;
 use crate::queue::QueueRole;
 use crate::retire::widen;
 use crate::surface::{GpuSurface, SurfaceImage};
-use crate::tape::cut::Layout;
+use crate::tape::cut::{AccessMask, Layout, StageMask};
 use crate::tape::format::{
     ColorAttachment, EXTENT_AXES, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
@@ -60,7 +61,19 @@ fn surface(stage: &Stage<'_>, desc: &SurfaceDesc) -> Result<GpuSurface, CaseFail
         .map_err(|error| CaseFailure::refused("a surface off screen is made", error))
 }
 
-/// An output of `extent`, `format` and `usage` cleared, ready to be copied from.
+/// Fixed (format): the final step of the presents of the cases: on `copy`, from an output last
+/// written as a
+/// colour attachment by its clear, left in that layout; the present orders its copy after it.
+const COPIED: FinalStep<'static> = FinalStep::Copy {
+    last_write: OutputLastWrite {
+        layout: Layout::ColorTarget,
+        stages: StageMask::COLOR_OUTPUT,
+        accesses: AccessMask::COLOR_WRITE,
+    },
+};
+
+/// An output of `extent`, `format` and `usage` cleared as a colour attachment, left in that
+/// layout: the present cuts it for its copy.
 fn output(
     stage: &mut Stage<'_>,
     extent: [u32; EXTENT_AXES],
@@ -84,11 +97,7 @@ fn output(
         Ok(())
     })?;
     let clear = stage.render(&pass, |_| {})?;
-    let after = stage.copies(QueueRole::Main, |pass| {
-        pass.cuts(&[layout(target, Layout::ColorTarget, Layout::CopySource)]);
-        Ok(())
-    })?;
-    let value = stage.run(QueueRole::Main, &[&prepare, &clear, &after])?;
+    let value = stage.run(QueueRole::Main, &[&prepare, &clear])?;
     stage.reach(QueueRole::Main, value)?;
     Ok(target)
 }
@@ -143,7 +152,7 @@ pub(super) fn presents_with_its_times(stage: &mut Stage<'_>) -> Result<CaseOutco
         }
         let image = acquired(stage, &mut surface)?;
         let ticket = surface
-            .present(stage.device, FrameIndex(frame), target, image, None, None)
+            .present(stage.device, FrameIndex(frame), target, image, COPIED, None)
             .map_err(|error| CaseFailure::refused("an image is presented", error))?;
         outcome.push(u8::from(ticket.frame == FrameIndex(frame)));
         stage.reach(QueueRole::Main, ticket.point.value)?;
@@ -183,7 +192,7 @@ pub(super) fn chain_passed_is_refused(stage: &mut Stage<'_>) -> Result<CaseOutco
         .recreate(stage.device, [SIDE, SIDE])
         .map_err(|error| CaseFailure::refused("the chain is recreated", error))?;
     let refused = surface
-        .present(stage.device, FrameIndex(1), target, image, None, None)
+        .present(stage.device, FrameIndex(1), target, image, COPIED, None)
         .map(drop);
     Ok(seen(&[code_byte(refused)]))
 }
@@ -210,7 +219,7 @@ pub(super) fn output_is_checked(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
         let image = acquired(stage, &mut surface)?;
         let case = image.case();
         let refused = surface
-            .present(stage.device, FrameIndex(1), target, image, None, None)
+            .present(stage.device, FrameIndex(1), target, image, COPIED, None)
             .map(drop);
         outcome.push(code_byte(refused));
         let again = acquired(stage, &mut surface)?;
@@ -219,9 +228,12 @@ pub(super) fn output_is_checked(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
     Ok(seen(&outcome))
 }
 
-/// A number of images and a mode asked at the creation: kept, the mode read back from the record
-/// of the surface, or refused by their name (`gpu.path_blocked` naming `surface_images` or
-/// `present_mode_at_creation`).
+/// A number of images and a mode asked at the creation: kept, the images and the mode in service
+/// read back from the record of the surface, as the realization says them, or refused by their
+/// name (`gpu.path_blocked` naming `surface_images` or `present_mode_at_creation`). Then the
+/// first mode of `PresentMode::ALL` the surface does not announce, asked at a creation: refused
+/// by `gpu.invalid_description`, nothing made; held without a request where no mode is missing,
+/// so that the byte is the same on every realization.
 pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let mode = PresentMode::Fifo;
     let asked = SurfaceDesc {
@@ -234,8 +246,10 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
         .create_surface(SurfaceTarget::Offscreen, &asked)
     {
         Ok(surface) => {
-            let recorded = surface.snapshot().and_then(|record| record.mode);
-            surface.case_bound() == CHAIN_IMAGES && recorded == Some(mode)
+            let recorded = surface
+                .snapshot()
+                .map(|record| (record.images, record.mode));
+            surface.case_bound() == CHAIN_IMAGES && recorded == Some((CHAIN_IMAGES, mode))
         }
         Err(GpuError::PathBlocked { capability, .. }) => {
             capability == "surface_images" || capability == "present_mode_at_creation"
@@ -247,7 +261,24 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
             ));
         }
     };
-    Ok(seen(&[u8::from(held)]))
+    let plain = surface(stage, &desc(stage))?;
+    let missing = PresentMode::ALL
+        .into_iter()
+        .find(|mode| !plain.present_modes().contains(mode));
+    drop(plain);
+    let missing_refused = missing.is_none_or(|missing| {
+        let unannounced = SurfaceDesc {
+            present_mode: Some(missing),
+            ..desc(stage)
+        };
+        matches!(
+            stage
+                .device
+                .create_surface(SurfaceTarget::Offscreen, &unannounced),
+            Err(GpuError::InvalidDescription { .. })
+        )
+    });
+    Ok(seen(&[u8::from(held), u8::from(missing_refused)]))
 }
 
 #[cfg(test)]
@@ -257,7 +288,7 @@ mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
     use crate::conformance::{ConformanceCase, play};
-    use crate::retire::tests::device;
+    use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces};
 
     /// Fixed (test): the patience of a case on the reference.
     const PATIENCE: Duration = Duration::from_secs(5);
@@ -319,6 +350,25 @@ mod tests {
 
     #[test]
     fn images_and_mode_kept_or_refused_by_name() {
-        sees(ConformanceCase::SurfaceImagesAndModeAtCreation, &[HELD]);
+        sees(
+            ConformanceCase::SurfaceImagesAndModeAtCreation,
+            &[HELD, HELD],
+        );
+    }
+
+    #[test]
+    fn a_mode_not_announced_is_refused_or_the_part_falls() {
+        // A realization that announces `Fifo` alone, yet takes `FifoLatestReady`: the part
+        // falls.
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::FifoAnnouncedOnly, &DeviceOptions::default());
+        assert_eq!(
+            play(
+                &device,
+                ConformanceCase::SurfaceImagesAndModeAtCreation,
+                PATIENCE
+            ),
+            seen(&[HELD, 0]),
+        );
     }
 }

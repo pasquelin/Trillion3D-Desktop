@@ -1254,7 +1254,7 @@ pub(crate) mod tests {
     use crate::backend::DeviceOptions;
     use crate::model::error::codes;
     use crate::queue::QueueRole;
-    use crate::retire::tests::{device, reference};
+    use crate::retire::tests::{device, device_counting_completed, reference};
     use crate::settings::watch::{
         GpuWaitSettings, GpuWatchSettings, HANG_MS_HIGHEST, HANG_MS_LOWEST, WatchOptions,
     };
@@ -2112,6 +2112,25 @@ pub(crate) mod tests {
             "a service armed since the look on a value reached before it"
         );
         assert!(look(&mut armed, &mut completed), "the service asked");
+        // A queue not awaited, nothing submitted on it since the look: nothing found, no turn
+        // more, and the realization read once per queue at the turn, never by the look.
+        let (counted, calls) =
+            device_counting_completed(&options(1, GpuWatchSettings::HANG_MS_DEFAULT));
+        let shared = &counted.watch.shared;
+        let queues = shared.submitted.len();
+        let held = submitted(&counted);
+        let mut armed = Vec::with_capacity(queues);
+        let mut completed = vec![0; queues];
+        let before = calls.load(Ordering::SeqCst);
+        read_card(counted.backend_ref(), &mut completed);
+        collect(shared, (&[], &[]), &mut armed, &completed);
+        assert_eq!(armed.len(), 1, "the main queue alone, at {}", held.value);
+        assert!(!shared.armed_unawaited(&armed, &completed), "nothing found");
+        assert_eq!(
+            calls.load(Ordering::SeqCst) - before,
+            u32::try_from(queues).unwrap_or(u32::MAX),
+            "once per queue and per turn"
+        );
         Ok(())
     }
 
