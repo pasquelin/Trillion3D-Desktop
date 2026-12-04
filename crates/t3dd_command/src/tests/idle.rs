@@ -526,10 +526,10 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
 /// The rounds each sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake` sleeps.
 const LOAD_ROUNDS: usize = 2000;
 
-/// The steps of its track past which a sleeper of that test calls itself lost. Not the one
-/// step more of the proof of `Registry::wake_sleepers`: two tracks whose walks each hold an
-/// entry of the other across its walk, then lower its step again, can pass each other for
-/// many steps before one finds its own; never for ever.
+/// The steps of its track past which a sleeper of that test calls itself lost. Not one step:
+/// two tracks whose walks each hold an entry of the other across its walk, then lower its
+/// step again, can pass each other for many steps before one finds its own; never lost
+/// (the proof of `Registry::wake_sleepers`).
 const WAKE_WITHIN_STEPS: u64 = 4096;
 
 /// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`

@@ -3067,27 +3067,30 @@ impl Registry {
     /// `inbound`, never looked up; those of another track in a row look it up once, after the
     /// first push of the row, and lower its step once, at the end of the row (a track found
     /// keeps its place for good: the later pushes of the row need no lookup of their own, and
-    /// the lowering at the end follows them all).
+    /// the lowering at the end follows them all; a track not found is looked up again after
+    /// each push of the row, since a lookup covers only the pushes before it).
     ///
     /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
     /// followed, on the same thread, by the lookup of its track (`track_after_push`; or by
     /// none, when this walk found that track already), then by a lowering of the step of that
     /// track to the step of the entry or below, a read-modify-write: the lowering of a row, or
-    /// of this track, comes after the walk has pushed every entry it covers; the raise is a read-modify-write too (an exchange), so that the only
-    /// plain write of the step is its first value, due. A lookup that finds no track lowers
-    /// nothing: then the first boundary of the track, due at its birth, counts the entry (the
-    /// proof is at `track_after_push`), and what follows holds of that walk. Take an entry's
-    /// last push and the lowering after it. If the lowering comes after the raise in the order
-    /// of the step, the step stays due and a later boundary walks. If it comes before, the exchange reads it or a later read-modify-write, so the push happens
-    /// before the walk: the entry is in the list when the walk counts it, and no one takes it
-    /// after (a take would be followed by a later push, or by its wake). The list is first in,
-    /// first out and every push goes to its back, so the walk, whose takes and the others'
-    /// only take entries before it, reaches it within the count. The walk of another track may
-    /// hold an entry of this one across its step: it puts it back and lowers this step again,
-    /// so the entry waits for the next walk of its track. Not one step more at most: two
-    /// tracks whose walks each hold an entry of the other across its walk lower each other's
-    /// step and walk again, and may pass each other so for as many steps as their walks meet
-    /// (a test under load saw more than eight); the entry is never dropped.
+    /// of this track, comes after the walk has pushed every entry it covers; the raise is a
+    /// read-modify-write too (an exchange), so that the only plain write of the step is its
+    /// first value, due. A lookup that finds no track lowers nothing: then the first boundary
+    /// of the track, due at its birth, counts the entry (the proof is at `track_after_push`),
+    /// and what follows holds of that walk. Take an entry's last push and the lowering after
+    /// it. If the lowering comes after the raise in the order of the step, the step stays due
+    /// and a later boundary walks. If it comes before, the exchange reads it or a later
+    /// read-modify-write, so the push happens before the walk: the entry is in the list when
+    /// the walk counts it, and no one takes it after (a take would be followed by a later
+    /// push, or by its wake). The list is first in, first out and every push goes to its
+    /// back, so the walk, whose takes and the others' only take entries before it, reaches it
+    /// within the count. The walk of another track may hold an entry of this one across its
+    /// step: it puts it back and lowers this step again, so the entry waits for the next walk
+    /// of its track. Not one step more at most: two tracks whose walks each hold an entry of
+    /// the other across its walk lower each other's step and walk again, and may pass each
+    /// other so for as many steps as their walks meet (a test under load saw more than
+    /// eight); the entry is never dropped.
     pub(crate) fn wake_sleepers(
         &self,
         inbound: &crate::registry::TrackInbound,
