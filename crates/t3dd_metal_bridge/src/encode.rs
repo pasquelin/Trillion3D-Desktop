@@ -1880,9 +1880,9 @@ impl NativeBatch {
     /// of the layer, delivered after it); an output given on the path `copy` and none on the path
     /// `compose`, the other way refused (`gpu.invalid_description`); the surface on the path `copy`
     /// (the path `compose`, without an output, is not yet written: `gpu.path_blocked`); the output
-    /// a live texture of this device with the
-    /// use of copy source, the format of the layer (`gpu.usage_mismatch`) and the size of the image
-    /// (`gpu.out_of_bounds`); one image per batch (`gpu.invalid_description`). A time `at` is
+    /// a live texture of this device with the use of copy source, the format of the layer
+    /// (`gpu.usage_mismatch`) and the size of the image (`gpu.out_of_bounds`); one image per batch
+    /// (`gpu.invalid_description`). A time `at` is
     /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
     /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
     /// image is given to the API or its batch thrown away, so that no order of calls in safe code

@@ -1484,12 +1484,15 @@ mod apple {
     /// `present_reserves_come_and_go_with_the_surface` (F21, F15): the reserves of presentation a
     /// surface brings join the background reservoir of their queue at its making and leave it at
     /// the service point after its end, within the places of the reserves of the queue. A queue
-    /// of another device is refused first (`gpu.unknown_queue`), nothing made; then, the reservoir
-    /// read: 1 at the start; 4 with a surface of 3 reserves; a surface of 1 more refused by
-    /// `BridgeError::PoolExhausted` (`gpu.pool_exhausted`), nothing made, still 4; the first
-    /// surface let go and one of 2 made before any service point (2 taken back), then 3 after one;
-    /// that one let go without any image presented, a service point first, then 1; and a surface
-    /// whose device closes first ends without a fault, keeping nothing. On each path.
+    /// past the queues of the device is refused first (`gpu.unknown_queue`), nothing made; then,
+    /// the reservoir read: 1 at the start; 4 with a surface of 3 reserves; a surface of 1 more
+    /// refused by `BridgeError::PoolExhausted` (`gpu.pool_exhausted`), nothing made, still 4; the
+    /// first surface let go and one of 2 made before any service point (2 taken back), then 3
+    /// after one; that one let go without any image presented, a service point first, then 1; a
+    /// surface of 3 let go while a pool of the reservoir is kept in flight: the service point
+    /// withdraws 2 and leaves 1 waiting, the background work still takes a pool without a
+    /// refusal, and once the pools are back and a service point ran, 1; and a surface whose
+    /// device closes first ends without a fault, keeping nothing. On each path.
     fn present_reserves_come_and_go_with_the_surface(main: MainThreadMarker) -> Ran {
         each_path(main, reserves_on_path)
     }
@@ -1525,7 +1528,7 @@ mod apple {
         )?;
         drop(alone);
         check(background_pools(&mut opened, queue)? == 1, "1 at the start")?;
-        let views = [0; 4].map(|_| new_view(main, 0.0, 0.0, SIDE, SIDE));
+        let views = [0; 5].map(|_| new_view(main, 0.0, 0.0, SIDE, SIDE));
         let device = &opened.device;
         let first = must(
             surface_with(device, &views[0], reserves_on(device, 0, 3)?, main),
@@ -1563,9 +1566,35 @@ mod apple {
             background_pools(&mut opened, queue)? == 1,
             "1 once the reserves never used are withdrawn",
         )?;
+        // A pool of the reservoir in flight when its surface ends: the withdrawal takes the
+        // surplus alone, never the part of the background work.
+        let device = &opened.device;
+        let ended = must(
+            surface_with(device, &views[3], reserves_on(device, 0, 3)?, main),
+            "a surface of 3 reserves, ended with a pool in flight",
+        )?;
+        let in_flight = must(
+            device.take_background_pool(queue),
+            "a pool of the reservoir kept",
+        )?;
+        drop(ended);
+        must(opened.service.service(&opened.device), "the service point")?;
+        let refused = opened.device.pool_counts().background_refused;
+        let taken = opened.device.take_background_pool(queue);
+        check(
+            taken.is_ok() && opened.device.pool_counts().background_refused == refused,
+            "the background work keeps its pool: two reserves withdrawn, one waits",
+        )?;
+        drop(taken);
+        drop(in_flight);
+        must(opened.service.service(&opened.device), "the service point")?;
+        check(
+            background_pools(&mut opened, queue)? == 1,
+            "1 once the pool in flight is back and the last reserve withdrawn",
+        )?;
         let device = &opened.device;
         let last = must(
-            surface_with(device, &views[3], one_reserve(device)?, main),
+            surface_with(device, &views[4], one_reserve(device)?, main),
             "a surface of 1 reserve",
         )?;
         drop(opened);

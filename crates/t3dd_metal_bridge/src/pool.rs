@@ -32,8 +32,11 @@
 //!   bounds them by P, past which the making of the surface is refused
 //!   (`BridgeError::PoolExhausted`), nothing made; the growth never sees them. The end of a surface
 //!   adds its reserves to withdraw (one atomic addition, from any thread); the service point takes
-//!   them out of the reservoir, each free since only free pools enter it; a surface made before
-//!   that service point takes back reserves left to withdraw instead of making new ones.
+//!   them out of the reservoir, each free since only free pools enter it, and only its surplus:
+//!   while it holds more free pools than `background_made` (one read of its length, without a
+//!   lock), so that the withdrawal never takes the part of the background work; without a
+//!   surplus, the withdrawal waits for a later service point. A surface made before that service
+//!   point takes back reserves left to withdraw instead of making new ones.
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::{Deref, DerefMut};
@@ -555,14 +558,25 @@ impl PoolHome {
     }
 
     /// Withdraws the reserves left to withdraw, family by family, at the service point: while some
-    /// are left, a pool comes out of the background reservoir first, then one `try_update` takes
-    /// one unit of the pair; none to take, the pool goes back to its place; else it is let go,
-    /// free, as every pool in the reservoir is. The reservoir empty (its pools in flight), the
-    /// withdrawal waits for the next service point. Without a surface ended, one atomic read per
-    /// family.
+    /// are left, and only while the background reservoir holds more free pools than
+    /// `background_made` (the surplus: fewer pools out of it than reserves alive), a pool comes out
+    /// of the reservoir first, then one `try_update` takes one unit of the pair; none to take, the
+    /// pool goes back to its place; else it is let go, free, as every pool in the reservoir is.
+    /// The withdrawal never takes the part of the background work, so no refusal of
+    /// `take_background_pool` nor of `reserve_frame_pools` comes from it. No surplus (its pools in
+    /// flight, on the way back, or kept by a worker), nothing is taken and the withdrawal waits
+    /// for the next service point; meanwhile the reserves stay counted alive, and a surface made
+    /// again takes them back. Cost: without a surface ended, one atomic read per family; while
+    /// reserves wait, one read of the length of the reservoir (without a lock) per family; per
+    /// reserve withdrawn, that read, a take from a queue without a lock and one atomic exchange.
     fn withdraw_reserves(&self) {
         for (index, family) in self.families.iter().enumerate() {
             while self.reserves.pending(index) {
+                // `Relaxed`: a count of pools made, read against the length of the reservoir.
+                let base = family.background_made.load(Ordering::Relaxed);
+                if family.background.len() <= base {
+                    break;
+                }
                 let Some(pool) = family.background.pop() else {
                     break;
                 };
@@ -752,7 +766,9 @@ impl PoolHome {
     /// At a service point (§3.10): the parts the guard holds that are free are given back
     /// ([`InFlightParts::serve`]); every pool on the way back that is free goes back to its
     /// reservoir, the others wait for the next point; the reserves of presentation that ended
-    /// surfaces left are withdrawn ([`PoolHome::withdraw_reserves`]); then each reservoir grows by
+    /// surfaces left are withdrawn from the surplus of each background reservoir alone, past its
+    /// `background_made` pools, one read of its length per family that waits
+    /// ([`PoolHome::withdraw_reserves`]); then each reservoir grows by
     /// its refusals since the last point, up to its bound. The growths allocate (off the image);
     /// the rest does not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
