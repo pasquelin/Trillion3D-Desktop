@@ -105,7 +105,7 @@ const TURN_LEAST: f32 = -std::f32::consts::TAU;
 const TURN_MOST: f32 = std::f32::consts::TAU;
 
 /// The most the camera travels at a call, each way, in metres.
-const TRAVEL_LEAST: f32 = -(crate::theme::CAMERA_TRAVEL_MOST as f32);
+const TRAVEL_LEAST: f32 = -TRAVEL_MOST;
 const TRAVEL_MOST: f32 = crate::theme::CAMERA_TRAVEL_MOST as f32;
 
 /// The least and the most a way of a flight weighs, each way.
@@ -521,7 +521,12 @@ pub mod preview {
 
     /// A world is being made: no edit until it is ready.
     fn not_making(session: &Session) -> Result<(), CommandError> {
-        if session.editor.making.is_some() {
+        world_ready(&session.editor)
+    }
+
+    /// [`not_making`], read on the editor alone, as [`history_ready`] reads it.
+    fn world_ready(editor: &crate::session::Editor) -> Result<(), CommandError> {
+        if editor.making.is_some() {
             return Err(refuse(
                 &codes::MAKING,
                 t3dd_base::message!("a world is being made"),
@@ -835,13 +840,7 @@ pub mod preview {
                 t3dd_base::message!("the document in front keeps no history"),
             ));
         }
-        if editor.making.is_some() {
-            return Err(refuse(
-                &codes::MAKING,
-                t3dd_base::message!("a world is being made"),
-            ));
-        }
-        Ok(())
+        world_ready(editor)
     }
 
     /// Undo the last edit of the document in front.
@@ -2484,6 +2483,17 @@ impl Shortcuts {
     /// place is left empty, its other place stays. Its keys by default given back take nothing.
     /// Whether a place changed.
     pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
+        self.give(action, slot, held, |_| {})
+    }
+
+    /// [`Self::set`], each other action the combination given is taken from told to `lost`.
+    fn give(
+        &mut self,
+        action: Action,
+        slot: usize,
+        held: Held,
+        mut lost: impl FnMut(Action),
+    ) -> bool {
         let Some(rank) = bound_rank(action) else {
             return false;
         };
@@ -2502,6 +2512,9 @@ impl Shortcuts {
                 if drop_combination(&mut self.held[other], defaults(holder), combination, keep) {
                     self.write_words(other);
                     changed = true;
+                    if other != rank {
+                        lost(holder);
+                    }
                 }
             }
         }
@@ -2574,15 +2587,12 @@ impl Shortcuts {
                     left_out.push((combination, action));
                     continue;
                 }
-                let context = action.context();
-                for holder in BOUND {
-                    let holds = shortcuts.combinations(holder).contains(&Some(combination));
-                    if holder != action && holds && holder.context().meets(context) {
-                        left_out.push((combination, holder));
-                    }
-                }
+                shortcuts.give(action, slot, Held::Given(Some(combination)), |holder| {
+                    left_out.push((combination, holder));
+                });
+            } else {
+                shortcuts.set(action, slot, Held::Given(None));
             }
-            shortcuts.set(action, slot, Held::Given(combination));
         }
         Ok((shortcuts, left_out))
     }
