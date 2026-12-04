@@ -388,16 +388,6 @@ impl MemorySettingsValues {
         }
     }
 
-    /// The policy of the arenas these values give.
-    pub fn arena_policy(&self) -> ArenaPolicy {
-        ArenaPolicy {
-            retention: self.arena_retention,
-            high_water_window: self.arena_high_water_window,
-            prefault: self.prefault.covers_arenas(),
-            page_bytes: self.facts.page_bytes,
-        }
-    }
-
     /// The trim the pressure `level` sets off with these values, if any.
     pub fn trim_for_pressure(&self, level: crate::pressure::MemoryPressure) -> Option<TrimScope> {
         use crate::pressure::MemoryPressure;
@@ -647,8 +637,7 @@ mod tests {
         assert_eq!(values.huge_pages, HugePages::Off);
         assert_eq!(values.allocator, AllocatorChoice::Auto);
         assert_eq!(values.direct_min_bytes, DirectMinBytes::Bytes(2 * MIB));
-        assert_eq!(values.arena_policy().retention, ArenaRetention::Keep);
-        assert_eq!(values.arena_policy().page_bytes, 16_384);
+        assert_eq!(values.arena_retention, ArenaRetention::Keep);
         assert_eq!(
             values.arena_high_water_window,
             NanoDuration(10 * NS_PER_SECOND)
