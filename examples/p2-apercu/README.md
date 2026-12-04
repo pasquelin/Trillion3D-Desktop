@@ -52,23 +52,21 @@ Without the option nothing is written and nothing allocated.
 ## What it shows
 
 - **The header** (`src/shell.rs`, `src/readout.rs`): the mark, and at its end the readout of the
-  engine, a button of the header after a glyph (« 118 FPS · 6,6 ms · 79 % · RAM 412 Mio »): the
-  images shown a second (never more than the screen shows), the time of the work of an image of
-  the view and its share of the time the screen leaves between two images, in the colour of a
-  warning from 80 % and of a refusal past 100 %; then the memory the program holds. By default the
-  images a second are the last image's (one over the time since the image shown before it, or
-  since it was asked after a rest: no average, the glyph a gauge), in the colour of that image's
-  own work; a click switches them to a mean over a window of 200 ms (`--readout-period`, the glyph
-  a clock) and back, by the command `preview.readout.set`, the choice kept with the layout. The
-  time, its share and the memory are means over that window either way, tinted by their mean. A period after the last image of
-  the view, a dash (« – FPS · RAM 412 Mio »), the loop woken once for it, never again at rest. Its
-  bubble says the way of counting, what a click does, where the time goes (the view, the
-  interface, the copy of the layer, the presentation) and the budget of the screen; the status bar
-  says the images shown a second against the rate of the screen, and those late (presented more
-  than one period and a half after the one before). An image of the interface alone (a hover, a
-  click) draws no view and writes no figure of it. The words are written again only when a figure
-  as written changes, over the image, without painting the header or the status bar again; the
-  memory of the graphics card is not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
+  engine, three figures parted by the rule of a bar, no glyph before them
+  (« 120 FPS │ 7,1 ms │ RAM 375 Mio »): the images shown a second (never more than the screen
+  shows), the time of the work of an image (a tenth always written) and the memory the program
+  holds; the number of the first two in one colour, that of a warning when the time of an image
+  nears the budget of an image shown and of a refusal past it, the units muted. By default the
+  images a second are the last image's (one over the time since the image shown before it: no
+  average); a click switches them to a mean over a window of time (`--readout-period`) and back,
+  by the command `preview.readout.set`, the choice kept with the layout. The time and the memory
+  are means over that window either way. At rest (nothing drawn since a period) no rate at all,
+  the memory alone, the loop woken once for it, never again at rest. Only an image that drew the
+  view counts: one of the interface alone (a hover, a click) writes no rate. Its bubble says each
+  figure in a sentence: the way in force, the budget of an image shown, the share of it taken and
+  where it goes; the status bar says the images shown a second against the rate of the screen,
+  and those late. The words are written again only when a figure as written changes; the memory
+  of the graphics card is not read yet. Then the project, the scene and the settings. The menus are never drawn in the window: they are the menus of the
   system on every system (`muda`, `src/sysmenu.rs`; on macOS the bar of menus of the system),
   built from one table (`shell::MENUS`), each row a command of the registry. What the window of the
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
@@ -99,7 +97,7 @@ Without the option nothing is written and nothing allocated.
   of the axes), the files « Navigateur de contenu » (the folders of a project read from the disk:
   `--project`, by default `sample-project/` beside the preview) and the log « Journal de sortie »
   (every command played and its answer).
-- **The document** (`src/viewbar.rs`): its tab, and over the 3D view the column of tools and the bar
+- **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of actors.
 - **The bubbles of help** (`src/widgets/tooltip.rs`): once the pointer has rested half a second on
@@ -123,17 +121,19 @@ of a renderer, the background and the sky, the rotation and the scale, the steps
 view, play and stop, the settings, the history panel, the AI bridge) is drawn as the style draws
 it, dim, and does nothing; in the menus it says « pas encore dans le moteur ».
 
-## Every action is a command of the engine
+## The actions are commands of the engine
 
-Every action of the window is a command of the engine's registry (`t3dd_command`, module
-`preview`, `src/command.rs`), declared once with the registry's macros: choose an actor, make,
-remove, move, colour, show or hide one, undo, redo, turn and bring the camera closer, take a tool,
-open or close a panel, scroll the tree, choose a folder, sort the files, the full screen, the swarm,
-the pause, close. A key, a button, a row of a menu or a gesture of the mouse calls it by its name
+The actions below are commands of the engine's registry (`t3dd_command`, module `preview`,
+`src/command.rs`), declared once with the registry's macros: choose an actor, make, remove, move,
+name, colour, show or hide one, undo, redo, move the camera, take a tool, open or close a panel,
+scroll the tree, choose a folder, sort the files, the full screen, the swarm, the pause, close. A
+key, a button, a row of a menu or a gesture of the mouse calls it by its name
 (`session::Host::call`); it is applied at the boundary of the next image on the session
 (`session::Session`, which the registry reads as the world of its track); its answer is written in
-the log. The same registry would answer a terminal, MCP and UTCP once the preview opens them (not
-yet).
+the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
+section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
+changes it directly, and only the window plays the commands: no terminal, MCP nor UTCP opens the
+registry yet (both are steps of `docs/design/editeur.md` §13.1).
 
 | Command | Plays |
 |---|---|
@@ -143,7 +143,7 @@ yet).
 | `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
 | `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the actor chosen hidden |
-| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape |
+| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the details of the actor chosen, kept by Enter, Tab or a press elsewhere |
 | `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
 | `preview.history.clear` | « Effacer l’historique » in the head of the history (greyed, saying why, while it is empty) |
 | `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
@@ -159,7 +159,7 @@ yet).
 | `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
 | `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
-| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
+| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
 | `preview.app.close` | Quit of the menu of the system; Cmd+Q |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
@@ -196,15 +196,17 @@ editor, as DEC-081 asks; the names of the code are ours.
 
 Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
-registry of commands (`t3dd_command`), and the bridge to Metal. Not of the engine: the image itself,
+registry of commands (`t3dd_command`), the registry of settings (`t3dd_settings`, with the sets
+the engine's crates declare: the window of settings reads and writes them,
+`src/engine_settings.rs`), and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
 Icons 7.4.47, filled by their coverage (`src/icons.rs`): each icon is the glyph the web draws for
 the element its documentation names, but where an icon also serves another element, that element
-may still show another glyph than the web's, until a later task gives it its own. Its values are
-named constants (`src/theme.rs`) and arguments of its command line: it does not go through the
-registry of settings of the engine yet.
+may still show another glyph than the web's, until a later task gives it its own. The values of
+the editor itself are named constants (`src/theme.rs`) and arguments of its command line: they
+are not settings of the registry yet.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an actor

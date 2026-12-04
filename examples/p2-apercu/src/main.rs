@@ -1,11 +1,13 @@
 //! A preview, provisional: a real window laid out as the editor, that shows a scene of the
 //! engine's ECS in 3D, composed on the processor (the engine has no renderer yet) and presented
-//! through the engine's bridge to Metal (`t3dd_metal_bridge`); every action is a command of the
-//! engine's registry (`t3dd_command`). It lives on a branch of
-//! its own and gives way to the example of the window of P2 once that one exists.
+//! through the engine's bridge to Metal (`t3dd_metal_bridge`); its actions on the scene and its
+//! panels are commands of the engine's registry (`t3dd_command`), played from the window alone
+//! for now. It lives on a branch of its own and gives way to the example of the window of P2 once
+//! that one exists.
 //!
-//! Its values are named constants and arguments of its command line: it does not go through the
-//! registry of settings of the engine. `--help` lists the arguments.
+//! The settings of the engine its window of settings shows are those of the engine's registry of
+//! settings (`t3dd_settings`); the values of the editor itself are named constants and arguments
+//! of its command line. `--help` lists the arguments.
 
 #[cfg(target_os = "macos")]
 mod app;
