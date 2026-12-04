@@ -106,6 +106,14 @@ mod apple {
         opaque: true,
     };
 
+    /// Metadata of HDR10 with right values: no light at the least, a thousand nits at the most, an
+    /// output scale of a hundred.
+    const RIGHT_HDR10: HdrMetadata = HdrMetadata::Hdr10 {
+        min_nits: 0.0,
+        max_nits: 1000.0,
+        optical_output_scale: 100.0,
+    };
+
     /// A time already past in the clock of Core Animation: its start.
     const PAST: f64 = 0.0;
 
@@ -1114,13 +1122,8 @@ mod apple {
                 )?;
             }
         }
-        let hdr10 = HdrMetadata::Hdr10 {
-            min_nits: 0.0,
-            max_nits: 1000.0,
-            optical_output_scale: 100.0,
-        };
         for (metadata, space) in [
-            (hdr10, LayerColorSpace::Pq),
+            (RIGHT_HDR10, LayerColorSpace::Pq),
             (HdrMetadata::Hlg, LayerColorSpace::Hlg),
         ] {
             let without = LayerDesc {
@@ -1380,15 +1383,20 @@ mod apple {
     /// opacity, the space, the range and the absence of metadata set. Where the system has no such
     /// metadata, only the steps of the metadata are left out.
     ///
-    /// What it holds: no call leaves open the transaction it began, on any path (a `begin` without
-    /// its `commit` keeps the actions off, red). What it does not hold: that the settings reach the
+    /// What it holds: on the paths it runs, a `configure` that sets, a `set_hdr_metadata` that sets
+    /// and one refused before any write, no call leaves open a transaction it began (a `begin`
+    /// without its `commit` keeps the actions off, red). A refusal after the transaction is begun (a
+    /// color space the system does not make) and a panic inside it are not run: their commit holds
+    /// only by the guard that closes the transaction, read in the code. What it does not hold: that the settings reach the
     /// compositor. A write left out of any explicit transaction opens an implicit one, which the
     /// safe reads cannot tell from no transaction at all, and the layer read on the main thread is
     /// the model, which carries the values with or without a commit; what the compositor received
     /// is read only through `presentationLayer`, not safe in the binding. That every write of
     /// `configure` and `set_hdr_metadata` goes through the one function of transaction is read in
     /// the code, and the settings on screen are looked at by hand where the thread of presentation
-    /// first calls `configure` (`docs/design/gpu.md`, §3.20).
+    /// first calls `configure` (`docs/design/gpu.md` §15, the transaction of the settings of the
+    /// layer; `docs/design/presentation.md` §14, the row of the first code that holds the thread of
+    /// presentation).
     fn layer_settings_off_the_main_thread_close_their_transaction(main: MainThreadMarker) -> Ran {
         let metadata = CAEDRMetadata::isAvailable();
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
@@ -1450,12 +1458,7 @@ mod apple {
     /// The steps of the metadata of [`settings_off_the_main_thread`]: right metadata of HDR10, then
     /// metadata refused, each followed by a look at the actions of the thread.
     fn metadata_off_the_main_thread(surface: &mut BridgeSurface) -> Result<(), String> {
-        let hdr10 = HdrMetadata::Hdr10 {
-            min_nits: 0.0,
-            max_nits: 1000.0,
-            optical_output_scale: 100.0,
-        };
-        must(surface.set_hdr_metadata(&hdr10), "metadata of HDR10")?;
+        must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata of HDR10")?;
         transaction_closed("the transaction of the metadata is closed")?;
         let unlit = HdrMetadata::Hdr10 {
             min_nits: 0.0,
@@ -1530,12 +1533,7 @@ mod apple {
                 "a luminance or a scale of zero is refused",
             )?;
         }
-        let hdr10 = HdrMetadata::Hdr10 {
-            min_nits: 0.0,
-            max_nits: 1000.0,
-            optical_output_scale: 100.0,
-        };
-        must(surface.set_hdr_metadata(&hdr10), "metadata on PQ")?;
+        must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata on PQ")?;
         check(layer.EDRMetadata().is_some(), "the metadata set")?;
         let hlg = LayerDesc {
             color_space: LayerColorSpace::Hlg,
