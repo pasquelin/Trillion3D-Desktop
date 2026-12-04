@@ -125,7 +125,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-9 propriétés à leur type, sans texte | les champs rendent des valeurs typées (nombre, vecteur, couleur), aucune conversion par texte | suivi | §3.5 |
 | EX-10 historique par document, budget strict | une pile de 64 pas (`--history`) pour le seul monde ouvert | en partie | pas 6 |
 | EX-11, EX-12 rechargement et réimport | sans objet : aucun asset | pas encore | P4 |
-| EX-13 sélection sans bloquer | le clic se résout sur le processeur, sans lecture de la carte | suivi | §3.10 ; P3b la refait par la carte, sans attente (T-EDI-7) |
+| EX-13 sélection sans bloquer | le clic se résout sur le processeur, sans lecture de la carte | en partie : sans lecture de la carte, mais le clic passe toutes les entités en revue, sans grille d'espace (relevé du 2026-12-04, finition de l'aperçu) | §3.10 ; P3b la refait par la carte, sans attente (T-EDI-7) |
 | EX-14 aucune boîte de son propre chef | les alertes viennent seulement d'une demande de la personne (`asks.rs`) | suivi | §3.3 |
 | EX-15, EX-16 en-tête et boutons du système | barre de titre du système, ses trois boutons placés sur la ligne de notre en-tête par le pont (F35) | suivi sous macOS | §3.3 ; pas 8a (service `system_ui`, dès la fusion de `fenetre-en-tete`) |
 | EX-17 menus du système | barre de menus du système (`muda`), une seule table | suivi | §3.3 |
