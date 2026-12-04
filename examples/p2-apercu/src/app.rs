@@ -997,6 +997,10 @@ impl Running {
     /// Plays the step of the flight of the camera since the last image, if it flies: the camera
     /// moved, a release chooses nothing.
     fn fly(&mut self) {
+        // Not even the clock read while nothing flies: this runs at every boundary.
+        if !self.flight.flies() {
+            return;
+        }
         let speed = self.session.editor.camera.speed();
         if let Some(step) = self.flight.step(Instant::now(), speed) {
             self.camera_moved = true;
@@ -6265,10 +6269,12 @@ impl App {
             (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
-                let within_click = running.pressed_at.is_some_and(|pressed| {
-                    (at.0 - pressed.0).hypot(at.1 - pressed.1) <= CLICK_SLOP_PIXELS
-                });
-                if gesture.waits_for_a_drag() && !running.camera_moved && within_click {
+                if gesture.waits_for_a_drag()
+                    && !running.camera_moved
+                    && running.pressed_at.is_some_and(|pressed| {
+                        (at.0 - pressed.0).hypot(at.1 - pressed.1) <= CLICK_SLOP_PIXELS
+                    })
+                {
                     return;
                 }
                 running.drag = Some(Drag::Camera(button, gesture, at));
@@ -9192,26 +9198,17 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor_moved(None),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => self.left_button(state),
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => self.right_button(),
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Right,
-                ..
-            } => self.right_released(),
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Middle,
-                ..
-            } => self.middle_button(state),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => Some(ViewButton::Left),
+                    MouseButton::Middle => Some(ViewButton::Middle),
+                    MouseButton::Right => Some(ViewButton::Right),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    self.view_button(button, state);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::RedrawRequested => self.draw_or_fail(event_loop),
             // Drawn at once at the new size: while the system resizes the window by hand, it

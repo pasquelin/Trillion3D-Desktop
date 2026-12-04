@@ -602,26 +602,20 @@ impl Camera {
         self.yaw = (self.yaw + across).rem_euclid(TAU);
         self.pitch = (self.pitch - up).clamp(MIN_PITCH, MAX_PITCH);
         let rotation = self.rotation();
-        let gaze = rotation.rotate(-Vec3::Z);
-        // Looking straight down, the floor ahead is where the top of the view points.
-        let ahead = Vec3::new(gaze.x, 0.0, gaze.z)
-            .try_normalize()
-            .or_else(|| {
-                let top = rotation.rotate(Vec3::Y);
-                Vec3::new(top.x, 0.0, top.z).try_normalize()
-            })
-            .unwrap_or(Vec3::ZERO);
-        let eye = eye + ahead * forward;
-        self.target = eye - rotation.rotate(Vec3::Z * self.distance);
+        // Its right stays along the floor whatever its pitch: ahead on the floor is square to it,
+        // a unit way even looking down.
+        let ahead = Vec3::Y.cross(rotation.rotate(Vec3::X));
+        self.target = eye + ahead * forward + rotation.rotate(-Vec3::Z) * self.distance;
     }
 
     /// Flies `metres` metres along the ways it is given, weighed: `forward` where it looks (up
     /// and down with it), `right` to its right along the floor, `rise` straight up; the way their
     /// sum gives, whatever its length. Its target goes along.
     pub(crate) fn fly(&mut self, (forward, right, rise): (f32, f32, f32), metres: f32) {
-        let gaze = self.rotation().rotate(-Vec3::Z);
-        let side = gaze.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::ZERO);
-        let way = gaze * forward + side * right + Vec3::Y * rise;
+        let rotation = self.rotation();
+        // Its right is along the floor whatever its pitch.
+        let way =
+            rotation.rotate(-Vec3::Z) * forward + rotation.rotate(Vec3::X) * right + Vec3::Y * rise;
         self.target += way.try_normalize().unwrap_or(Vec3::ZERO) * metres;
     }
 

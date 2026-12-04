@@ -86,10 +86,8 @@ impl Gesture {
         (scale, height): (f64, f64),
         camera: &Camera,
     ) -> Action {
-        let points = (
-            moved.0 / scale.max(f64::MIN_POSITIVE),
-            moved.1 / scale.max(f64::MIN_POSITIVE),
-        );
+        let per_point = 1.0 / scale.max(f64::MIN_POSITIVE);
+        let points = (moved.0 * per_point, moved.1 * per_point);
         match self {
             // A drag of the whole height a full turn: the world follows the hand.
             Self::Orbit => {
@@ -187,7 +185,7 @@ impl Flight {
     }
 
     /// Whether a button holds the flight: the keys of movement are the camera's.
-    pub(crate) fn held(&self) -> bool {
+    fn held(&self) -> bool {
         self.holder.is_some()
     }
 

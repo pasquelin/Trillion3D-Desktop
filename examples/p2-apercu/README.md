@@ -150,6 +150,13 @@ yet).
 | `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its actor |
 | `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the actor chosen (with none chosen, or another document in front, F does nothing, as Delete) |
 | `preview.tool.set` | the tools of the column, V and G |
+| `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
+| `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
+| `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
+| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
+| `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
+| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
+| `preview.app.close` | Quit of the menu of the system; Cmd+Q |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
@@ -161,13 +168,6 @@ nor the library, which keep them; the letters of the tools, the flight and the k
 play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
 band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
 of the header or of the status bar leaves it where it was.
-| `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
-| `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
-| `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
-| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the content browser, Right and Left on them |
-| `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
-| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command plays it from a terminal |
-| `preview.app.close` | Quit of the menu of the system; Cmd+Q |
 
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
 actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm
@@ -176,9 +176,9 @@ are forgotten, and the preview says how many.
 ## At rest it draws nothing
 
 An image is composed only when something asks for it (EX-2, EX-3): an input, a command, a world made
-on its thread, a change of the window. While the swarm moves, or a world is being made, the view is
-drawn image after image; that demand has its reason (`Running::live_reason`) and ends with it. A
-test checks that a hundred turns of the loop without an event ask no image.
+on its thread, a change of the window. While the swarm moves, a world is being made, or a key of
+the flight is held, the view is drawn image after image; that demand has its reason
+(`Running::live_reason`) and ends with it. A test checks that a hundred turns of the loop without an event ask no image.
 
 ## Words and languages
 

@@ -2889,11 +2889,11 @@ impl Action {
     /// or to redo.
     pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
         let in_front = editor.history.in_front();
-        let heard = self.key_heard(in_front, editor.chosen.is_some());
         match self {
-            Self::Undo => heard && in_front && editor.history.depths().0 > 0,
-            Self::Redo => heard && in_front && editor.history.depths().1 > 0,
-            _ => heard,
+            // Heard everywhere: they want the scene in front and a step.
+            Self::Undo => in_front && editor.history.depths().0 > 0,
+            Self::Redo => in_front && editor.history.depths().1 > 0,
+            _ => self.key_heard(in_front, editor.chosen.is_some()),
         }
     }
 
