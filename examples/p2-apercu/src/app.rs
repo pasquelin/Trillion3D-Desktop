@@ -659,8 +659,12 @@ struct Running {
     hand: Hand,
     /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
     flight: Flight,
-    /// Another document came in front since the last boundary: the rows of the menus follow.
-    front_moved: bool,
+    /// Another document came in front, or a world was made, since the last boundary: the rows of
+    /// the menus, the hand and the choice follow.
+    moved_outside: bool,
+    /// The entity whose name the field of the details is typed for: the one chosen when its edit
+    /// began, which the name kept names again.
+    naming: Option<EntityHandle>,
     /// The world being made on a thread of its own, if one is: its boxes, the handles of the
     /// entities it carries over, and where it comes.
     making: Option<Making>,
@@ -1612,8 +1616,9 @@ impl Running {
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.shown_by_panels();
         self.fly();
-        // Another document came in front since: the rows of the menus follow it.
-        let front_changed = std::mem::take(&mut self.front_moved);
+        // Another document came in front, or a world was made, since: the rows of the menus
+        // follow it.
+        let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.host.boundary(&mut self.session);
         while let Some(envelope) = self.host.answer() {
             let name = self.host.name_of(&envelope);
@@ -1627,8 +1632,17 @@ impl Running {
         if std::mem::take(&mut self.session.editor.log_cleared) {
             self.log.clear();
         }
-        if applied == 0 && !front_changed {
+        if applied == 0 && !moved_outside {
             return;
+        }
+        // Another entity chosen while a name is typed: the edit ends, the name kept for the one
+        // it was typed for, and the field shows the name of the one chosen now.
+        if self.focus == Some(Hit::ActorName)
+            && self.inputs.actor_name.is_editing()
+            && self.session.editor.chosen != self.naming
+        {
+            self.give_focused(widgets::Event::FocusLost);
+            self.focus = None;
         }
         // The commands may have moved the entity chosen or the camera under a pointer that stays:
         // the handle lit is the one under it now.
@@ -2017,7 +2031,7 @@ impl Running {
     /// (`History::in_front`); the menus follow it at the next boundary.
     fn sync_front(&mut self) {
         let scene_shown = self.inputs.documents.scene_shown();
-        self.front_moved |= self.session.editor.history.set_in_front(scene_shown);
+        self.moved_outside |= self.session.editor.history.set_in_front(scene_shown);
     }
 
     /// The choices of the list of place `place`, their count, and the one chosen.
@@ -4053,6 +4067,7 @@ impl Running {
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
         editor.chosen = editor.chosen.and_then(renamed);
+        self.naming = self.naming.and_then(renamed);
         if forgotten > 0 {
             eprintln!("p2-apercu: {forgotten} edits of boxes no longer there forgotten");
         }
@@ -4064,6 +4079,9 @@ impl Running {
         if let Err(error) = ended {
             eprintln!("p2-apercu: the end of a world: {error}");
         }
+        // The rows of the menus, the hand and the choice follow at the next boundary, which no
+        // command may reach.
+        self.moved_outside = true;
         self.layer_stale = true;
         self.woken = true;
         Ok(())
@@ -4560,14 +4578,17 @@ impl Running {
             }
             Hit::ActorName => {
                 let field = &mut self.inputs.actor_name;
+                if !field.is_editing() {
+                    self.naming = self.session.editor.chosen;
+                }
                 let intent = field.event(event, rect, &self.inputs.look, &self.text);
                 self.layer_stale = true;
                 self.woken = true;
-                // The name kept names the actor again, by its command: one step of undo; an
-                // empty name is refused, and the field shows the name the actor keeps.
+                // The name kept names again the actor it was typed for, by its command: one step
+                // of undo; an empty name is refused, and the field shows the name the actor keeps.
                 if intent == Intent::Submitted
                     && field.changed()
-                    && let Some(entity) = self.session.editor.chosen
+                    && let Some(entity) = self.naming
                 {
                     let name = field.text().to_owned();
                     self.name_entity(entity, name);
@@ -5807,7 +5828,8 @@ impl App {
             camera_moved: false,
             hand: Hand::View,
             flight: Flight::default(),
-            front_moved: false,
+            moved_outside: false,
+            naming: None,
             making: None,
             rate_hz,
             period_ms,
@@ -6281,6 +6303,7 @@ impl App {
                         .field_after(from, mods.shift, |hit| inputs.can_type(hit));
                     if let Some(next) = running.focus {
                         running.inputs.start_typing(next, mods.shift, &VECTOR_SPEC);
+                        running.naming = running.session.editor.chosen;
                     }
                 }
                 running.layer_stale = true;

@@ -357,10 +357,11 @@ impl ModelChoice {
                 (false, true)
             }
             Event::Key(..) | Event::Text(_) => (true, false),
-            // A press under way ends with the focus: its release will never come.
+            // A press under way ends with the focus: its release will never come; the thumb of
+            // the list it held is let go.
             Event::FocusLost => {
                 self.pressed = None;
-                (true, false)
+                (true, true)
             }
             Event::Down(point, _) if !frame.contains(point) => {
                 self.close();

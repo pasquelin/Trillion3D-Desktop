@@ -2264,6 +2264,29 @@ fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
 }
 
 #[test]
+fn the_thumb_of_the_models_is_let_go_with_the_focus() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let (_, line) = model_places(&look);
+    let models = studio(5_000);
+    // The bar pressed then let go by a release, or by the loss of the focus; then a move with no
+    // button held drags nothing, and a click takes the same line.
+    let [released, lost] = [Event::Up(line(0), NONE), Event::FocusLost].map(|ended| {
+        let (mut choice, size) = opened_models(&look, &text, &models);
+        let mut play = |event| choice.event_surface(event, (&text, &look), &models, size);
+        let x = (size.0 - look.menu_padding - look.scroll_room / 2) as f32;
+        // The thumb, at the top of the list.
+        let top = line(0).1 - (look.tile_row / 2) as f32 + 1.0;
+        play(Event::Down((x, top), NONE));
+        play(ended);
+        play(Event::Move((x, line(6).1), NONE));
+        play(Event::Down(line(1), NONE));
+        play(Event::Up(line(1), NONE))
+    });
+    assert!(matches!(released, ModelIntent::Chosen(_)));
+    assert_eq!(lost, released);
+}
+
+#[test]
 fn a_press_in_the_search_or_the_margin_released_over_a_line_chooses_nothing_nor_does_its_wheel_close()
  {
     let (look, text) = (Look::chart(1.0), text(1.0));
