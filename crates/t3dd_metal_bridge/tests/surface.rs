@@ -1377,19 +1377,29 @@ mod apple {
     /// HDR10 refused (a largest luminance of zero); `configure` to a space of HLG, which changes the
     /// space after the metadata. After each call, the actions of that thread are on again: the
     /// transaction that took them off is closed. Then, on the main thread, the layer says the
-    /// opacity, the space, the range and the absence of metadata set. Skipped where the system has
-    /// no such metadata.
+    /// opacity, the space, the range and the absence of metadata set. Where the system has no such
+    /// metadata, only the steps of the metadata are left out.
+    ///
+    /// What it holds: no call leaves open the transaction it began, on any path (a `begin` without
+    /// its `commit` keeps the actions off, red). What it does not hold: that the settings reach the
+    /// compositor. A write left out of any explicit transaction opens an implicit one, which the
+    /// safe reads cannot tell from no transaction at all, and the layer read on the main thread is
+    /// the model, which carries the values with or without a commit; what the compositor received
+    /// is read only through `presentationLayer`, not safe in the binding. That every write of
+    /// `configure` and `set_hdr_metadata` goes through the one function of transaction is read in
+    /// the code, and the settings on screen are looked at by hand where the thread of presentation
+    /// first calls `configure` (`docs/design/gpu.md`, §3.20).
     fn layer_settings_off_the_main_thread_close_their_transaction(main: MainThreadMarker) -> Ran {
-        if !CAEDRMetadata::isAvailable() {
-            return Ok(Outcome::Skipped(NO_METADATA));
-        }
+        let metadata = CAEDRMetadata::isAvailable();
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let off = std::thread::scope(|scope| {
-            scope.spawn(|| settings_off_the_main_thread(surface)).join()
+            scope
+                .spawn(|| settings_off_the_main_thread(surface, metadata))
+                .join()
         });
         must(
             off.map_err(|_| "the thread panicked"),
@@ -1402,16 +1412,22 @@ mod apple {
             layer.wantsExtendedDynamicRangeContent(),
             "the extended range",
         )?;
-        check(
-            layer.EDRMetadata().is_none(),
-            "no metadata stays on the space of HLG",
-        )?;
+        if metadata {
+            check(
+                layer.EDRMetadata().is_none(),
+                "no metadata stays on the space of HLG",
+            )?;
+        }
         Ok(Outcome::Passed)
     }
 
     /// The calls of [`layer_settings_off_the_main_thread_close_their_transaction`], on a thread
-    /// without a run loop, each followed by a look at the actions of the thread.
-    fn settings_off_the_main_thread(surface: &mut BridgeSurface) -> Result<(), String> {
+    /// without a run loop, each followed by a look at the actions of the thread; those of the
+    /// metadata only where the system has them (`metadata`).
+    fn settings_off_the_main_thread(
+        surface: &mut BridgeSurface,
+        metadata: bool,
+    ) -> Result<(), String> {
         let pq = LayerDesc {
             color_space: LayerColorSpace::Pq,
             extended_range: true,
@@ -1420,6 +1436,20 @@ mod apple {
         };
         must(surface.configure(&pq), "configure to PQ")?;
         transaction_closed("the transaction of the configure to PQ is closed")?;
+        if metadata {
+            metadata_off_the_main_thread(surface)?;
+        }
+        let hlg = LayerDesc {
+            color_space: LayerColorSpace::Hlg,
+            ..pq
+        };
+        must(surface.configure(&hlg), "configure to HLG")?;
+        transaction_closed("the transaction of the configure to HLG is closed")
+    }
+
+    /// The steps of the metadata of [`settings_off_the_main_thread`]: right metadata of HDR10, then
+    /// metadata refused, each followed by a look at the actions of the thread.
+    fn metadata_off_the_main_thread(surface: &mut BridgeSurface) -> Result<(), String> {
         let hdr10 = HdrMetadata::Hdr10 {
             min_nits: 0.0,
             max_nits: 1000.0,
@@ -1436,13 +1466,7 @@ mod apple {
             surface.set_hdr_metadata(&unlit) == Err(BridgeError::InvalidDescription),
             "a largest luminance of zero is refused",
         )?;
-        transaction_closed("no transaction stays after a refusal")?;
-        let hlg = LayerDesc {
-            color_space: LayerColorSpace::Hlg,
-            ..pq
-        };
-        must(surface.configure(&hlg), "configure to HLG")?;
-        transaction_closed("the transaction of the configure to HLG is closed")
+        transaction_closed("no transaction stays after a refusal")
     }
 
     /// `layer_scale_follows_its_pixels` (§3.20): the scale of the layer is its pixels across the
