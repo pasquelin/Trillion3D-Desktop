@@ -1,10 +1,13 @@
 //! Who has the hand: where the keys that are no field's go (`docs/specs/editeur.md` §18.5: after a
-//! press, what can take the keys and lies under the pointer, nearest first, has them; the window
-//! itself at least). The zone of the last press of a button of the mouse has it: the view, the
-//! tree of the scene, or anything else (a panel, the header, a rail, the status bar). A key of the
-//! view plays only while the view has the hand; one that acts on what is chosen (remove it, frame
-//! it, hide it) plays from the tree of the scene too, which lists what the view shows. A key of
-//! the whole editor plays wherever the hand is.
+//! press, what can take the keys and lies under the pointer, nearest first, has them). A press in
+//! the document (the view, its bars, the band of its tabs) gives the hand to the document in front:
+//! the keys of the view play there while the scene is in front. A press in the tree of the scene
+//! gives it to the tree; one in the body of any other panel, to that panel, where no key of the
+//! view plays. A press on a button that takes no key (a rail, the header, the status bar) leaves
+//! the hand where it was, as a bar of tools of an application of the desktop does: the view keeps
+//! its keys, and no click in it is needed again, which would change what is chosen. A key that
+//! acts on what is chosen (remove it, frame it, hide it) plays from the tree too, which lists what
+//! the view shows; a key of the whole editor plays wherever the hand is.
 
 use crate::command::{Action, KeyContext};
 use crate::session::PanelId;
@@ -12,28 +15,34 @@ use crate::session::PanelId;
 /// The zone that has the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hand {
-    /// The 3D view: it has the hand at the opening, as the editor opens on it.
+    /// The document in front, the 3D view when it is the scene: it has the hand at the opening,
+    /// as the editor opens on it.
     View,
     /// The tree of the scene, in its zone or in a window of its own.
     SceneTree,
-    /// Any other zone: a panel, the header, a rail, the status bar, the welcome.
+    /// Another panel.
     Elsewhere,
 }
 
+/// Where a press lands, as the hand reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pressed {
+    /// The document in front: the view, its bars, the band of its tabs, the welcome.
+    Document,
+    /// The zone of a panel, the panel open there if one is; or the window of its own of a panel.
+    Panel(Option<PanelId>),
+    /// A button that takes no key: on a rail, in the header, in the status bar.
+    Bar,
+}
+
 impl Hand {
-    /// What has the hand after a press: in the window of its own of the panel `apart`, that
-    /// panel; else in the view (`in_view`, its bars over it included), the view; else the panel
-    /// open in the zone pressed, `under`, if one is.
-    pub(crate) fn after_press(
-        apart: Option<PanelId>,
-        in_view: bool,
-        under: Option<PanelId>,
-    ) -> Self {
-        match apart.or(if in_view { None } else { under }) {
-            Some(PanelId::SceneTree) => Self::SceneTree,
-            Some(_) => Self::Elsewhere,
-            None if in_view => Self::View,
-            None => Self::Elsewhere,
+    /// What has the hand after a press that lands at `pressed`, it having it before.
+    pub(crate) fn after_press(self, pressed: Pressed) -> Self {
+        match pressed {
+            Pressed::Document => Self::View,
+            Pressed::Panel(Some(PanelId::SceneTree)) => Self::SceneTree,
+            Pressed::Panel(_) => Self::Elsewhere,
+            Pressed::Bar => self,
         }
     }
 
@@ -76,18 +85,19 @@ mod tests {
         }
     }
 
-    /// A press in the view gives it the hand; in the tree of the scene (in its zone or its window
-    /// of its own), to the tree; in Details, a window of its own of another panel, or anywhere
-    /// else (a rail, the header, the tabs), to neither.
+    /// A press in the document gives the hand to it; in the tree of the scene (its zone or its
+    /// window of its own), to the tree; in the body of another panel, to that panel; a button of
+    /// a rail, of the header or of the status bar leaves it where it was, whichever had it.
     #[test]
-    fn a_press_gives_the_hand_to_the_zone_it_lands_in() {
-        let tree = Some(PanelId::SceneTree);
-        let details = Some(PanelId::Properties);
-        assert_eq!(Hand::after_press(None, true, None), Hand::View);
-        assert_eq!(Hand::after_press(None, false, tree), Hand::SceneTree);
-        assert_eq!(Hand::after_press(tree, false, None), Hand::SceneTree);
-        assert_eq!(Hand::after_press(None, false, details), Hand::Elsewhere);
-        assert_eq!(Hand::after_press(details, false, tree), Hand::Elsewhere);
-        assert_eq!(Hand::after_press(None, false, None), Hand::Elsewhere);
+    fn a_press_gives_the_hand_to_the_zone_it_lands_in_and_a_button_of_a_bar_leaves_it() {
+        let tree = Pressed::Panel(Some(PanelId::SceneTree));
+        let details = Pressed::Panel(Some(PanelId::Properties));
+        for before in [Hand::View, Hand::SceneTree, Hand::Elsewhere] {
+            assert_eq!(before.after_press(Pressed::Document), Hand::View);
+            assert_eq!(before.after_press(tree), Hand::SceneTree);
+            assert_eq!(before.after_press(details), Hand::Elsewhere);
+            assert_eq!(before.after_press(Pressed::Panel(None)), Hand::Elsewhere);
+            assert_eq!(before.after_press(Pressed::Bar), before, "a bar keeps it");
+        }
     }
 }

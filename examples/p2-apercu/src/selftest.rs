@@ -5,8 +5,8 @@
 //! positions and clicks given: the swarm made by its key, paused, played (it moves), paused,
 //! undone, refused at the fewest; a button of a rail pointed at (seen lighter), held (seen lit),
 //! released (its panel opens), closed again, held and released off it (nothing); the tree closed
-//! and opened by its rail; a box made by its key once the view has the hand (not before), undone,
-//! redone, removed (not while the band of the tabs has the hand); an entity chosen by the tree and
+//! and opened by its rail; a box made by its key once the view has the hand (not while a press in
+//! the folders of the browser has it), undone, redone, removed (likewise); an entity chosen by the tree and
 //! by the view; the camera put back and the view noted, S moving nothing out of a flight, walked,
 //! orbited, slid, brought closer and turned by the gestures of each button, flown on W while the
 //! right button is held, brought closer by the wheel, put back (the view as noted); the
@@ -372,8 +372,8 @@ enum Expect {
     Shown,
     /// Images with this many entities.
     Entities(u64),
-    /// Images where the button of this action looks so.
-    Look(Action, Look),
+    /// Images where this piece looks so.
+    Look(Hit, Look),
     /// Images where the world is paused and does not move, or plays and moves.
     Paused(bool),
     /// Images where the panel is shown, or not.
@@ -539,8 +539,10 @@ impl SelfTest {
         };
         let key = |code| Gesture::Key(code, false);
         let command = |code| Gesture::Key(code, true);
-        let log_open = Action::Panel(PanelId::Log, true);
-        let pointed = Gesture::Point(Target::Button(log_open));
+        // The button of the log on its rail, drawn on a ground that shows its look (the button
+        // of the log of the status bar shows it by its ink alone: no probe reads it).
+        let log_open = Hit::Rail(PanelId::Log);
+        let pointed = Gesture::Point(Target::Over(log_open));
         steps.extend([
             // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
             step(key(KeyCode::NumpadAdd), Expect::Entities(entities + SWARM)),
@@ -622,20 +624,20 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // A box made by its key, undone, redone, removed: the keys of the view go to the view
-            // once it has the hand (a rail pressed last had it).
+            // A box made by its key, undone, redone, removed. The buttons of the rails pressed
+            // above left the hand to the view; a press in the body of a panel (the folders of the
+            // browser) takes it, and the keys of the view play nothing until the view has it back.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
+            step(Gesture::Press, Expect::Calm),
+            step(Gesture::Release, Expect::Calm),
             step(key(KeyCode::KeyN), Expect::Calm),
             step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
             step(command(KeyCode::KeyZ), Expect::Entities(entities)),
             step(command(KeyCode::KeyZ), Expect::Refused),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
-            // The band of the tabs pressed has the hand: Delete removes nothing there; the view
-            // given the hand back, it removes.
-            step(
-                Gesture::Point(Target::Over(Hit::Tabs)),
-                Expect::Pointer(Cursor::Grab),
-            ),
+            // The same for Delete: nothing from the folders, removed once the view has the hand.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(Gesture::Press, Expect::Calm),
             step(Gesture::Release, Expect::Calm),
             step(key(KeyCode::Delete), Expect::Calm),
@@ -711,7 +713,6 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),
             ),
-            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -1388,10 +1389,10 @@ impl SelfTest {
         self.steps.get(self.step).copied().filter(|_| self.applied)
     }
 
-    /// The action of the button whose look the step under way watches, if it watches one.
-    pub(crate) fn watched(&self) -> Option<Action> {
+    /// The piece whose look the step under way watches, if it watches one.
+    pub(crate) fn watched(&self) -> Option<Hit> {
         match self.current()?.expect {
-            Expect::Look(action, _) => Some(action),
+            Expect::Look(hit, _) => Some(hit),
             _ => None,
         }
     }

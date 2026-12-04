@@ -37,7 +37,7 @@ use crate::densities::Densities;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
 use crate::events_log::EventsLog;
-use crate::hand::Hand;
+use crate::hand::{Hand, Pressed};
 use crate::input;
 use crate::labels::{self, Label, Language};
 use crate::navigation::{Flight, Gesture as CameraGesture, ViewButton};
@@ -985,13 +985,18 @@ impl Running {
         }
     }
 
-    /// Gives the hand to the zone a press at `at` lands in (`hand.rs`).
+    /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
+    /// none for a button of a rail, of the header or of the status bar, which leaves it.
     fn take_hand(&mut self, at: (f64, f64)) {
-        let under = self
-            .zones
-            .zone_at(at)
-            .and_then(|zone| self.session.editor.open_in(zone));
-        self.hand = Hand::after_press(self.apart, self.in_scene(at), under);
+        let pressed = match self.apart {
+            Some(panel) => Pressed::Panel(Some(panel)),
+            None if self.zones.document.contains(at.0, at.1) => Pressed::Document,
+            None => match self.zones.zone_at(at) {
+                Some(zone) => Pressed::Panel(self.session.editor.open_in(zone)),
+                None => Pressed::Bar,
+            },
+        };
+        self.hand = self.hand.after_press(pressed);
     }
 
     /// Plays the step of the flight of the camera since the last image, if it flies: the camera
@@ -8847,10 +8852,10 @@ fn play(running: &mut Running, hit: Hit) {
     }
 }
 
-/// How the button of `action` looks in `frame`, read from its pixels: its ground under the
-/// middle of its top edge.
-fn look_in(ui: &Ui, frame: &Canvas, action: Action) -> Option<Look> {
-    let rect = ui.rect_of(Hit::Act(action))?;
+/// How the button `hit` looks in `frame`, read from its pixels: its ground under the middle of
+/// its top edge (a button drawn on no ground, as those of the status bar, always reads at rest).
+fn look_in(ui: &Ui, frame: &Canvas, hit: Hit) -> Option<Look> {
+    let rect = ui.rect_of(hit)?;
     let pixel = frame.pixel(rect.x + rect.width / 2, rect.y + 2)?;
     Some(if pixel == crate::theme::ACCENT {
         Look::Pressed
@@ -9979,6 +9984,60 @@ fn api_name(api: ApiPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frame of the editor at its opening (its rails and its status bar) painted at 2 pixels
+    /// a point with `hovered` and `pressed` under the pointer, as the self-test reads it: the look
+    /// the probe of the self-test reads of `hit`.
+    fn probed(hit: Hit, (hovered, pressed): (bool, bool)) -> Option<Look> {
+        let scale = 2.0;
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::OPENING);
+        let text = crate::widgets::test_kit::text(scale);
+        let mut canvas = Canvas::with_capacity((size.0 * size.1) as usize);
+        canvas.resize(size.0, size.1);
+        let mut ui = Ui::new();
+        ui.hovered = hovered.then_some(hit);
+        ui.pressed = pressed.then_some(hit);
+        let mut inputs = Inputs::new();
+        inputs.look = widgets::Look::chart(scale);
+        let state = FrameState {
+            editor: &editor,
+            project: "sample-project",
+            scene: "Main",
+            counts: "",
+        };
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            text: &text,
+            scale,
+            language: Language::French,
+            ui: &mut ui,
+            inputs: &mut inputs,
+        };
+        shell::rails(
+            &mut paint,
+            (zones.left_rail, zones.right_rail),
+            &editor,
+            None,
+        );
+        shell::status(&mut paint, zones.status, &state);
+        look_in(&ui, &canvas, hit)
+    }
+
+    /// The probe of the self-test reads the look a button of a rail is drawn in: at rest,
+    /// pointed at, held.
+    #[test]
+    fn the_probe_of_the_self_test_reads_the_look_a_button_of_a_rail_is_drawn_in() {
+        let log = Hit::Rail(PanelId::Log);
+        assert_eq!(probed(log, (false, false)), Some(Look::Resting));
+        assert_eq!(probed(log, (true, false)), Some(Look::Hovered));
+        assert_eq!(probed(log, (true, true)), Some(Look::Pressed));
+        // The button of the log of the status bar shows its state by its ink alone, as the web
+        // editor's: no ground the probe could read.
+        let status = Hit::Act(Action::Panel(PanelId::Log, true));
+        assert_eq!(probed(status, (true, false)), Some(Look::Resting));
+    }
 
     #[test]
     fn a_second_press_is_a_double_click_in_the_same_window_soon_enough_and_near_enough() {
