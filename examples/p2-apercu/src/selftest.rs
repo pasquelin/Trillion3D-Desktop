@@ -548,6 +548,7 @@ impl SelfTest {
         // The button of the log on its rail, drawn on a ground that shows its look (the button
         // of the log of the status bar shows it by its ink alone: no probe reads it).
         let log_open = Hit::Rail(PanelId::Log);
+        let details_search = crate::ui::search_of(PanelId::Properties).unwrap_or(u8::MAX);
         let pointed = Gesture::Point(Target::Over(log_open));
         steps.extend([
             // The swarm, by its keys: made, paused, played, paused, undone, refused at none.
@@ -655,6 +656,7 @@ impl SelfTest {
             // nothing (the tool of a size is not in the engine); the left button walks, Option and
             // the left button orbit, the middle slides, Option and the right bring closer, the
             // right looks around; held, the right button flies on W; the wheel brings closer.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(key(KeyCode::KeyS), Expect::ViewBack),
             step(
@@ -680,6 +682,10 @@ impl SelfTest {
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
+            // The pointer off the view, as when the view was noted: a handle of the box chosen
+            // under it would be lit (charte: a handle lights under the pointer), not a change of
+            // the camera.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
             step(
@@ -786,6 +792,8 @@ impl SelfTest {
                 Expect::PickerClosed(1),
             ),
             step(Gesture::ChooseNearest, Expect::Chosen),
+            // The pointer off the view, as when it was noted: the handle under it would be lit.
+            step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // One picker at a time: the one of the accent of the settings opened closes the one
             // of the box, its colour kept; given up, the settings close with nothing waiting.
@@ -844,9 +852,21 @@ impl SelfTest {
             step(Gesture::BarSearch(BAR_SCENE, "Light"), Expect::Rows(2)),
             // Its words cut through the clipboard of the system, then pasted back; Tab passes to
             // the next field typed in: the name of the actor chosen, then its position.
+            // Enter validated the search and left it (as a field of the main window ends its
+            // edit): a click on it takes the keys again.
+            step(
+                Gesture::ClickPiece(Hit::Bar(BAR_SCENE)),
+                Expect::Focus(Hit::Bar(BAR_SCENE)),
+            ),
             step(command(KeyCode::KeyA), Expect::Rows(2)),
             step(command(KeyCode::KeyX), Expect::Rows(entities as usize)),
             step(command(KeyCode::KeyV), Expect::Rows(2)),
+            // Tab passes to the next field typed in of the same panel: from the search of the
+            // details, to the name of the actor chosen, then to its position.
+            step(
+                Gesture::ClickPiece(Hit::Search(details_search)),
+                Expect::Focus(Hit::Search(details_search)),
+            ),
             step(key(KeyCode::Tab), Expect::Focus(Hit::ActorName)),
             step(
                 key(KeyCode::Tab),

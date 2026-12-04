@@ -1611,6 +1611,9 @@ impl Running {
         if applied == 0 && !front_changed {
             return;
         }
+        // The commands may have moved the entity chosen or the camera under a pointer that stays:
+        // the handle lit is the one under it now.
+        self.light_axis(self.cursor);
         // A panel that had the hand closed or hidden for the view: the view has it.
         let editor = &self.session.editor;
         self.hand = self
