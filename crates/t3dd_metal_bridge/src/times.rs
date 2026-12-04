@@ -136,11 +136,13 @@ impl<T> TimeKeeper<T> {
     /// Bounds the images kept by `bound`, the number of images of the layer in service, never
     /// past the places reserved at the making: nothing is allocated. The oldest kept past it are
     /// let go first, without a time, `Estimated` and counted, as `keep` does at the bound; `now`
-    /// gives the time of the reading, read only for one let go without a time aimed at.
+    /// gives the time of the reading, read once at most, and only for one let go without a time
+    /// aimed at: all those let go at one reading share its time.
     pub(crate) fn bound_kept(&mut self, bound: usize, mut now: impl FnMut() -> f64) {
         self.kept_bound = bound.min(self.kept_places);
+        let mut read = None;
         while self.kept.len() > self.kept_bound {
-            self.let_go_oldest(&mut now);
+            self.let_go_oldest(|| *read.get_or_insert_with(&mut now));
         }
     }
 

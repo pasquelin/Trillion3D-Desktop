@@ -1481,10 +1481,11 @@ impl BatchNative {
     ) -> Result<(), BridgeError> {
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P84 — the layer is set with `framebufferOnly` false (the path `copy`);
-                // the drawable has the size and the format of the chain, read on its texture, and
-                // the source has them too, one sample (both checked by `present`); P87 — the
-                // drawable is of this surface and of its chain now (checked); P68 — the source is
+                // SAFETY: P84 — the texture of the drawable is not `framebufferOnly` (the path
+                // `copy`), read on the texture itself, whatever path the layer had when the image
+                // was taken; it has the size and the format of the chain, read on it too, and the
+                // source has them, one sample (all checked by `present`, `BridgeSurface::fits`);
+                // P87 — the drawable is of this surface and of its chain now (checked); P68 — the source is
                 // a live slot of this device read in the open guard, the drawable held by the
                 // batch until the GPU reached its value. P139 — the order with the other commands
                 // on the output image is given by the cuts of the caller, which the boundary
@@ -1875,9 +1876,9 @@ impl NativeBatch {
 
     /// Makes the batch present `image` of `surface`, with the output image `output` copied into
     /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
-    /// its chain now (`gpu.stale_handle`); its texture of the size and the format of the
-    /// chain, else the image is let go, never held (`gpu.surface.image_stale`: made before a change
-    /// of the layer, delivered after it); an output given on the path `copy` and none on the path
+    /// its chain now (`gpu.stale_handle`); its texture of the size, the format and the path of
+    /// the layer (`BridgeSurface::fits`), else the image is let go, never held
+    /// (`gpu.surface.image_stale`: made before a change of the layer, delivered after it); an output given on the path `copy` and none on the path
     /// `compose`, the other way refused (`gpu.invalid_description`); the surface on the path `copy`
     /// (the path `compose`, without an output, is not yet written: `gpu.path_blocked`); the output
     /// a live texture of this device with the use of copy source, the format of the layer
@@ -1931,13 +1932,11 @@ impl NativeBatch {
                 return Err(BridgeError::InvalidDescription);
             }
             let extent = surface.extent();
-            // P84 held by the code: an image of the layer whose size or format is not the chain's
-            // (made before a change of the layer, delivered after it) is let go, never held.
+            // P84 held by the code: an image of the layer whose size, format or path is not the
+            // layer's (made before a change of the layer, delivered after it) is let go, never
+            // held.
             let drawn = image.texture().ok_or(BridgeError::SurfaceImageStale)?;
-            let matches = drawn.width() == extent.width as usize
-                && drawn.height() == extent.height as usize
-                && drawn.pixelFormat() == desc.format.native();
-            if !matches {
+            if !surface.fits(&drawn) {
                 image.retire();
                 return Err(BridgeError::SurfaceImageStale);
             }

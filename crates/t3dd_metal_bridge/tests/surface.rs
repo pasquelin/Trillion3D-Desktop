@@ -1413,10 +1413,19 @@ mod apple {
     }
 
     /// `configure_makes_no_new_chain` (`docs/design/gpu.md` amendment 17, line 5: under Metal, the
-    /// generation moves on at `recreate` only): an image taken, then a `configure` that changes the
-    /// opacity, and the image is presented; an image taken, then a `configure` that changes the
-    /// format, and the image is refused by the guard of the size and the format
-    /// (`gpu.surface.image_stale`), not as an image of a chain passed. On each path.
+    /// generation moves on at `recreate` only):
+    /// - an image taken, then a `configure` that changes the opacity: the image is presented;
+    /// - an image let go unpresented, held, then a `configure` that changes the opacity: the next
+    ///   acquisition gives it again, and it is presented;
+    /// - an image taken, then a `configure` that changes the format: the image is refused by the
+    ///   guard of the size, the format and the path (`gpu.surface.image_stale`), not as an image of
+    ///   a chain passed;
+    /// - an image taken, then a `configure` that changes the format, then the image let go
+    ///   unpresented: the next acquisition passes it, and gives an image that is presented;
+    /// - on a layer of the path `compose`, an image taken, then a `configure` to the path `copy`:
+    ///   the image, `framebufferOnly`, is refused by the same guard, never copied into.
+    ///
+    /// On each path.
     fn configure_makes_no_new_chain(main: MainThreadMarker) -> Ran {
         each_path(main, no_new_chain_on)
     }
@@ -1439,10 +1448,58 @@ mod apple {
             "an image taken before a change of the opacity is presented",
         )?;
         let image = some(surface.acquire(), "an image")?;
+        let held = image.drawable_id();
+        drop(image);
+        must(surface.configure(&COPY_LAYER), "configure, opaque")?;
+        let image = some(surface.acquire(), "the image held")?;
+        check(
+            image.drawable_id() == held,
+            "an image held across a change of the opacity is given again",
+        )?;
+        check(
+            presenter.present(device, surface, image, None)? == Ok(()),
+            "the image held across a change of the opacity is presented",
+        )?;
+        let image = some(surface.acquire(), "an image")?;
         must(surface.configure(&WIDE_LAYER), "configure, another format")?;
         check(
             presenter.present(device, surface, image, None)? == Err(BridgeError::SurfaceImageStale),
             "an image taken before a change of the format is refused by the guard of the format",
+        )?;
+        let image = some(surface.acquire(), "an image of the format now")?;
+        must(
+            surface.configure(&COPY_LAYER),
+            "configure, the format before",
+        )?;
+        drop(image);
+        let image = some(surface.acquire(), "an image after the image unfit let go")?;
+        check(
+            presenter.present(device, surface, image, None)? == Ok(()),
+            "an image let go after a change of the format is never given again",
+        )?;
+        let compose = LayerDesc {
+            final_copy: FinalCopy::Compose,
+            ..COPY_LAYER
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let mut drawn = must(
+            create_surface(
+                device,
+                &handle_of(&parent),
+                &compose,
+                EXTENT,
+                TIMES,
+                one_reserve(device)?,
+                main,
+            ),
+            "the surface of the path compose",
+        )?;
+        let image = some(drawn.acquire(), "an image to draw")?;
+        must(drawn.configure(&COPY_LAYER), "configure, the path copy")?;
+        check(
+            presenter.present(device, &mut drawn, image, None)?
+                == Err(BridgeError::SurfaceImageStale),
+            "an image taken on the path compose is refused by the guard of the path",
         )?;
         Ok(Outcome::Passed)
     }

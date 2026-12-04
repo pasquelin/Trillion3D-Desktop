@@ -197,8 +197,8 @@ pub struct LayerDesc {
     pub images: Option<NonZeroU32>,
     /// Whether the layer waits for the display to show an image (`setDisplaySyncEnabled`): `true`,
     /// the layer's default, is the mode `Fifo`; `false` is the mode `Immediate`, under macOS only,
-    /// refused elsewhere (`gpu.invalid_description`). Set at the making and by `configure`, which
-    /// moves the surface to a new chain as for any change.
+    /// refused elsewhere (`gpu.invalid_description`). Set on the layer at the making and by
+    /// `configure`, without a new chain.
     pub display_sync: bool,
 }
 
@@ -1401,12 +1401,12 @@ impl BridgeSurface {
     /// in service. The ways back keep the size of the making; the images kept until their time are
     /// bounded by the number in service, the oldest past it let go without a time, `Estimated` and
     /// counted. No `configure` makes a new chain (the generation moves on at `recreate` only): an
-    /// image taken before stays of the chain, and one whose size or format is no longer the
-    /// layer's is refused at its presentation by the guard of the size and the format
-    /// (`gpu.surface.image_stale`), let go. A change of more than the number lets go the images
-    /// waiting (held, of the newest update, in the sink), of the layer as it was. A change of the
-    /// color space or of the range takes off the metadata of
-    /// extended range set before (P112): none stays on a space it does not describe. A color space
+    /// image taken before stays of the chain, and one whose size, format or path is no longer the
+    /// layer's is let go: refused at its presentation (`gpu.surface.image_stale`), or passed by
+    /// `acquire` when it comes back held. A change of the format or of the path lets go the images
+    /// waiting (held, of the newest update, in the sink), of the layer as it was; any other change
+    /// keeps them. A change of the color space or of the range takes off the metadata of extended
+    /// range set before (P112): none stays on a space it does not describe. A color space
     /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
     /// the metadata taken off go in one transaction of Core Animation, closed before the return:
     /// the compositor receives the new space and the absence of metadata together, from whatever
@@ -1429,6 +1429,9 @@ impl BridgeSurface {
             .map(|images| images.get() as usize)
             .filter(|&images| images != in_service);
         // Only a change of more than the number of images sets the rest of the layer again.
+        // A change of the format or of the path makes the images waiting unfit for the layer:
+        // they are let go; any other change keeps them.
+        let remade = desc.format != self.desc.format || desc.final_copy != self.desc.final_copy;
         let rest_changed = LayerDesc {
             images: self.desc.images,
             ..*desc
@@ -1462,7 +1465,7 @@ impl BridgeSurface {
         if let Some(images) = images {
             self.times.bound_kept(images, media_time);
         }
-        if rest_changed {
+        if remade {
             self.let_go_waiting();
         }
         Ok(())
@@ -1633,7 +1636,8 @@ impl BridgeSurface {
     }
 
     /// Takes an image to present (F21 `acquire`; P86, P150, P157, P181): an image held by the
-    /// surface first (acquired and not presented, of this chain); with a link, the image of the
+    /// surface first (acquired and not presented, of this chain, still fit for the layer: an
+    /// unfit one is let go); with a link, the image of the
     /// newest update `link_update` took, else the one waiting in the sink, never waiting; without
     /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
     /// taken, then gives none: the layer is made with `allowsNextDrawableTimeout` true ("if true,
@@ -1646,9 +1650,9 @@ impl BridgeSurface {
     /// reads nothing more.
     ///
     /// Cost: the reading of the images presented (`read_presented`) when it begins the turn, else
-    /// one test of a flag; one receive on the channel of
-    /// the held images; under the link, one more receive at most; without, one message and two
-    /// reads of the clock. No allocation.
+    /// one test of a flag; one receive on the channel of the held images, and for an image held,
+    /// one message for its texture and four for its fitness; under the link, one more receive at
+    /// most; without, one message and two reads of the clock. No allocation.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
             // Before `nextDrawable`: the images that have their time are let go first (P149), read
@@ -1656,8 +1660,10 @@ impl BridgeSurface {
             if self.turn.acquire_reads() {
                 self.read_presented();
             }
+            // An image held of a chain passed, or no longer fit for the layer (made before a
+            // `configure`, let go after it), is let go.
             while let Ok(held) = self.held.try_recv() {
-                if held.generation == self.generation {
+                if held.generation == self.generation && self.fits(&held.image.0.texture()) {
                     return Some(self.image(held.image, held.expected));
                 }
             }
@@ -1743,6 +1749,19 @@ impl BridgeSurface {
             past_time: false,
             estimate: None,
         }
+    }
+
+    /// Whether `texture`, of an image of its layer, is fit for the layer now (P84): the size of
+    /// the chain, the format of the layer, and its path (`framebufferOnly` on the path `compose`
+    /// alone, so that the copy of `copy` never writes a texture that refuses it). The one place
+    /// of this rule: an image unfit, made before a `configure` or a resize and given after it, is
+    /// let go at `acquire` when it comes back held, and at its presentation otherwise
+    /// (`gpu.surface.image_stale`). Four messages.
+    pub(crate) fn fits(&self, texture: &ProtocolObject<dyn MTLTexture>) -> bool {
+        texture.width() == self.extent.width as usize
+            && texture.height() == self.extent.height as usize
+            && texture.pixelFormat() == self.desc.format.native()
+            && texture.isFramebufferOnly() == (self.desc.final_copy == FinalCopy::Compose)
     }
 
     /// Whether `image` is of this surface and of its chain now (P87).
