@@ -1266,7 +1266,7 @@ impl GpuDevice {
             queue: queue.0,
             case,
             generation,
-            device: self.upload_ring().native().device(),
+            device: self.mark(),
         }
     }
 
@@ -1279,7 +1279,7 @@ impl GpuDevice {
     /// taken again (a ticket is read before `gpu.pools.max_per_queue` other deposits on its
     /// queue); `gpu.out_of_bounds` for a ticket outside the cases.
     pub fn background_state(&self, ticket: BackgroundTicket) -> Result<BackgroundState, GpuError> {
-        if ticket.device != self.upload_ring().native().device() {
+        if ticket.device != self.mark() {
             return Err(GpuError::WrongDevice {
                 object: "background ticket",
             });
@@ -1340,13 +1340,12 @@ impl GpuDevice {
 
     /// Drains what the node of an image deposited on `queue` before a submission that takes
     /// the token itself (the present of a surface, §3.20): one atomic load when nothing is
-    /// deposited. Kept for the tests until that submission is written.
+    /// deposited.
     ///
     /// # Errors
     ///
     /// `gpu.queue_busy` when the flag or the token is held while images are deposited: nothing
     /// submitted; the caller tries again as after a held token.
-    #[cfg(test)]
     pub(crate) fn drain_before_own(&self, queue: NativeQueue) -> Result<(), GpuError> {
         let Some(deposits) = self.background.queue(queue) else {
             return Ok(());
@@ -2677,13 +2676,19 @@ pub(crate) mod tests {
         let main = main_of(&device);
         let to = buffer(&device, 2);
         let tape = fill_tape(&device, to, 3);
-        let places = DeviceOptions::default().tapes.pools.max_per_queue;
-        // A hundred deposits under the held token, drained by rounds of the cases of ticket.
+        let options = DeviceOptions::default().tapes;
+        let places = options.pools.max_per_queue;
+        // At most the background reservoir deposited at once: each deposit holds a reserve.
+        let round = options
+            .background_reserves()
+            .unwrap_or_else(|error| panic!("the background reservoir: {error}"))
+            .get();
+        // A hundred deposits under the held token, drained by rounds within the reservoir.
         let hundred = || {
             let mut deposited = 0;
             while deposited < 100 {
                 reference(&device).hold_token(main, true);
-                for _ in 0..places.min(100 - deposited) {
+                for _ in 0..round.min(100 - deposited) {
                     let queued = background(&device, &[&tape]);
                     assert!(matches!(queued, BackgroundSubmit::Queued(_)));
                     deposited += 1;
@@ -2692,8 +2697,11 @@ pub(crate) mod tests {
                 device.drain_every_queue();
             }
         };
-        // Primed: each case of the reference taken once, its lock made.
-        hundred();
+        // Primed: each case of the reference taken once, its lock made; the cases taken in turn,
+        // as many hundreds as it takes to reach every one.
+        for _ in 0..=places.div_ceil(100) {
+            hundred();
+        }
         let counted = allocation_counter::measure(hundred);
         assert_eq!(
             counted.count_total, 0,

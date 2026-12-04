@@ -18,8 +18,10 @@ design = "docs/design/gpu.md"
 # t3dd_module through the definition of the module `gpu`; t3dd_alloc through the account of
 # the module that asks a resource; t3dd_tasks through the nodes of an image, which the graph of
 # the scheduler runs; t3dd_frame through the handle that wakes the conductor, which `arm_wake`
-# takes; t3dd_ecs through the world `module_device` reads the device of the module from.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs"]
+# takes; t3dd_ecs through the world `module_device` reads the device of the module from;
+# raw-window-handle through the window a surface owns, whose trait `SurfaceWindow` inherits its
+# two traits of handles.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs", "raw-window-handle"]
 
 [features]
 # The reference backend, named by `gpu.backend = reference`: it runs on the processor,
@@ -68,6 +70,9 @@ atomic_refcell = { workspace = true }
 # The PNG file `gpu.texture.export` writes, off the frame, in the job of the command; in no
 # public signature.
 png = { workspace = true }
+# The handles of a window and of its display, which the window a surface owns gives
+# (`SurfaceWindow`); read by a realization only during the calls the window is lent to.
+raw-window-handle = { workspace = true }
 
 # For the tests only: the count of the allocations of one thread, for the test that proves the
 # module switched off costs nothing; the allocator that counts every allocation of the process,
@@ -84,6 +89,10 @@ required-features = ["reference-backend"]
 
 [[test]]
 name = "image_no_allocation"
+required-features = ["reference-backend"]
+
+[[test]]
+name = "surface_no_allocation"
 required-features = ["reference-backend"]
 
 [lints]

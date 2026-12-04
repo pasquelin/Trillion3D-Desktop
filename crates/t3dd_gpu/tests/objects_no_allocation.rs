@@ -27,13 +27,14 @@ use t3dd_gpu::reference::{
 };
 use t3dd_gpu::{
     AdapterId, AdapterKind, ApiFamily, BatchList, BufferDesc, BufferUsage, CommandTape,
-    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, EncodeReport, FloorVerdict,
-    Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice, GpuError, GpuSystem,
-    HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure, MemoryReading,
-    NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, Placement, QueueRole,
-    RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc, ResourceState, SamplerDesc,
-    SlotRead, SubmitBackend, TextureDesc, TextureFormat, TextureUsage, TimelinePoint, TrimReport,
-    UploadBytes, ViewDesc, ViewResource, WaitOutcome,
+    CreateRequest, DeviceBackend, DeviceObject, DeviceOptions, DeviceSurfaceBackend, EncodeReport,
+    FinalPath, FloorVerdict, Footprint, GpuAdapterInfo, GpuBackend, GpuCapabilities, GpuDevice,
+    GpuError, GpuSystem, HandleTable, HeapDesc, KeptBatch, KeptStale, MemoryKind, MemoryPressure,
+    MemoryReading, NativeBatch, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend,
+    Placement, QueueRole, RangeBuffer, ReadRingId, RegionOutcome, Released, ResourceDesc,
+    ResourceState, SamplerDesc, SlotRead, SubmitBackend, SurfaceBackend, SurfaceDesc,
+    SurfaceMaking, SurfaceTarget, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
+    TrimReport, UploadBytes, ViewDesc, ViewResource, WaitOutcome,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -83,6 +84,22 @@ impl DeviceBackend for WrappedDevice {
     }
 }
 
+impl DeviceSurfaceBackend for WrappedDevice {
+    fn create_surface(
+        &self,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Box<dyn SurfaceBackend>, GpuError> {
+        self.0.create_surface(target, desc, path, making)
+    }
+
+    fn on_main_thread(&self) -> bool {
+        self.0.on_main_thread()
+    }
+}
+
 impl SubmitBackend for WrappedDevice {
     fn encode(
         &self,
@@ -126,6 +143,10 @@ impl SubmitBackend for WrappedDevice {
 
     fn cut_wait(&self) {
         self.0.cut_wait();
+    }
+
+    fn wake_wait(&self) {
+        self.0.wake_wait();
     }
 
     fn create_readback_ring(&self, slots: u32, slot_bytes: u64) -> Result<ReadRingId, GpuError> {
