@@ -285,9 +285,9 @@ fn a_heap_buffer_counts_its_bytes_from_birth_to_release_and_drop() -> Outcome {
         &policy(DirectMinBytes::Never, HugePages::Off, false),
     )?;
     assert!(!buffer.is_direct());
-    let bytes = (len * size_of::<u32>()) as u64;
+    let bytes = u64::try_from(len * size_of::<u32>())?;
     assert_eq!(tag_holds(account), (bytes, 1));
-    assert_eq!(buffer.release() as u64, bytes);
+    assert_eq!(u64::try_from(buffer.release())?, bytes);
     assert_eq!(tag_holds(account), (0, 1));
     drop(buffer);
     assert_eq!(tag_holds(account), (0, 0));

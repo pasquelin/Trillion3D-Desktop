@@ -485,7 +485,7 @@ fn a_flat_pool_is_one_block() -> Outcome {
     assert_eq!(account.stats().blocks, 1);
     assert_eq!(
         account.stats().reserved_bytes,
-        (64 * Pool::<u64>::slot_bytes()) as u64
+        u64::try_from(64 * Pool::<u64>::slot_bytes())?
     );
     assert_eq!(pool.capacity_slots(), 64);
     drop(pool);
@@ -668,7 +668,8 @@ fn the_tag_follows_a_block_taken_back_and_a_pool_dropped_with_blocks_given_back(
         account,
         limits(PoolLayout::Blocks, 16, 3, 3, PoolOverflow::GrowAndReport),
     )?;
-    let full_bytes = (3 * 16 * slot) as u64;
+    let block_bytes = u64::try_from(16 * slot)?;
+    let full_bytes = 3 * block_bytes;
     assert_eq!(account.stats().reserved_bytes, full_bytes);
     let handles = fill(&mut pool, 0..48)?;
     for handle in &handles[..32] {
@@ -676,12 +677,12 @@ fn the_tag_follows_a_block_taken_back_and_a_pool_dropped_with_blocks_given_back(
     }
     // Two blocks given back: each keeps a generation a slot.
     pool.release_free_blocks();
-    let generations_bytes = (16 * size_of::<u32>()) as u64;
-    let two_back = full_bytes - 2 * (16 * slot) as u64 + 2 * generations_bytes;
+    let generations_bytes = u64::try_from(16 * size_of::<u32>())?;
+    let two_back = full_bytes - 2 * block_bytes + 2 * generations_bytes;
     assert_eq!(account.stats().reserved_bytes, two_back);
     // One taken back: its slots again.
     pool.insert(99).map_err(|full| full.to_string())?;
-    let one_back = full_bytes - (16 * slot) as u64 + generations_bytes;
+    let one_back = full_bytes - block_bytes + generations_bytes;
     assert_eq!(account.stats().reserved_bytes, one_back);
     assert_eq!(account.stats().blocks, 3);
     // Dropped with a block given back: the tag is flat again.
