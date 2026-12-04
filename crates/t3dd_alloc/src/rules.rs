@@ -297,6 +297,9 @@ mod tests {
         let slots = pool_slots_per_block(4100, 4 * 16_384, 16);
         assert_eq!(slots, 16);
         assert_eq!(u64::from(slots) * 4100, 65_600);
+        // A block that does not divide by the slot takes one slot more, never one less:
+        // 65 536 bytes of 4 000-byte slots are 17 slots, so 32.
+        assert_eq!(pool_slots_per_block(4000, 64 * KIB, 16), 32);
         // A slot larger than the block: the minimum count.
         assert_eq!(pool_slots_per_block(1 << 20, 64 * KIB, 16), 16);
         // Never past what a 32-bit index names.

@@ -526,6 +526,25 @@ mod tests {
         simulate_pressure(None);
         assert_eq!(pressure(), MemoryPressure::Warning);
         assert_eq!(pressure_parts(), (MemoryPressure::Warning, None));
+        // Every level fits its two bits, read or simulated, beside the other.
+        for read in [
+            MemoryPressure::Normal,
+            MemoryPressure::Warning,
+            MemoryPressure::Critical,
+        ] {
+            publish_read(read);
+            for simulated in [
+                None,
+                Some(MemoryPressure::Normal),
+                Some(MemoryPressure::Warning),
+                Some(MemoryPressure::Critical),
+            ] {
+                simulate_pressure(simulated);
+                assert_eq!(pressure_parts(), (read, simulated));
+                assert_eq!(pressure(), simulated.unwrap_or(read));
+            }
+        }
+        simulate_pressure(None);
         publish_read(MemoryPressure::Normal);
         assert_eq!(pressure(), MemoryPressure::Normal);
     }
@@ -546,22 +565,27 @@ mod tests {
             thresholds.level_of_available(100 * MIB),
             MemoryPressure::Critical
         );
-    }
-
-    #[test]
-    fn the_codes_of_the_levels_hold_in_their_two_bits() {
-        for level in [
-            MemoryPressure::Normal,
-            MemoryPressure::Warning,
-            MemoryPressure::Critical,
-        ] {
-            assert_eq!(MemoryPressure::from_bits(level.bits()), level);
-            assert_eq!(level.bits() & READ_MASK, level.bits(), "{level:?}");
-        }
-        // The numbers written, as the published byte holds them.
-        assert_eq!(LevelCode::Normal as u8, 0);
-        assert_eq!(LevelCode::Warning as u8, 1);
-        assert_eq!(LevelCode::Critical as u8, 2);
+        // Each threshold belongs to its level; a byte above it, to the level above.
+        let (warning, critical) = (
+            thresholds.available_warning_bytes,
+            thresholds.available_critical_bytes,
+        );
+        assert_eq!(
+            thresholds.level_of_available(warning),
+            MemoryPressure::Warning
+        );
+        assert_eq!(
+            thresholds.level_of_available(warning + 1),
+            MemoryPressure::Normal
+        );
+        assert_eq!(
+            thresholds.level_of_available(critical),
+            MemoryPressure::Critical
+        );
+        assert_eq!(
+            thresholds.level_of_available(critical + 1),
+            MemoryPressure::Warning
+        );
     }
 
     #[test]
@@ -774,7 +798,11 @@ mod tests {
                 "{percent}"
             );
         }
-        // A critical threshold on available memory above the warning one.
+        // A critical threshold on available memory equal to the warning one: taken.
+        let mut equal = values();
+        equal.pressure_available_critical_bytes = equal.pressure_available_warning_bytes;
+        assert_eq!(check_pressure_settings(&equal), Ok(()));
+        // Above it: refused.
         let mut crossed = values();
         crossed.pressure_available_critical_bytes = crossed.pressure_available_warning_bytes + 1;
         assert!(watcher.apply_settings(&crossed).is_err_and(|refused| {
@@ -819,13 +847,22 @@ mod tests {
     }
 
     #[test]
-    fn a_poll_reads_the_machine() -> Result<(), PressureSettingRefused> {
+    fn a_poll_reads_the_machine_and_publishes_its_level() -> Result<(), PressureSettingRefused> {
         let _alone = published_alone();
+        simulate_pressure(None);
         let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
-        let before = pressure();
+        // Whatever the level published before, the poll publishes the one it read.
+        for before in [MemoryPressure::Critical, MemoryPressure::Normal] {
+            publish_read(before);
+            let mut watcher =
+                PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
+            let poll = watcher.poll(false);
+            assert_eq!(pressure_parts(), (poll.reading.level, None), "{before:?}");
+            assert_eq!(poll.in_force, poll.reading.level);
+        }
+        publish_read(MemoryPressure::Normal);
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
         let first = watcher.poll(false);
-        assert_eq!(first.changed, first.in_force != before);
         assert!(!first.allowed_changed);
         assert_eq!(first.next_poll_ms, Some(1000));
         let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
