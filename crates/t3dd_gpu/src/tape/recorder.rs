@@ -227,6 +227,20 @@ const COPY_BUFFER_WORDS: u32 = RANGE_WORDS + HandleWord::WORDS + WIDE_WORDS;
 /// stages, its accesses and whether it writes.
 const ACCESS_WORDS: u32 = 6;
 
+/// Hands `word` the words of `bytes` pushed to the shaders, each read little-endian: the full
+/// words as they are, then a last word short of bytes, if any, filled with zeros.
+fn pushed_words(bytes: &[u8], mut word: impl FnMut(u32)) {
+    let (full, rest) = bytes.as_chunks::<WORD_LEN>();
+    for &full in full {
+        word(u32::from_le_bytes(full));
+    }
+    if !rest.is_empty() {
+        let mut packed = [0_u8; WORD_LEN];
+        packed[..rest.len()].copy_from_slice(rest);
+        word(u32::from_le_bytes(packed));
+    }
+}
+
 /// The tape being written: its chunks, where it is, and what it counted.
 #[derive(Debug)]
 struct Writing<'d> {
@@ -512,11 +526,7 @@ impl<'d> PassRecorder<'d> {
         let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
-            for word in bytes.chunks(WORD_LEN) {
-                let mut packed = [0_u8; WORD_LEN];
-                packed[..word.len()].copy_from_slice(word);
-                sink.word(u32::from_le_bytes(packed));
-            }
+            pushed_words(bytes, |word| sink.word(word));
         });
         Ok(())
     }
@@ -1522,6 +1532,46 @@ mod tests {
             }
         });
         assert_eq!(counted.count_total, 0);
+    }
+
+    /// The words of pushed bytes packed one by one, each in a word of zeros: the reference the
+    /// packing by full words must match.
+    fn pushed_words_one_by_one(bytes: &[u8]) -> Vec<u32> {
+        bytes
+            .chunks(WORD_LEN)
+            .map(|word| {
+                let mut packed = [0_u8; WORD_LEN];
+                packed[..word.len()].copy_from_slice(word);
+                u32::from_le_bytes(packed)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pushed_words_are_those_packed_one_by_one() {
+        const LONGEST: usize = 17;
+        // Contents of all kinds: zeros, all ones, counting, and a mix of high and low bits.
+        let contents: [fn(usize) -> u8; 4] = [
+            |_| 0,
+            |_| u8::MAX,
+            |at| u8::try_from(at + 1).unwrap_or(0),
+            |at| u8::try_from((at * 37 + 11) % 256).unwrap_or(0),
+        ];
+        let mut tried = 0_u32;
+        for content in contents {
+            for length in 0..=LONGEST {
+                let bytes: Vec<u8> = (0..length).map(content).collect();
+                let mut packed = Vec::new();
+                pushed_words(&bytes, |word| packed.push(word));
+                assert_eq!(
+                    packed,
+                    pushed_words_one_by_one(&bytes),
+                    "the words of {bytes:?}"
+                );
+                tried += 1;
+            }
+        }
+        assert!(tried > 0);
     }
 
     #[test]
