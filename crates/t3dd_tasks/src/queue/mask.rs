@@ -106,14 +106,16 @@ impl ParticipantMask {
         mut visit: impl FnMut(usize) -> bool,
     ) {
         let count = self.words.len();
-        let first_word = (start / PER_WORD) % count;
+        let mut at = self.first_word(start);
         // The first word is walked in two parts: from `start` on, then, at a last step, the
         // bits before `start` — none when `start` begins a word, and the word is not read
         // again.
         let shift = start % PER_WORD;
         let steps = count + usize::from(shift != 0);
         for step in 0..steps {
-            let at = (first_word + step) % count;
+            if step > 0 {
+                at = self.next_word(at);
+            }
             let mut bits = self.words[at].load(Ordering::Acquire);
             match within {
                 Within::All => {}
@@ -192,9 +194,11 @@ impl ParticipantMask {
     /// Takes one participant out of the set, the first found from `start`; the one taken.
     #[inline]
     pub(crate) fn take_one(&self, start: usize) -> Option<usize> {
-        let count = self.words.len();
-        for step in 0..count {
-            let at = (start / PER_WORD + step) % count;
+        let mut at = self.first_word(start);
+        for step in 0..self.words.len() {
+            if step > 0 {
+                at = self.next_word(at);
+            }
             let word = &self.words[at];
             let mut bits = word.load(Ordering::SeqCst);
             while bits != 0 {
@@ -206,6 +210,25 @@ impl ParticipantMask {
             }
         }
         None
+    }
+
+    /// The word a walk from `start` begins with: the word of `start`, wrapped to the set. A
+    /// start within the set, the case of every walk of a steal, costs no division.
+    #[inline]
+    fn first_word(&self, start: usize) -> usize {
+        let at = start / PER_WORD;
+        if at < self.words.len() {
+            at
+        } else {
+            at % self.words.len()
+        }
+    }
+
+    /// The word after `at` in a walk, back to the first past the last: no division.
+    #[inline]
+    fn next_word(&self, at: usize) -> usize {
+        let next = at + 1;
+        if next == self.words.len() { 0 } else { next }
     }
 
     /// The word `at`, 0 past the end.
@@ -314,7 +337,7 @@ fn nth_bit(bits: u64, rank: u64) -> usize {
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{ParticipantMask, RandomStarts, Within, nth_bit};
+    use super::{PER_WORD, ParticipantMask, RandomStarts, Within, nth_bit};
 
     /// The bit of each rank is found, in a full word, a sparse one, and at both ends.
     #[test]
@@ -400,6 +423,91 @@ mod tests {
         }
         assert!(!mask.random_starts(129, find, draw).is_none());
         assert_eq!(lookups.get(), 1);
+    }
+
+    /// The walk as it was written with a division per word: the reference of the order.
+    fn walk_by_division(mask: &ParticipantMask, start: usize, except: usize) -> Vec<usize> {
+        let count = mask.words.len();
+        let first_word = (start / PER_WORD) % count;
+        let shift = start % PER_WORD;
+        let mut seen = Vec::new();
+        for step in 0..count + usize::from(shift != 0) {
+            let at = (first_word + step) % count;
+            let mut bits = mask.word(at);
+            if step == 0 {
+                bits &= u64::MAX << shift;
+            } else if step == count {
+                bits &= !(u64::MAX << shift);
+            }
+            while bits != 0 {
+                let participant = at * PER_WORD + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if participant != except {
+                    seen.push(participant);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The takes as they were written with a division per word: the reference of the order.
+    fn take_by_division(mask: &ParticipantMask, start: usize) -> Option<usize> {
+        let count = mask.words.len();
+        (0..count).find_map(|step| {
+            let at = (start / PER_WORD + step) % count;
+            let bits = mask.word(at);
+            (bits != 0).then(|| {
+                mask.remove(
+                    at * PER_WORD + bits.trailing_zeros() as usize,
+                    Ordering::SeqCst,
+                );
+                at * PER_WORD + bits.trailing_zeros() as usize
+            })
+        })
+    }
+
+    /// The walks without a division visit the bits in exactly the order of the walks with
+    /// one, from every start, inside the set and past it, for a set of one word and of three.
+    #[test]
+    fn the_walks_keep_their_order_without_a_division() {
+        let cases: [(usize, &[usize]); 3] = [
+            (40, &[0, 5, 39]),
+            (130, &[1, 63, 64, 100, 129]),
+            (192, &[0, 130, 191]),
+        ];
+        for (participants, set) in cases {
+            let fill = |mask: &ParticipantMask| {
+                for &place in set {
+                    mask.insert(place, Ordering::SeqCst);
+                }
+            };
+            let mask = ParticipantMask::new(participants);
+            fill(&mask);
+            let span = 3 * mask.words.len() * PER_WORD;
+            for start in 0..span {
+                for except in [usize::MAX, set[0], set[set.len() - 1]] {
+                    let mut seen = Vec::new();
+                    mask.each_from(start, except, Within::All, |participant| {
+                        seen.push(participant);
+                        true
+                    });
+                    assert_eq!(seen, walk_by_division(&mask, start, except), "from {start}");
+                }
+                let (taken, reference) = (
+                    ParticipantMask::new(participants),
+                    ParticipantMask::new(participants),
+                );
+                fill(&taken);
+                fill(&reference);
+                loop {
+                    let one = taken.take_one(start);
+                    assert_eq!(one, take_by_division(&reference, start), "from {start}");
+                    if one.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     #[test]
