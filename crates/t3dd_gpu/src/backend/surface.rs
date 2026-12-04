@@ -578,8 +578,9 @@ pub trait SurfaceBackend: Send {
     ///
     /// On `copy`: `gpu.usage_mismatch` for an output without the use of a source of copies, of
     /// another format or another count of samples, `gpu.out_of_bounds` for another size, the
-    /// image held. `gpu.surface.image_stale` for an image whose size or format are no longer
-    /// those of the chain, let go; `gpu.stale_handle` for an image of a chain passed, retired.
+    /// image held. `gpu.surface.image_stale` for an image whose size, format or path are no
+    /// longer those of the chain, let go; `gpu.stale_handle` for an image of a chain passed,
+    /// retired.
     fn present(
         &mut self,
         lent: &SurfaceTarget,

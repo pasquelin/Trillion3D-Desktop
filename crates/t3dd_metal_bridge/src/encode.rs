@@ -1485,12 +1485,12 @@ impl BatchNative {
                 // `copy`), read on the texture itself, whatever path the layer had when the image
                 // was taken; it has the size and the format of the chain, read on it too, and the
                 // source has them, one sample (all checked by `present`, `BridgeSurface::fits`);
-                // P87 — the drawable is of this surface and of its chain now (checked); P68 — the source is
-                // a live slot of this device read in the open guard, the drawable held by the
-                // batch until the GPU reached its value. P139 — the order with the other commands
-                // on the output image is given by the cuts of the caller, which the boundary
-                // writes (see `impl BatchNative`): without one, a wrong image, never an access
-                // outside the two images.
+                // P87 — the drawable is of this surface and of its chain now (checked); P68 — the
+                // source is a live slot of this device read in the open guard, the drawable held
+                // by the batch until the GPU reached its value. P139 — the order with the other
+                // commands on the output image is given by the cuts of the caller, which the
+                // boundary writes (see `impl BatchNative`): without one, a wrong image, never an
+                // access outside the two images.
                 unsafe { encoder.copyFromTexture_toTexture(source, destination) };
             }
             CopyEncoder::Metal3(encoder) => {
@@ -1878,9 +1878,10 @@ impl NativeBatch {
     /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
     /// its chain now (`gpu.stale_handle`); its texture of the size, the format and the path of
     /// the layer (`BridgeSurface::fits`), else the image is let go, never held
-    /// (`gpu.surface.image_stale`: made before a change of the layer, delivered after it); an output given on the path `copy` and none on the path
-    /// `compose`, the other way refused (`gpu.invalid_description`); the surface on the path `copy`
-    /// (the path `compose`, without an output, is not yet written: `gpu.path_blocked`); the output
+    /// (`gpu.surface.image_stale`: made before a change of the layer, delivered after it); an
+    /// output given on the path `copy` and none on the path `compose`, the other way refused
+    /// (`gpu.invalid_description`); the surface on the path `copy` (the path `compose`, without
+    /// an output, is not yet written: `gpu.path_blocked`); the output
     /// a live texture of this device with the use of copy source, the format of the layer
     /// (`gpu.usage_mismatch`) and the size of the image (`gpu.out_of_bounds`); one image per batch
     /// (`gpu.invalid_description`). A time `at` is
@@ -1898,11 +1899,11 @@ impl NativeBatch {
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
     ///
-    /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and
-    /// its format); with a time, two atomic operations; the copy (one message, and one more if no
-    /// pass of copy is open); for a surface set to estimate, one message for the identity of the
-    /// drawable, and one push at the submission; at the submission, one message under Metal 3,
-    /// three under Metal 4. No allocation.
+    /// Cost: one read of the table; five messages (the texture of the drawable, its two sides,
+    /// its format and its path); with a time, two atomic operations; the copy (one message, and
+    /// one more if no pass of copy is open); for a surface set to estimate, one message for the
+    /// identity of the drawable, and one push at the submission; at the submission, one message
+    /// under Metal 3, three under Metal 4. No allocation.
     pub fn present(
         &mut self,
         device: &BridgeDevice,

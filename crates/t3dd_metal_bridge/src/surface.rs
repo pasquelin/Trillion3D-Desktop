@@ -1429,13 +1429,13 @@ impl BridgeSurface {
             .map(|images| images.get() as usize)
             .filter(|&images| images != in_service);
         // Only a change of more than the number of images sets the rest of the layer again.
-        // A change of the format or of the path makes the images waiting unfit for the layer:
-        // they are let go; any other change keeps them.
-        let remade = desc.format != self.desc.format || desc.final_copy != self.desc.final_copy;
         let rest_changed = LayerDesc {
             images: self.desc.images,
             ..*desc
         } != self.desc;
+        // A change of the format or of the path makes the images waiting unfit for the layer:
+        // they are let go; any other change keeps them.
+        let remade = desc.format != self.desc.format || desc.final_copy != self.desc.final_copy;
         if rest_changed || images.is_some() {
             let layer = &self.layer.0;
             // Metadata of extended range describe one space: none stays on another (P112).
@@ -1637,22 +1637,22 @@ impl BridgeSurface {
 
     /// Takes an image to present (F21 `acquire`; P86, P150, P157, P181): an image held by the
     /// surface first (acquired and not presented, of this chain, still fit for the layer: an
-    /// unfit one is let go); with a link, the image of the
-    /// newest update `link_update` took, else the one waiting in the sink, never waiting; without
-    /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
-    /// taken, then gives none: the layer is made with `allowsNextDrawableTimeout` true ("if true,
-    /// `nextDrawable()` returns nil if it can't provide a drawable in one second; if false, it
-    /// waits indefinitely", page read), and no other bound can be given to
-    /// it, so the delay of `t3dd_gpu` is not taken under Metal. The wait is measured by two reads
-    /// of the clock of Core Animation, and an image not given in the bound is counted
-    /// (`acquire_expired`). `None` is counted. In a pool of its own. Without a `link_update` since
-    /// the last `acquire`, it begins a turn and reads the images presented first; after one, it
-    /// reads nothing more.
+    /// unfit one is let go); with a link, the image of the newest update `link_update` took, else
+    /// the one waiting in the sink, never waiting, its fitness checked at its presentation only
+    /// (`gpu.surface.image_stale`); without a link, `nextDrawable` of the layer, which waits at
+    /// most a second when every image is taken, then gives none: the layer is made with
+    /// `allowsNextDrawableTimeout` true ("if true, `nextDrawable()` returns nil if it can't
+    /// provide a drawable in one second; if false, it waits indefinitely", page read), and no
+    /// other bound can be given to it, so the delay of `t3dd_gpu` is not taken under Metal. The
+    /// wait is measured by two reads of the clock of Core Animation, and an image not given in the
+    /// bound is counted (`acquire_expired`). `None` is counted. In a pool of its own. Without a
+    /// `link_update` since the last `acquire`, it begins a turn and reads the images presented
+    /// first; after one, it reads nothing more.
     ///
     /// Cost: the reading of the images presented (`read_presented`) when it begins the turn, else
     /// one test of a flag; one receive on the channel of the held images, and for an image held,
-    /// one message for its texture and four for its fitness; under the link, one more receive at
-    /// most; without, one message and two reads of the clock. No allocation.
+    /// one message for its texture and up to four for its fitness; under the link, one more
+    /// receive at most; without, one message and two reads of the clock. No allocation.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
             // Before `nextDrawable`: the images that have their time are let go first (P149), read
@@ -1752,16 +1752,17 @@ impl BridgeSurface {
     }
 
     /// Whether `texture`, of an image of its layer, is fit for the layer now (P84): the size of
-    /// the chain, the format of the layer, and its path (`framebufferOnly` on the path `compose`
-    /// alone, so that the copy of `copy` never writes a texture that refuses it). The one place
-    /// of this rule: an image unfit, made before a `configure` or a resize and given after it, is
-    /// let go at `acquire` when it comes back held, and at its presentation otherwise
-    /// (`gpu.surface.image_stale`). Four messages.
+    /// the chain, the format of the layer, and its path: on the path `copy`, a texture that is not
+    /// `framebufferOnly`, so that the copy never writes a texture that refuses it; on the path
+    /// `compose`, either kind, a render target taking both. The one place of this rule: an image
+    /// unfit, made before a `configure` or a resize and given after it, is let go at `acquire`
+    /// when it comes back held, and at its presentation otherwise (`gpu.surface.image_stale`).
+    /// Three messages, four on the path `copy`.
     pub(crate) fn fits(&self, texture: &ProtocolObject<dyn MTLTexture>) -> bool {
         texture.width() == self.extent.width as usize
             && texture.height() == self.extent.height as usize
             && texture.pixelFormat() == self.desc.format.native()
-            && texture.isFramebufferOnly() == (self.desc.final_copy == FinalCopy::Compose)
+            && (self.desc.final_copy == FinalCopy::Compose || !texture.isFramebufferOnly())
     }
 
     /// Whether `image` is of this surface and of its chain now (P87).

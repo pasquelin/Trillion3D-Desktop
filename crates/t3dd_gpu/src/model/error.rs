@@ -583,7 +583,7 @@ pub enum GpuError {
         /// The refusal of `compose`, when it was tried.
         compose: Option<ErrorCode>,
     },
-    /// `gpu.surface.image_stale`: an image whose size or format no longer match its chain.
+    /// `gpu.surface.image_stale`: an image whose size, format or path no longer match its chain.
     SurfaceImageStale,
     /// `gpu.surface.target_time_with_link`: a target time under a live display link.
     SurfaceTargetTimeWithLink,

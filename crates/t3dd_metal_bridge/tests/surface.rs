@@ -531,6 +531,32 @@ mod apple {
         }))
     }
 
+    /// A parent view of `device` and a surface on it made with [`COPY_LAYER`] on the path
+    /// `compose`; the view is kept as long as the surface.
+    fn compose_surface(
+        main: MainThreadMarker,
+        device: &BridgeDevice,
+    ) -> Result<(Retained<NSView>, BridgeSurface), String> {
+        let compose = LayerDesc {
+            final_copy: FinalCopy::Compose,
+            ..COPY_LAYER
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let drawn = must(
+            create_surface(
+                device,
+                &handle_of(&parent),
+                &compose,
+                EXTENT,
+                TIMES,
+                one_reserve(device)?,
+                main,
+            ),
+            "the surface of the path compose",
+        )?;
+        Ok((parent, drawn))
+    }
+
     /// Runs the main run loop until `done`, at most `FAULT_DELAY`.
     fn run_until(mut done: impl FnMut() -> bool, what: &str) -> Result<(), String> {
         let start = Instant::now();
@@ -1423,7 +1449,8 @@ mod apple {
     /// - an image taken, then a `configure` that changes the format, then the image let go
     ///   unpresented: the next acquisition passes it, and gives an image that is presented;
     /// - on a layer of the path `compose`, an image taken, then a `configure` to the path `copy`:
-    ///   the image, `framebufferOnly`, is refused by the same guard, never copied into.
+    ///   the image, `framebufferOnly`, which the path `copy` cannot write, is refused by the same
+    ///   guard, never copied into (the path `compose` takes an image of either kind).
     ///
     /// On each path.
     fn configure_makes_no_new_chain(main: MainThreadMarker) -> Ran {
@@ -1477,23 +1504,7 @@ mod apple {
             presenter.present(device, surface, image, None)? == Ok(()),
             "an image let go after a change of the format is never given again",
         )?;
-        let compose = LayerDesc {
-            final_copy: FinalCopy::Compose,
-            ..COPY_LAYER
-        };
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let mut drawn = must(
-            create_surface(
-                device,
-                &handle_of(&parent),
-                &compose,
-                EXTENT,
-                TIMES,
-                one_reserve(device)?,
-                main,
-            ),
-            "the surface of the path compose",
-        )?;
+        let (_parent, mut drawn) = compose_surface(main, device)?;
         let image = some(drawn.acquire(), "an image to draw")?;
         must(drawn.configure(&COPY_LAYER), "configure, the path copy")?;
         check(
@@ -1567,23 +1578,7 @@ mod apple {
             presenter.present(device, surface, image, None)?,
             "a copy with its output",
         )?;
-        let compose = LayerDesc {
-            final_copy: FinalCopy::Compose,
-            ..COPY_LAYER
-        };
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let mut drawn = must(
-            create_surface(
-                device,
-                &handle_of(&parent),
-                &compose,
-                EXTENT,
-                TIMES,
-                one_reserve(device)?,
-                main,
-            ),
-            "the surface of the path compose",
-        )?;
+        let (_parent, mut drawn) = compose_surface(main, device)?;
         // Let go unpresented: held, and taken again first.
         let first = some(drawn.acquire(), "an image to draw")?.drawable_id();
         for (output, code) in [
