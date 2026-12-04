@@ -628,7 +628,7 @@ mod tests {
         let old: Vec<u8> = (0..LONGEST + OFFSETS)
             .map(|at| u8::try_from(at % 251).unwrap_or(0).wrapping_mul(7))
             .collect();
-        let mut tried = 0_u32;
+        let mut tried = 0_usize;
         for offset in 0..OFFSETS {
             for length in 0..=LONGEST {
                 let old = &old[offset..offset + length];
@@ -662,7 +662,10 @@ mod tests {
                 check(&new);
             }
         }
-        assert!(tried > 0);
+        // Per offset and length n: nothing changed, all changed, n single bytes and
+        // n × (n − 1) ÷ 2 pairs, so 2 + n × (n + 1) ÷ 2 cases; summed over n from 0 to LONGEST.
+        let per_offset = 2 * (LONGEST + 1) + LONGEST * (LONGEST + 1) * (LONGEST + 2) / 6;
+        assert_eq!(tried, OFFSETS * per_offset);
     }
 
     #[test]

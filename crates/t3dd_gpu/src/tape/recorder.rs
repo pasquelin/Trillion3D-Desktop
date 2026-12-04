@@ -1557,7 +1557,7 @@ mod tests {
             |at| u8::try_from(at + 1).unwrap_or(0),
             |at| u8::try_from((at * 37 + 11) % 256).unwrap_or(0),
         ];
-        let mut tried = 0_u32;
+        let mut tried = 0_usize;
         for content in contents {
             for length in 0..=LONGEST {
                 let bytes: Vec<u8> = (0..length).map(content).collect();
@@ -1571,7 +1571,8 @@ mod tests {
                 tried += 1;
             }
         }
-        assert!(tried > 0);
+        // Every content at every length from 0 to LONGEST.
+        assert_eq!(tried, contents.len() * (LONGEST + 1));
     }
 
     #[test]
