@@ -195,8 +195,8 @@ pub struct LayerDesc {
     pub images: Option<NonZeroU32>,
     /// Whether the layer waits for the display to show an image (`setDisplaySyncEnabled`): `true`,
     /// the layer's default, is the mode `Fifo`; `false` is the mode `Immediate`, under macOS only,
-    /// refused elsewhere (`gpu.invalid_description`). Set at the making and by `configure`,
-    /// without making the chain again.
+    /// refused elsewhere (`gpu.invalid_description`). Set at the making and by `configure`, which
+    /// moves the surface to a new chain as for any change.
     pub display_sync: bool,
 }
 

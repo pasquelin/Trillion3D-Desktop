@@ -13,8 +13,9 @@
 //! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
 //!   reservoirs.
 //! - Each reservoir is an `ArrayQueue` of `crossbeam-queue`, reserved at the opening of the device
-//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`); the way back
-//!   holds the sum of the bounds. A pool taken from a reservoir and let go (a thread that dies
+//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`), the background
+//!   one with the places of the reserves of presentation besides; the way back holds the sum of the
+//!   bounds and of those places, times the queues. A pool taken from a reservoir and let go (a thread that dies
 //!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
 //!   is free, and grows a reservoir by its refusals since the last service point, up to its
 //!   bound, off the image; a growth refused (a queue at `gpu.pools.max_per_queue`, under Metal 4)
@@ -153,7 +154,7 @@ pub(crate) struct PoolHome {
     /// The pools replaced or let go, until the service point puts them back, free.
     returning: ArrayQueue<(CommandPool, Origin)>,
     /// The count of the reserves of presentation of each family, shared with every surface that
-    /// holds reserves (by its [`ReserveLease`]), never with the reservoirs.
+    /// holds reserves (by its [`ReserveLease`]); a lease never holds this home nor its reservoirs.
     reserves: Arc<ReserveBook>,
     spare_start: usize,
     background_start: usize,
@@ -353,8 +354,9 @@ fn join(alive: u32, to_withdraw: u32) -> u64 {
 /// The count of the reserves of presentation of a device, per family, at the rank of its queue:
 /// one atomic word each, its high half the reserves made and not yet withdrawn (`alive`, those
 /// waiting to be withdrawn included), its low half those that ended surfaces leave to withdraw
-/// (`to_withdraw`, never more than `alive`). Both change together, by one `try_update`, so that
-/// no reader ever sees one without the other. Shared by the reservoirs and the leases of the
+/// (`to_withdraw`, never more than `alive` while every push of [`MadeReserves::publish`] is kept,
+/// which the places make sure of). Both change together, by one `try_update`, so that no reader
+/// ever sees one without the other. Held by the home of the reservoirs and by the leases of the
 /// surfaces; it holds no pool.
 #[derive(Debug)]
 pub(crate) struct ReserveBook {
@@ -418,7 +420,8 @@ impl ReserveBook {
     }
 
     /// `count` reserves of an ended surface left to withdraw on `queue`: one atomic addition to the
-    /// low half, which never carries, since it never passes `alive`.
+    /// low half, which never carries: it stays below `alive` but for a push refused at the making,
+    /// which the places make impossible, and far below the high half in any case.
     fn leave(&self, queue: usize, count: u32) {
         if let Some(word) = self.word(queue) {
             word.fetch_add(u64::from(count), Ordering::Relaxed);

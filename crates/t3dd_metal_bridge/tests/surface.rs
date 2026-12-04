@@ -1332,7 +1332,7 @@ mod apple {
 
     /// `display_sync_off_is_immediate_on_macos` (F21): a surface made with the synchronisation
     /// with the display off has a layer that does not wait for the display (the mode `Immediate`);
-    /// `configure` turns it on (the mode `Fifo`), then off again, without making the chain again.
+    /// `configure` turns it on (the mode `Fifo`), then off again.
     /// Each way is set, so the test fails whatever the default of the class is. On each path.
     fn display_sync_off_is_immediate_on_macos(main: MainThreadMarker) -> Ran {
         each_path(main, display_sync_on)
