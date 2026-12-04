@@ -663,12 +663,7 @@ mod tests {
     /// line of the surface, at 1 and 2 pixels a point.
     #[test]
     fn a_click_on_a_line_of_a_menu_or_a_submenu_falls_on_that_line_past_the_margin_of_the_shadow() {
-        let recent = ["Other".to_owned()];
-        let (lines, count) = crate::shell::project_lines(
-            crate::labels::Language::French,
-            ("sample-project", &recent),
-        );
-        let lines = &lines[..count];
+        let lines = &crate::shell::project_lines(crate::labels::Language::French, "sample-project");
         for scale in [1.0, 2.0] {
             let look = crate::widgets::Look::chart(scale);
             let mut menu = crate::widgets::Menu::default();

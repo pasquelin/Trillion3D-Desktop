@@ -541,9 +541,6 @@ pub(crate) struct Inputs {
     pub(crate) folders: widgets::ScrolledTree,
     pub(crate) files_list: widgets::ScrolledTree,
     pub(crate) collections: Vec<String>,
-    /// The folders chosen in the system's box, the last first: the recent projects of the
-    /// chooser (the engine opens no other project yet).
-    pub(crate) recent_projects: Vec<String>,
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
     /// The flyouts of the faces of the status bar, by their places.
@@ -692,7 +689,6 @@ impl Inputs {
             folders: widgets::ScrolledTree::default(),
             files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
-            recent_projects: Vec::new(),
             documents: crate::documents::Documents::new(),
             status: [widgets::StatusFlyout::default(); 2],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),

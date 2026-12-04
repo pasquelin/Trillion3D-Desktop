@@ -649,9 +649,9 @@ mod tests {
             "Importer un projet (.zip)… (grey)",
             "—",
             "Enregistrer (grey) [Meta+KeyS]",
-            "Enregistrer la scène sous… [Shift+Meta+KeyS]",
+            "Enregistrer la scène sous… (grey) [Shift+Meta+KeyS]",
             "—",
-            "Importer des fichiers… [Meta+KeyI]",
+            "Importer des fichiers… (grey) [Meta+KeyI]",
             "—",
             "Réglages [Meta+Comma]",
             "Fermer le projet (grey)",
@@ -1243,8 +1243,6 @@ mod tests {
     fn a_row_clicked_names_its_row_again() {
         for row in [
             Row::Shortcuts,
-            Row::Import,
-            Row::SaveAs,
             Row::Act(crate::command::Action::Undo),
             Row::Panel(crate::session::PanelId::History),
         ] {

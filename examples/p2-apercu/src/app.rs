@@ -358,26 +358,13 @@ enum Open {
     Test,
 }
 
-/// What a box of files of the system is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileAsk {
-    /// A folder to open as a project.
-    Project,
-    /// Files to import.
-    Import,
-    /// Where to save the scene.
-    SaveAs,
-    /// The file of a field of a file (its « Parcourir… »).
-    Asset,
-}
-
-/// A box of files of the system, open, and what it was asked for.
+/// A box of files of the system open, for the file of a field of a file (its « Parcourir… »).
 #[derive(Debug)]
 enum Picking {
     /// The system's box, whose answer comes later.
-    Box(Pending<Option<Vec<std::path::PathBuf>>>, FileAsk),
+    Box(Pending<Option<Vec<std::path::PathBuf>>>),
     /// While the self-test runs, which answers it itself.
-    Test(FileAsk),
+    Test,
 }
 
 /// A drag under way.
@@ -677,8 +664,8 @@ struct Running {
     asked: Option<(Question, Asker)>,
     question: Option<Open>,
     asker: Asker,
-    /// The box of files of the system asked, and the box open.
-    file_asked: Option<FileAsk>,
+    /// Whether the box of files of the system is asked, and the box open.
+    file_asked: bool,
     picking: Option<Picking>,
     /// The entity whose colour a field of the details changes as it goes, and its colour before,
     /// while it does.
@@ -1878,15 +1865,8 @@ impl Running {
                 return Some((Owner::Status(place), surface, false));
             }
         }
-        let (lines, count) = shell::project_lines(
-            self.language,
-            (&self.project.name, &self.inputs.recent_projects),
-        );
-        if let Some(surface) = self
-            .inputs
-            .project_menu
-            .surface(list, setup, &lines[..count])
-        {
+        let lines = shell::project_lines(self.language, &self.project.name);
+        if let Some(surface) = self.inputs.project_menu.surface(list, setup, &lines) {
             return Some((Owner::Project, surface, false));
         }
         if self.inputs.scene_menu.is_open() {
@@ -2053,7 +2033,7 @@ impl Running {
                 }
             }
             // « Parcourir… »: the system's box of files.
-            widgets::AssetIntent::Browse => self.file_asked = Some(FileAsk::Asset),
+            widgets::AssetIntent::Browse => self.file_asked = true,
             _ => {}
         }
     }
@@ -2357,16 +2337,13 @@ impl Running {
                 self.play_tools(ask);
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 let look = self.inputs.look;
                 let at = (level, event);
-                let intent =
-                    self.inputs
-                        .project_menu
-                        .event_surface(at, &look, &lines[..count], size);
+                let intent = self
+                    .inputs
+                    .project_menu
+                    .event_surface(at, &look, &lines, size);
                 self.take_project(intent);
             }
             Some(Owner::SceneMenu) => {
@@ -2523,13 +2500,10 @@ impl Running {
                 self.tools.surface_cursor(bar, (level, &look), state, at)
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 self.inputs
                     .project_menu
-                    .surface_cursor((level, &look), &lines[..count], at)
+                    .surface_cursor((level, &look), &lines, at)
             }
             Some(Owner::SceneMenu) => {
                 let lines = self.scene_lines();
@@ -2650,16 +2624,12 @@ impl Running {
                 )
             }
             Some(Owner::Project) => {
-                let (lines, count) = shell::project_lines(
-                    self.language,
-                    (&self.project.name, &self.inputs.recent_projects),
-                );
+                let lines = shell::project_lines(self.language, &self.project.name);
                 let menu = &self.inputs.project_menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
-                        let lines = &lines[..count];
-                        menu.draw_surface((level, canvas), setup, lines, size);
+                        menu.draw_surface((level, canvas), setup, &lines, size);
                     },
                 )
             }
@@ -2850,14 +2820,11 @@ impl Running {
     /// goes back at the release when no menu was asked, so that the keys of the editor play again
     /// (a menu the pointer opened in passing takes none).
     fn give_project(&mut self, event: widgets::Event<'_>, rect: widgets::Rect) -> bool {
-        let (lines, count) = shell::project_lines(
-            self.language,
-            (&self.project.name, &self.inputs.recent_projects),
-        );
+        let lines = shell::project_lines(self.language, &self.project.name);
         let grace = self.inputs.look.menu_grace;
         let menu = &mut self.inputs.project_menu;
         let (was_asked, before) = (menu.asked(), *menu);
-        let intent = menu.event_hover(event, rect, &lines[..count], grace);
+        let intent = menu.event_hover(event, rect, &lines, grace);
         let (asked, changed) = (menu.asked(), *menu != before);
         // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
         // nothing.
@@ -2870,15 +2837,12 @@ impl Running {
         was_asked || asked || event.is_pointer()
     }
 
-    /// What the menu of the chooser of the project meant: a line chosen plays its command, or
-    /// asks the system's box to choose a folder.
+    /// What the menu of the chooser of the project meant: a line chosen plays its command.
     fn take_project(&mut self, intent: Intent) {
-        if let Intent::Chosen(line) = intent {
-            match shell::project_ask(line, self.inputs.recent_projects.len()) {
-                Some(shell::ProjectAsk::Play(action)) => self.call(action, Source::Menu),
-                Some(shell::ProjectAsk::Folder) => self.file_asked = Some(FileAsk::Project),
-                None => {}
-            }
+        if let Intent::Chosen(line) = intent
+            && let Some(action) = shell::project_action(line)
+        {
+            self.call(action, Source::Menu);
         }
         self.layer_stale = true;
         self.woken = true;
@@ -3021,27 +2985,21 @@ impl Running {
     /// is shown from, never waited for. While the self-test runs (`testing`), none is shown: the
     /// test answers it.
     fn follow_files(&mut self, testing: bool) {
-        let Some(ask) = self.file_asked.take() else {
+        if !std::mem::take(&mut self.file_asked) {
             return;
-        };
-        let (kind, title) = match ask {
-            FileAsk::Project => (asks::FileBox::Folder, Label::OpenProject),
-            FileAsk::Import => (asks::FileBox::Files, Label::ImportFiles),
-            FileAsk::SaveAs => (asks::FileBox::Save, Label::SaveSceneAs),
-            FileAsk::Asset => (asks::FileBox::Files, Label::BrowseFile),
-        };
-        let words = (title.text(self.language), panels::SCENE_NAME);
+        }
         self.picking = Some(if testing {
-            Picking::Test(ask)
+            Picking::Test
         } else {
-            Picking::Box(asks::files(kind, &self.window, words), ask)
+            let title = Label::BrowseFile.text(self.language);
+            Picking::Box(asks::files(&self.window, title))
         });
     }
 
     /// Reads the paths the box of files of the system answered, if it did.
     fn read_files(&mut self) {
         let answer = match self.picking.as_mut() {
-            Some(Picking::Box(pending, _)) => pending.answer(),
+            Some(Picking::Box(pending)) => pending.answer(),
             _ => None,
         };
         if let Some(chosen) = answer {
@@ -3049,45 +3007,24 @@ impl Running {
         }
     }
 
-    /// The paths chosen in the box of files open (none: it was cancelled). A folder: the engine
-    /// opens no project yet, so it joins the recent projects of the chooser, the last first.
-    /// Files to import, a place to save: the engine does neither yet, and the log says so.
+    /// The paths chosen in the box of files open (none: it was cancelled): the engine reads no
+    /// file of a field yet, and the log says so.
     fn take_files(&mut self, chosen: Option<Vec<std::path::PathBuf>>) {
-        let ask = match self.picking.take() {
-            Some(Picking::Box(_, ask) | Picking::Test(ask)) => ask,
-            None => return,
-        };
+        if self.picking.take().is_none() {
+            return;
+        }
         self.woken = true;
         let Some(chosen) = chosen.filter(|paths| !paths.is_empty()) else {
             return;
         };
-        let (what, topic) = match ask {
-            FileAsk::Project => {
-                let Some(name) = chosen
-                    .first()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                else {
-                    return;
-                };
-                let recent = &mut self.inputs.recent_projects;
-                recent.retain(|known| *known != name);
-                recent.insert(0, name);
-                recent.truncate(shell::RECENT_MOST);
-                return;
-            }
-            FileAsk::Import => (Label::ImportFiles, LogTopic::Import),
-            FileAsk::SaveAs => (Label::SaveSceneAs, LogTopic::Document),
-            FileAsk::Asset => (Label::BrowseFile, LogTopic::Library),
-        };
         let count = chosen.len().to_string();
         self.log.noted(
             [
-                what.text(self.language),
+                Label::BrowseFile.text(self.language),
                 &count,
                 Label::NotYet.text(self.language),
             ],
-            (LogLevel::Error, topic),
+            (LogLevel::Error, LogTopic::Library),
         );
     }
 
@@ -3794,16 +3731,11 @@ impl Running {
                 None => self.config_page = Some(PageId::Shortcuts),
             }
         }
-        match row {
-            Some(shell::Row::Import) => self.file_asked = Some(FileAsk::Import),
-            Some(shell::Row::SaveAs) => self.file_asked = Some(FileAsk::SaveAs),
-            // A panel in a window of its own: its row brings that window to the front.
-            Some(shell::Row::Panel(panel)) => {
-                if let Some(detached) = self.detached.iter().find(|one| one.panel == panel) {
-                    bring_front(&detached.pane.window, self.quiet);
-                }
-            }
-            _ => {}
+        // A panel in a window of its own: its row brings that window to the front.
+        if let Some(shell::Row::Panel(panel)) = row
+            && let Some(detached) = self.detached.iter().find(|one| one.panel == panel)
+        {
+            bring_front(&detached.pane.window, self.quiet);
         }
         let action = row.and_then(shell::Row::action);
         if let Some(action) = action {
@@ -5827,7 +5759,7 @@ impl App {
             asked: None,
             question: None,
             asker: Asker::Settings,
-            file_asked: None,
+            file_asked: false,
             picking: None,
             colour_before: None,
             picker: None,
@@ -6153,7 +6085,6 @@ impl App {
                         category: running.inputs.shelves.shown(),
                         collections: running.inputs.collections.len(),
                         picking: running.picking.is_some(),
-                        recent: running.inputs.recent_projects.first().cloned(),
                         document: (
                             running.inputs.documents.shown(),
                             running.inputs.documents.count(),
@@ -8029,14 +7960,11 @@ impl App {
                 // The menu of the project holds rules, thinner than a line: its line is found
                 // where the menu lays it. A plain list lays a line a pitch apart.
                 let point = if running.surface.owner() == Some(Owner::Project) {
-                    let (lines, count) = shell::project_lines(
-                        running.language,
-                        (&running.project.name, &running.inputs.recent_projects),
-                    );
+                    let lines = shell::project_lines(running.language, &running.project.name);
                     let row = running
                         .inputs
                         .project_menu
-                        .line_rect(&look, &lines[..count], (size, rank))
+                        .line_rect(&look, &lines, (size, rank))
                         .ok_or_else(|| format!("no line {rank} in the menu of the project"))?;
                     row.middle()
                 } else {

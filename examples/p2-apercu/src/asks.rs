@@ -83,47 +83,16 @@ fn acts(answer: &MessageDialogResult, confirm: &str) -> bool {
     matches!(answer, MessageDialogResult::Custom(pressed) if pressed == confirm)
 }
 
-/// What a box of files of the system chooses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileBox {
-    /// A folder to open.
-    Folder,
-    /// Files to open, one or several.
-    Files,
-    /// Where to save a file, and its name.
-    Save,
-}
-
-/// Shows the system's box of `kind`, attached to `parent`, titled `title` (`name`: the name a
-/// file to save is given at first): the one function every box of files passes through. Answers
-/// the paths chosen, or `None` when it was cancelled.
-pub(crate) fn files(
-    kind: FileBox,
-    parent: &Window,
-    (title, name): (&str, &str),
-) -> Pending<Option<Vec<PathBuf>>> {
+/// Shows the system's box to open files, one or several, attached to `parent`, titled `title`:
+/// the one function every box of files passes through. Answers the paths chosen, or `None` when
+/// it was cancelled.
+pub(crate) fn files(parent: &Window, title: &str) -> Pending<Option<Vec<PathBuf>>> {
     let dialog = AsyncFileDialog::new().set_title(title).set_parent(parent);
     let path = |chosen: &rfd::FileHandle| chosen.path().to_path_buf();
-    match kind {
-        FileBox::Folder => {
-            let shown = dialog.pick_folder();
-            Pending(Box::pin(
-                async move { shown.await.map(|one| vec![path(&one)]) },
-            ))
-        }
-        FileBox::Files => {
-            let shown = dialog.pick_files();
-            Pending(Box::pin(async move {
-                shown.await.map(|all| all.iter().map(path).collect())
-            }))
-        }
-        FileBox::Save => {
-            let shown = dialog.set_file_name(name).save_file();
-            Pending(Box::pin(
-                async move { shown.await.map(|one| vec![path(&one)]) },
-            ))
-        }
-    }
+    let shown = dialog.pick_files();
+    Pending(Box::pin(async move {
+        shown.await.map(|all| all.iter().map(path).collect())
+    }))
 }
 
 #[cfg(test)]

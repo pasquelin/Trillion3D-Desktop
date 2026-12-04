@@ -345,9 +345,8 @@ pub(crate) struct Seen {
     pub(crate) category: Option<usize>,
     /// The collections the content browser holds.
     pub(crate) collections: usize,
-    /// Whether the system's box to choose a folder is open; the first recent project.
+    /// Whether the system's box to choose files is open.
     pub(crate) picking: bool,
-    pub(crate) recent: Option<String>,
     /// The document shown in the centre (none: the welcome), and how many are open.
     pub(crate) document: (Option<usize>, usize),
     /// What the capture of the shortcut [`SelfTest::watched_capture`] names shows.
@@ -427,10 +426,8 @@ enum Expect {
     /// Images where the list of the speed of the camera of the bar of the view has chosen this
     /// line.
     Speed(usize),
-    /// Images where the system's box to choose a folder is open, or not.
+    /// Images where the system's box to choose files is open, or not.
     Picking(bool),
-    /// Images where the first recent project of the chooser is this one.
-    Recent(&'static str),
     /// Images where the centre shows this document (none: the welcome), this many open.
     Document(Option<usize>, usize),
     /// Images where the content browser holds this many collections.
@@ -1231,36 +1228,40 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // « Ouvrir un projet… » asks the system's box; a folder chosen joins the recent
-            // projects; cancelled, nothing changes.
+            // « Ouvrir un projet » is greyed (the engine opens no other project yet): a click on
+            // it opens no box and leaves the menu open, which Escape closes.
             step(
                 Gesture::ClickPiece(Hit::Project),
                 Expect::Surface(Some(Owner::Project)),
             ),
-            step(Gesture::ChooseInSurface(5), Expect::Picking(true)),
-            step(
-                Gesture::FileBox(Some("Projects/Rivage")),
-                Expect::Recent("Rivage"),
-            ),
-            step(
-                Gesture::ClickPiece(Hit::Project),
-                Expect::Surface(Some(Owner::Project)),
-            ),
-            step(Gesture::ChooseInSurface(6), Expect::Picking(true)),
-            step(Gesture::FileBox(None), Expect::Picking(false)),
-            // « Importer des fichiers… » and « Enregistrer la scène sous… » ask the system's
-            // box; what is chosen, the engine does not do yet: the log says so.
-            step(Gesture::SystemMenu(Row::Import), Expect::Picking(true)),
-            step(Gesture::FileBox(Some("Textures/rock.png")), Expect::Refused),
-            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
-            step(Gesture::FileBox(None), Expect::Picking(false)),
-            step(Gesture::SystemMenu(Row::SaveAs), Expect::Picking(true)),
-            step(Gesture::FileBox(Some("Scenes/Main copy")), Expect::Refused),
-            step(
-                Gesture::ClickPiece(Hit::Project),
-                Expect::Surface(Some(Owner::Project)),
-            ),
+            step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // « Parcourir… » of the field of the sky, the last line of its list, asks the
+            // system's box; cancelled, nothing changes; a file chosen, the engine does not read
+            // it yet: the log says so.
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(
+                key(KeyCode::ArrowUp),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(key(KeyCode::Enter), Expect::Picking(true)),
+            step(Gesture::FileBox(None), Expect::Picking(false)),
+            step(
+                Gesture::ClickPiece(Hit::Asset(0)),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(
+                key(KeyCode::ArrowUp),
+                Expect::Surface(Some(Owner::Asset(0))),
+            ),
+            step(key(KeyCode::Enter), Expect::Picking(true)),
+            step(
+                Gesture::FileBox(Some("Skies/Night.sky.json")),
+                Expect::Refused,
+            ),
             // The « + » of the collections makes one.
             step(Gesture::NewCollection, Expect::Collections(1)),
             // The order of the content browser, in its menu: from Z, then from A again.
@@ -1604,7 +1605,6 @@ impl SelfTest {
             Expect::Category(shown) => seen.category == shown,
             Expect::Collections(count) => seen.collections == count,
             Expect::Picking(open) => seen.picking == open,
-            Expect::Recent(name) => seen.recent.as_deref() == Some(name),
             Expect::Document(shown, count) => seen.document == (shown, count),
             Expect::Capture(_, shows) => seen.capture == Some(shows),
             Expect::Page(page) => seen.settings && seen.page == Some(page),
@@ -1752,7 +1752,6 @@ mod tests {
             category: None,
             collections: 0,
             picking: false,
-            recent: None,
             document: (Some(crate::documents::SCENE), 1),
             capture: None,
             zone_sizes: [0.0; Edge::ALL.len()],
