@@ -234,6 +234,72 @@ fn a_heap_buffer_is_written_at_creation_with_prefault() -> Outcome {
 }
 
 #[test]
+fn a_value_aligned_past_the_page_stays_on_the_heap() -> Outcome {
+    let account = declare_account("test.direct.aligned_past_page")?;
+    // A page smaller than the alignment of the value: a mapping, which starts on a page,
+    // could not promise it.
+    let small_page = DirectBufferPolicy {
+        page_bytes: u32::try_from(align_of::<u64>() / 2)?,
+        ..policy(DirectMinBytes::Bytes(0), HugePages::Off, false)
+    };
+    let mut buffer = DirectBuffer::<u64>::with_policy(account, 1 << 16, &small_page)?;
+    assert!(!buffer.is_direct());
+    if let Some(value) = buffer.as_mut_slice().last_mut() {
+        *value = 3;
+    }
+    assert_eq!(buffer.as_slice().last(), Some(&3));
+    Ok(())
+}
+
+#[test]
+fn a_value_aligned_on_16_bytes_has_its_view_in_a_mapping() -> Outcome {
+    let account = declare_account("test.direct.aligned_16")?;
+    assert!(align_of::<u128>() >= 16);
+    for huge_pages in [HugePages::Off, HugePages::On] {
+        let mut buffer = DirectBuffer::<u128>::with_policy(
+            account,
+            1 << 16,
+            &policy(DirectMinBytes::Bytes(0), huge_pages, false),
+        )?;
+        assert!(buffer.is_direct(), "{huge_pages:?}");
+        assert_eq!(buffer.as_slice().len(), 1 << 16, "{huge_pages:?}");
+        assert_eq!(buffer.as_slice().as_ptr().addr() % align_of::<u128>(), 0);
+        if let Some(value) = buffer.as_mut_slice().last_mut() {
+            *value = u128::MAX;
+        }
+        assert_eq!(buffer.as_slice().last(), Some(&u128::MAX));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_heap_buffer_counts_its_bytes_from_birth_to_release_and_drop() -> Outcome {
+    let account = declare_account("test.direct.heap_count")?;
+    let mut buffer = DirectBuffer::<u32>::with_policy(
+        account,
+        1 << 10,
+        &policy(DirectMinBytes::Never, HugePages::Off, false),
+    )?;
+    assert!(!buffer.is_direct());
+    let held = (4 << 10) as u64;
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (held, 1)
+    );
+    assert_eq!(buffer.release() as u64, held);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 1)
+    );
+    drop(buffer);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 0)
+    );
+    Ok(())
+}
+
+#[test]
 fn every_page_of_a_view_is_written_wherever_it_starts() {
     let page = 4096_usize;
     let mut buffer = vec![1_u8; 8 * page];
