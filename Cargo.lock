@@ -2698,6 +2698,7 @@ dependencies = [
  "allocation-counter",
  "atomic_refcell",
  "png",
+ "raw-window-handle",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",

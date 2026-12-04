@@ -3,9 +3,10 @@ use std::time::Instant;
 
 use super::*;
 use crate::backend::DeviceOptions;
+use crate::backend::objects::NativeWait;
 use crate::memory::kinds::TextureDesc;
 use crate::memory::upload_ring::BackgroundRegion;
-use crate::retire::tests::{device, texture_desc};
+use crate::retire::tests::{buffer_with, device, reference, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
 use crate::tape::format::{BufferTexels, TextureCopy};
@@ -160,4 +161,100 @@ fn a_read_past_its_bound_is_refused_before_any_ring() {
         read_of(&device, object, outside, u64::MAX),
         Err(GpuError::OutOfBounds { .. })
     ));
+}
+
+#[test]
+fn a_read_waits_for_every_queue() {
+    let device = device(&DeviceOptions::default());
+    let queues = device.queues();
+    let (main, copy) = (
+        queues.native(QueueRole::Main),
+        queues.native(QueueRole::Copy),
+    );
+    assert_ne!(main, copy, "the reference has a queue of copies of its own");
+    // A buffer written by a submission of the queue of copies, still in flight: the card holds
+    // that queue.
+    let buffer = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+    let reference = reference(&device);
+    reference.hold_queue(copy, true);
+    let header = PassHeader {
+        pass: 1,
+        queue: QueueRole::Copy,
+        region: PassRegion::without(),
+        accesses: &[],
+    };
+    let mut pass = device
+        .begin_copy(&header)
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.fill_buffer(
+        BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: 64,
+        },
+        0x0102_0304,
+    );
+    let tape = pass
+        .finish()
+        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let Ok(BackgroundSubmit::Submitted(written)) =
+        device.submit_background(QueueRole::Copy, &[&tape], &[], None)
+    else {
+        panic!("the write is submitted");
+    };
+    assert!(!device.reached(written), "the queue of copies is held");
+    // The copy of the read waits for the value of the queue of copies.
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let mut waits = [NativeWait {
+        queue: main,
+        value: 0,
+    }; QueueRole::COUNT];
+    let count = reference.last_waits(main, &mut waits);
+    assert_eq!(
+        waits.get(..count),
+        Some(
+            &[NativeWait {
+                queue: copy,
+                value: written.value,
+            }][..]
+        ),
+        "the copy of the read waits for the queue of copies"
+    );
+    // The reference runs a submission as it comes and orders no queue after another: it held
+    // only the counter of the queue of copies, and the read had its bytes before that queue was
+    // let go. The order is proved by the waits noted above, not by the bytes, which say only
+    // that the copy read what the write wrote.
+    assert_eq!(read.len(), 64);
+    assert!(
+        read.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| *word == 0x0102_0304_u32.to_le_bytes()),
+        "the bytes written"
+    );
+    // The queue of copies let go and its value reached: a read after it waits for no queue.
+    reference.hold_queue(copy, false);
+    reference.simulate_progress(copy, written.value);
+    assert!(device.reached(written));
+    let what = read_of(
+        &device,
+        DeviceObject::Buffer(buffer),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(
+        reference.last_waits(main, &mut waits),
+        0,
+        "nothing in flight on another queue: the copy waits for none"
+    );
 }

@@ -362,6 +362,8 @@ pub enum WaitOutcome {
     Lost,
     /// The wait was cut (`SubmitBackend::cut_wait`): never a deadline passed.
     Cut,
+    /// The wait was woken (`SubmitBackend::wake_wait`): not final, and never a deadline passed.
+    Woken,
 }
 
 /// A ring of reading back to the processor: its rank in the table of the realization
@@ -414,7 +416,8 @@ pub trait SubmitBackend: Send + Sync {
     /// encoded is skipped and counted by its reason; a `read_back` takes its case from free to
     /// writing, or is skipped (`gpu.readback_in_use`). `part` is the rank of the part of the
     /// encoding node that calls, under `gpu.pools.max_per_queue`: a realization takes its
-    /// reserve of the image by it. No wait, no allocation.
+    /// reserve of the image by it. An empty block opens the batch as another does: the present
+    /// of a surface on `copy` opens its batch so. No wait, no allocation.
     fn encode(
         &self,
         block: &[&CommandTape],
@@ -496,6 +499,14 @@ pub trait SubmitBackend: Send + Sync {
     /// wait of its closing counts. Called by the stop of the module and by the drop of the part
     /// that watches, each after it set the stop (§3.11).
     fn cut_wait(&self);
+
+    /// Wakes the wait of the watcher, from any thread, without a wait nor an allocation: the
+    /// `wait_any` in progress returns `WaitOutcome::Woken` at once; posed while no wait is in
+    /// progress, it is kept, and the next wait returns `Woken` at once, once. A wait that ends
+    /// on `Reached` may take a wake posed during it with it. Never final, unlike a cut. Called
+    /// by an arm or a wait of a tool lower than the value the watcher awaits, or of a nearer
+    /// deadline (§3.11).
+    fn wake_wait(&self);
 
     /// Makes a ring of reading back of `slots` cases of `slot_bytes` bytes each: a native
     /// object of kind `Readback`, counted as a buffer. Off the frame.
