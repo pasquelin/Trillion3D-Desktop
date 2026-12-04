@@ -1112,8 +1112,12 @@ pub mod preview {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-        // As it stands already: no step, so that undoing never gives it the other state.
+        // As it stands already: no step, so that undoing never gives it the other state; hidden,
+        // it is chosen no more all the same.
         if values.visibility.shown == args.shown {
+            if !args.shown && session.editor.chosen == Some(entity) {
+                session.editor.chosen = None;
+            }
             return Ok(NoResult::default());
         }
         if !session.swarm.show(entity, args.shown) {
@@ -3080,8 +3084,27 @@ impl Action {
         match self {
             Self::Undo => ready() && editor.history.depths().0 > 0,
             Self::Redo => ready() && editor.history.depths().1 > 0,
+            // What edits the world waits for the one being made, which its command refuses.
+            _ if self.edits_the_world() && editor.making.is_some() => false,
             _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
         }
+    }
+
+    /// Whether its command edits the world, and so is refused while a world is being made.
+    fn edits_the_world(self) -> bool {
+        matches!(
+            self,
+            Self::MoreBoxes
+                | Self::FewerBoxes
+                | Self::CreateBox
+                | Self::Remove
+                | Self::HideChosen
+                | Self::Colour(..)
+                | Self::ColourShown(..)
+                | Self::Place(..)
+                | Self::Move(..)
+                | Self::Show(..)
+        )
     }
 
     /// The action as it plays with `editor` as it stands: a switch of what the editor shows
@@ -4601,6 +4624,70 @@ mod tests {
         );
         let refused = code_of((&mut host, &mut session), "preview.edit.redo", "{}");
         assert_eq!(refused, Some(codes::MAKING));
+    }
+
+    /// While a world is being made, every row whose command edits the world is greyed, by the
+    /// rule its command refuses with: none is live and then refused.
+    #[test]
+    fn what_edits_the_world_is_greyed_while_one_is_being_made() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        session.editor.making = Some(1);
+        let edits = [
+            Action::MoreBoxes,
+            Action::FewerBoxes,
+            Action::CreateBox,
+            Action::Remove,
+            Action::HideChosen,
+            Action::Colour(entity, [1, 2, 3]),
+            Action::ColourShown(entity, [1, 2, 3]),
+            Action::Place(entity, Vec3::ZERO),
+            Action::Move(entity, Vec3::ZERO, Vec3::ONE),
+            Action::Show(entity, false),
+        ];
+        for action in BOUND.into_iter().chain(edits) {
+            let live = action.has_work(&session.editor);
+            let (name, args) = action.request(false);
+            let code = match host.call(name, args) {
+                Some(envelope) => envelope.error_code(),
+                None => {
+                    host.boundary(&mut session);
+                    host.answer().and_then(|envelope| envelope.error_code())
+                }
+            };
+            if code == Some(codes::MAKING) {
+                assert!(!live, "{action:?} live, then refused");
+            }
+            session.editor.making = Some(1);
+            session.editor.closing = false;
+        }
+    }
+
+    /// Hiding an entity hidden already makes no step, and chooses it no more all the same.
+    #[test]
+    fn hiding_an_entity_hidden_already_chooses_it_no_more() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        let Some(entity) = session.editor.chosen else {
+            panic!("the box made is chosen");
+        };
+        assert!(session.swarm.show(entity, false), "hidden from outside");
+        let steps = session.editor.history.depths();
+        let (name, args) = Action::HideChosen.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.history.depths(), steps, "no step");
     }
 
     /// H hides what is chosen and chooses nothing, in one step: F, Delete and H then have nothing

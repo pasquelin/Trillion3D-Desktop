@@ -3887,7 +3887,8 @@ impl Running {
                 .iter()
                 .find(|window| window.kind == WindowKind::Modules)
                 .map(|window| &window.pane.window),
-            Asker::History => None,
+            // The panel of the history in a window of its own: the alert is attached there.
+            Asker::History => window_apart(&self.detached, Some(PanelId::History)),
         };
         self.question = Some(if testing {
             Open::Test
@@ -6709,7 +6710,9 @@ impl App {
                     running.layer_stale = true;
                     return;
                 }
-                if !running.in_scene(at) {
+                // A gesture of the camera another button holds goes on alone: the press takes
+                // neither a handle nor the camera, and its release chooses nothing.
+                if !running.in_scene(at) || running.drag.is_some() {
                     return;
                 }
                 // A handle of the entity chosen takes the press; else the camera, as the keys
@@ -6857,7 +6860,8 @@ impl App {
 
     /// The middle button of the mouse went down or up: down in the view, away from its bars, it
     /// slides the view while no other gesture of the camera goes on; it gives the hand as any
-    /// press does.
+    /// press does, and ends the edit of the control that had the focus elsewhere (it keeps what
+    /// was typed).
     fn middle_button(&mut self, state: ElementState) {
         let Some(running) = self.running.as_mut() else {
             return;
@@ -6869,7 +6873,12 @@ impl App {
                     return;
                 };
                 running.take_hand(at);
-                if running.in_scene(at) && running.ui.at(at).is_none() && running.drag.is_none() {
+                let under = running.ui.at(at);
+                if running.focus.is_some() && running.focus != under {
+                    running.give_focused(widgets::Event::FocusLost);
+                    running.focus = None;
+                }
+                if running.in_scene(at) && under.is_none() && running.drag.is_none() {
                     running.start_camera(ViewButton::Middle, at);
                 }
             }
