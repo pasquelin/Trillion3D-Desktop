@@ -402,8 +402,8 @@ impl MetalDevice {
     }
 
     /// The colour attachments of a render pass, `colours` of them in `words`, each resolved
-    /// and checked before any is cleared, its residency included: a pass refused leaves nothing
-    /// in the batch.
+    /// and checked, by everything a clear of the boundary refuses, before any is cleared, its
+    /// residency included: a pass refused leaves nothing in the batch.
     fn attachments(
         &self,
         handles: &HandleTable<'_>,
@@ -418,6 +418,14 @@ impl MetalDevice {
                     SkipReason::Faulty,
                     GpuError::UsageMismatch {
                         what: "an attachment without render_target",
+                    },
+                ));
+            }
+            if texture.format == TextureFormat::Depth32Float {
+                return Err((
+                    SkipReason::Faulty,
+                    GpuError::UsageMismatch {
+                        what: "a colour attachment of a depth format",
                     },
                 ));
             }

@@ -323,21 +323,21 @@ fn a_read_back_skipped_reads_unwritten() {
     drop((reads, abandoned));
 }
 
-#[test]
-fn a_render_pass_refused_clears_nothing() {
+/// A pass that clears a target already cleared, then names `refused`, which refuses the whole
+/// pass: the target keeps its first clear.
+fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: TextureUsage) {
     let mut card = Card::open();
     let cleared = card.texture(
         TextureFormat::Rgba8Unorm,
         TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
     );
-    let plain = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    let refused = card.texture(refused_format, refused_usage);
     card.settle();
     let first = card.render(&[ColorAttachment {
         target: corner(cleared),
         load: LoadAction::Clear(FIRST.0),
         store: StoreAction::Store,
     }]);
-    // Its second attachment is not a target: the whole pass is refused, its clear with it.
     let second = card.render(&[
         ColorAttachment {
             target: corner(cleared),
@@ -345,8 +345,8 @@ fn a_render_pass_refused_clears_nothing() {
             store: StoreAction::Store,
         },
         ColorAttachment {
-            target: corner(plain),
-            load: LoadAction::Load,
+            target: corner(refused),
+            load: LoadAction::Clear(SECOND),
             store: StoreAction::Store,
         },
     ]);
@@ -358,6 +358,18 @@ fn a_render_pass_refused_clears_nothing() {
         all_texels(&read, FIRST.1),
         "the first clear stays: {read:?}"
     );
+}
+
+#[test]
+fn a_render_pass_refused_clears_nothing() {
+    // Its second attachment is not a target.
+    a_refused_pass_clears_nothing(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+}
+
+#[test]
+fn a_colour_attachment_of_a_depth_format_clears_nothing() {
+    // Its second attachment is a target, of a format no colour is written to.
+    a_refused_pass_clears_nothing(TextureFormat::Depth32Float, TextureUsage::RENDER_TARGET);
 }
 
 #[test]
