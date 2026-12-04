@@ -771,6 +771,14 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert!(metal.rings.hold_back(live));
     metal.service();
     assert_eq!(metal.rings.pending(), 1);
+    // Retired, it is given back at a service point, and nothing is left held back.
+    assert_eq!(metal.bridge.retire(live), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while metal.rings.pending() != 0 {
+        assert!(Instant::now() < deadline, "the buffer is given back");
+        metal.service();
+        std::thread::yield_now();
+    }
 }
 
 #[test]
