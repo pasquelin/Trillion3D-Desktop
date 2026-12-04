@@ -3780,6 +3780,14 @@ pub(crate) fn folder_icon(name: &str) -> (Icon, Pixel) {
 /// one.
 pub(crate) const FOLDER_COLLECTIONS: usize = 1;
 
+/// Whether a list of the content browser (its folders, its files) took an event: it changed, or
+/// it asks something it plays. It removes nothing yet: Delete asked of it goes on to the editor,
+/// as any key it does not move with (Command and Z).
+pub(crate) fn browser_took(changed: bool, intent: crate::widgets::TreeIntent) -> bool {
+    use crate::widgets::TreeIntent;
+    changed || !matches!(intent, TreeIntent::None | TreeIntent::Remove)
+}
+
 /// The rows of the column of folders of the content browser, as the tree reads them: the library,
 /// the collections (greyed while there is none, its « + » at its end, those made under it while
 /// it is open), the favourites (greyed: none yet), then the project under the glyph of the folder
@@ -4991,6 +4999,35 @@ mod tests {
         assert!(some.row(4).greyed, "the favourites after them");
         assert!(some.row(5).chosen);
         assert_eq!(some.parent(8), Some(5));
+    }
+
+    /// The tree of the folders, focused, takes the keys it moves with and no other: Command and
+    /// Z, Delete change nothing in it, and go on to the editor (undo, remove).
+    #[test]
+    fn the_tree_of_the_folders_leaves_the_keys_it_does_not_move_with_to_the_editor() {
+        use crate::widgets::{Event, Key, Mods, ScrolledTree};
+        let project = sample_project();
+        let branches = FolderBranches {
+            language: Language::French,
+            project: &project,
+            collections: &[],
+            open: [true; crate::session::FOLDER_BRANCHES],
+        };
+        let look = crate::widgets::Look::chart(2.0);
+        let rect = crate::widgets::Rect::new(0, 0, 400, 600);
+        let mut tree = ScrolledTree::default();
+        let mut used = |event| {
+            let before = tree;
+            let intent = tree.event(event, &look, rect, &branches);
+            browser_took(tree != before, intent)
+        };
+        let command = Mods::NONE.with_command(true);
+        assert!(
+            !used(Event::Key(Key::Letter('z'), command)),
+            "Command and Z"
+        );
+        assert!(!used(Event::Key(Key::Delete, Mods::NONE)), "Delete");
+        assert!(used(Event::Key(Key::Down, Mods::NONE)), "Down moves in it");
     }
 
     #[test]

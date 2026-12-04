@@ -4369,9 +4369,9 @@ impl Running {
     /// one; the chevron of the collections or of the project (or Right and Left on its row) opens
     /// or folds it, by its command; the wheel scrolls it. Drawn again only when what it shows
     /// changed.
-    fn give_folders(&mut self, event: widgets::Event<'_>) {
+    fn give_folders(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::Folders) else {
-            return;
+            return false;
         };
         let before = self.inputs.folders;
         let branches = panels::FolderBranches {
@@ -4404,18 +4404,20 @@ impl Running {
             };
             self.call(action, source);
         }
-        if self.inputs.folders != before || intent != widgets::TreeIntent::None {
+        let used = panels::browser_took(self.inputs.folders != before, intent);
+        if used {
             self.layer_stale = true;
             self.woken = true;
         }
+        used
     }
 
     /// Gives `event` to the list of the content browser shown as a list: a row chosen chooses its
     /// folder, by the command that chooses one; the wheel scrolls it. Drawn again only when what
     /// it shows changed.
-    fn give_file_list(&mut self, event: widgets::Event<'_>) {
+    fn give_file_list(&mut self, event: widgets::Event<'_>) -> bool {
         let Some(rect) = self.ui.rect_of(Hit::FileList) else {
-            return;
+            return false;
         };
         let before = self.inputs.files_list;
         let branches = panels::FileBranches {
@@ -4438,10 +4440,12 @@ impl Running {
             };
             self.call(Action::Folder(place), source);
         }
-        if self.inputs.files_list != before || intent != widgets::TreeIntent::None {
+        let used = panels::browser_took(self.inputs.files_list != before, intent);
+        if used {
             self.layer_stale = true;
             self.woken = true;
         }
+        used
     }
 
     /// Gives `event` to the trail of folders at the foot of the content browser: the folder shown
@@ -4601,26 +4605,26 @@ impl Running {
                 self.give_status(place, event, rect);
                 return true;
             }
-            Hit::Folders => {
-                self.give_folders(event);
-                return true;
-            }
-            Hit::FileList => {
-                self.give_file_list(event);
-                return true;
-            }
+            // A list of folders or of files takes only the keys it moves or opens with: the
+            // others (Command and Z, Delete…) go on to the editor.
+            Hit::Folders => return self.give_folders(event),
+            Hit::FileList => return self.give_file_list(event),
             Hit::FileTiles => {
                 let side = self.inputs.files_tile.unwrap_or(self.inputs.look.tile.0);
                 let count = self.file_rows.tiles();
-                let _ = self.inputs.files_tiles.event(
+                let before = self.inputs.files_tiles;
+                let intent = self.inputs.files_tiles.event(
                     event,
                     (&self.text, &self.inputs.look),
                     (rect, 0),
                     (widgets::TileLay::Grid(side), count),
                 );
-                self.layer_stale = true;
-                self.woken = true;
-                return true;
+                let used = self.inputs.files_tiles != before || intent != widgets::TileIntent::None;
+                if used {
+                    self.layer_stale = true;
+                    self.woken = true;
+                }
+                return used;
             }
             Hit::Form(place) => {
                 panels::give_form(
@@ -8169,9 +8173,15 @@ impl App {
             }
         };
         self.cursor_moved(Some(point));
-        let hovered = self.running.as_ref().and_then(|running| running.ui.hovered);
+        let (hovered, button) = self.running.as_ref().map_or((None, None), |running| {
+            let button = match target {
+                Target::Button(action) => button_of(&running.ui, action),
+                _ => None,
+            };
+            (running.ui.hovered, button)
+        });
         match target {
-            Target::Button(action) if hovered != Some(Hit::Act(action)) => {
+            Target::Button(action) if hovered.is_none() || hovered != button => {
                 Err(format!("{action:?} not under the mouse ({hovered:?} is)"))
             }
             _ => Ok(()),
