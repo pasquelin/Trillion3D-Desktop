@@ -624,9 +624,9 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // A box made by its key, undone, redone, removed. The buttons of the rails pressed
-            // above left the hand to the view; a press in the body of a panel (the folders of the
-            // browser) takes it, and the keys of the view play nothing until the view has it back.
+            // A box made by its key, undone, redone, removed. The buttons pressed above took the
+            // hand from the view, and so does a press in the body of a panel (the folders of the
+            // browser): the keys of the view play nothing until the view has it back.
             step(Gesture::Point(Target::Over(Hit::Folders)), Expect::Calm),
             step(Gesture::Press, Expect::Calm),
             step(Gesture::Release, Expect::Calm),
@@ -713,6 +713,9 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),
             ),
+            // The button pressed took the hand from the view: C waits for a press in it.
+            step(key(KeyCode::KeyC), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),

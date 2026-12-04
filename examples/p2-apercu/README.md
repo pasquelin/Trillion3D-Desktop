@@ -167,7 +167,9 @@ from every panel of the scene (the tree, the details, the log…), never from th
 nor the library, which keep them; the letters of the tools, the flight and the keys of the swarm
 play only from the view; Cmd+Z, Cmd+, play from everywhere. A press in the view, its bars or the
 band of the tabs gives the hand to the document, one in a panel to that panel; a button of a rail,
-of the header or of the status bar leaves it where it was.
+of the header or of the status bar gives it to the editor of the scene (Delete still plays; the
+letters of the tools and the flight wait for the next press in the view). Backspace removes what is
+chosen as Delete does, from the same places, and Cmd+Z gives it back.
 
 Undo keeps `--history` edits (64 by default). A world made again (the swarm) carries over the
 actors that do not move, under new handles: their edits are kept; those of the boxes of the swarm

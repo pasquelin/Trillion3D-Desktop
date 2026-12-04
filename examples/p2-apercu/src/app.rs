@@ -988,10 +988,10 @@ impl Running {
     }
 
     /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
-    /// none for a button of a rail, of the header or of the status bar, which leaves it.
+    /// for a button of a rail, of the header or of the status bar the editor of the scene.
     fn take_hand(&mut self, at: (f64, f64)) {
         let pressed = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at);
-        self.hand = self.hand.after_press(pressed);
+        self.hand = Hand::after_press(pressed);
     }
 
     /// Plays the step of the flight of the camera since the last image, if it flies: the camera
@@ -10698,7 +10698,8 @@ mod tests {
 
     /// After a press in the body of the details, Delete still removes the actor chosen; after one
     /// in the content browser, it does not; a press in the view gives the view the hand back with
-    /// all its keys; a button of a rail or of the status bar changes nothing.
+    /// all its keys; after a button of a rail, of the status bar or of the header, Delete plays and
+    /// the letters of the tools wait for a press in the view.
     #[test]
     fn delete_plays_after_a_press_in_the_details_and_not_after_one_in_the_content_browser() {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
@@ -10713,21 +10714,20 @@ mod tests {
             assert_eq!(editor.open_in(zone), Some(panel));
             middle(rect)
         };
-        let press = |hand: Hand, at| hand.after_press(pressed_for_hand(&zones, &editor, None, at));
-        let details = press(Hand::View, in_zone(PanelId::Properties));
+        let press = |at| Hand::after_press(pressed_for_hand(&zones, &editor, None, at));
+        let details = press(in_zone(PanelId::Properties));
         assert!(details.hears(Action::Remove), "Delete from the details");
         assert!(!details.hears(Action::ToolMove), "G is the view's");
-        let browser = press(Hand::View, in_zone(PanelId::Files));
+        let browser = press(in_zone(PanelId::Files));
         assert!(!browser.hears(Action::Remove), "Delete kept by the browser");
-        assert_eq!(press(browser, middle(zones.view)), Hand::View);
+        assert_eq!(press(middle(zones.view)), Hand::View);
         for bar in [zones.right_rail, zones.status, zones.header] {
-            assert_eq!(press(Hand::View, middle(bar)), Hand::View, "a bar keeps it");
+            let after = press(middle(bar));
+            assert!(after.hears(Action::Remove), "Delete after a bar");
+            assert!(!after.hears(Action::ToolMove), "G waits for the view");
         }
         let apart = pressed_for_hand(&zones, &editor, Some(PanelId::Properties), (0.0, 0.0));
-        assert!(
-            Hand::View.after_press(apart).hears(Action::Remove),
-            "detached"
-        );
+        assert!(Hand::after_press(apart).hears(Action::Remove), "detached");
     }
 
     #[test]

@@ -4354,6 +4354,38 @@ mod tests {
         assert!(!Action::HideChosen.has_work(editor));
     }
 
+    /// Backspace removes what is chosen as Delete does, from a panel of the scene (the details)
+    /// as from the view, never from the content browser, and Cmd+Z gives the actor back.
+    #[test]
+    fn backspace_removes_what_is_chosen_from_the_details_and_undo_gives_it_back() {
+        use crate::hand::{Hand, Pressed};
+        let (mut host, mut session) = opened();
+        let mut play = |action: Action, session: &mut crate::session::Session| {
+            let (name, args) = action.request(false);
+            assert!(host.call(name, args).is_none(), "{name}");
+            host.boundary(session);
+            let _ = host.answer();
+        };
+        play(Action::CreateBox, &mut session);
+        let made = session.swarm.entities();
+        let backspace = (
+            Key::Named(NamedKey::Backspace),
+            PhysicalKey::Code(KeyCode::Backspace),
+        );
+        let pressed = session.key_action(&backspace.0, backspace.1, ModifiersState::empty());
+        assert_eq!(pressed, Some(Action::Remove));
+        let browser = Hand::after_press(Pressed::Panel(Some(PanelId::Files)));
+        assert!(!browser.hears(Action::Remove), "kept by the browser");
+        let details = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
+        assert!(details.hears(Action::Remove), "from the details");
+        let editor = &session.editor;
+        assert!(Action::Remove.key_heard(editor.history.in_front(), editor.chosen.is_some()));
+        play(Action::Remove, &mut session);
+        assert_eq!(session.swarm.entities(), made - 1, "removed");
+        play(Action::Undo, &mut session);
+        assert_eq!(session.swarm.entities(), made, "given back");
+    }
+
     /// The camera moved by its commands: its head turned and walked, flown, slid, its speed set
     /// within its bounds; the entity chosen hidden by its command, refused with none chosen.
     #[test]

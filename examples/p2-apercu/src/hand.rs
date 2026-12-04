@@ -14,8 +14,9 @@
 //! A key of the whole editor (undo and redo on the document in front, the settings) plays wherever
 //! the hand is. A press in the document (the view, its bars, the band of its tabs) gives the hand
 //! to the document in front; one in a panel, to that panel. A press on a button that takes no key
-//! (a rail, the header, the status bar) leaves the hand where it was: the view keeps even its
-//! letters of tools, and no click in it is needed again, which would change what is chosen.
+//! (a rail, the header, the status bar) gives it to the editor of the scene, as a panel of it: the
+//! keys on what is chosen still play, the letters of the tools and the flight wait for the next
+//! press in the view.
 
 use crate::command::{Action, KeyContext};
 use crate::session::PanelId;
@@ -45,13 +46,12 @@ pub(crate) enum Pressed {
 }
 
 impl Hand {
-    /// What has the hand after a press that lands at `pressed`, it having it before.
-    pub(crate) fn after_press(self, pressed: Pressed) -> Self {
+    /// What has the hand after a press that lands at `pressed`, whatever had it before.
+    pub(crate) fn after_press(pressed: Pressed) -> Self {
         match pressed {
             Pressed::Document => Self::View,
             Pressed::Panel(Some(PanelId::Files | PanelId::Library)) => Self::ContentPanel,
-            Pressed::Panel(_) => Self::ScenePanel,
-            Pressed::Bar => self,
+            Pressed::Panel(_) | Pressed::Bar => Self::ScenePanel,
         }
     }
 
@@ -112,25 +112,25 @@ mod tests {
     /// A press in the document gives the hand to it; in the tree, the details or any other panel
     /// of the scene (its zone or its window of its own), to a panel of the scene; in the content
     /// browser or the library, to a panel of content; a button of a rail, of the header or of the
-    /// status bar leaves it where it was, whichever had it.
+    /// status bar, to the editor of the scene: the view loses its letters of tools, Delete stays.
     #[test]
-    fn a_press_gives_the_hand_to_the_zone_it_lands_in_and_a_button_of_a_bar_leaves_it() {
+    fn a_press_gives_the_hand_to_the_zone_it_lands_in_and_a_button_of_a_bar_to_the_scene() {
         let panel = |panel| Pressed::Panel(Some(panel));
-        for before in [Hand::View, Hand::ScenePanel, Hand::ContentPanel] {
-            assert_eq!(before.after_press(Pressed::Document), Hand::View);
-            for scene in [PanelId::SceneTree, PanelId::Properties, PanelId::Log] {
-                assert_eq!(
-                    before.after_press(panel(scene)),
-                    Hand::ScenePanel,
-                    "{scene:?}"
-                );
-            }
-            for content in [PanelId::Files, PanelId::Library] {
-                let after = before.after_press(panel(content));
-                assert_eq!(after, Hand::ContentPanel, "{content:?}");
-            }
-            assert_eq!(before.after_press(Pressed::Panel(None)), Hand::ScenePanel);
-            assert_eq!(before.after_press(Pressed::Bar), before, "a bar keeps it");
+        assert_eq!(Hand::after_press(Pressed::Document), Hand::View);
+        for scene in [PanelId::SceneTree, PanelId::Properties, PanelId::Log] {
+            let after = Hand::after_press(panel(scene));
+            assert_eq!(after, Hand::ScenePanel, "{scene:?}");
         }
+        for content in [PanelId::Files, PanelId::Library] {
+            let after = Hand::after_press(panel(content));
+            assert_eq!(after, Hand::ContentPanel, "{content:?}");
+        }
+        assert_eq!(Hand::after_press(Pressed::Panel(None)), Hand::ScenePanel);
+        let bar = Hand::after_press(Pressed::Bar);
+        assert!(
+            !bar.hears(Action::ToolMove),
+            "the view loses G after a rail"
+        );
+        assert!(bar.hears(Action::Remove), "Delete still plays");
     }
 }
