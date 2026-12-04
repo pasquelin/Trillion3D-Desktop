@@ -62,17 +62,77 @@ const PRIMITIVES: [&str; 16] = [
     "fnround(",
 ];
 
-/// The source `source` as the guard reads it: without its comments and its module of tests,
-/// without spaces.
+/// The source `source` as the guard reads it: without its comments and its modules of tests
+/// (wherever they lie, the code after them read too), without spaces.
 fn read(source: &str) -> String {
-    let body = source
-        .find("#[cfg(test)]\nmod ")
-        .map_or(source, |end| &source[..end]);
+    let mut body = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("#[cfg(test)]\nmod ") {
+        body.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[module_end(rest)..];
+    }
+    body.push_str(rest);
     body.lines()
         .map(str::trim_start)
         .filter(|line| !line.starts_with("//"))
         .flat_map(|line| line.chars().filter(|one| !one.is_whitespace()))
         .collect()
+}
+
+/// The byte just past the module that starts `module`: past its semicolon (a module in a file of
+/// its own), or past the brace that closes its first (the braces of its texts and of its
+/// characters in quotes not counted); its end when it is never closed.
+fn module_end(module: &str) -> usize {
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut chars = module.char_indices().peekable();
+    while let Some((at, one)) = chars.next() {
+        if quoted {
+            match (escaped, one) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match one {
+            '"' => quoted = true,
+            // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
+            // that opens none (a lifetime) is passed alone.
+            '\'' => {
+                let after = &module[at + 1..];
+                let length = match after.strip_prefix('\\') {
+                    // Past the sign escaped, to the quote that closes it.
+                    Some(escaped) => escaped
+                        .char_indices()
+                        .skip(1)
+                        .find(|(_, one)| *one == '\'')
+                        .map(|(end, _)| end + 2),
+                    None => after
+                        .chars()
+                        .next()
+                        .filter(|first| after[first.len_utf8()..].starts_with('\''))
+                        .map(|first| first.len_utf8() + 1),
+                };
+                for _ in 0..length.map_or(0, |bytes| after[..bytes].chars().count()) {
+                    chars.next();
+                }
+            }
+            ';' if depth == 0 => return at + 1,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    module.len()
 }
 
 /// The primitives `source` calls, outside its comments and its tests.
@@ -164,7 +224,12 @@ const ONCE: [Once; 4] = [
     },
     Once {
         what: "the filter of a list by the words typed",
-        signs: &[&["char::to_lowercase"], &["to_lowercase().eq("]],
+        signs: &[
+            &["char::to_lowercase"],
+            &["to_lowercase().eq("],
+            // The words lowered into a room of their own, then looked for.
+            &["extend(", "to_lowercase()", ".contains("],
+        ],
         home: "widgets/found.rs",
     },
     Once {
@@ -179,8 +244,9 @@ const ONCE: [Once; 4] = [
 const SECOND: [(&str, &str, &str); 1] = [(
     "widgets/status.rs",
     "the floating list",
-    "the flyout of the status bar: on the web its panel holds the rows of the journal, not the \
-     lines of a menu; which list it lays is still to be decided",
+    "the flyout of the status bar: on the web it shows the lines of the journal, each its glyph \
+     of level and its words (`Tagged`, as the panel of the journal draws them); its host does not \
+     give it the level of a line yet",
 )];
 
 impl Once {
@@ -269,6 +335,15 @@ fn the_second_guard_sees_a_list_an_edit_and_a_filter_written_again() {
         written_again("panels.rs", &filter),
         ["the filter of a list by the words typed"]
     );
+    // The filter the window of settings had: the words lowered into a room, then looked for.
+    let lowered = read(
+        "for letter in search.chars() {\n    self.query.extend(letter.to_lowercase());\n}\n\
+         if row.words.contains(self.query.as_str()) {}",
+    );
+    assert_eq!(
+        written_again("config.rs", &lowered),
+        ["the filter of a list by the words typed"]
+    );
     // A list placed, a field placed, a search read through the filter: nothing.
     let placed = read("let found = widgets::holds(name, searched);\nmenu.draw_framed(canvas, at);");
     assert!(written_again("panels.rs", &placed).is_empty());
@@ -300,4 +375,13 @@ fn the_guard_sees_a_drawing_cut_over_lines_and_not_a_comment_nor_a_test() {
         found("fn a() {}\n#[cfg(test)]\nmod tests {\n    canvas.fill(0, 0, 1, 1, ink);\n}"),
         Vec::<&str>::new()
     );
+}
+
+#[test]
+fn the_guard_reads_the_code_after_a_module_of_tests_in_the_middle_of_a_file() {
+    let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    let open = '{';\n    let words = \"}}\";\n    \
+                  let quote = '\\'';\n    fn b() { canvas.fill(0, 0, 1, 1, ink); }\n}\n\
+                  fn c(canvas: &mut Canvas) {\n    canvas.fill(0, 0, 1, 1, ink);\n}\n\
+                  #[cfg(test)]\nmod more;\nfn d() { text.icon(canvas, icon, x, y, side, ink); }";
+    assert_eq!(found(source), [".fill(", "text.icon("]);
 }

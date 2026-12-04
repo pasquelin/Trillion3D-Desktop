@@ -64,6 +64,8 @@ fn the_chart_reads_the_measures_of_the_controls_and_the_windows_from_the_theme()
     assert_eq!((look.empty_width, look.setting_padding), (224, 12));
     assert_eq!((look.modified_mark, look.chip_padding), (6, 8));
     assert_eq!((look.legend_width, look.dialog_padding), (512, 16));
+    // The box to check of `checkbox-sm`: 16, its mark in the middle 8 (`p-1`).
+    assert_eq!((look.tick, look.tick_mark), (16, 8));
     assert_eq!(
         (look.tile, look.tile_step, look.header_search),
         ((96, 64, 208), 24, (280, 140))

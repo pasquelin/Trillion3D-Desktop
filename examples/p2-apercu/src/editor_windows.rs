@@ -1799,8 +1799,8 @@ impl EditorWindow {
 fn find_modules(shown: &mut Vec<usize>, searched: &str, language: Language) {
     shown.clear();
     shown.extend(MODULES.iter().enumerate().filter_map(|(place, module)| {
-        let found = crate::panels::holds(module.name.text(language), searched)
-            || crate::panels::holds(module.about.text(language), searched);
+        let found = crate::widgets::holds(module.name.text(language), searched)
+            || crate::widgets::holds(module.about.text(language), searched);
         found.then_some(place)
     }));
 }

@@ -275,7 +275,7 @@ impl VectorField {
         // Over a value, its field says; over the letter before it, the arrow.
         (0..AXES)
             .find(|axis| {
-                Self::axis_spec(spec, look, (&parts, *axis))
+                Self::axis_spec(spec, look, (parts.letters, *axis))
                     .framed(look, parts.fields[*axis])
                     .contains(point)
             })
@@ -325,20 +325,18 @@ impl VectorField {
     /// the one after it).
     pub(crate) fn start_typing(&mut self, last: bool, spec: &NumberSpec, look: &Look) {
         let axis = if last { AXES - 1 } else { 0 };
+        // Folded, the values write their letters; unfolded, the line of each axis names it.
+        let axis_spec = Self::axis_spec(spec, look, (!self.unfolded, axis));
         if let Some(field) = self.fields.get_mut(axis) {
-            field.start_typing(&spec.axis(look.axes[axis]), look);
+            field.start_typing(&axis_spec, look);
         }
     }
 
-    /// The letter the value of `axis` writes before its field at `parts`: none on the line of its
-    /// own, which names it.
-    fn letter(parts: &Parts, axis: usize) -> &'static str {
-        if parts.letters { LETTERS[axis] } else { "" }
-    }
-
-    /// `spec` as the value of the axis `axis` at `parts`: the band of its color, and its letter.
-    fn axis_spec(spec: &NumberSpec, look: &Look, (parts, axis): (&Parts, usize)) -> NumberSpec {
-        spec.axis(look.axes[axis]).letter(Self::letter(parts, axis))
+    /// `spec` as the value of the axis `axis`: the band of its color, and its letter written before
+    /// its field when `letters` (none on the line of its own, which names it).
+    fn axis_spec(spec: &NumberSpec, look: &Look, (letters, axis): (bool, usize)) -> NumberSpec {
+        let letter = if letters { LETTERS[axis] } else { "" };
+        spec.axis(look.axes[axis]).letter(letter)
     }
 
     /// Takes `event` for the field alone at `rect`, each value of `spec` (its axis set here): the
@@ -454,7 +452,7 @@ impl VectorField {
         };
         let mut meant = VectorIntent::None;
         for (axis, (field, field_rect)) in self.fields.iter_mut().zip(parts.fields).enumerate() {
-            let axis_spec = Self::axis_spec(spec, look, (parts, axis));
+            let axis_spec = Self::axis_spec(spec, look, (parts.letters, axis));
             let intent = field.event(event, field_rect, &axis_spec, look, text);
             if intent != Intent::None && meant == VectorIntent::None {
                 meant = VectorIntent::Axis(axis, intent);
@@ -467,7 +465,8 @@ impl VectorField {
         if let Some(next) = tabbed
             && self.editing().is_none()
         {
-            self.fields[next].start_typing(&Self::axis_spec(spec, look, (parts, next)), look);
+            self.fields[next]
+                .start_typing(&Self::axis_spec(spec, look, (parts.letters, next)), look);
         }
         meant
     }
@@ -549,7 +548,7 @@ impl VectorField {
                 canvas,
                 text,
                 look,
-                &Self::axis_spec(spec, look, (parts, axis)),
+                &Self::axis_spec(spec, look, (parts.letters, axis)),
                 parts.fields[axis],
             );
         }

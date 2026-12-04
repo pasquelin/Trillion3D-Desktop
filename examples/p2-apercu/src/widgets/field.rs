@@ -106,6 +106,11 @@ impl TextField {
         self.style = Some(style);
     }
 
+    /// Takes only what a number holds, its decimal sign `sign` ([`Edit::take_numbers`]).
+    pub(crate) fn take_numbers(&mut self, sign: char) {
+        self.edit.take_numbers(sign);
+    }
+
     /// Its style of text.
     fn style(&self, look: &Look) -> Style {
         self.style.unwrap_or(look.field_style)

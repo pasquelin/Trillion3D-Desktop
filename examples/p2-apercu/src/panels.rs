@@ -28,7 +28,7 @@ use crate::widgets::{
     FormValue, Intent, LogWords, Look, Models, Order, ScrolledTree, Small, TileIntent, TileLay,
     TileSpec, ToolHost, TreeSpec,
 };
-// The one filter of a list by the words typed, which the window of the modules reads from here.
+// The one filter of a list by the words typed, which the log of `command.rs` reads from here.
 pub(crate) use crate::widgets::holds;
 
 /// The sections folded, per panel: a bit per section, set when folded.

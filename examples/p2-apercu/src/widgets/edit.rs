@@ -1,10 +1,13 @@
 //! A line of text being edited: its text, the caret and the selection, in storage reserved once.
 //! It refuses what would outgrow its storage, so that editing never allocates. Command-C copies
 //! the selection and Command-X cuts it to the system's clipboard ([`super::clipboard`]);
-//! Command-V reaches a control as the text of the clipboard given ([`key_event`]), so that a
-//! field filters a text pasted as it filters one typed.
+//! Command-V pastes from it in place of the selection, as a text typed: a line takes its first
+//! line, a tab becomes a space, the other signs that are not written are left out, and a field of
+//! a number refuses it whole when it holds what no number holds. Command-V reaches every other
+//! control as the key it is.
 
-use super::{Event, Intent, Key, Mods, Rect, clipboard};
+use super::number::in_a_number;
+use super::{Intent, Key, Mods, Rect, clipboard};
 use crate::canvas::{Canvas, Pixel};
 use crate::text::{Style, Text};
 
@@ -24,6 +27,9 @@ pub(crate) struct Edit {
     /// Whether it keeps the line breaks given to it (a text of several lines); a line keeps what
     /// comes before the first.
     breaks: bool,
+    /// The decimal sign of the number it holds, when it takes only what a number holds (the field
+    /// of a number); none for any text.
+    number: Option<char>,
 }
 
 /// The intents of an edit, before the field turns them into its own.
@@ -45,7 +51,14 @@ impl Edit {
             anchor: 0,
             scroll: 0,
             breaks: false,
+            number: None,
         }
+    }
+
+    /// Takes only what a number holds, its decimal sign `sign` (the sign of the regional format,
+    /// which may change): a text typed or pasted that holds anything else is refused whole.
+    pub(crate) fn take_numbers(&mut self, sign: char) {
+        self.number = Some(sign);
     }
 
     /// The same, keeping the line breaks given to it: a text of several lines.
@@ -148,8 +161,29 @@ impl Edit {
         clipboard::put(&self.text[start..end]);
     }
 
-    /// Inserts `typed` at the caret in place of the selection, what fits of it.
+    /// Pastes the text of the clipboard in place of the selection, as a text typed, reading no
+    /// more of it than the room left with the selection gone ([`pasted`]).
+    fn paste(&mut self) -> Edited {
+        let (start, end) = self.range();
+        let room = self.text.capacity() - self.text.len() + (end - start);
+        let Some(held) = clipboard::text(room) else {
+            return Edited::Nothing;
+        };
+        if self.insert(&pasted(&held, self.breaks, self.number.is_some())) {
+            Edited::Changed
+        } else {
+            Edited::Nothing
+        }
+    }
+
+    /// Inserts `typed` at the caret in place of the selection, what fits of it; for a number,
+    /// nothing (the selection kept) when it holds what no number holds.
     pub(crate) fn insert(&mut self, typed: &str) -> bool {
+        if let Some(sign) = self.number
+            && !typed.chars().all(|one| in_a_number(one, sign))
+        {
+            return false;
+        }
         let removed = self.remove_selection();
         let room = self.text.capacity() - self.text.len();
         let fitting = &typed[..floor_boundary(typed, room)];
@@ -233,6 +267,7 @@ impl Edit {
                     self.remove_selection();
                     Edited::Changed
                 }
+                'v' => self.paste(),
                 _ => Edited::Nothing,
             },
             _ => Edited::Nothing,
@@ -307,19 +342,24 @@ impl Edited {
     }
 }
 
-/// The event `key` held with `mods` gives the control with the keys: Command-V the text of the
-/// clipboard, kept in `pasted`, as a text typed (a field takes it in place of its selection, what
-/// fits of it; a field of a number refuses it when it holds what no number holds); any other key,
-/// and Command-V when the clipboard holds no text, the key itself. The clipboard is read only for
-/// Command-V.
-pub(crate) fn key_event(key: Key, mods: Mods, pasted: &mut Option<String>) -> Event<'_> {
-    if mods.command && key == Key::Letter('v') {
-        *pasted = clipboard::text();
-        if let Some(text) = pasted.as_deref() {
-            return Event::Text(text);
-        }
-    }
-    Event::Key(key, mods)
+/// The text `held` on the clipboard as a field takes it: of a line (not `breaks`), its first line;
+/// a tab a space; the returns and the other signs that are not written left out; for a number,
+/// the spaces around it too.
+fn pasted(held: &str, breaks: bool, number: bool) -> String {
+    let held = if breaks {
+        held
+    } else {
+        held.split(['\n', '\r']).next().unwrap_or_default()
+    };
+    let held = if number { held.trim() } else { held };
+    held.chars()
+        .filter_map(|one| match one {
+            '\t' => Some(' '),
+            '\n' => Some('\n'),
+            one if one.is_control() => None,
+            one => Some(one),
+        })
+        .collect()
 }
 
 /// Pushes what of `text` fits the storage of `into` (cut on a boundary of a character).
@@ -448,15 +488,7 @@ mod tests {
         assert_eq!(selected(&edit), "Zcne");
         assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "");
-        assert_eq!(clipboard::text().as_deref(), Some("Zcne"));
-    }
-
-    /// The text of `event`, if it gives one.
-    fn given(event: Event<'_>) -> Option<&str> {
-        match event {
-            Event::Text(text) => Some(text),
-            _ => None,
-        }
+        assert_eq!(clipboard::text(64).as_deref(), Some("Zcne"));
     }
 
     #[test]
@@ -467,10 +499,7 @@ mod tests {
         edit.place(13, true);
         assert_eq!(edit.key(Key::Letter('x'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "Sol ");
-        let mut pasted = None;
-        let event = key_event(Key::Letter('v'), COMMAND, &mut pasted);
-        assert_eq!(given(event), Some("de pierre"));
-        edit.insert("de pierre");
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "Sol de pierre");
         // Pasted over a selection, the text takes its place.
         edit.place(0, false);
@@ -478,28 +507,56 @@ mod tests {
         assert_eq!(edit.key(Key::Letter('c'), COMMAND), Edited::Nothing);
         edit.place(4, false);
         edit.place(13, true);
-        let mut pasted = None;
-        let typed = given(key_event(Key::Letter('v'), COMMAND, &mut pasted));
-        assert!(edit.insert(typed.unwrap_or_default()));
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Changed);
         assert_eq!(edit.text(), "Sol Sol");
+        // V without Command is no paste.
+        assert_eq!(edit.key(Key::Letter('v'), NONE), Edited::Nothing);
     }
 
     #[test]
     fn nothing_selected_copies_nothing_and_an_empty_clipboard_pastes_nothing() {
-        let mut pasted = None;
-        let event = key_event(Key::Letter('v'), COMMAND, &mut pasted);
-        assert_eq!(event, Event::Key(Key::Letter('v'), COMMAND));
         let mut edit = Edit::with_capacity(16);
         edit.set("Main");
+        edit.select_all();
+        assert_eq!(edit.key(Key::Letter('v'), COMMAND), Edited::Nothing);
+        assert_eq!(edit.text(), "Main", "the selection kept");
+        edit.place(4, false);
         for key in ['c', 'x'] {
             assert_eq!(edit.key(Key::Letter(key), COMMAND), Edited::Nothing);
         }
-        assert_eq!((edit.text(), clipboard::text()), ("Main", None));
-        // A key that is not Command-V never reads the clipboard: it stays the key.
-        clipboard::put("Sol");
-        let event = key_event(Key::Letter('v'), NONE, &mut pasted);
-        assert_eq!(event, Event::Key(Key::Letter('v'), NONE));
-        assert_eq!(pasted, None);
+        assert_eq!((edit.text(), clipboard::text(64)), ("Main", None));
+    }
+
+    #[test]
+    fn a_paste_takes_one_line_without_tabs_nor_signs_unwritten_and_no_more_than_its_room() {
+        clipboard::put("un\tdeux\r\ntrois\u{7}");
+        let mut line = Edit::with_capacity(32);
+        assert_eq!(line.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(line.text(), "un deux");
+        let mut lines = Edit::with_capacity(32).keeping_breaks();
+        lines.key(Key::Letter('v'), COMMAND);
+        assert_eq!(lines.text(), "un deux\ntrois");
+        // A long text fills the room and never more.
+        clipboard::put(&"é".repeat(400));
+        let mut small = Edit::with_capacity(8);
+        small.key(Key::Letter('v'), COMMAND);
+        assert_eq!(small.text(), "éééé");
+    }
+
+    #[test]
+    fn a_number_takes_a_pasted_number_on_its_first_line_and_refuses_a_word_whole() {
+        let mut number = Edit::with_capacity(32);
+        number.take_numbers('.');
+        number.set("1");
+        number.select_all();
+        clipboard::put(" 2.5 \n3");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Changed);
+        assert_eq!(number.text(), "2.5");
+        number.select_all();
+        clipboard::put("forêt");
+        assert_eq!(number.key(Key::Letter('v'), COMMAND), Edited::Nothing);
+        assert_eq!(number.text(), "2.5", "refused, the selection kept");
+        assert!(!number.insert("a"), "a letter typed is refused too");
     }
 
     #[test]

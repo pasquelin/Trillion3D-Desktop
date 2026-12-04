@@ -345,16 +345,40 @@ impl Ui {
             .map(|(_, hit)| *hit)
     }
 
+    /// The head of the panel the piece at `rect` lies in: the nearest head over it across which it
+    /// starts; none outside the panels.
+    fn panel_of(&self, rect: &Rect) -> Option<Rect> {
+        self.under
+            .iter()
+            .filter(|(head, hit)| {
+                matches!(hit, Hit::Head(_))
+                    && head.y <= rect.y
+                    && head.x <= rect.x
+                    && rect.x < head.x + head.width
+            })
+            .map(|(head, _)| *head)
+            .max_by_key(|head| head.y)
+    }
+
     /// The field typed in that Tab reaches from `from` (Shift and Tab, `backward`, the one before
-    /// it), in the order of reading of the layer (from the top, then from the start of a line),
-    /// turning round at the ends; none when the layer shows no other. No allocation.
-    pub(crate) fn field_after(&self, from: Hit, backward: bool) -> Option<Hit> {
+    /// it) among those `takes` keeps (the fields that can be played): within the panel of `from`,
+    /// in the order of reading (from the top, then from the start of a line), turning round at its
+    /// ends; none when the panel shows no other. No allocation.
+    pub(crate) fn field_after(
+        &self,
+        from: Hit,
+        backward: bool,
+        takes: impl Fn(Hit) -> bool,
+    ) -> Option<Hit> {
         let place = |rect: &Rect| (rect.y, rect.x);
-        let here = place(&self.rect_of(from)?);
+        let start = self.rect_of(from)?;
+        let (here, panel) = (place(&start), self.panel_of(&start));
         let fields = self
             .under
             .iter()
-            .filter(|(_, hit)| *hit != from && typed(*hit))
+            .filter(|(rect, hit)| {
+                *hit != from && typed(*hit) && takes(*hit) && self.panel_of(rect) == panel
+            })
             .map(|(rect, hit)| (place(rect), *hit));
         // Whether `at` comes first in the way Tab goes, before `seen`.
         let first = |at: (i64, i64), seen: (i64, i64)| if backward { at > seen } else { at < seen };
@@ -537,6 +561,23 @@ pub(crate) fn typed(hit: Hit) -> bool {
 }
 
 impl Inputs {
+    /// Whether the field `hit` can be typed in now: not greyed; of the vectors, the position while
+    /// the engine moves it (the others show values it does not have yet).
+    pub(crate) fn can_type(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Search(place) => self
+                .searches
+                .get(usize::from(place))
+                .is_some_and(|field| !field.disabled),
+            Hit::Vector(place) => place == crate::panels::VECTOR_POSITION && self.position_live,
+            Hit::Colour(place) => self
+                .colours
+                .get(usize::from(place))
+                .is_some_and(|field| !field.disabled && !field.swatch_only),
+            _ => false,
+        }
+    }
+
     /// Whether the field `hit` is being typed in.
     pub(crate) fn typing(&self, hit: Hit) -> bool {
         match hit {
@@ -1068,7 +1109,7 @@ mod tests {
             let mut at = Hit::Search(1);
             let mut seen = Vec::new();
             for _ in 0..4 {
-                at = ui.field_after(at, backward).unwrap_or(at);
+                at = ui.field_after(at, backward, |_| true).unwrap_or(at);
                 seen.push(at);
             }
             seen
@@ -1096,7 +1137,46 @@ mod tests {
         alone
             .under
             .push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
-        assert_eq!(alone.field_after(Hit::Search(1), false), None);
+        assert_eq!(alone.field_after(Hit::Search(1), false, |_| true), None);
+    }
+
+    #[test]
+    fn tab_goes_round_the_panel_it_is_in_and_steps_over_a_field_that_cannot_be_played() {
+        let mut ui = Ui::new();
+        // Two panels side by side, their heads at the top.
+        ui.under
+            .push((Rect::new(0, 0, 300, 40), Hit::Head(PanelId::Properties)));
+        ui.under
+            .push((Rect::new(310, 0, 300, 40), Hit::Head(PanelId::SceneTree)));
+        ui.under.push((Rect::new(10, 50, 200, 28), Hit::Search(0)));
+        ui.under.push((Rect::new(320, 60, 200, 28), Hit::Search(1)));
+        ui.under.push((Rect::new(10, 100, 200, 28), Hit::Vector(0)));
+        ui.under.push((Rect::new(10, 150, 200, 28), Hit::Vector(1)));
+        let playable = |hit: Hit| hit != Hit::Vector(1);
+        let next = |from: Hit| ui.field_after(from, false, playable);
+        assert_eq!(next(Hit::Search(0)), Some(Hit::Vector(0)));
+        assert_eq!(
+            next(Hit::Vector(0)),
+            Some(Hit::Search(0)),
+            "the greyed line stepped over, round the panel, never into the other"
+        );
+        assert_eq!(next(Hit::Search(1)), None, "alone in its panel");
+    }
+
+    #[test]
+    fn only_the_position_moved_by_the_engine_and_fields_not_greyed_are_typed() {
+        let mut inputs = Inputs::new();
+        inputs.position_live = true;
+        assert!(inputs.can_type(Hit::Vector(crate::panels::VECTOR_POSITION)));
+        assert!(
+            !inputs.can_type(Hit::Vector(1)),
+            "the rotation is not moved yet"
+        );
+        inputs.position_live = false;
+        assert!(!inputs.can_type(Hit::Vector(crate::panels::VECTOR_POSITION)));
+        assert!(inputs.can_type(Hit::Search(0)));
+        inputs.searches[0].disabled = true;
+        assert!(!inputs.can_type(Hit::Search(0)));
     }
 
     #[test]

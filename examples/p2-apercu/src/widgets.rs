@@ -165,7 +165,6 @@ pub(crate) use choice::{Answer, RadioList, Round};
 pub(crate) use color::{ColorField, ColorIntent};
 pub(crate) use crumbs::Crumbs;
 pub(crate) use dialog::DialogWords;
-pub(crate) use edit::key_event;
 pub(crate) use empty::EmptyState;
 pub(crate) use field::{FieldFace, FieldKind, TextField};
 pub(crate) use file_name::FileNameField;
@@ -368,8 +367,8 @@ pub(crate) enum Key {
     PageDown,
     /// A space: presses a button, a switch.
     Space,
-    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`). Pasting is the text of
-    /// the clipboard given ([`key_event`]).
+    /// A letter with Command: select all (`a`), copy (`c`), cut (`x`), paste (`v`) in a field
+    /// edited; any other control takes it as the key it is.
     Letter(char),
     /// Rename what is chosen (F2).
     Rename,
@@ -589,6 +588,8 @@ pub(crate) struct Look {
     pub(crate) panel_head_rule: (i64, i64),
     /// The side of a box to check.
     pub(crate) tick: i64,
+    /// The side of the mark of a box to check, at its middle.
+    pub(crate) tick_mark: i64,
     /// The width and the height of a switch.
     pub(crate) toggle: (i64, i64),
     /// The small radius: a field, a box, a row.
@@ -885,6 +886,9 @@ const SLIDER_MOST_STEPS: f64 = 1000.0;
 const SETTING_SHARE: i64 = 400;
 /// Default (setting): the side of a box to check, and the height of a switch, in points.
 const TICK: f64 = 16.0;
+/// Default (setting): the side of the mark of a box to check, in points: the box of the web editor
+/// keeps a quarter of its side around its mark (`p-1` in a box of 16).
+const TICK_MARK: f64 = 8.0;
 /// Default (setting): the size of a flyout of the status bar, in points: its width, and the
 /// tallest it, or a list of models, grows before it scrolls.
 const FLYOUT: f64 = 320.0;
@@ -924,6 +928,7 @@ impl Look {
             panel_head_gap: px(theme::PANEL_HEAD_GAP),
             panel_head_rule: (px(theme::PANEL_HEAD_RULE.0), px(theme::PANEL_HEAD_RULE.1)),
             tick: px(TICK),
+            tick_mark: px(TICK_MARK),
             toggle: (px(theme::TOGGLE_WIDTH), px(TICK)),
             radius_small: px(theme::RADIUS_SMALL),
             radius_middle: px(theme::RADIUS_MIDDLE),

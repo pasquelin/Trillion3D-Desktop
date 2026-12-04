@@ -127,7 +127,7 @@ impl Checkbox {
 
     /// Draws the box in `rect`, ticked if `on`: as the web editor's small box, its ground clear, its
     /// edge the edge of a field at the small radius, and when ticked the mark in the color of text
-    /// in the middle half of it (the box keeps a quarter of its side around the mark); greyed when
+    /// at its middle, of the side of a mark of the look ([`Look::tick_mark`]); greyed when
     /// it cannot be played. Nothing changes under the pointer, and no ring shows the focus.
     pub(crate) fn draw(
         &self,
@@ -145,7 +145,7 @@ impl Checkbox {
             Some((look.faded(look.field_edge, disabled), look.edge)),
         );
         if on {
-            let side = rect.w.min(rect.h) / 2;
+            let side = look.tick_mark.min(rect.w).min(rect.h);
             text.icon(
                 canvas,
                 Icon::Check,
