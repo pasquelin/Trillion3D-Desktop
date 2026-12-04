@@ -20,7 +20,7 @@
 
 mod boot;
 mod host;
-pub mod run;
+mod run;
 mod service_only;
 pub mod settings;
 mod stop;
@@ -30,5 +30,6 @@ mod working;
 pub use boot::error::{EngineError, said as error_text};
 pub use boot::{BootStep, HostLaunch, MachineReads, RunningHost, start};
 pub use host::{HostState, HostStatus, LaunchGrants, Serve, ServedBy, ServerCounters, SetFollower};
+pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};
 pub use stop::StopReport;

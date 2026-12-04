@@ -327,7 +327,7 @@ fn player_place(
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
 /// follow.
-fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
+pub(crate) fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
     let mut batch = SettingsBatch::new();
     batch.push(NO_INVOCATION, SettingsEntry::Facts(facts));
     let mut out = VersionOut::new();
@@ -816,6 +816,8 @@ pub(crate) struct StartParts {
     pub(crate) socle: SocleInForce,
     pub(crate) energy: EnergyFollower,
     pub(crate) pressure: PressureWatcher,
+    /// The values of the memory put in force at the start.
+    pub(crate) memory_values: t3dd_alloc::MemorySettingsValues,
     pub(crate) next_pressure: Option<t3dd_base::Nanos>,
     pub(crate) record: Option<t3dd_collections::SequencedRing<t3dd_command::CallRecordEntry>>,
     pub(crate) global: t3dd_command::GlobalCommands,
@@ -886,7 +888,14 @@ pub(crate) fn start_parts(
     let memory_values = socle.apply_memory(&memory);
     socle.apply_journal_and_names(&registry, ChangedParts::ALL);
     steps.push(BootStep::LayerZeroApplied);
-    let config = scheduler_config(&registry, &memory, machine.resolution_ns);
+    let mut config = scheduler_config(&registry, &memory, machine.resolution_ns);
+    // A host with a conductor paces its frame workers on the step of its main track from the
+    // start: `frame.sim.rate_hz` resolved, read once (amendment 29 point 1); the lots of a host
+    // without a track keep their own rate.
+    let main_rate = conductor.map(|_| run::main_rate(&registry));
+    if let Some(rate) = main_rate {
+        config.initial_frame_period = Some(run::step_period(rate));
+    }
     let scheduler = start_scheduler(&config, &machine.topology)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
@@ -896,7 +905,7 @@ pub(crate) fn start_parts(
         .unwrap_or_else(|| {
             SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits))
         });
-    let rate = lot_rate(base.service_only.lot_budget_us);
+    let rate = main_rate.unwrap_or_else(|| lot_rate(base.service_only.lot_budget_us));
     let state = Arc::new(HostState::new(launch.sets.len()));
     let mut builder = RegistryBuilder::new(
         &[],
@@ -908,12 +917,13 @@ pub(crate) fn start_parts(
             capabilities: Capabilities::NONE,
             caller_may_wait: host.caller_may_wait,
             session_seed: seed,
-            // The whole steps of a second of lots: what the registry counts its bounds on.
+            // The whole steps of a second of the main track, or of lots without a track: what
+            // the registry counts its bounds on.
             steps_per_second: rate.num().checked_div(rate.den()).unwrap_or(u32::MAX),
             project_fingerprint: fingerprint(&project),
         },
     );
-    let base_sets: [&'static t3dd_command::CommandSet; 4] = [
+    let base_sets: &[&'static t3dd_command::CommandSet] = &[
         &t3dd_command::CORE_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
@@ -932,7 +942,7 @@ pub(crate) fn start_parts(
                 .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
         )
     });
-    for set in base_sets.into_iter().chain(module_sets) {
+    for set in base_sets.iter().copied().chain(module_sets) {
         builder
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
@@ -1026,6 +1036,7 @@ pub(crate) fn start_parts(
         socle,
         energy,
         pressure,
+        memory_values,
         next_pressure,
         record,
         global,
@@ -1058,6 +1069,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         socle,
         energy,
         pressure,
+        memory_values: _,
         next_pressure,
         record,
         global,

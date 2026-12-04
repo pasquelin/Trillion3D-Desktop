@@ -1,0 +1,85 @@
+//! Where node S3 puts in force the settings of the foundation in a host with a conductor
+//! (`docs/design/core.md` amendment 25 points 119, 123, 147 and 149): the application of the
+//! foundation the host without a track makes, one path — the memory, the journal, the names,
+//! the values of the commands, writes of values only —; the values of `task.*`, which may make a
+//! thread or take the locks of the scheduler, deposited for the facade, which applies them out
+//! of the lot.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_collections::BoundedQueue;
+use t3dd_command::Registry;
+use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
+use t3dd_settings::SettingsRegistry;
+use t3dd_tasks::SchedulerConfig;
+
+use crate::settings::apply::{ChangedParts, SocleInForce};
+use crate::settings::memory_sets;
+use crate::tasks::scheduler_config;
+
+/// The passage of the values of `task.*` from the sink to the facade: one place, the last values
+/// win.
+pub(crate) struct TaskValues(BoundedQueue<SchedulerConfig>);
+
+impl TaskValues {
+    /// An empty passage.
+    pub(crate) fn new() -> Self {
+        Self(BoundedQueue::new(NonZeroUsize::MIN))
+    }
+
+    /// Deposits `config`, in place of the values not yet taken.
+    fn put(&self, config: SchedulerConfig) {
+        if let Err(refused) = self.0.push(config) {
+            let _older = self.0.pop();
+            let _ = self.0.push(refused);
+        }
+    }
+
+    /// The last values deposited.
+    pub(crate) fn take(&self) -> Option<SchedulerConfig> {
+        self.0.pop()
+    }
+}
+
+/// The sink of the foundation.
+pub(crate) struct CoreSink {
+    pub(crate) socle: SocleInForce,
+    pub(crate) commands: Arc<Registry>,
+    pub(crate) board: Arc<ModuleBoard>,
+    pub(crate) task_values: Arc<TaskValues>,
+    pub(crate) resolution_ns: u64,
+    /// Whether the journal writes a file the stop closes, as the last pass left it.
+    pub(crate) journal_file: Arc<AtomicBool>,
+}
+
+impl CoreSettingsSink for CoreSink {
+    fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
+        let mut parts = ChangedParts::default();
+        for &rank in sets {
+            if let Some((set, _, _)) = registry.changed_set(rank) {
+                parts.mark(set);
+            }
+        }
+        if !parts.foundation_changed() {
+            return;
+        }
+        let memory = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
+        if let Some(memory) = memory.as_ref().filter(|_| parts.memory) {
+            let _values = self.socle.apply_memory(memory);
+        }
+        self.socle.apply_journal_and_names(registry, parts);
+        // Relaxed: read by the stop, once every lot is back.
+        self.journal_file
+            .store(self.socle.holds_journal_file(), Ordering::Relaxed);
+        if parts.command {
+            self.socle.apply_commands(registry, &self.commands);
+        }
+        if let Some(memory) = memory.as_ref().filter(|_| parts.scheduler) {
+            self.task_values
+                .put(scheduler_config(registry, memory, self.resolution_ns));
+            self.board.raise(ModuleDemand::TASK_VALUES);
+        }
+    }
+}

@@ -1,0 +1,325 @@
+//! The branch of a host with a conductor (`docs/design/core.md` §3.7 steps 7 and 8, amendment
+//! 28 point 2 (d), amendment 29 point 1): on the parts of the common start, the conductor made
+//! on this thread, attached to the scheduler as its conductor, with the wait and the values the
+//! registry resolved; the board of the modules told how to wake it, before any preparation; the
+//! modules prepared, rank by rank, the facts each rank published taken before the next; the main
+//! world; the recipe of generation 1 compiled and bound, its main track added with the rate
+//! resolved, its graphs said in force, its copies of the settings installed and its boundary
+//! opened; then the board of the loop, the settings of the main track, the sink of the
+//! foundation.
+
+use std::cell::RefCell;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use t3dd_base::{EngineError, ModuleName, NameKey};
+use t3dd_command::ServiceWaker;
+use t3dd_ecs::AuthorityCheck;
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, TrackGraphs, WakeHandle,
+};
+use t3dd_frame::service::MainSettings;
+use t3dd_frame::settings::{
+    FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings,
+    FrameWaitSettings,
+};
+use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
+use t3dd_frame::track::{TrackRole, TrackSpec};
+use t3dd_module::{ModuleHost, PrepareInputs};
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
+use t3dd_tasks::{AttachedRole, CoreOccupancy};
+
+use super::sink::{CoreSink, TaskValues};
+use super::source::{FacadeServices, RecipeCompiler};
+use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
+use super::{Engine, ExitCause, Running};
+use crate::boot::{StartParts, apply_facts, error};
+use crate::settings::resolved;
+
+/// Fixed (format): the name of the main track, under which its settings per world resolve; the
+/// name of the main output is the same word.
+const MAIN_TRACK_NAME: &str = "main";
+
+/// The values of the conductor, as the frozen registry resolved them.
+fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
+    FrameConductorSettings {
+        time: resolved::<FrameTimeSettings>(registry, FrameTimeSettings::DECL),
+        tracks: resolved::<FrameTracksSettings>(registry, FrameTracksSettings::DECL),
+        pipeline: resolved::<FramePipelineSettings>(registry, FramePipelineSettings::DECL),
+        sim: resolved::<FrameSimSettings>(registry, FrameSimSettings::DECL),
+        variable: resolved::<FrameVariableStepSettings>(registry, FrameVariableStepSettings::DECL),
+        lockstep: resolved::<FrameLockstepSettings>(registry, FrameLockstepSettings::DECL),
+        mailbox: resolved::<FrameMailboxSettings>(registry, FrameMailboxSettings::DECL),
+        clock_source: resolved::<FrameClockSourceSettings>(
+            registry,
+            FrameClockSourceSettings::DECL,
+        ),
+        output: resolved::<FrameOutputSettings>(registry, FrameOutputSettings::DECL),
+        pacing: resolved::<FramePacingSettings>(registry, FramePacingSettings::DECL),
+        wait: resolved::<FrameWaitSettings>(registry, FrameWaitSettings::DECL),
+    }
+}
+
+/// The registry of commands wakes the conductor: a call waits for its service.
+struct ConductorWaker(WakeHandle);
+
+impl ServiceWaker for ConductorWaker {
+    fn wake(&self) {
+        self.0.wake();
+    }
+}
+
+/// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
+/// it for the launch.
+fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
+    let name = format!("module.{}.initial_state", module.0);
+    match registry.decl_index().lookup(&name) {
+        Lookup::Found { key, .. } => registry
+            .effective(key, Address::Common)
+            .is_none_or(|value| *value == t3dd_module::InitialChoice::On.value()),
+        Lookup::ModuleAbsent(_) | Lookup::Unknown => true,
+    }
+}
+
+/// Prepares the modules `initially_on` says to start, rank by rank: each given the facts of the
+/// registry, the clock of the engine and the copies of its own sets; between two ranks, the facts
+/// the rank published applied to the registry, so that the next rank reads them.
+fn prepare_modules(
+    host: &mut ModuleHost,
+    service: &mut SettingsService,
+    parts: &PrepareParts<'_>,
+) -> Result<(), EngineError> {
+    let declared_sets: Vec<(ModuleName, Vec<&'static t3dd_settings::SettingSetDecl>)> = host
+        .declarations()
+        .map(|(module, declared)| (module, declared.setting_sets().to_vec()))
+        .collect();
+    let service = RefCell::new(service);
+    let on = |module: ModuleName| initially_on(service.borrow().registry(), module);
+    let mut inputs = |module: ModuleName| {
+        let held = service.borrow();
+        let registry = held.registry();
+        let mut inputs = PrepareInputs::new(
+            Arc::clone(parts.commands),
+            registry.facts().clone(),
+            parts.clock,
+        );
+        let sets = declared_sets
+            .iter()
+            .find(|(declared, _)| *declared == module)
+            .map(|(_, sets)| sets.as_slice())
+            .unwrap_or_default();
+        for set in sets {
+            if let Some(values) = registry.current(set, None) {
+                inputs = inputs.with_settings(values.clone_set());
+            }
+        }
+        inputs
+    };
+    let mut between_ranks = |board: &t3dd_module::ModuleBoard| {
+        if board.facts_pending() {
+            let mut facts = FactSet::new();
+            board.take_facts(&mut facts);
+            apply_facts(service.borrow_mut().registry_mut(), facts);
+        }
+    };
+    host.prepare_all(
+        &parts.scheduler.job_spawner(),
+        &parts.scheduler.task_opener(),
+        &on,
+        &mut inputs,
+        &mut between_ranks,
+    )
+}
+
+/// What the preparation of the modules lends them.
+struct PrepareParts<'a> {
+    commands: &'a Arc<t3dd_command::Registry>,
+    scheduler: &'a t3dd_tasks::Scheduler,
+    clock: t3dd_base::MonotonicClock,
+}
+
+/// The branch of a host with a conductor, on the parts of the common start.
+///
+/// # Errors
+///
+/// A value of the conductor out of its bounds, a wait the target does not carry
+/// (`frame.wait_method_unavailable`), the thread already attached, a preparation that failed, the
+/// graphs of generation 1 refused, the main track refused.
+pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
+    let StartParts {
+        clock,
+        commands,
+        mut service,
+        saves,
+        scheduler,
+        socle,
+        record,
+        global,
+        topology,
+        resolution_ns,
+        memory_values,
+        journal_wake,
+        modules,
+        status_board,
+        ..
+    } = parts;
+    let mut host = modules.ok_or_else(|| {
+        error::part(
+            "the host of the modules",
+            &"a host with a conductor starts without it",
+        )
+    })?;
+    let registry = service.registry();
+    let sets = conductor_sets(registry);
+    let settings = FrameSettings::read(&sets)?;
+    let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
+    let waiter = sets.wait.make_waiter(&helpers, clock, &scheduler)?;
+    let attached = scheduler
+        .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
+        .map_err(|refused| error::scheduler(&refused))?;
+    let mut conductor = FrameConductor::new(
+        &settings,
+        waiter,
+        attached,
+        &scheduler,
+        ConductorDrive::Owned,
+    )?;
+    // Before any preparation is posted: a module that publishes or asks wakes the conductor.
+    let board = host.board();
+    board.set_wake(conductor.wake_handle());
+    let _first = commands.set_service_waker(Box::new(ConductorWaker(conductor.wake_handle())));
+    host.attach_commands(Arc::clone(&commands));
+    prepare_modules(
+        &mut host,
+        &mut service,
+        &PrepareParts {
+            commands: &commands,
+            scheduler: &scheduler,
+            clock,
+        },
+    )?;
+    // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
+    let task_values = Arc::new(TaskValues::new());
+    let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
+    host.set_core_settings(Box::new(CoreSink {
+        socle,
+        commands: Arc::clone(&commands),
+        board: Arc::clone(&board),
+        task_values: Arc::clone(&task_values),
+        resolution_ns,
+        journal_file: Arc::clone(&journal_file),
+    }));
+    // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
+    let registry = service.registry();
+    let rate = main_rate(registry);
+    let types = main_types(&host)?;
+    let rules = main_rules(
+        registry,
+        &WorldFacts {
+            topology: &topology,
+            memory_budget_bytes: memory_values.budget_bytes,
+            rate,
+        },
+    );
+    let mut world = main_world(&types, &rules)?;
+    let target = OwnedStepTarget {
+        world: world.id(),
+        types: Arc::new(types),
+        authority: AuthorityCheck::Off,
+        settings: OwnedStepSettings {
+            index: Arc::new(registry.decl_index().clone()),
+            counts: Vec::new(),
+        },
+    };
+    let recipe = host.launch_recipe(target, registry.set_count())?;
+    let cases = u32::try_from(scheduler.participant_slots())
+        .ok()
+        .and_then(NonZeroU32::new)
+        .unwrap_or(NonZeroU32::MIN);
+    let recipes = Arc::new(RecipeCompiler {
+        compiler: scheduler.graph_compiler(),
+        commands: Arc::clone(&commands),
+        clock,
+        cases,
+    });
+    let compiled = recipes.compile(&recipe);
+    let generation = recipe.generation();
+    board.give_recipe_back(recipe);
+    let mut compiled = compiled?;
+    let step = compiled
+        .step
+        .take()
+        .ok_or_else(|| error::part("the main track", &"the recipe gave no graph of steps"))?
+        .bind(&mut world)
+        .map_err(|refused| refused.error)?;
+    let service_graph = compiled
+        .service
+        .take()
+        .ok_or_else(|| error::part("the main track", &"the recipe gave no graph of service"))?
+        .bind()
+        .map_err(|refused| refused.error)?;
+    let name = t3dd_collections::intern(MAIN_TRACK_NAME)
+        .map_err(|refused| error::part("the main track", &refused))?;
+    let spec = TrackSpec {
+        name,
+        rate,
+        step_mode: sets.sim.step_mode,
+        paused: false,
+        role: TrackRole::Authority,
+    };
+    let main = conductor.add_track(
+        &scheduler,
+        spec,
+        world,
+        TrackGraphs {
+            step,
+            service: service_graph,
+            more: Vec::new(),
+        },
+    )?;
+    // Born with the graphs of generation 1 bound: in force at once (point 146).
+    host.graphs_in_force(generation);
+    let key =
+        NameKey::new(MAIN_TRACK_NAME).map_err(|refused| error::part("the main track", &refused))?;
+    let copies = service.registry_mut().track_born(main, Some(key), None);
+    conductor
+        .track_lot(main)
+        .ok_or_else(|| error::part("the main track", &"its lot is out at its birth"))?
+        .world
+        .install_settings(copies)
+        .map_err(|refused| error::part("the copies of the main world", &refused))?;
+    conductor.open_boundary(main)?;
+    conductor.set_status_board(status_board);
+    let global_record = record.ok_or_else(|| {
+        error::part(
+            "the global commands",
+            &"the registry keeps no record of them",
+        )
+    })?;
+    conductor.set_settings_service(MainSettings {
+        service: Box::new(service),
+        global_record,
+        global,
+        saves,
+        fanout: None,
+    });
+    let mut services =
+        FacadeServices::new(host, Arc::clone(&scheduler), recipes, task_values, topology);
+    services.main = Some(main);
+    Ok(Engine {
+        running: Some(Running {
+            conductor,
+            services,
+            scheduler,
+            commands,
+        }),
+        main,
+        journal_file,
+        cause: ExitCause::Asked,
+        _journal_wake: journal_wake,
+    })
+}
