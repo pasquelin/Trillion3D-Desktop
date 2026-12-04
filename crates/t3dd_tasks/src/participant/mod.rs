@@ -41,8 +41,8 @@ pub use context::{NodeRank, TaskContext};
 pub use error::{SettingNumber, TaskError, codes};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
-    ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
-    SpinCalibration, StopReport, TaskHandle, WorkerCounts,
+    ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerControl,
+    SchedulerStatus, SpinCalibration, StopReport, TaskHandle, WorkerCounts,
 };
 pub use throttle::{Hysteresis, ThrottleReading};
 

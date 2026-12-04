@@ -184,6 +184,286 @@ pub struct Scheduler {
     stopped: bool,
 }
 
+/// A handle on the shared state of a scheduler that applies new settings or a new topology,
+/// as [`Scheduler::apply`] does (`Scheduler::control`): `Send + Sync`, cloned, held by a job of
+/// the background; never by the cycle of the conductor. Once the scheduler stops, it applies
+/// nothing: a handle kept elsewhere starts no worker.
+#[derive(Clone)]
+pub struct SchedulerControl {
+    shared: Arc<Shared>,
+}
+
+impl core::fmt::Debug for SchedulerControl {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SchedulerControl").finish_non_exhaustive()
+    }
+}
+
+/// The numbers of workers applied, as the tunables of `shared` hold them.
+fn counts_of(shared: &Shared) -> WorkerCounts {
+    let tunables = &shared.tunables;
+    WorkerCounts {
+        frame: tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed),
+        service: tunables.wanted[Family::Service.index()].load(Ordering::Relaxed),
+        blocking_allowed: tunables.max_blocking.load(Ordering::Relaxed),
+    }
+}
+
+impl SchedulerControl {
+    /// Starts `count` more workers of `family`, in free places, each with its domain and
+    /// the units `task.pin_workers` gives it.
+    fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
+        let shared = &self.shared;
+        let plan = &resolved.plan;
+        let domains = match family {
+            Family::Frame => &plan.frame_domains,
+            Family::Service => &plan.service_domains,
+        };
+        let mut started = 0;
+        // Workers of the family asked to leave and not gone yet stay first: no thread is
+        // ended and made again, and their places are not missing.
+        for place in 0..shared.worker_places {
+            if started == count {
+                return Ok(());
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant().family() == Some(family) && slot.state.keep() {
+                started += 1;
+            }
+        }
+        // The ranks the workers that stay hold: a new worker takes the lowest free one, never
+        // a rank a kept worker still has. Off the frame: it allocates.
+        let mut taken: Vec<bool> = vec![false; shared.worker_places];
+        for slot in &shared.slots[..shared.worker_places] {
+            if slot.occupant().family() == Some(family) && !slot.state.departure_asked() {
+                let held = usize::try_from(slot.state.rank.load(Ordering::Relaxed));
+                if let Some(seat) = held.ok().and_then(|held| taken.get_mut(held)) {
+                    *seat = true;
+                }
+            }
+        }
+        for place in 0..shared.worker_places {
+            if started == count {
+                break;
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
+                continue;
+            }
+            let rank = taken.iter().position(|held| !held).unwrap_or(taken.len());
+            if let Some(seat) = taken.get_mut(rank) {
+                *seat = true;
+            }
+            let domain = domains.get(rank).copied().unwrap_or(0);
+            let placed_on = worker_placement(
+                &lock(&shared.topology),
+                plan,
+                resolved.placement,
+                family == Family::Frame,
+                rank,
+            );
+            slot.state
+                .rank
+                .store(u32::try_from(rank).unwrap_or(u32::MAX), Ordering::Relaxed);
+            for mask in shared.domain_masks.iter() {
+                mask.remove(place, Ordering::Relaxed);
+            }
+            if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
+                mask.insert(place, Ordering::Relaxed);
+            }
+            slot.state
+                .domain
+                .store(u32::from(domain), Ordering::Relaxed);
+            spawn_worker(shared, place, family, placed_on)?;
+            started += 1;
+        }
+        if started < count {
+            return Err(TaskError::TooManyThreads {
+                places: "the workers (`task.max_participants`)",
+            });
+        }
+        Ok(())
+    }
+
+    /// Asks `count` workers of `family` to leave: each finishes its task, leaves its queues
+    /// to the thieves, and leaves at its next rest.
+    fn shrink(&self, family: Family, count: u32) {
+        let shared = &self.shared;
+        let mut asked = 0;
+        for place in (0..shared.worker_places).rev() {
+            if asked == count {
+                break;
+            }
+            let slot = &shared.slots[place];
+            if slot.occupant().family() == Some(family) && slot.state.ask_to_leave() {
+                super::unpark_participant(shared, place);
+                asked += 1;
+            }
+        }
+    }
+
+    /// Takes new settings or a new topology (§3.15, from `settings_changed`): the rule is
+    /// played again, workers come or leave, classes are posed again at the next rest of
+    /// each thread; a topology that changed asks a new measure of the ratio of the levels.
+    /// Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `task.stopping` once the scheduler stops, nothing applied; `task.setting_out_of_range`
+    /// for a value outside its declared range or a combination refused, nothing applied;
+    /// `task.thread_spawn_failed`, `task.too_many_threads` when workers cannot come.
+    pub fn apply(
+        &self,
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+    ) -> Result<ApplyReport, TaskError> {
+        if self.shared.stopping.load(Ordering::Acquire) {
+            return Err(TaskError::Stopping);
+        }
+        super::check::check_config(config)?;
+        let shared = &self.shared;
+        let before = counts_of(shared);
+        // The combinations judged once the rules are resolved, before anything is applied.
+        let (resolved, _) = resolve_judged(
+            config,
+            &shared.worker_rules,
+            topology,
+            shared.threads.occupying(),
+            shared.provider.max_threads(),
+            shared.throttle.measured(),
+        )?;
+        // The topology and its plan written together, under their two locks taken in the
+        // order of every reader (the plan, then the topology): a worker that reads the
+        // topology at the same moment never loses the new one, and a reader of both never
+        // sees the topology of one call with the plan of another.
+        // The plan copied before the locks; the topology only when it changes, under them —
+        // no reader of these locks is on the path of an image.
+        let plan_now = resolved.plan.clone();
+        let topology_changed = {
+            let mut plan = lock(&shared.plan);
+            let mut current = lock(&shared.topology);
+            // Judged as the dry run of `task.topology.reread` judges it, by one comparison: the
+            // same machine, wherever it came from; a new source is kept all the same.
+            let changed = !current.same_machine(topology);
+            if changed || current.source() != topology.source() {
+                *current = topology.clone();
+            }
+            *plan = plan_now;
+            changed
+        };
+        // Each setting at its moment (§9): what a thread is made with, at its creation; the classes
+        // and the placement at the next rest of each thread; `max_dedicated` and the rest at once.
+        *lock(&shared.creation) = creation_rules(config);
+        // The policy of the arenas: a new one is written in the words the workers read without a
+        // lock, under the lock of the writers, and each worker passes it to its arena at its next
+        // rest.
+        let policy = arena_policy(config);
+        {
+            let mut held = lock(&shared.arena_policy);
+            if *held != policy {
+                *held = policy;
+                shared.arena_words.write(policy);
+            }
+        }
+        // What a sleeper of each family takes, before any setting changes: a family whose
+        // work changes is told, whether by a family gone to zero (its
+        // shelf left to the attached threads) or by a setting (more places of blocking task,
+        // the fast family helping the background).
+        let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
+        let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let epochs = |tunables: &Tunables| {
+            (
+                tunables.class_epoch.load(Ordering::Acquire),
+                tunables.placement_epoch.load(Ordering::Acquire),
+            )
+        };
+        let epochs_before = epochs(&shared.tunables);
+        tune(&shared.tunables, config, &resolved);
+        if perf_hint_before != config.perf_hint {
+            // `task.perf_hint` at once: off closes the session, on
+            // reopens it, by its owner, woken for it.
+            shared.perf_hint_switch.store(true, Ordering::Release);
+            wake_one_after_write(shared, Family::Service, 0);
+        }
+        if topology_changed {
+            shared
+                .tunables
+                .placement_epoch
+                .fetch_add(1, Ordering::AcqRel);
+        }
+        if epochs(&shared.tunables) != epochs_before {
+            // A class or a placement changed: every worker asleep is woken to take it at its
+            // rest, rather than keep the old one, shown by `task.thread.list` and
+            // `task.worker.list`, until work comes to it.
+            crate::sleep::wake_all(shared);
+        }
+        refresh_budgets(shared);
+        shared.signals.configure(config);
+        shared.throttle.configure(shared, config.throttle);
+        shared.graphs.tunables.apply(&config.graph);
+        shared.timers.apply(&config.timers);
+        crate::job::JobTable::apply(shared, &config.jobs);
+        let after = resolved.counts;
+        // Each family is applied, even when the other fails; a growth that fails part way
+        // leaves the number of workers that run; the first error is given back.
+        let mut failed = None;
+        for (family, wanted) in [
+            (Family::Frame, after.frame),
+            (Family::Service, after.service),
+        ] {
+            let have = shared.workers_of(family);
+            let applied = if wanted > have {
+                match self.grow(family, wanted - have, &resolved) {
+                    Ok(()) => wanted,
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        shared.workers_of(family)
+                    }
+                }
+            } else {
+                if wanted < have {
+                    self.shrink(family, have - wanted);
+                }
+                wanted
+            };
+            set_wanted(&shared.tunables, family, applied, config);
+        }
+        for family in Family::ALL {
+            let now = sleeper_work(shared, family);
+            if now != work_before[family.index()] && now != SleeperWork::Nothing {
+                notify(shared, family, 0);
+            }
+        }
+        // The numbers that run, not those asked: a growth that failed part way tells what
+        // it reached.
+        let applied = counts_of(shared);
+        if applied != before {
+            shared.signals.raise(
+                crate::diagnostics::Signal::WorkersChanged,
+                crate::diagnostics::pair_word(applied.frame, applied.service),
+            );
+        }
+        if topology_changed {
+            shared
+                .signals
+                .raise(crate::diagnostics::Signal::TopologyChanged, 0);
+            shared.throttle.ask_measure(shared);
+            for family in Family::ALL {
+                prewake(shared, family, 1);
+            }
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        Ok(ApplyReport {
+            before,
+            after,
+            topology_changed,
+        })
+    }
+
+}
+
 /// `count`, or the rule's `auto`.
 fn resolve(count: Count, auto: u32) -> u32 {
     match count {
@@ -760,7 +1040,7 @@ impl Scheduler {
             (Family::Frame, counts.frame),
             (Family::Service, counts.service),
         ] {
-            scheduler.grow(family, size, &resolved)?;
+            scheduler.control().grow(family, size, &resolved)?;
             set_wanted(&scheduler.shared.tunables, family, size, config);
         }
         scheduler.calibrate_at_start();
@@ -828,253 +1108,26 @@ impl Scheduler {
         }
     }
 
-    /// Starts `count` more workers of `family`, in free places, each with its domain and
-    /// the units `task.pin_workers` gives it.
-    fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
-        let shared = &self.shared;
-        let plan = &resolved.plan;
-        let domains = match family {
-            Family::Frame => &plan.frame_domains,
-            Family::Service => &plan.service_domains,
-        };
-        let mut started = 0;
-        // Workers of the family asked to leave and not gone yet stay first: no thread is
-        // ended and made again, and their places are not missing.
-        for place in 0..shared.worker_places {
-            if started == count {
-                return Ok(());
-            }
-            let slot = &shared.slots[place];
-            if slot.occupant().family() == Some(family) && slot.state.keep() {
-                started += 1;
-            }
-        }
-        // The ranks the workers that stay hold: a new worker takes the lowest free one, never
-        // a rank a kept worker still has. Off the frame: it allocates.
-        let mut taken: Vec<bool> = vec![false; shared.worker_places];
-        for slot in &shared.slots[..shared.worker_places] {
-            if slot.occupant().family() == Some(family) && !slot.state.departure_asked() {
-                let held = usize::try_from(slot.state.rank.load(Ordering::Relaxed));
-                if let Some(seat) = held.ok().and_then(|held| taken.get_mut(held)) {
-                    *seat = true;
-                }
-            }
-        }
-        for place in 0..shared.worker_places {
-            if started == count {
-                break;
-            }
-            let slot = &shared.slots[place];
-            if slot.occupant() != Occupant::Free || !slot.queues_empty() {
-                continue;
-            }
-            let rank = taken.iter().position(|held| !held).unwrap_or(taken.len());
-            if let Some(seat) = taken.get_mut(rank) {
-                *seat = true;
-            }
-            let domain = domains.get(rank).copied().unwrap_or(0);
-            let placed_on = worker_placement(
-                &lock(&shared.topology),
-                plan,
-                resolved.placement,
-                family == Family::Frame,
-                rank,
-            );
-            slot.state
-                .rank
-                .store(u32::try_from(rank).unwrap_or(u32::MAX), Ordering::Relaxed);
-            for mask in shared.domain_masks.iter() {
-                mask.remove(place, Ordering::Relaxed);
-            }
-            if let Some(mask) = shared.domain_masks.get(usize::from(domain)) {
-                mask.insert(place, Ordering::Relaxed);
-            }
-            slot.state
-                .domain
-                .store(u32::from(domain), Ordering::Relaxed);
-            spawn_worker(shared, place, family, placed_on)?;
-            started += 1;
-        }
-        if started < count {
-            return Err(TaskError::TooManyThreads {
-                places: "the workers (`task.max_participants`)",
-            });
-        }
-        Ok(())
-    }
-
-    /// Asks `count` workers of `family` to leave: each finishes its task, leaves its queues
-    /// to the thieves, and leaves at its next rest.
-    fn shrink(&self, family: Family, count: u32) {
-        let shared = &self.shared;
-        let mut asked = 0;
-        for place in (0..shared.worker_places).rev() {
-            if asked == count {
-                break;
-            }
-            let slot = &shared.slots[place];
-            if slot.occupant().family() == Some(family) && slot.state.ask_to_leave() {
-                super::unpark_participant(shared, place);
-                asked += 1;
-            }
-        }
-    }
-
-    /// Takes new settings or a new topology (§3.15, from `settings_changed`): the rule is
-    /// played again, workers come or leave, classes are posed again at the next rest of
-    /// each thread; a topology that changed asks a new measure of the ratio of the levels.
-    /// Off the frame.
+    /// Takes new settings or a new topology (§3.15, from `settings_changed`): what
+    /// [`SchedulerControl::apply`] does, on this scheduler. Off the frame.
     ///
     /// # Errors
     ///
-    /// `task.setting_out_of_range` for a value outside its declared range or a combination
-    /// refused, nothing applied; `task.thread_spawn_failed`, `task.too_many_threads` when
-    /// workers cannot come.
+    /// Those of [`SchedulerControl::apply`].
     pub fn apply(
         &self,
         config: &SchedulerConfig,
         topology: &CpuTopology,
     ) -> Result<ApplyReport, TaskError> {
-        super::check::check_config(config)?;
-        let shared = &self.shared;
-        let before = self.worker_counts();
-        // The combinations judged once the rules are resolved, before anything is applied.
-        let (resolved, _) = resolve_judged(
-            config,
-            &shared.worker_rules,
-            topology,
-            shared.threads.occupying(),
-            shared.provider.max_threads(),
-            shared.throttle.measured(),
-        )?;
-        // The topology and its plan written together, under their two locks taken in the
-        // order of every reader (the plan, then the topology): a worker that reads the
-        // topology at the same moment never loses the new one, and a reader of both never
-        // sees the topology of one call with the plan of another.
-        // The plan copied before the locks; the topology only when it changes, under them —
-        // no reader of these locks is on the path of an image.
-        let plan_now = resolved.plan.clone();
-        let topology_changed = {
-            let mut plan = lock(&shared.plan);
-            let mut current = lock(&shared.topology);
-            // Judged as the dry run of `task.topology.reread` judges it, by one comparison: the
-            // same machine, wherever it came from; a new source is kept all the same.
-            let changed = !current.same_machine(topology);
-            if changed || current.source() != topology.source() {
-                *current = topology.clone();
-            }
-            *plan = plan_now;
-            changed
-        };
-        // Each setting at its moment (§9): what a thread is made with, at its creation; the classes
-        // and the placement at the next rest of each thread; `max_dedicated` and the rest at once.
-        *lock(&shared.creation) = creation_rules(config);
-        // The policy of the arenas: a new one is written in the words the workers read without a
-        // lock, under the lock of the writers, and each worker passes it to its arena at its next
-        // rest.
-        let policy = arena_policy(config);
-        {
-            let mut held = lock(&shared.arena_policy);
-            if *held != policy {
-                *held = policy;
-                shared.arena_words.write(policy);
-            }
+        self.control().apply(config, topology)
+    }
+
+    /// A handle that applies new settings or a new topology to this scheduler from a job of
+    /// the background, never from the cycle of the conductor: a clone of its shared state.
+    pub fn control(&self) -> SchedulerControl {
+        SchedulerControl {
+            shared: Arc::clone(&self.shared),
         }
-        // What a sleeper of each family takes, before any setting changes: a family whose
-        // work changes is told, whether by a family gone to zero (its
-        // shelf left to the attached threads) or by a setting (more places of blocking task,
-        // the fast family helping the background).
-        let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
-        let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
-        let epochs = |tunables: &Tunables| {
-            (
-                tunables.class_epoch.load(Ordering::Acquire),
-                tunables.placement_epoch.load(Ordering::Acquire),
-            )
-        };
-        let epochs_before = epochs(&shared.tunables);
-        tune(&shared.tunables, config, &resolved);
-        if perf_hint_before != config.perf_hint {
-            // `task.perf_hint` at once: off closes the session, on
-            // reopens it, by its owner, woken for it.
-            shared.perf_hint_switch.store(true, Ordering::Release);
-            wake_one_after_write(shared, Family::Service, 0);
-        }
-        if topology_changed {
-            shared
-                .tunables
-                .placement_epoch
-                .fetch_add(1, Ordering::AcqRel);
-        }
-        if epochs(&shared.tunables) != epochs_before {
-            // A class or a placement changed: every worker asleep is woken to take it at its
-            // rest, rather than keep the old one, shown by `task.thread.list` and
-            // `task.worker.list`, until work comes to it.
-            crate::sleep::wake_all(shared);
-        }
-        refresh_budgets(shared);
-        shared.signals.configure(config);
-        shared.throttle.configure(shared, config.throttle);
-        shared.graphs.tunables.apply(&config.graph);
-        shared.timers.apply(&config.timers);
-        crate::job::JobTable::apply(shared, &config.jobs);
-        let after = resolved.counts;
-        // Each family is applied, even when the other fails; a growth that fails part way
-        // leaves the number of workers that run; the first error is given back.
-        let mut failed = None;
-        for (family, wanted) in [
-            (Family::Frame, after.frame),
-            (Family::Service, after.service),
-        ] {
-            let have = shared.workers_of(family);
-            let applied = if wanted > have {
-                match self.grow(family, wanted - have, &resolved) {
-                    Ok(()) => wanted,
-                    Err(error) => {
-                        failed.get_or_insert(error);
-                        shared.workers_of(family)
-                    }
-                }
-            } else {
-                if wanted < have {
-                    self.shrink(family, have - wanted);
-                }
-                wanted
-            };
-            set_wanted(&shared.tunables, family, applied, config);
-        }
-        for family in Family::ALL {
-            let now = sleeper_work(shared, family);
-            if now != work_before[family.index()] && now != SleeperWork::Nothing {
-                notify(shared, family, 0);
-            }
-        }
-        // The numbers that run, not those asked: a growth that failed part way tells what
-        // it reached.
-        let applied = self.worker_counts();
-        if applied != before {
-            shared.signals.raise(
-                crate::diagnostics::Signal::WorkersChanged,
-                crate::diagnostics::pair_word(applied.frame, applied.service),
-            );
-        }
-        if topology_changed {
-            shared
-                .signals
-                .raise(crate::diagnostics::Signal::TopologyChanged, 0);
-            shared.throttle.ask_measure(shared);
-            for family in Family::ALL {
-                prewake(shared, family, 1);
-            }
-        }
-        if let Some(error) = failed {
-            return Err(error);
-        }
-        Ok(ApplyReport {
-            before,
-            after,
-            topology_changed,
-        })
     }
 
     /// The period of the image aimed at (from the conductor, frame.md §3.5): the budgets of
@@ -1118,12 +1171,7 @@ impl Scheduler {
 
     /// The numbers of workers applied.
     pub fn worker_counts(&self) -> WorkerCounts {
-        let tunables = &self.shared.tunables;
-        WorkerCounts {
-            frame: tunables.wanted[Family::Frame.index()].load(Ordering::Relaxed),
-            service: tunables.wanted[Family::Service.index()].load(Ordering::Relaxed),
-            blocking_allowed: tunables.max_blocking.load(Ordering::Relaxed),
-        }
+        counts_of(&self.shared)
     }
 
     /// The cost of one wake, calibrated at start: the value the wait before sleeping already
@@ -1631,6 +1679,43 @@ mod tests {
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
         config
+    }
+
+    /// A handle of control applies what the scheduler applies, from another thread; once the
+    /// scheduler stops, it applies nothing and says the stop.
+    #[test]
+    fn control_applies_like_the_scheduler() {
+        let scheduler = quiet(&alone());
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let control = scheduler.control();
+        let mut config = alone();
+        let before = scheduler.worker_counts().blocking_allowed;
+        let wanted = before.saturating_add(2);
+        config.max_blocking = Count::Set(wanted);
+        // Applied from a thread of its own, as a job of the background applies it.
+        let applied = std::thread::scope(|scope| {
+            scope
+                .spawn(|| control.apply(&config, &topology))
+                .join()
+                .unwrap_or_else(|_| panic!("the thread of the control panicked"))
+        });
+        let report = applied.unwrap_or_else(|error| panic!("refused: {error}"));
+        assert_eq!(report.after.blocking_allowed, wanted);
+        assert_eq!(scheduler.worker_counts().blocking_allowed, wanted);
+        // The same values through the scheduler: the same counts.
+        config.max_blocking = Count::Set(before);
+        let by_scheduler = scheduler
+            .apply(&config, &topology)
+            .unwrap_or_else(|error| panic!("refused: {error}"));
+        assert_eq!(by_scheduler.after.blocking_allowed, before);
+        let _ = scheduler.stop();
+        config.max_blocking = Count::Set(wanted);
+        assert!(matches!(
+            control.apply(&config, &topology),
+            Err(super::TaskError::Stopping)
+        ));
     }
 
     /// Before the conductor gives a period, the period is unknown and
