@@ -56,6 +56,7 @@ use self::files::{
 };
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
+use crate::run::{self, DeclaredModules};
 use crate::service_only::{
     JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld, TopologyWait,
     forget_posted_drain, lot_rate,
@@ -70,6 +71,9 @@ use crate::tasks::{
     topology_after_freeze,
 };
 use crate::working::working_folder;
+use t3dd_base::KnownModule;
+use t3dd_frame::commands::StatusBoard;
+use t3dd_module::{BuildMark, ModuleHost, PresentModule};
 
 /// What the program of a host gives the facade at launch.
 pub struct HostLaunch {
@@ -81,6 +85,20 @@ pub struct HostLaunch {
     pub arguments: Vec<String>,
     /// The sets of the crates the facade does not link (`mcp.*` for the settings host).
     pub sets: &'static [&'static SettingSetDecl],
+}
+
+/// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
+/// `EngineBuilder`: the modules present, in the order of the start, the directory of every
+/// module of the engine, the build mark, and the seed of the session when one is given.
+pub(crate) struct ConductorLaunch {
+    /// The modules present, in the order of the start.
+    pub(crate) present: &'static [&'static PresentModule],
+    /// Every module of the engine.
+    pub(crate) directory: &'static [KnownModule],
+    /// The build mark of the program, published with the registry of commands.
+    pub(crate) mark: BuildMark,
+    /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
+    pub(crate) seed: Option<SessionSeed>,
 }
 
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`
@@ -95,10 +113,16 @@ pub enum BootStep {
     FactsRead,
     /// The registry of settings built with every set.
     SetsInscribed,
+    /// The sets and the keys of the modules inscribed, their host born before the sets of the
+    /// engine: a host with a conductor only.
+    ModulesDeclared,
     /// The files read.
     FilesRead,
     /// The registry of settings frozen.
     SettingsFrozen,
+    /// The host of the modules checked, and born again on the resolved values when they differ
+    /// from those of its first birth: a host with a conductor only.
+    ModuleHostBorn,
     /// The facts given by `setting.facts_override` applied.
     FactsGiven,
     /// The facts of the memory read again, the physical memory unread and its setting changed.
@@ -519,12 +543,15 @@ struct Frozen {
     place: Option<UserFilePlace>,
     registry: SettingsRegistry,
     given_device_class: bool,
+    /// The host of the modules of a host with a conductor, born on the resolved values.
+    modules: Option<ModuleHost>,
 }
 
 /// The start up to the freeze of the registry of settings, and the facts given or read again
 /// after it.
 fn freeze(
     launch: &HostLaunch,
+    conductor: Option<&ConductorLaunch>,
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
@@ -543,9 +570,25 @@ fn freeze(
     };
     let mut machine = read_machine(&clock, &host)?;
     steps.push(BootStep::FactsRead);
-    let mut builder = SettingsBuilder::new(&[], launch.kind, launch.profile);
-    inscribe_every_set(&mut builder, launch.sets, &[])?;
+    // Couture A, its first half: the host of the modules born before the sets of the engine, so
+    // that the keys of the families of its modules are declared once, with them.
+    let declared = conductor
+        .map(|conductor| run::born_before_freeze(conductor, clock))
+        .transpose()?;
+    let families = declared
+        .as_ref()
+        .map(DeclaredModules::family_budget_keys)
+        .unwrap_or_default();
+    let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
+    let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
+    inscribe_every_set(&mut builder, launch.sets, &families)?;
     steps.push(BootStep::SetsInscribed);
+    // Its second half, before the command line is read, so that a `--set` of a key of a module
+    // is known.
+    if let Some(declared) = &declared {
+        run::inscribe_modules(&mut builder, declared, launch.profile)?;
+        steps.push(BootStep::ModulesDeclared);
+    }
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -711,6 +754,14 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
+    let modules = match (declared, conductor) {
+        (Some(declared), Some(conductor)) => {
+            let host = run::born_on_resolved(declared, conductor, &registry, clock)?;
+            steps.push(BootStep::ModuleHostBorn);
+            Some(host)
+        }
+        _ => None,
+    };
     Ok(Frozen {
         clock,
         host,
@@ -721,6 +772,7 @@ fn freeze(
         place,
         registry,
         given_device_class,
+        modules,
     })
 }
 
@@ -746,7 +798,7 @@ pub(crate) fn start_on(
     launch: HostLaunch,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
-    let parts = start_parts(&launch, storage_of)?;
+    let parts = start_parts(&launch, None, storage_of)?;
     without_track(launch, parts)
 }
 
@@ -778,11 +830,20 @@ pub(crate) struct StartParts {
     pub(crate) steps: Vec<BootStep>,
     /// The hold of the waker of the journal, taken at the first step of the start.
     pub(crate) journal_wake: IdleWakerHold,
+    /// The host of the modules of a host with a conductor, its board published.
+    pub(crate) modules: Option<ModuleHost>,
+    /// The writing end of the board of the conductor, whose reading end is published: a host
+    /// with a conductor only.
+    pub(crate) status_board: Option<Box<StatusBoard>>,
 }
 
 /// The start common to every host, in the order said at the head of this module, up to the
 /// values of the commands in force.
-fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts, EngineError> {
+pub(crate) fn start_parts(
+    launch: &HostLaunch,
+    conductor: Option<&ConductorLaunch>,
+    storage_of: StorageOf,
+) -> Result<StartParts, EngineError> {
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -797,7 +858,8 @@ fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts,
         place,
         registry,
         given_device_class,
-    } = freeze(launch, storage_of, &mut steps)?;
+        modules,
+    } = freeze(launch, conductor, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -828,7 +890,12 @@ fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts,
     let scheduler = start_scheduler(&config, &machine.topology)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
-    let seed = SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits));
+    // The seed the program gives, else `id.session_seed`, else the entropy.
+    let seed = conductor
+        .and_then(|conductor| conductor.seed)
+        .unwrap_or_else(|| {
+            SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits))
+        });
     let rate = lot_rate(base.service_only.lot_budget_us);
     let state = Arc::new(HostState::new(launch.sets.len()));
     let mut builder = RegistryBuilder::new(
@@ -846,12 +913,26 @@ fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts,
             project_fingerprint: fingerprint(&project),
         },
     );
-    for set in [
+    let base_sets: [&'static t3dd_command::CommandSet; 4] = [
         &t3dd_command::CORE_SET,
         &SETTING_COMMANDS,
         &TASK_SET,
         &HOST_SET,
-    ] {
+    ];
+    // Couture B: a host with a conductor adds the commands of the loop, those of the host of the
+    // modules and the sets of each module present, in the order of the start.
+    let module_sets = modules.iter().flat_map(|host| {
+        [
+            &t3dd_frame::commands::FRAME_SET,
+            &t3dd_module::commands::SET,
+        ]
+        .into_iter()
+        .chain(
+            host.declarations()
+                .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
+        )
+    });
+    for set in base_sets.into_iter().chain(module_sets) {
         builder
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
@@ -867,6 +948,18 @@ fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts,
     if let Some(place) = place {
         published.push(Box::new(place));
     }
+    // The reading ends a host with a conductor publishes: the board of its loop, the board of
+    // its modules, its build mark.
+    let status_board = match (&modules, conductor) {
+        (Some(host), Some(conductor)) => {
+            let (board, reader) = StatusBoard::new();
+            published.push(Box::new(reader));
+            published.push(Box::new(host.board()));
+            published.push(Box::new(conductor.mark));
+            Some(Box::new(board))
+        }
+        _ => None,
+    };
     for state in published {
         builder
             .publish(state)
@@ -946,6 +1039,8 @@ fn start_parts(launch: &HostLaunch, storage_of: StorageOf) -> Result<StartParts,
         grants: launched.grants,
         steps,
         journal_wake,
+        modules,
+        status_board,
     })
 }
 
@@ -976,6 +1071,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         grants,
         steps,
         journal_wake,
+        modules: _,
+        status_board: _,
     } = parts;
     // The main track, without a world.
     let main = commands

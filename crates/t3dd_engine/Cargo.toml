@@ -46,6 +46,8 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
+# The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
+t3dd_module = { path = "../t3dd_module" }
 
 # For the tests only, never in what the crate ships: the counter of the allocations of one
 # thread, for the test that proves a service lot where nothing changes allocates nothing; the
