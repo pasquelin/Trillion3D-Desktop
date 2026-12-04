@@ -2811,6 +2811,10 @@ impl FrameConductor {
             beat = Some(tick);
         }
         if let Some(tick) = beat {
+            // What the beats reached is computed once, after the last.
+            for (_, track) in self.tracks.iter_mut() {
+                track.clock.settle_beats();
+            }
             // Beats that came while an image was in flight make one image, at the last.
             self.beat_image = Some(ImageRequest {
                 at: tick.at,

@@ -66,6 +66,7 @@ fn lot_cycle_allocates_nothing() {
             }
             if track.clock.mode() == ClockMode::External {
                 track.clock.external_beat(None);
+                track.clock.settle_beats();
             }
             let plan = track.plan_lot(Nanos(now), 0);
             for index in 0..plan.ticks {
@@ -136,6 +137,9 @@ fn variable_step_and_external_beats_allocate_nothing() {
                     image += 1;
                     track.clock.external_beat(Some(image));
                 }
+                // Read before the burst is settled, then after, as the conductor does.
+                let _ = track.clock.next_due();
+                track.clock.settle_beats();
                 let _ = track.clock.next_due();
             }
             let plan = track.plan_lot(Nanos(now), 0);
