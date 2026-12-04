@@ -358,17 +358,6 @@ impl TrackClock {
         }
     }
 
-    /// Computes again what the last beat of the external source reached, at a fixed step
-    /// only: at a variable step nobody reads it.
-    #[inline]
-    fn refresh_external(&mut self) {
-        if self.step_mode == StepMode::Fixed
-            && let Some(beats) = &mut self.external
-        {
-            beats.refresh(self.anchor);
-        }
-    }
-
     /// Computes once what the beats recorded since the last call reached, at a fixed step:
     /// called after a burst of beats, before the clock is read again; nothing when no beat
     /// came. A read before it computes the value itself, and keeps nothing.
@@ -519,9 +508,8 @@ impl TrackClock {
             };
             self.real.tick = self.next;
             self.real.sim = end;
-            // The rate anchor moved: the last step due at the last beat follows it, at a fixed
-            // step (one set while this lot was in flight).
-            self.refresh_external();
+            // Nothing of the beats to follow: at a variable step nothing is kept, and the step
+            // mode changes only once this step is played, by a new anchor that empties it all.
         }
         self.refresh_next_due();
     }
