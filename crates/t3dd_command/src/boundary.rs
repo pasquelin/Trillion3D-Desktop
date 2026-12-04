@@ -724,27 +724,20 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         crate::probe::count(crate::probe::Probe::ReadsLookup);
         crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
             // One look at the count, then as many pops, never one that finds the queue empty
-            // (it would pass a full barrier): this boundary is the one consumer of the queue,
-            // so what it counted stays until it pops it. A look again after them: a read
-            // finished meanwhile is put out in this boundary, and the last look, which finds
-            // none, is the count of the finished still there that admission takes.
+            // (it would pass a full barrier). Node 2, the one that fills the queue, reads the
+            // world this node holds exclusively: nothing enters while it pops, so the queue is
+            // empty after them and admission counts only the reads still pending.
             #[cfg(test)]
             crate::probe::count(crate::probe::Probe::FinishedLook);
-            let mut ready = reads.finished.len();
-            while ready > 0 {
-                for _ in 0..ready {
-                    #[cfg(test)]
-                    crate::probe::count(crate::probe::Probe::FinishedPop);
-                    let Some(envelope) = reads.finished.pop() else {
-                        break;
-                    };
-                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
-                }
+            for _ in 0..reads.finished.len() {
                 #[cfg(test)]
-                crate::probe::count(crate::probe::Probe::FinishedLook);
-                ready = reads.finished.len();
+                crate::probe::count(crate::probe::Probe::FinishedPop);
+                let Some(envelope) = reads.finished.pop() else {
+                    break;
+                };
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
             }
-            reads.pending.len() + ready
+            reads.pending.len()
         })
         .unwrap_or(0)
     } else {

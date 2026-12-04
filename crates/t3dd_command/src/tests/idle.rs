@@ -105,8 +105,8 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
             .all(|envelope| envelope.invocation != invocation),
         "the read found room"
     );
-    // The next boundary puts it out, popped once, after a look at the count; one look again
-    // after the pop, not one per pop.
+    // The next boundary puts it out, popped once, after one look at the count: nothing can
+    // enter while it pops.
     let before = counted(Probe::FinishedLook);
     let finished = counted_during(Probe::FinishedPop, || {
         track.step(&registry);
@@ -114,7 +114,7 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
     assert_eq!(finished, 1);
     assert_eq!(
         counted(Probe::FinishedLook) - before,
-        2,
+        1,
         "looks at the reads finished"
     );
     assert!(
