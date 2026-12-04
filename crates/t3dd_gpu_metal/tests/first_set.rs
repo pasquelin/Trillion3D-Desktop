@@ -1,6 +1,7 @@
 //! The first set of commands of Metal played on the card of the machine (`docs/design/gpu.md`
 //! §3.23, lot `metal-L1`), through the layer: a buffer copied into another, a texture cleared by a
-//! pass, each read back; the values of a queue, the wait of the watcher, its cut and its wake.
+//! pass, each read back; the values of a queue, the wait of the watcher. Its cut and its wake
+//! from another thread are tried inside the crate, against the slices of its wait.
 //!
 //! The objects are made, then a service point makes them resident before the first batch names
 //! them: an allocation of its own under Metal is nameable from the service point after its
@@ -416,41 +417,6 @@ fn metal_watch_wakes_on_first_queue() {
                 "the deadline passes: {late:?} after {:?}",
                 start.elapsed()
             ));
-        }
-        bench.close()
-    });
-    assert_eq!(played, Ok(()));
-}
-
-#[test]
-fn a_cut_wait_returns_within_a_slice() {
-    let played = Bench::open().and_then(|bench| {
-        let metal = metal(&bench.device)?;
-        let native = bench.device.queues().native(QueueRole::Main);
-        let armed = [NativeWait {
-            queue: native,
-            value: u64::MAX,
-        }];
-        let long = NanoDuration(u64::try_from(PATIENCE.as_nanos()).unwrap_or(u64::MAX));
-        let woken = std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| {
-                let start = Instant::now();
-                (metal.wait_any(&armed, long), start.elapsed())
-            });
-            std::thread::sleep(Duration::from_millis(10));
-            metal.wake_wait();
-            waiter.join()
-        });
-        let Ok((outcome, took)) = woken else {
-            return Err("the waiter ends".into());
-        };
-        if outcome != WaitOutcome::Woken || took >= PATIENCE {
-            return Err(format!("a wake ends the wait: {outcome:?} after {took:?}"));
-        }
-        metal.cut_wait();
-        let cut = metal.wait_any(&armed, long);
-        if cut != WaitOutcome::Cut {
-            return Err(format!("a cut stays: {cut:?}"));
         }
         bench.close()
     });

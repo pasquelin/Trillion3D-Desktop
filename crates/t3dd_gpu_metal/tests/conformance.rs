@@ -9,14 +9,17 @@
 ))]
 
 use core::time::Duration;
+use std::time::Instant;
 
-use t3dd_gpu::conformance::{CaseOutcome, play_against_reference};
-use t3dd_gpu::{
-    AdapterChoice, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem, SkipReason,
+use t3dd_gpu::conformance::{
+    CaseComparison, CaseOutcome, ConformanceCase, play, play_against_reference,
 };
+use t3dd_gpu::{AdapterChoice, BackendOptions, DeviceOptions, GpuDevice, GpuError, GpuSystem};
 
 /// How long a case waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long service points run before a case is played again.
+const SETTLE: Duration = Duration::from_millis(50);
 
 /// A device of Metal on the adapter `auto` chooses.
 fn metal_device() -> Result<GpuDevice, GpuError> {
@@ -26,25 +29,50 @@ fn metal_device() -> Result<GpuDevice, GpuError> {
     system.open(adapter, &DeviceOptions::default())
 }
 
-/// Whether `outcome` is a refusal by name, never a wrong result: a path the boundary does not
-/// carry yet (a fill, a copy between textures or into a part of one, the kept forms, the surface
-/// of the second part of the lot), or an allocation of its own named before the service point
-/// that makes it resident, which the suite does not wait for yet.
-fn refused_by_name(outcome: CaseOutcome) -> bool {
+/// The refusal a case failed with, if any.
+const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
     match outcome {
-        CaseOutcome::SkippedAndCounted {
-            reason: SkipReason::PathBlocked | SkipReason::NotResidentYet,
-        } => true,
-        CaseOutcome::Failed(failure) => matches!(
-            failure.refusal,
-            Some(
-                GpuError::PathBlocked { .. }
-                    | GpuError::NotResidentYet
-                    | GpuError::PoolExhausted { .. }
-            )
-        ),
-        CaseOutcome::Played { .. } | CaseOutcome::SkippedAndCounted { .. } => false,
+        CaseOutcome::Failed(failure) => failure.refusal,
+        CaseOutcome::Played { .. } | CaseOutcome::SkippedAndCounted { .. } => None,
     }
+}
+
+/// Whether `outcome` of `case` is a refusal by name, never a wrong result: a path the boundary
+/// does not carry yet (a fill, a copy between textures or into a part of one, the kept forms,
+/// the surface of the second part of the lot); or, for the two cases that name an object of its
+/// own allocation in the image of its creation, before the service point that makes it resident,
+/// the refusal of that object, until the suite waits for the residency itself (`docs/design/
+/// gpu.md` amendment 20 line 10 (b), lot `gpu-metal-accords`).
+fn refused_by_name(case: ConformanceCase, outcome: CaseOutcome) -> bool {
+    match refusal(outcome) {
+        Some(GpuError::PathBlocked { .. }) => true,
+        Some(GpuError::NotResidentYet) => matches!(
+            case,
+            ConformanceCase::TextureClear | ConformanceCase::UploadSlices
+        ),
+        _ => false,
+    }
+}
+
+/// `comparison` played again on `device` while the pools of the background run short, each
+/// time after service points for [`SETTLE`]: the pools a case before held come back once the card
+/// let them go, and a refusal counted makes the reservoir grow at the next service point, within
+/// its bound. Never past [`PATIENCE`].
+fn played_with_pools(device: &GpuDevice, mut comparison: CaseComparison) -> CaseComparison {
+    let deadline = Instant::now() + PATIENCE;
+    while matches!(
+        refusal(comparison.played),
+        Some(GpuError::PoolExhausted { .. })
+    ) && Instant::now() < deadline
+    {
+        let settled = Instant::now();
+        while settled.elapsed() < SETTLE {
+            let _ = device.serve_objects();
+            std::thread::yield_now();
+        }
+        comparison.played = play(device, comparison.case, PATIENCE);
+    }
+    comparison
 }
 
 #[test]
@@ -58,11 +86,12 @@ fn no_case_gives_a_wrong_result() {
         panic!("the reference opens: {compared:?}");
     };
     let mut wrong = Vec::new();
-    for comparison in &compared {
+    for comparison in compared {
+        let comparison = played_with_pools(&device, comparison);
         let name = comparison.case.name();
         let agrees = comparison.agrees();
         eprintln!("{name}: agrees {agrees}: {:?}", comparison.played);
-        if !agrees && !refused_by_name(comparison.played) {
+        if !agrees && !refused_by_name(comparison.case, comparison.played) {
             wrong.push((name, comparison.played));
         }
     }
