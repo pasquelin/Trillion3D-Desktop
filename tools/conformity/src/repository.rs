@@ -185,7 +185,8 @@ pub fn root_of(start: &Path) -> Result<PathBuf, CheckError> {
 /// variables local to a repository that `git rev-parse --local-env-vars` prints (git 2.54),
 /// which git itself clears when it moves to another one. The same list as the benches' (this
 /// package depends on no crate of the repository).
-const GIT_REDIRECTING_VARIABLES: &[&str] = &[
+// The benches hold the same list (`bench_runner`); a test of `xtask` keeps the two equal.
+pub const GIT_REDIRECTING_VARIABLES: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",

@@ -298,4 +298,22 @@ mod tests {
             assert!(removed.contains(&OsStr::new(variable)), "{variable}");
         }
     }
+
+    /// The conformity check depends on no crate of the repository and keeps its own list of
+    /// the variables that redirect git: it is the benches' list, in any order.
+    #[test]
+    fn the_conformity_check_removes_the_same_git_variables_as_the_benches() {
+        use std::collections::BTreeSet;
+        let benches: BTreeSet<&str> = GIT_REDIRECTING_VARIABLES.iter().copied().collect();
+        let check: BTreeSet<&str> = conformity_check::GIT_REDIRECTING_VARIABLES
+            .iter()
+            .copied()
+            .collect();
+        let only_benches: Vec<&str> = benches.difference(&check).copied().collect();
+        let only_check: Vec<&str> = check.difference(&benches).copied().collect();
+        assert!(
+            only_benches.is_empty() && only_check.is_empty(),
+            "missing from the conformity check: {only_benches:?}; missing from the benches: {only_check:?}"
+        );
+    }
 }
