@@ -579,33 +579,38 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
 /// The rounds each sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake` sleeps.
 const LOAD_ROUNDS: usize = 2000;
 
-/// The steps of its track past which a sleeper of that test calls itself lost. Not one step:
-/// two tracks whose walks each hold an entry of the other across its walk, then lower its
-/// step again, can pass each other for many steps before one finds its own; never lost
-/// (the proof of `Registry::wake_sleepers`).
+/// The steps each track takes after a sleeper of that test fell asleep before it calls
+/// itself lost. Not one step: two tracks whose walks each hold an entry of the other across
+/// its walk, then lower its step again, can pass each other for many steps before one finds
+/// its own; never lost (the proof of `Registry::wake_sleepers`). Both tracks count: a thread
+/// of the other track held aside while it holds the entry lets this one step alone.
 const WAKE_WITHIN_STEPS: u64 = 4096;
 
 /// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`
-/// asleep until the step its track (`done`, the steps it ended) is at, then waited for while
-/// the tracks step; whether it was woken within `WAKE_WITHIN_STEPS`.
+/// asleep until the step its track (`own`, the steps it ended) is at, then waited for while
+/// the tracks step (`other`, the steps the other ended); whether it was woken before both
+/// took `WAKE_WITHIN_STEPS`.
 fn sleep_once(
     registry: &Registry,
     job: crate::ids::JobId,
     track: TrackId,
-    done: &AtomicU64,
+    [own, other]: [&AtomicU64; 2],
     stepping: &AtomicBool,
 ) -> bool {
-    let due = done.load(Ordering::Acquire);
+    let due = own.load(Ordering::Acquire);
     if !registry.sleep_until(job, track, TickIndex(due)) {
         return false;
     }
+    let other_then = other.load(Ordering::Acquire);
     loop {
-        // The step read before the wake: a step ended has woken what it owed.
-        let now = done.load(Ordering::Acquire);
+        // The steps read before the wake: a step ended has woken what it owed.
+        let (own_now, other_now) = (own.load(Ordering::Acquire), other.load(Ordering::Acquire));
         if registry.jobs.take_wake(job) {
             return true;
         }
-        if now >= due + WAKE_WITHIN_STEPS || !stepping.load(Ordering::Acquire) {
+        let both_stepped =
+            own_now >= due + WAKE_WITHIN_STEPS && other_now >= other_then + WAKE_WITHIN_STEPS;
+        if both_stepped || !stepping.load(Ordering::Acquire) {
             return false;
         }
         std::thread::yield_now();
@@ -676,7 +681,8 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
                         if lost.load(Ordering::Acquire) {
                             continue;
                         }
-                        if !sleep_once(registry, job, tracks[on], &steps[on], &up[on]) {
+                        let done = [&steps[on], &steps[1 - on]];
+                        if !sleep_once(registry, job, tracks[on], done, &up[on]) {
                             lost.store(true, Ordering::Release);
                         }
                     }
@@ -692,7 +698,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
     });
     assert!(
         !lost.load(Ordering::Acquire),
-        "a sleeper not woken {WAKE_WITHIN_STEPS} steps past its step"
+        "a sleeper not woken while both tracks took {WAKE_WITHIN_STEPS} steps"
     );
     Ok(())
 }
