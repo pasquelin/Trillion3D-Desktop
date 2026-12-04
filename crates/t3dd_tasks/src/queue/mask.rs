@@ -270,9 +270,13 @@ impl Reservoir {
 /// `bound / 2^32`.
 #[inline]
 fn below(random: u64, bound: u64) -> u64 {
-    let half = u64::BITS / 2;
+    let half = u64::BITS >> HALVING;
     ((random >> half) * bound) >> half
 }
+
+/// Fixed (math): the shift that halves a width: a half word for the draw below a bound, a
+/// half of the part searched at each step of the search of a bit.
+const HALVING: u32 = 1;
 
 /// The place of the bit of rank `rank` (from the lowest, from 0) among the bits of `bits`,
 /// which holds more than `rank`: a binary search on the halves of the word, one count of
@@ -282,7 +286,7 @@ fn nth_bit(bits: u64, rank: u64) -> usize {
     let (mut bits, mut rank, mut at) = (bits, rank, 0_u32);
     let mut width = u64::BITS;
     while width > 1 {
-        let half = width / 2;
+        let half = width >> HALVING;
         let low = bits & ((1_u64 << half) - 1);
         let below_half = u64::from(low.count_ones());
         if rank < below_half {
