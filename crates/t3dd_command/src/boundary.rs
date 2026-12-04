@@ -315,6 +315,12 @@ pub struct TrackCommands {
 }
 
 impl TrackCommands {
+    /// Whether the boundary has a place for one more call read, `in_flight` reads still
+    /// with node 2 holding theirs: every accepted call has a place for its envelope.
+    fn has_room(&self, in_flight: usize) -> bool {
+        self.waiting.len() + self.deferred.len() + in_flight < self.capacity.get()
+    }
+
     /// The number of envelopes waiting for a place in the outbound queue.
     pub fn waiting(&self) -> usize {
         self.waiting.len()
@@ -767,9 +773,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let mut ready = inbound.inbound.len();
     'read: while ready > 0 {
         for _ in 0..ready {
-            if commands.waiting.len() + commands.deferred.len() + in_flight
-                >= commands.capacity.get()
-            {
+            if !commands.has_room(in_flight) {
                 break 'read;
             }
             #[cfg(test)]
@@ -801,6 +805,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             } else {
                 commands.deferred.push_back(envelope);
             }
+        }
+        if !commands.has_room(in_flight) {
+            break;
         }
         #[cfg(test)]
         crate::probe::count(crate::probe::Probe::InboundLook);

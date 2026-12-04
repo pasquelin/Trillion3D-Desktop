@@ -85,6 +85,28 @@ fn a_boundary_looks_at_its_queue_once_a_round_not_once_a_call() -> Outcome {
 }
 
 #[test]
+fn a_boundary_out_of_room_looks_at_its_queue_no_more() -> Outcome {
+    let mut values = settings();
+    least_queues(&mut values);
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // The places of the boundary: those of its inbound queue.
+    let places = usize::try_from(values.inbound_capacity)?;
+    let mut source = interface();
+    for value in 1..=places {
+        queue_set(&registry, &mut source, i64::try_from(value)?)?;
+    }
+    // Its room filled by the last pop of the first round: no look after it.
+    let before = counted(Probe::InboundPop);
+    let looked = counted_during(Probe::InboundLook, || {
+        track.step(&registry);
+    });
+    assert_eq!(counted(Probe::InboundPop) - before, u64::try_from(places)?);
+    assert_eq!(looked, 1, "looks at the inbound queue once out of room");
+    Ok(())
+}
+
+#[test]
 fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
     let mut values = settings();
     least_queues(&mut values);
