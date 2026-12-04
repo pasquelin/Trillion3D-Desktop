@@ -164,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 35] = [
+    const TESTS: [Test<Body>; 36] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -259,6 +259,11 @@ mod apple {
             name: "layer_images_lower_and_rise_at_configure",
             allocation: false,
             body: layer_images_lower_and_rise_at_configure,
+        },
+        Test {
+            name: "configure_makes_no_new_chain",
+            allocation: false,
+            body: configure_makes_no_new_chain,
         },
         Test {
             name: "display_sync_off_is_immediate_on_macos",
@@ -1403,6 +1408,41 @@ mod apple {
         check(
             layer.maximumDrawableCount() == TWO_IMAGES as usize && surface.desc() == two,
             "the layer made with two keeps them",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `configure_makes_no_new_chain` (`docs/design/gpu.md` amendment 17, line 5: under Metal, the
+    /// generation moves on at `recreate` only): an image taken, then a `configure` that changes the
+    /// opacity, and the image is presented; an image taken, then a `configure` that changes the
+    /// format, and the image is refused by the guard of the size and the format
+    /// (`gpu.surface.image_stale`), not as an image of a chain passed. On each path.
+    fn configure_makes_no_new_chain(main: MainThreadMarker) -> Ran {
+        each_path(main, no_new_chain_on)
+    }
+
+    fn no_new_chain_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let see_through = LayerDesc {
+            opaque: false,
+            ..COPY_LAYER
+        };
+        must(surface.configure(&see_through), "configure, not opaque")?;
+        check(
+            presenter.present(device, surface, image, None)? == Ok(()),
+            "an image taken before a change of the opacity is presented",
+        )?;
+        let image = some(surface.acquire(), "an image")?;
+        must(surface.configure(&WIDE_LAYER), "configure, another format")?;
+        check(
+            presenter.present(device, surface, image, None)? == Err(BridgeError::SurfaceImageStale),
+            "an image taken before a change of the format is refused by the guard of the format",
         )?;
         Ok(Outcome::Passed)
     }

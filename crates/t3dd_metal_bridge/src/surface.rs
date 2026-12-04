@@ -419,8 +419,9 @@ pub(crate) struct SurfaceShared {
     /// (P149, `PresentedTimesMode::Keep`).
     keep_presented: bool,
     /// The images presented whose batch is done, or the times estimated of the images submitted,
-    /// on their way back to the thread of presentation (P149, P177): a queue without a lock of
-    /// `maximumDrawableCount` places, reserved at the making of the surface; one owner at a time.
+    /// on their way back to the thread of presentation (P149, P177): a queue without a lock of as
+    /// many places as the layer had images at the making of the surface, reserved then and kept
+    /// when `configure` lowers or raises the number; one owner at a time.
     returned: ArrayQueue<Returned>,
     /// The entries of what found the way back full, the oldest on it, to enter `Estimated` at the
     /// next reading: identity and time, of as many places as the way back, reserved at the making
@@ -955,8 +956,7 @@ pub struct BridgeSurface {
     /// The rank of its entry in the table of the main thread.
     entry: u32,
     shared: Arc<SurfaceShared>,
-    /// The generation of its chain: moved on by `recreate`, and by a `configure` that changes
-    /// more than the number of images.
+    /// The generation of its chain: moved on by `recreate` only; no `configure` moves it.
     generation: u64,
     desc: LayerDesc,
     /// The number of images of the layer read at the making, after its number was set: the
@@ -1398,9 +1398,14 @@ impl BridgeSurface {
     /// it is not the number in service), without a new chain: an image taken before stays valid
     /// and comes back to its place; a larger one is refused, nothing changed
     /// (`gpu.invalid_description`; the surface is made again to pass it); `None` keeps the number
-    /// in service. The ways back keep the size of the making. Any other change makes a new chain:
-    /// the images taken before belong to the chain before, and are refused at their presentation
-    /// (the generation moves on). A change of the color space or of the range takes off the metadata of
+    /// in service. The ways back keep the size of the making; the images kept until their time are
+    /// bounded by the number in service, the oldest past it let go without a time, `Estimated` and
+    /// counted. No `configure` makes a new chain (the generation moves on at `recreate` only): an
+    /// image taken before stays of the chain, and one whose size or format is no longer the
+    /// layer's is refused at its presentation by the guard of the size and the format
+    /// (`gpu.surface.image_stale`), let go. A change of more than the number lets go the images
+    /// waiting (held, of the newest update, in the sink), of the layer as it was. A change of the
+    /// color space or of the range takes off the metadata of
     /// extended range set before (P112): none stays on a space it does not describe. A color space
     /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
     /// the metadata taken off go in one transaction of Core Animation, closed before the return:
@@ -1423,33 +1428,42 @@ impl BridgeSurface {
             .images
             .map(|images| images.get() as usize)
             .filter(|&images| images != in_service);
-        // Only a change of more than the number of images makes a new chain.
-        let new_chain = LayerDesc {
+        // Only a change of more than the number of images sets the rest of the layer again.
+        let rest_changed = LayerDesc {
             images: self.desc.images,
             ..*desc
         } != self.desc;
-        let layer = &self.layer.0;
-        // Metadata of extended range describe one space: none stays on another (P112).
-        let clears = desc.color_space != self.desc.color_space
-            || desc.extended_range != self.desc.extended_range;
-        crate::autorelease::per_call(|| {
-            in_transaction(|| {
-                apply_desc(layer, desc)?;
-                if let Some(images) = images {
-                    layer.setMaximumDrawableCount(images);
-                }
-                if clears {
-                    layer.setEDRMetadata(None);
-                }
-                Ok(())
-            })
-        })?;
+        if rest_changed || images.is_some() {
+            let layer = &self.layer.0;
+            // Metadata of extended range describe one space: none stays on another (P112).
+            let clears = desc.color_space != self.desc.color_space
+                || desc.extended_range != self.desc.extended_range;
+            crate::autorelease::per_call(|| {
+                in_transaction(|| {
+                    // The rest of the layer is set again only when it changes: a change of the
+                    // number alone makes no color space.
+                    if rest_changed {
+                        apply_desc(layer, desc)?;
+                    }
+                    if let Some(images) = images {
+                        layer.setMaximumDrawableCount(images);
+                    }
+                    if clears {
+                        layer.setEDRMetadata(None);
+                    }
+                    Ok(())
+                })
+            })?;
+        }
         self.desc = LayerDesc {
             images: desc.images.or(self.desc.images),
             ..*desc
         };
-        if new_chain {
-            self.next_generation();
+        if let Some(images) = images {
+            self.times.bound_kept(images, media_time);
+        }
+        if rest_changed {
+            self.let_go_waiting();
         }
         Ok(())
     }
@@ -1465,13 +1479,13 @@ impl BridgeSurface {
             width: whole_pixels(size.width, self.largest_side),
             height: whole_pixels(size.height, self.largest_side),
         };
-        self.next_generation();
+        self.generation += 1;
+        self.let_go_waiting();
     }
 
-    /// A new chain: the images held, the image of the newest update, and those waiting in the
-    /// sink, all of the chain before, are let go.
-    fn next_generation(&mut self) {
-        self.generation += 1;
+    /// The images held, the image of the newest update, and those waiting in the sink, all of
+    /// the layer as it was, are let go.
+    fn let_go_waiting(&mut self) {
         self.link_image = None;
         while self.held.try_recv().is_ok() {}
         if let Some(sink) = &self.sink {
