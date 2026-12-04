@@ -178,8 +178,9 @@ registry of commands (`t3dd_command`), and the bridge to Metal. Not of the engin
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
 nor rendering of text yet); the icons are the glyphs of the web editor, the outlines of Material
-Design Icons 7.4.47 (Apache-2.0), filled by their coverage (`src/icons.rs`). Its values are named constants (`src/theme.rs`) and arguments of its
-command line: it does not go through the registry of settings of the engine yet.
+Design Icons 7.4.47 (Apache-2.0), filled by their coverage (`src/icons.rs`). Its values are named
+constants (`src/theme.rs`) and arguments of its command line: it does not go through the registry
+of settings of the engine yet.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an actor

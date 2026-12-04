@@ -1202,14 +1202,37 @@ fn the_head_of_a_section_draws_its_chevron_in_the_ink_of_its_title_and_its_value
     let mut canvas = canvas(300, 40);
     canvas.fill(0, 0, 300, 40, look.panel);
     SectionHead::new(true).draw(&mut canvas, &text, &look, row, &spec);
-    let inked = |columns: std::ops::Range<i64>, ink: crate::canvas::Pixel| {
-        columns
-            .into_iter()
-            .any(|x| (0..row.h).any(|y| canvas.pixel(x, y) == Some(ink)))
+    // The chevron is smoothed: at a row's size no pixel of its thin strokes is covered in full, so
+    // no pixel has the ink itself. Its ink is told by the chevron drawn alone at its place in each
+    // ink: the head's pixels are those of the one in the text, not those of the one muted.
+    let side = look.glyph_row;
+    let place = (look.field_padding, row.y + (row.h - side) / 2);
+    let alone = |ink: crate::canvas::Pixel| {
+        let mut alone = super::test_kit::canvas(300, 40);
+        alone.fill(0, 0, 300, 40, look.panel);
+        let icon = crate::icons::Icon::fold(true);
+        text.icon(&mut alone, icon, place.0, place.1, side, ink);
+        alone
     };
-    let chevron = look.field_padding..look.field_padding + look.glyph_row;
-    assert!(inked(chevron.clone(), look.text), "the chevron in the text");
-    assert!(!inked(chevron, look.muted), "not muted");
+    let (in_text, muted) = (alone(look.text), alone(look.muted));
+    let chevron = |canvas: &Canvas| -> Vec<Option<crate::canvas::Pixel>> {
+        (place.0..place.0 + side)
+            .flat_map(|x| (place.1..place.1 + side).map(move |y| (x, y)))
+            .map(|(x, y)| canvas.pixel(x, y))
+            .collect()
+    };
+    assert!(
+        chevron(&in_text)
+            .iter()
+            .any(|pixel| *pixel != Some(look.panel)),
+        "the chevron draws"
+    );
+    assert_eq!(
+        chevron(&canvas),
+        chevron(&in_text),
+        "the chevron in the text"
+    );
+    assert_ne!(chevron(&canvas), chevron(&muted), "not muted");
     // The value at the end, in the size of a row: it starts where that width puts it.
     let start = row.right() - look.field_padding - text.width(Style::Row, spec.aside);
     let grey = |columns: std::ops::Range<i64>| {

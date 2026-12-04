@@ -479,6 +479,17 @@ const fn outline_of(icon: Icon) -> &'static str {
     }
 }
 
+/// The icon a cache keeps `icon` as: the first of the icons drawing its outline, so that a glyph
+/// two icons share is filled and kept once at each size.
+const fn drawn_as(icon: Icon) -> Icon {
+    match icon {
+        Icon::PlaceShapes => Icon::Create,
+        Icon::FolderStack => Icon::Files,
+        Icon::Controls => Icon::Gamepad,
+        other => other,
+    }
+}
+
 /// What fills an outline, and the room it fills into, kept from one icon to the next: once it
 /// filled an icon as large, filling another allocates nothing.
 struct Painter {
@@ -497,42 +508,46 @@ impl Painter {
         }
     }
 
-    /// Fills `icon` `side` pixels square into `coverage` (`side` times `side` bytes, row after
-    /// row): how much of each pixel its outline covers, 0 to 255. What would fall outside its
-    /// square is left out.
-    fn paint(&mut self, icon: Icon, side: usize, coverage: &mut [u8]) {
-        let grid = side + 2 * MARGIN;
-        self.raster.reset(grid, grid);
-        let scale = side as f32 / GRID;
-        let shift = MARGIN as f32;
-        let at = |[x, y]: outline::Point| point(x * scale + shift, y * scale + shift);
-        let raster = &mut self.raster;
-        // The outlines are read in full (their essay checks it): its length read is not needed.
-        outline::read(outline_of(icon), |piece| match piece {
-            Piece::Line(a, b) => raster.draw_line(at(a), at(b)),
-            Piece::Quad(a, b, c) => raster.draw_quad(at(a), at(b), at(c)),
-            Piece::Cubic(a, b, c, d) => raster.draw_cubic(at(a), at(b), at(c), at(d)),
-        });
-        raster.for_each_pixel(|at, value| {
-            let (column, row) = (at % grid, at / grid);
-            let inside = |of: usize| of.checked_sub(MARGIN).filter(|place| *place < side);
-            if let (Some(column), Some(row)) = (inside(column), inside(row))
-                && let Some(byte) = coverage.get_mut(row * side + column)
-            {
-                *byte = (value.min(1.0) * f32::from(u8::MAX)).round() as u8;
-            }
-        });
-    }
-
     /// Fills `icon` `side` pixels square into its own room, and gives it.
     fn scratch(&mut self, icon: Icon, side: usize) -> &[u8] {
-        let mut scratch = std::mem::take(&mut self.scratch);
-        scratch.clear();
-        scratch.resize(side * side, 0);
-        self.paint(icon, side, &mut scratch);
-        self.scratch = scratch;
+        // Every byte is written by the filling: the room is only sized, never cleared.
+        self.scratch.resize(side * side, 0);
+        fill(&mut self.raster, icon, side, &mut self.scratch);
         &self.scratch
     }
+}
+
+/// Fills `icon` `side` pixels square with `raster` into `coverage` (`side` times `side` bytes, row
+/// after row): how much of each pixel its outline covers, 0 to 255. Every byte is written; what
+/// would fall outside its square is left out.
+fn fill(raster: &mut Rasterizer, icon: Icon, side: usize, coverage: &mut [u8]) {
+    let grid = side + 2 * MARGIN;
+    raster.reset(grid, grid);
+    let scale = side as f32 / GRID;
+    let shift = MARGIN as f32;
+    let at = |[x, y]: outline::Point| point(x * scale + shift, y * scale + shift);
+    // The outlines are read in full (their test checks it): its length read is not needed.
+    outline::read(outline_of(icon), |piece| match piece {
+        Piece::Line(a, b) => raster.draw_line(at(a), at(b)),
+        Piece::Quad(a, b, c) => raster.draw_quad(at(a), at(b), at(c)),
+        Piece::Cubic(a, b, c, d) => raster.draw_cubic(at(a), at(b), at(c), at(d)),
+    });
+    // The pixels come row after row: their place is counted, not divided out of their index.
+    let (mut column, mut row) = (0_usize, 0_usize);
+    raster.for_each_pixel(|_, value| {
+        let (x, y) = (column.wrapping_sub(MARGIN), row.wrapping_sub(MARGIN));
+        if x < side
+            && y < side
+            && let Some(byte) = coverage.get_mut(y * side + x)
+        {
+            *byte = (value.min(1.0) * f32::from(u8::MAX)).round() as u8;
+        }
+        column += 1;
+        if column == grid {
+            column = 0;
+            row += 1;
+        }
+    });
 }
 
 thread_local! {
@@ -576,9 +591,10 @@ fn blend(canvas: &mut Canvas, (x, y): (i64, i64), size: i64, color: Pixel, cover
         let Some((left, pixels)) = canvas.span_mut(y + row, x, size) else {
             continue;
         };
-        for (column, pixel) in (left - x..).zip(pixels) {
-            let at = usize::try_from(row * size + column).unwrap_or(usize::MAX);
-            let amount = coverage.get(at).copied().unwrap_or(0);
+        // The bytes of the row, from the first pixel kept: no index to check per pixel.
+        let from = usize::try_from(row * size + left - x).unwrap_or(usize::MAX);
+        let line = coverage.get(from..).unwrap_or_default();
+        for (pixel, &amount) in pixels.iter_mut().zip(line) {
             if amount > 0 {
                 *pixel = mix(*pixel, color, amount);
             }
@@ -728,8 +744,12 @@ impl IconCache {
         self.current.reserve(bytes, self.most_bytes);
         let at = self.current.coverage.len();
         self.current.coverage.resize(at + bytes, 0);
-        self.painter
-            .paint(key.0, side, &mut self.current.coverage[at..]);
+        fill(
+            &mut self.painter.raster,
+            key.0,
+            side,
+            &mut self.current.coverage[at..],
+        );
         self.current.starts.insert(key, at);
         at
     }
@@ -756,7 +776,7 @@ impl IconCache {
             blend(canvas, (x, y), size, color, coverage);
             return;
         }
-        let key = (icon, size);
+        let key = (drawn_as(icon), size);
         let start = if let Some(start) = self.current.starts.get(&key) {
             *start
         } else if let Some(start) = self.previous.starts.get(&key) {
@@ -782,117 +802,6 @@ mod tests {
         canvas
     }
 
-    /// Where the outline of `icon` comes from: the name of the glyph of the web editor it is, and
-    /// why it is drawn otherwise, exactly one of the two written. One line per icon, none left
-    /// out: the compiler refuses an icon added without its line.
-    fn origin(icon: Icon) -> (&'static str, &'static str) {
-        match icon {
-            Icon::Plus => ("mdiPlus", ""),
-            Icon::Close => ("mdiClose", ""),
-            Icon::Collapse => ("mdiUnfoldLessHorizontal", ""),
-            Icon::Expand => ("mdiUnfoldMoreHorizontal", ""),
-            Icon::Search => ("mdiMagnify", ""),
-            Icon::ChevronRight => ("mdiChevronRight", ""),
-            Icon::ChevronDown => ("mdiChevronDown", ""),
-            Icon::ChevronUp => ("mdiChevronUp", ""),
-            Icon::Eye => ("mdiEye", ""),
-            Icon::EyeOff => ("mdiEyeOffOutline", ""),
-            Icon::Scene => ("mdiCubeScan", ""),
-            Icon::Picture => ("mdiImageOutline", ""),
-            Icon::Cube => ("mdiCube", ""),
-            Icon::Sphere => ("mdiSphere", ""),
-            Icon::Sun => ("mdiWeatherSunny", ""),
-            Icon::Camera => ("mdiVideoOutline", ""),
-            Icon::Folder => ("mdiFolderOutline", ""),
-            Icon::FolderHome => ("mdiFolderHomeOutline", ""),
-            Icon::File => ("mdiFileOutline", ""),
-            Icon::Settings => ("mdiCog", ""),
-            Icon::Select => ("mdiCursorDefaultOutline", ""),
-            Icon::Move => ("mdiArrowAll", ""),
-            Icon::Scale => ("mdiResize", ""),
-            Icon::Grid => ("mdiGrid", ""),
-            Icon::Angle => ("mdiAngleAcute", ""),
-            Icon::Play => ("mdiPlay", ""),
-            Icon::Stop => ("mdiStop", ""),
-            Icon::Tree => ("mdiFileTreeOutline", ""),
-            Icon::Properties => ("mdiTuneVariant", ""),
-            Icon::Create | Icon::PlaceShapes => ("mdiShapePlusOutline", ""),
-            Icon::Files | Icon::FolderStack => ("mdiFolderMultipleOutline", ""),
-            Icon::Log => ("mdiTextBoxOutline", ""),
-            Icon::Filter => ("mdiFilterVariant", ""),
-            Icon::ListView => ("mdiFormatListBulleted", ""),
-            Icon::ListChoice => ("mdiFormDropdown", ""),
-            Icon::GridView => ("mdiViewGridOutline", ""),
-            Icon::ArrowLeft => ("mdiArrowLeft", ""),
-            Icon::ArrowRight => ("mdiArrowRight", ""),
-            Icon::ArrowUp => ("mdiArrowUp", ""),
-            Icon::More => ("mdiDotsHorizontal", ""),
-            Icon::Trash => ("mdiTrashCanOutline", ""),
-            Icon::Bulb => ("mdiLightbulbOn", ""),
-            Icon::Person => ("mdiAccountOutline", ""),
-            Icon::ArrowDiagonal => ("mdiArrowTopRightThin", ""),
-            Icon::Capsule => ("mdiPill", ""),
-            Icon::Crosshair => ("mdiTarget", ""),
-            Icon::Spotlight => ("mdiSpotlightBeam", ""),
-            Icon::AmbientLight => ("mdiLightbulbGroupOutline", ""),
-            Icon::Square => ("mdiSquareOutline", ""),
-            Icon::Magnet => ("mdiMagnet", ""),
-            Icon::Gamepad | Icon::Controls => ("mdiGamepadVariantOutline", ""),
-            Icon::Gauge => ("mdiSpeedometer", ""),
-            Icon::History => ("mdiHistory", ""),
-            Icon::Alert => ("mdiAlertCircleOutline", ""),
-            Icon::Cloud => ("mdiCloudOutline", ""),
-            Icon::Star => ("mdiStarOutline", ""),
-            Icon::Library => ("mdiBookshelf", ""),
-            Icon::Sparkle => ("mdiCreationOutline", ""),
-            Icon::Walk => ("mdiRun", ""),
-            Icon::Aperture => ("mdiCameraIris", ""),
-            Icon::Anchor => ("mdiFormatVerticalAlignBottom", ""),
-            Icon::SelectBox => ("mdiSelectionDrag", ""),
-            Icon::Collections => ("mdiBookmarkBoxMultipleOutline", ""),
-            Icon::FolderPlus => ("mdiFolderPlusOutline", ""),
-            Icon::FolderRemove => ("mdiFolderRemoveOutline", ""),
-            Icon::FolderOpen => ("mdiFolderOpenOutline", ""),
-            Icon::Code => ("mdiCodeBraces", ""),
-            Icon::Audio => ("mdiVolumeHigh", ""),
-            Icon::Effects => ("mdiCreation", ""),
-            Icon::Hexagon => ("mdiHexagonOutline", ""),
-            Icon::Ground => ("mdiArrowCollapseDown", ""),
-            Icon::Bot => ("mdiRobotOutline", ""),
-            Icon::Check => ("mdiCheck", ""),
-            Icon::Minus => ("mdiMinus", ""),
-            Icon::Reset => ("mdiBackupRestore", ""),
-            Icon::Link => ("mdiLink", ""),
-            Icon::LinkOff => ("mdiLinkOff", ""),
-            Icon::Padlock => ("mdiLock", ""),
-            Icon::PadlockOpen => ("mdiLockOpenVariantOutline", ""),
-            Icon::Sweep => ("mdiDeleteSweepOutline", ""),
-            Icon::Done => ("mdiCheckCircleOutline", ""),
-            Icon::Warning => ("mdiAlertOutline", ""),
-            Icon::LayersSearch => ("mdiLayersSearchOutline", ""),
-            Icon::Shapes => ("mdiShapeOutline", ""),
-            Icon::ThreeD => ("mdiVideo3d", ""),
-            Icon::Axes => ("mdiAxisArrow", ""),
-            Icon::AxesLocked => ("mdiAxisArrowLock", ""),
-            Icon::Copy => ("mdiContentCopy", ""),
-            Icon::CropFree => ("mdiCropFree", ""),
-            Icon::EyeCheck => ("mdiEyeCheckOutline", ""),
-            Icon::Rename => ("mdiRenameOutline", ""),
-            Icon::Scissors => ("mdiContentCut", ""),
-            Icon::Clipboard => ("mdiClipboardOutline", ""),
-            Icon::Descendants => ("mdiFileTree", ""),
-            Icon::DotGrid => ("mdiSelectGroup", ""),
-            Icon::FolderSearch => ("mdiFolderSearchOutline", ""),
-            Icon::Airplane => ("mdiAirplane", ""),
-            Icon::PersonEye => ("mdiAccountEyeOutline", ""),
-            Icon::CameraPerson => ("mdiCameraAccount", ""),
-            Icon::MapFolded => ("mdiMapLegend", ""),
-            Icon::Car => ("mdiCarOutline", ""),
-            Icon::AirplaneTakeoff => ("mdiAirplaneTakeoff", ""),
-            Icon::FileClock => ("mdiFileClockOutline", ""),
-        }
-    }
-
     /// The sizes of the chart, in points.
     const CHART: [f64; 5] = [
         theme::ICON_TINY,
@@ -903,42 +812,96 @@ mod tests {
     ];
 
     #[test]
-    fn every_icon_is_a_glyph_of_the_web_or_says_why_it_is_not() {
-        let mut seen: Vec<(&str, &str)> = Vec::new();
+    fn two_icons_are_kept_as_one_exactly_when_they_draw_one_outline() {
         for icon in Icon::ALL {
-            let (web, ours) = origin(icon);
-            assert!(
-                web.is_empty() != ours.is_empty(),
-                "{icon:?}: a glyph of the web or a reason, one of the two"
-            );
-            if web.is_empty() {
-                continue;
-            }
-            assert!(
-                web.len() > 3 && web.starts_with("mdi"),
-                "{icon:?}: « {web} » names no glyph of the set"
-            );
-            // One glyph, one outline: two icons of one glyph draw the same, two glyphs differ.
-            let path = outline_of(icon);
-            for (name, other) in &seen {
+            assert_eq!(outline_of(drawn_as(icon)), outline_of(icon), "{icon:?}");
+            for other in Icon::ALL {
                 assert_eq!(
-                    *name == web,
-                    *other == path,
-                    "{icon:?} « {web} » and « {name} »"
+                    outline_of(icon) == outline_of(other),
+                    drawn_as(icon) == drawn_as(other),
+                    "{icon:?} and {other:?}"
                 );
             }
-            seen.push((web, path));
         }
     }
 
     #[test]
-    fn every_outline_reads_in_full() {
+    fn every_outline_reads_in_full_and_every_point_of_it_stays_in_its_square() {
+        // The filling cuts nothing across: a point past a side would write into the next row. An
+        // arc on a side may land a rounding error off it (a millionth of a unit): let through.
+        const ROUNDING: f32 = 1e-4;
+        let square = -ROUNDING..=GRID + ROUNDING;
+        let inside = |[x, y]: outline::Point| square.contains(&x) && square.contains(&y);
         for icon in Icon::ALL {
             let path = outline_of(icon);
             let mut pieces = 0;
-            let read = outline::read(path, |_| pieces += 1);
+            let read = outline::read(path, |piece| {
+                pieces += 1;
+                let points: &[outline::Point] = match &piece {
+                    Piece::Line(a, b) => &[*a, *b],
+                    Piece::Quad(a, b, c) => &[*a, *b, *c],
+                    Piece::Cubic(a, b, c, d) => &[*a, *b, *c, *d],
+                };
+                assert!(
+                    points.iter().all(|point| inside(*point)),
+                    "{icon:?}: {piece:?}"
+                );
+            });
             assert_eq!(read, path.len(), "{icon:?} stops at {read}");
             assert!(pieces > 2, "{icon:?}: {pieces} pieces");
+        }
+    }
+
+    /// The coverage of `icon` filled `side` pixels square.
+    fn filled(icon: Icon, side: usize) -> Vec<u8> {
+        let mut coverage = vec![0; side * side];
+        fill(&mut Rasterizer::new(0, 0), icon, side, &mut coverage);
+        coverage
+    }
+
+    #[test]
+    fn an_outline_lands_on_its_pixels_at_its_place_and_scale() {
+        // The stop: a square from 6 to 18 units. Each pixel covers the share of it along each
+        // axis, the product of the two.
+        let share = |from: f64, to: f64, pixel: usize| {
+            let pixel = pixel as f64;
+            (to.min(pixel + 1.0) - from.max(pixel)).clamp(0.0, 1.0)
+        };
+        for side in [12_usize, 14, 24] {
+            let scale = side as f64 / 24.0;
+            let (from, to) = (6.0 * scale, 18.0 * scale);
+            let coverage = filled(Icon::Stop, side);
+            for y in 0..side {
+                for x in 0..side {
+                    let expected = (share(from, to, x) * share(from, to, y) * 255.0).round() as u8;
+                    assert_eq!(coverage[y * side + x], expected, "{side}: {x}, {y}");
+                }
+            }
+        }
+        // At 14 pixels its sides fall at 3.5 and 10.5: half pixels there.
+        let coverage = filled(Icon::Stop, 14);
+        assert_eq!(coverage[7 * 14 + 3], 128);
+        assert_eq!(coverage[7 * 14 + 10], 128);
+        assert_eq!(coverage[7 * 14 + 4], 255);
+        // The empty square: its outer sides at 3 and 21 units, its hole from 5 to 19, on whole
+        // pixels at 24 and 48: the ring full, the hole and the outside empty.
+        for side in [24_usize, 48] {
+            let scale = side / 24;
+            let coverage = filled(Icon::Square, side);
+            for y in 0..side {
+                for x in 0..side {
+                    let within = |low: usize, high: usize| {
+                        (low * scale..high * scale).contains(&x)
+                            && (low * scale..high * scale).contains(&y)
+                    };
+                    let expected = if within(3, 21) && !within(5, 19) {
+                        255
+                    } else {
+                        0
+                    };
+                    assert_eq!(coverage[y * side + x], expected, "{side}: {x}, {y}");
+                }
+            }
         }
     }
 

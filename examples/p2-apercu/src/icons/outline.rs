@@ -154,8 +154,9 @@ impl<F: FnMut(Piece)> Pen<F> {
         // Radii too small to join the ends grow until they just do.
         let reach = (x * x) / (rx * rx) + (y * y) / (ry * ry);
         if reach > 1.0 {
-            rx *= reach.sqrt();
-            ry *= reach.sqrt();
+            let grow = reach.sqrt();
+            rx *= grow;
+            ry *= grow;
         }
         let (rx2, ry2) = (rx * rx, ry * ry);
         let spread = rx2 * y * y + ry2 * x * x;
@@ -179,30 +180,31 @@ impl<F: FnMut(Piece)> Pen<F> {
         let step = span / pieces;
         // How far along its tangent each control stands from its end, a share of the radius.
         let reach = 4.0 / 3.0 * (step / 4.0).tan();
-        let on = |at: f32| {
-            let (s, c) = at.sin_cos();
+        // A point of the ellipse and its tangent, from the sine and cosine of its angle.
+        let on = |(s, c): (f32, f32)| {
             [
                 center[0] + cos * rx * c - sin * ry * s,
                 center[1] + sin * rx * c + cos * ry * s,
             ]
         };
-        let along = |at: f32| {
-            let (s, c) = at.sin_cos();
+        let along = |(s, c): (f32, f32)| {
             [
                 reach * (-cos * rx * s - sin * ry * c),
                 reach * (-sin * rx * s + cos * ry * c),
             ]
         };
         let count = pieces as u32;
-        for index in 0..count {
-            let start = begin + step * index as f32;
-            let end = start + step;
+        // The end of a piece is the start of the next: its sine and cosine are taken once.
+        let mut start = begin.sin_cos();
+        for index in 1..=count {
+            let end = (begin + step * index as f32).sin_cos();
             let a = self.current;
-            let b = if index + 1 == count { to } else { on(end) };
+            let b = if index == count { to } else { on(end) };
             let (out, back) = (along(start), along(end));
             let first = [a[0] + out[0], a[1] + out[1]];
             let second = [b[0] - back[0], b[1] - back[1]];
             self.draw(Piece::Cubic(a, first, second, b), b, None, None);
+            start = end;
         }
     }
 }
