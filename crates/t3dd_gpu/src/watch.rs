@@ -268,8 +268,8 @@ impl WatchShared {
             })
     }
 
-    /// Says a hang: a deadline of `gpu.watch.hang_ms` passed without a value reached. The
-    /// diagnosis of the device reads it (§3.21); the tests count it.
+    /// Says a hang: a deadline of `gpu.watch.hang_ms` passed without a value reached. Only the
+    /// tests count it for now: the diagnosis of the device (§3.21) does not read it yet.
     fn hang_said(&self) {
         #[cfg(test)]
         self.hangs.fetch_add(1, Ordering::SeqCst);
@@ -460,10 +460,17 @@ impl DeviceWatch {
         self.thread.get().is_some() && !self.shared.done.load(Ordering::SeqCst)
     }
 
-    /// Takes a change of `gpu.watch.hang_ms`: the next wait of the watcher reads it.
+    /// Takes a change of `gpu.watch.hang_ms`: the watcher reads it at its next turn, and a
+    /// deadline of a hang it keeps is brought back within it; a shorter one wakes the watcher in
+    /// its wait (`wake_wait`, not final), so that it takes it at once.
     pub(crate) fn set_hang_ms(&self, hang_ms: u32) {
-        // Relaxed: a value of a setting, read alone by the watcher.
-        self.shared.hang_ms.store(hang_ms, Ordering::Relaxed);
+        // Relaxed: a value of a setting, read alone by the watcher; the wake orders the rest.
+        let before = self.shared.hang_ms.swap(hang_ms, Ordering::Relaxed);
+        if hang_ms < before
+            && let Some(backend) = self.backend.get()
+        {
+            backend.wake_wait();
+        }
     }
 
     /// Takes a change of `gpu.wait.max_ms`: the next wait of a tool reads it.
@@ -1030,18 +1037,20 @@ fn watch(
             shared.idle.store(false, Ordering::SeqCst);
             continue;
         }
-        // A deadline passed is a hang, which the diagnosis of the device reads (§3.21): the
-        // watcher looks again, and waits again a whole deadline. No wait leaves with a deadline
-        // passed already.
+        // A deadline passed is a hang: the watcher says it, looks again, and waits again a
+        // whole deadline. No wait leaves with a deadline passed already; a deadline kept never
+        // lies further than `gpu.watch.hang_ms` as it reads now.
         let now = Instant::now();
+        let latest = now
+            .checked_add(Duration::from_nanos(shared.hang().0))
+            .unwrap_or(now);
         let deadline = match hang_at {
-            Some(at) if at > now => at,
+            Some(at) if at > now => at.min(latest),
             passed => {
                 if passed.is_some() {
                     shared.hang_said();
                 }
-                let hang = Duration::from_nanos(shared.hang().0);
-                now.checked_add(hang).unwrap_or(now)
+                latest
             }
         };
         hang_at = Some(deadline);
@@ -1923,6 +1932,26 @@ pub(crate) mod tests {
         let waits = device.watch.shared.waits.load(Ordering::SeqCst) - waits_before;
         // At most one wait per deadline, and the turn that the last wake or tool left.
         assert!(waits <= 4 + 2, "{waits} waits in four deadlines");
+        reach(&device, never);
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_lower_hang_is_taken_by_a_watcher_in_its_wait() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
+        let never = submitted(&device);
+        assert!(
+            until(|| reference(&device).is_waiting() && publishes(&device, never)),
+            "the watcher waits for its longest deadline"
+        );
+        // Lowered while the watcher waits: the hang is said within a few short deadlines, not
+        // at the end of the long one.
+        let hangs = || device.watch.shared.hangs.load(Ordering::SeqCst);
+        device.watch.set_hang_ms(HANG_MS_LOWEST);
+        assert!(until(|| hangs() > 0), "the lower hang is taken at once");
         reach(&device, never);
         drop(device);
         scheduler.stop();
