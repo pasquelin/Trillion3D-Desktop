@@ -775,3 +775,88 @@ Trou à ne pas reproduire : aucune de ces actions n'a de commande par nom ni de 
 - Q-34 : sur une alerte Oui/Non ou Ok, faut-il que Échap vaille « Annuler » (Unreal) ou « Non » / « Ok » ? Quel traitement un appelant donne-t-il à « Annuler » sans bouton Annuler ?
 - Q-35 : une alerte ouverte pendant la saisie d'un champ le fait-elle valider ?
 - Q-36 : une remise par défaut qui recrée un conflit doit-elle le signaler ? (Unreal ne signale rien : 18.17.)
+
+### 18.19 Où va une touche quand la main est sur un panneau
+
+*Lu le 2026-12-04, à la demande du mainteneur (DEC-277, DEC-279). Source lu seulement, rien lancé. Repères de lecture : L18-15 de la trace locale. Chaque phrase non établie par la lecture porte `[à vérifier]`.*
+
+**Le chemin d'une touche.** Quand une touche est enfoncée, l'application la propose d'abord, avant tout, à des « préprocesseurs » d'entrée globaux (ils peuvent la prendre) ; pendant un glisser-déposer, Échap annule le glisser-déposer et s'arrête là. Sinon elle suit le **chemin du focus clavier** : de la fenêtre jusqu'à la pièce qui a le focus (la plus profonde), puis **en sens inverse**, de cette pièce vers ses parents, la fenêtre en dernier. Il y a donc deux passages : un passage « aperçu » qui descend (n'importe quelle pièce du chemin peut prendre la touche avant les pièces plus profondes), puis le passage normal qui remonte. Une pièce désactivée est sautée. La première pièce qui répond « pris » arrête la touche. Si aucune pièce du chemin n'a pris la touche, l'application la donne à un **dernier recours global** : dans l'éditeur, la liste de commandes de la fenêtre principale (annuler, rétablir, tout enregistrer, plein écran…), puis les commandes de jeu en cours ; ce recours est coupé pendant une tâche lente. Aucune pièce du niveau n'utilise le passage « aperçu » (établi pour l'éditeur de niveau, ses panneaux de détails, d'arbre et de contenu ; non cherché ailleurs `[à vérifier]`).
+
+**Comment une commande « prend » la touche.** Une liste de commandes cherche, pour la combinaison tapée, la commande liée dans chacun de ses contextes (et ceux de ses listes parentes). Si la commande existe **et peut s'exécuter**, elle s'exécute et la touche est prise. Si la commande existe mais **ne peut pas** s'exécuter (rien à supprimer, rien de choisi), la liste répond « pas pris » et la touche **continue de remonter**. Pendant un glisser-déposer, aucune liste ne traite de touche. Une touche maintenue n'est répétée que pour les commandes qui l'autorisent. En mode d'exécution pas à pas (débogage), les commandes de l'éditeur de niveau sont coupées.
+
+**Les niveaux d'une commande.** L'éditeur de niveau est une pièce qui contient tous ses panneaux rangés dans la fenêtre (vue, arbre, détails, contenu, barres, barre d'état). Elle a sa liste de commandes (dont celle de la session de jeu), qu'elle essaie quand une touche remonte jusqu'à elle ; ses modes actifs (paysage, feuillage…) passent avant elle. La vue 3D a sa propre liste, qui **hérite** de celle de l'éditeur de niveau : la vue connaît tout, l'éditeur de niveau ne connaît pas les commandes de la vue.
+
+| Action | Qui la tient | Touche par défaut (Windows ; Cmd à la place de Ctrl sur macOS `[à vérifier]` pour la touche physique) |
+|---|---|---|
+| Supprimer la sélection | éditeur de niveau (tous les panneaux) | Suppr, ou Retour arrière |
+| Dupliquer | éditeur de niveau | Ctrl+D |
+| Couper, copier, coller | éditeur de niveau (le champ de texte et le navigateur de contenu ont les leurs, prioritaires) | Ctrl+X, Ctrl+C, Ctrl+V |
+| Renommer | éditeur de niveau (l'arbre a aussi la sienne) | F2 |
+| Tout sélectionner | éditeur de niveau (une liste d'éléments, elle, sélectionne ses lignes) | Ctrl+A |
+| Tout désélectionner | éditeur de niveau | Échap |
+| Masquer ou montrer la sélection et ses enfants | éditeur de niveau | H (tout montrer : Ctrl+H ; montrer la sélection et ses enfants : Maj+H) |
+| Cadrer la sélection (vue active) | éditeur de niveau ; la vue a aussi la sienne ; l'arbre fait défiler jusqu'à l'élément puis laisse passer | F |
+| Enregistrer le niveau | éditeur de niveau | Ctrl+S |
+| Tout enregistrer | application entière (dernier recours) | Ctrl+Maj+S |
+| Annuler, rétablir | application entière (dernier recours) ; un champ de texte garde d'abord son historique propre | Ctrl+Z ; Ctrl+Y ou Ctrl+Maj+Z |
+| Jouer (relancer la dernière session) | éditeur de niveau et application entière | Alt+P |
+| Arrêter la session de jeu | commandes de jeu (même touche que « tout désélectionner » ; l'ordre entre les deux n'est pas établi `[à vérifier]`) | Échap |
+| Outils de transformation : sélectionner, déplacer, tourner, mettre à l'échelle | **la vue 3D seule** | Q, W, E, R |
+| Changer de repère (monde, local) | la vue seule | Ctrl+~ |
+| Magnétisme : activer la grille de position, de rotation, d'échelle | éditeur de niveau (**aucune touche par défaut**) | — |
+| Magnétisme : inverser provisoirement pour l'outil courant | commande de la vue, mise en œuvre dans les interactions de la vue `[à vérifier : active par défaut ?]` | X |
+| Vol de la caméra au clavier | **la vue seule** : l'état des touches ne vient que des touches reçues par la vue, avec le bouton droit enfoncé `[à vérifier : conditions exactes du vol]` | W, A, S, D, Q, E |
+| Signets de caméra : aller à, poser | la vue seule | 1 à 0 ; Ctrl+1 à Ctrl+0 |
+| Fermer l'onglet de la pile qui a la main | la pile d'onglets (elle est dans le chemin quand la main est dans un de ses onglets) | Ctrl+W |
+
+**Qui a la main après un clic.** Après le traitement d'un appui, si aucune pièce n'a pris ni demandé le focus, il va à la **pièce la plus profonde sous le pointeur qui sait le recevoir** (confirme 18.5). Pièces qui le savent, établies : la vue 3D, les listes et arbres (dont l'arbre du panneau de détails et l'arbre de la scène), les cases à cocher, les boutons de la barre d'état, les champs de saisie, les champs de nombre (même hors saisie), le panneau d'onglets (**la pile**), la pièce de l'éditeur de niveau elle-même, la fenêtre. Pièces qui ne le savent pas : un libellé, un fond, un en-tête d'onglet, un panneau de détails entier, **un bouton de barre d'outils construite par le système de menus** (cas de la barre de l'éditeur de niveau). Comme la pile d'onglets le sait, **un clic sur un fond ou un libellé d'un panneau range la main sur la pile de ce panneau** : la main reste à l'intérieur de l'éditeur de niveau, donc ses commandes continuent de jouer, mais la vue 3D a perdu la main (ses lettres ne jouent plus). Un clic gauche sur l'en-tête d'un onglet active l'onglet et donne la main au contenu s'il sait la recevoir (la vue, l'éditeur de niveau lui-même pour l'onglet du niveau) ; sinon elle va à la pile.
+
+**Ce qui rend la main à la vue 3D.** Tout appui de souris dans la vue, **gauche, droit ou milieu**, lui donne le focus clavier et la capture (la vue prend la main sur l'appui, avant le relâchement). Exception : un appui qui ouvre aussitôt un menu ne lui donne pas la main (cela fermerait le menu). Le survol seul ne change rien. Quand un menu se ferme, la fenêtre redonne la main à la pièce qui l'avait avant l'ouverture `[à vérifier : sur chaque plateforme]`. Un clic dans la vue **change la sélection** : le clic gauche sur du vide désélectionne tout (une étape d'annulation), sauf avec Ctrl ; le clic gauche sur un acteur le choisit (avec Ctrl il le bascule, avec Maj il l'ajoute) ; le clic droit sur un acteur non choisi le choisit seul puis ouvre le menu, sur un acteur déjà choisi ouvre le menu sans rien changer, sur du vide ouvre le menu sans désélectionner ; le clic milieu ne change rien (il sert au déplacement de la vue ; avec Alt il pose le pivot). La sélection se décide au relâchement, sans glissement.
+
+**Les pièces qui gardent des touches pour elles.** Le champ de texte en saisie prend les flèches, Début, Fin, Entrée, Suppr, Retour arrière (avec leurs variantes de mot), les raccourcis de texte (couper, copier, coller, annuler et rétablir de son historique) et **toute touche qui tape un caractère sans Ctrl ni Alt** (donc les lettres d'outil, H, F ne remontent jamais) ; un champ en lecture seule ne prend ni Suppr ni Retour arrière. Ne remontent pas : ce qu'il a pris. Remontent : Échap quand il n'y a ni sélection de texte ni texte à remettre, Ctrl+lettre non prise par lui (Ctrl+D…) `[à vérifier : effet observé]`, annuler s'il n'a rien à annuler. Un champ de nombre qui a la main mais pas la saisie : flèches haut, droite changent la valeur, bas, gauche la diminuent, Entrée passe en saisie ; Suppr remonte. Le navigateur de contenu garde Suppr, F2, copier, coller et la recherche rapide à la lettre (les lettres n'atteignent pas la vue : prévu pour cela) ; sa suppression **répond « prise » même quand rien n'est choisi**, exprès, pour que Suppr ne supprime pas un acteur par la bande (établi pour la forme actuelle du navigateur `[à vérifier : la nouvelle forme]`). L'arbre de la scène prend les flèches (elles changent la sélection d'acteurs), F2 ; **il ne prend ni Suppr ni les autres commandes d'édition de la scène** (il les laisse remonter), sauf pour des dossiers. Une liste d'éléments prend Ctrl+A pour ses propres lignes si elle accepte la sélection multiple.
+
+**Ce qui est établi** : tout ce qui précède, par lecture, sauf ce qui porte `[à vérifier]`. **Ce qui ne l'est pas** : voir la partie 4 du compte rendu et les `[à vérifier]` ci-dessus.
+
+**Défauts**
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|---|---|---|---|:---:|:---:|
+| EDT-F41 | Retour arrière supprime l'acteur choisi, de partout dans l'éditeur de la scène | La commande de suppression a deux touches, Suppr et Retour arrière, et la touche remonte jusqu'à l'éditeur de niveau depuis tout panneau qui ne la prend pas | Un Retour arrière perdu (main sur un fond, sur une case, sur un arbre) supprime des acteurs ; l'annulation les rend | hors liste | moyenne |
+| EDT-F42 | Deux familles de commandes que rien ne distingue pour la personne | Les commandes d'édition jouent de partout dans l'éditeur de niveau ; les lettres d'outil et le vol de caméra ne jouent que dans la vue ; un simple clic sur un fond déplace la main de la vue vers la pile du panneau | Après un clic sur un libellé ou un bouton de barre, F ou H jouent mais W, E, R ne font plus rien, sans signe visible de la main | hors liste | moyenne |
+| EDT-F43 | Échap remonte jusqu'à « tout désélectionner » quand un champ n'a rien à annuler | Le champ de texte ne prend Échap que pour une recherche, une sélection de texte ou un texte à remettre ; sinon il remonte `[à vérifier : pour chaque champ du panneau de détails]` | Un Échap pour quitter un champ peut vider la sélection et donc le panneau de détails | hors liste | moyenne `[à vérifier]` |
+| EDT-F44 | Une combinaison de commande non prise par un champ de texte atteint l'éditeur de niveau | Seules les touches qui tapent un caractère sans Ctrl ni Alt sont gardées par le champ ; Ctrl+D, Ctrl+H, F2 remontent | Un raccourci tapé en saisie peut agir sur la scène `[à vérifier : observé nulle part]` | hors liste | basse `[à vérifier]` |
+| EDT-F45 | Un panneau détaché dans sa propre fenêtre perd les commandes de l'éditeur de niveau | La pièce de l'éditeur de niveau n'est plus un parent du chemin : seul le dernier recours global joue (annuler, rétablir, tout enregistrer, jouer) | Suppr, copier, F n'agissent plus dans ce panneau `[à vérifier : non observé, déduit de la structure]` | hors liste | moyenne `[à vérifier]` |
+| EDT-F46 | Une touche en conflit entre commandes : le premier contexte trouvé décide | Dès qu'une commande liée à la combinaison existe mais ne peut s'exécuter, la recherche s'arrête et ne regarde pas les autres contextes (cas d'Échap : désélectionner contre arrêter le jeu) `[à vérifier : ordre des contextes]` | Une touche peut ne rien faire alors qu'une autre commande l'aurait traitée | hors liste | basse `[à vérifier]` |
+
+Raison du « hors liste » : aucun défaut de D1–D16 ne porte sur le routage des touches.
+
+**Exigences pour le design** (à la suite de EX-41 ; demandes tirées de ce que fait Unreal, au moins aussi bien, à peser avec les règles écrites du mainteneur)
+
+- EX-42 : une touche suit le chemin du focus de la pièce la plus profonde vers la fenêtre ; la première pièce qui la prend l'arrête ; une commande qui ne peut pas s'exécuter la laisse remonter ; un dernier recours global traite annuler, rétablir, tout enregistrer.
+- EX-43 : tous les panneaux rangés dans la fenêtre de l'éditeur de la scène (arbre, détails, vue, contenu, barres, barre d'état) partagent les commandes d'édition de la scène (supprimer, dupliquer, couper, copier, coller, renommer, tout sélectionner, tout désélectionner, masquer, cadrer, enregistrer, jouer) sans que la main soit dans la vue.
+- EX-44 : les outils de transformation, le vol de caméra, les signets de caméra et le magnétisme à la lettre ne jouent que quand la vue a la main ; une lettre tapée ailleurs ne les atteint jamais.
+- EX-45 : un clic sur un fond, un libellé ou un bouton de barre ne sort jamais la main de l'éditeur de la scène : elle va au panneau (ou à l'éditeur) le plus proche qui la reçoit, de sorte que les commandes d'édition continuent de jouer.
+- EX-46 : tout appui de souris dans la vue lui donne la main ; le survol non ; un appui qui ouvre aussitôt un menu ne la lui donne pas ; la sélection par clic suit 18.19 (vide : tout désélectionner sauf Ctrl ; acteur : le choisir ; clic droit : le choisir sans changer un choix existant, puis le menu ; clic milieu : aucun changement).
+- EX-47 : un champ en saisie garde pour lui les caractères, Suppr, Retour arrière, les flèches et les raccourcis de texte ; ce qu'il ne prend pas remonte ; il ne laisse jamais une lettre atteindre une commande de la scène.
+- EX-48 : le navigateur de contenu garde Suppr même sans choix, pour qu'un acteur ne soit pas supprimé depuis lui.
+- EX-49 : aucun raccourci d'édition de la scène n'a de variante dangereuse sur une touche qui peut être tapée par mégarde (Retour arrière) sans choix du mainteneur (Q-37).
+- EX-50 : chaque pièce dit à l'écran si elle a la main (focus visible) pour que la personne sache où vont les touches.
+
+**Questions pour le design** (à la suite de Q-36)
+
+- Q-37 : Retour arrière doit-il supprimer un acteur choisi, comme Unreal ? Unreal le fait de partout dans l'éditeur de la scène.
+- Q-38 : un clic sur un bouton de barre d'outils doit-il garder la main à la vue 3D, ou la ranger sur le panneau (Unreal : sur la pile du panneau) ?
+- Q-39 : Échap, quand un champ n'a rien à annuler, doit-il remonter et désélectionner (Unreal : oui d'après la lecture) ?
+- Q-40 : un panneau détaché dans sa propre fenêtre garde-t-il les commandes d'édition de la scène ?
+- Q-41 : une lettre d'outil tapée dans un autre panneau (arbre, détails) doit-elle être ignorée (Unreal) ou transmise à la vue ?
+
+**Actions et états pilotables liés à la main et aux touches**
+
+| Action ou état | Nature | Canal dans Unreal | Pilotable sans interface graphique ? | Remarque |
+|---|---|---|:---:|---|
+| Exécuter une commande d'édition de la scène (supprimer, dupliquer…) | action | commande nommée de l'éditeur de niveau, liste de commandes, console | partiel | la console a « supprimer » (commande de texte) ; les autres n'ont pas de nom pilotable `[à vérifier]` |
+| Lire quelle pièce a le focus clavier | lecture | code de l'interface (inspecteur de widgets) | non | pas de lecture structurée du focus |
+| Donner le focus à la vue | action | code, clic | non | |
+| Lister les raccourcis liés à une touche, par contexte | lecture | éditeur de raccourcis des préférences, code | partiel | aucune commande par nom (voir 18.10) |
+
+Trou à ne pas reproduire : le focus clavier et le chemin d'une touche ne se lisent ni ne se pilotent par commande nommée.
