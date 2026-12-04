@@ -1,6 +1,8 @@
 //! A boundary with nothing to do does nothing for it: no pop of an empty queue, no read of the
 //! clock, no walk of a table; and what comes is still taken at its step.
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use super::*;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
@@ -521,6 +523,127 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
         held(&runner),
         1,
         "asleep before its track was born, never woken"
+    );
+    Ok(())
+}
+
+/// The rounds each sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake` sleeps.
+const LOAD_ROUNDS: usize = 2000;
+
+/// The steps of its track past which a sleeper of that test calls itself lost. Not the one
+/// step more of the proof of `Registry::wake_sleepers`: two tracks whose walks each hold an
+/// entry of the other across its walk, then lower its step again, can pass each other for
+/// many steps before one finds its own; never for ever.
+const WAKE_WITHIN_STEPS: u64 = 4096;
+
+/// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`
+/// asleep until the step its track (`done`, the steps it ended) is at, then waited for while
+/// the tracks step; whether it was woken within `WAKE_WITHIN_STEPS`.
+fn sleep_once(
+    registry: &Registry,
+    job: crate::ids::JobId,
+    track: TrackId,
+    done: &AtomicU64,
+    stepping: &AtomicBool,
+) -> bool {
+    let due = done.load(Ordering::Acquire);
+    if !registry.sleep_until(job, track, TickIndex(due)) {
+        return false;
+    }
+    loop {
+        // The step read before the wake: a step ended has woken what it owed.
+        let now = done.load(Ordering::Acquire);
+        if registry.jobs.take_wake(job) {
+            return true;
+        }
+        if now >= due + WAKE_WITHIN_STEPS || !stepping.load(Ordering::Acquire) {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// Lowers its flag when dropped: a thread of a track that stops, or panics, says it.
+struct Stepping<'a>(&'a AtomicBool);
+
+impl Drop for Stepping<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
+    let registry = registry()?;
+    let runner = recording_runner(&registry);
+    let tracks = [MAIN, TrackId::from_raw(1)];
+    let mut stepping = [
+        Track::open(&registry, tracks[0])?,
+        Track::open(&registry, tracks[1])?,
+    ];
+    // Their first boundaries, which walk once.
+    for track in &mut stepping {
+        track.step(&registry);
+    }
+    let steps = [
+        AtomicU64::new(stepping[0].tick),
+        AtomicU64::new(stepping[1].tick),
+    ];
+    // The threads of the machine but those of the tracks, at least one sleeper per track.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let per_track = (threads.saturating_sub(tracks.len()) / tracks.len())
+        .clamp(1, registry.jobs.places().get() / tracks.len());
+    let mut source = interface();
+    let mut jobs = Vec::new();
+    for _ in 0..per_track * tracks.len() {
+        jobs.push(paused_job(&registry, &runner, &mut source)?);
+    }
+    // Every sleeper sleeps once a round, all at once, while both tracks step; one lost ends
+    // the rounds of all.
+    let (stop, lost) = (AtomicBool::new(false), AtomicBool::new(false));
+    let rounds = std::sync::Barrier::new(jobs.len());
+    let up = [AtomicBool::new(true), AtomicBool::new(true)];
+    std::thread::scope(|scope| {
+        for ((track, done), up) in stepping.iter_mut().zip(&steps).zip(&up) {
+            let (registry, stop) = (&registry, &stop);
+            scope.spawn(move || {
+                let _up = Stepping(up);
+                while !stop.load(Ordering::Acquire) {
+                    track.step(registry);
+                    done.store(track.tick, Ordering::Release);
+                }
+            });
+        }
+        let sleepers: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .map(|(rank, &job)| {
+                let on = rank % tracks.len();
+                let (registry, rounds, steps, lost, up) = (&registry, &rounds, &steps, &lost, &up);
+                scope.spawn(move || {
+                    for _ in 0..LOAD_ROUNDS {
+                        // Every sleeper meets every round, so that none waits for one gone.
+                        rounds.wait();
+                        if lost.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        if !sleep_once(registry, job, tracks[on], &steps[on], &up[on]) {
+                            lost.store(true, Ordering::Release);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for sleeper in sleepers {
+            if sleeper.join().is_err() {
+                lost.store(true, Ordering::Release);
+            }
+        }
+        stop.store(true, Ordering::Release);
+    });
+    assert!(
+        !lost.load(Ordering::Acquire),
+        "a sleeper not woken {WAKE_WITHIN_STEPS} steps past its step"
     );
     Ok(())
 }

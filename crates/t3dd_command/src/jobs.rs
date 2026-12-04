@@ -234,6 +234,14 @@ impl JobTable {
         }
     }
 
+    /// For the tests: whether a wake reached the job `id` (`Registry::wake_job`) since the
+    /// last call, and forgets it.
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self, id: JobId) -> bool {
+        self.slot(id)
+            .is_some_and(|slot| slot.storage_woken.swap(false, Ordering::AcqRel))
+    }
+
     fn slot(&self, id: JobId) -> Option<&JobSlot> {
         let slot = self.slots.get(usize::try_from(id.raw().index()).ok()?)?;
         (slot.generation.load(Ordering::Acquire) == id.raw().generation().get()).then_some(slot)
@@ -3076,8 +3084,10 @@ impl Registry {
     /// first out and every push goes to its back, so the walk, whose takes and the others'
     /// only take entries before it, reaches it within the count. The walk of another track may
     /// hold an entry of this one across its step: it puts it back and lowers this step again,
-    /// so the entry waits one step more at most, as it did when every boundary walked every
-    /// entry.
+    /// so the entry waits for the next walk of its track. Not one step more at most: two
+    /// tracks whose walks each hold an entry of the other across its walk lower each other's
+    /// step and walk again, and may pass each other so for as many steps as their walks meet
+    /// (a test under load saw more than eight); the entry is never dropped.
     pub(crate) fn wake_sleepers(
         &self,
         inbound: &crate::registry::TrackInbound,
