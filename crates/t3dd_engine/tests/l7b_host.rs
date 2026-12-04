@@ -1,6 +1,8 @@
 //! The facade, what the rest of it gives every host: the name of its project said by the
-//! registry of commands, and the numbers of its sources taken from the registry. Each test starts
-//! a host on a project of its own (`common::Project`); the tests run one at a time.
+//! registry of commands, and the numbers of its sources taken from the registry; and a host that
+//! runs a conductor, which a module of the tests watches from its preparation, lent the registry
+//! of commands as every module is. Each test starts a host on a project of its own
+//! (`common::Project`); the tests run one at a time.
 
 #[expect(
     dead_code,
@@ -8,10 +10,16 @@
 )]
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
+use t3dd_module::{
+    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
+    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+};
 
 use self::common::{Project, alone};
 
@@ -139,12 +147,132 @@ fn an_engine_dropped_without_stop_stops_in_order() {
     );
 }
 
-/// The facts of the host the registry of commands of `engine` holds.
-fn host_facts(engine: &t3dd_engine::Engine) -> t3dd_command::HostFacts {
-    *engine
-        .commands()
-        .unwrap_or_else(|| panic!("the engine runs"))
-        .host()
+/// The module of the tests that watches a host with a conductor: how many times it declared
+/// itself, and the registry of commands its preparation was lent.
+struct Watcher;
+
+/// The declarations of the module of the tests, counted.
+static DECLARED: AtomicU32 = AtomicU32::new(0);
+
+/// The registry of commands lent to the last preparation of the module of the tests.
+static LENT: Mutex<Option<Arc<Registry>>> = Mutex::new(None);
+
+impl ModuleDefinition for Watcher {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        DECLARED.fetch_add(1, Ordering::Relaxed);
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        Ok(Box::new(Watcher))
+    }
+}
+
+impl PreparedModule for Watcher {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for Watcher {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+/// The module of the tests, as the generated list of a program names it.
+static WATCHER: PresentModule = PresentModule {
+    name: ModuleName("watcher"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: HostSet::of(&[HostKind::Game]),
+    switch_needs_admin: false,
+    needs: &[],
+    initial_state: InitialState {
+        development: true,
+        shipped: true,
+    },
+    module: &Watcher,
+    reloadable: false,
+    fingerprint: LoadFingerprint {
+        toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+        build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+        api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
+    },
+};
+
+/// The modules of a program of the tests: the watcher alone.
+static WATCHED: [&PresentModule; 1] = [&WATCHER];
+
+/// The directory of the engine of the tests: no module beyond those present.
+static DIRECTORY: [KnownModule; 0] = [];
+
+/// An engine of `project`, its arguments then `more`, the watcher present: started, with the
+/// registry of commands lent to its preparation and the count of its declarations.
+fn watched(project: &Project, more: &[&str]) -> (t3dd_engine::Engine, Arc<Registry>, u32) {
+    DECLARED.store(0, Ordering::Relaxed);
+    let engine = started(builder(project, more).modules(&WATCHED, &DIRECTORY, BuildMark("")));
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the watcher was prepared"));
+    (engine, lent, DECLARED.load(Ordering::Relaxed))
+}
+
+/// The facts of the host the registry of commands of an engine of `project` holds, its
+/// arguments then `more`, `seed` given to its builder.
+fn host_facts(
+    project: &Project,
+    more: &[&str],
+    seed: Option<t3dd_base::SessionSeed>,
+) -> t3dd_command::HostFacts {
+    DECLARED.store(0, Ordering::Relaxed);
+    let mut builder = builder(project, more).modules(&WATCHED, &DIRECTORY, BuildMark(""));
+    if let Some(seed) = seed {
+        builder = builder.session_seed(seed);
+    }
+    let engine = started(builder);
+    let lent = LENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| panic!("the watcher was prepared"));
+    let facts = *lent.host();
+    drop(lent);
+    drop(engine);
+    facts
+}
+
+/// The module host is born on the values the registry resolved: a value it reads at its birth
+/// resolved otherwise than the one of its first birth, before the freeze, makes it born a second
+/// time — its declarations made twice —; the same value keeps the first host.
+#[test]
+fn a_module_host_is_born_on_the_resolved_values() {
+    let _alone = alone();
+    let reserve = |requests: u32| {
+        let project = Project::new(Some(&format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"module.switch_requests_per_module\" = {requests}\n"
+        )));
+        let (engine, lent, declared) = watched(&project, &[]);
+        drop(lent);
+        drop(engine);
+        declared
+    };
+    assert_eq!(reserve(8), 2, "a reserve resolved larger: born again");
+    assert_eq!(
+        reserve(2),
+        1,
+        "the reserve of the first birth, the least of its range: kept"
+    );
 }
 
 /// The main track takes `frame.sim.rate_hz` as the registry resolved it, a value of the command
@@ -153,12 +281,12 @@ fn host_facts(engine: &t3dd_engine::Engine) -> t3dd_command::HostFacts {
 fn the_main_track_takes_the_resolved_rate() {
     let _alone = alone();
     let project = Project::new(None);
-    let at_sixty = engine(&project, &["--set=frame.sim.rate_hz=60/1"]);
-    assert_eq!(host_facts(&at_sixty).steps_per_second, 60);
-    drop(at_sixty);
-    let by_default = engine(&project, &[]);
     assert_eq!(
-        host_facts(&by_default).steps_per_second,
+        host_facts(&project, &["--set=frame.sim.rate_hz=60/1"], None).steps_per_second,
+        60
+    );
+    assert_eq!(
+        host_facts(&project, &[], None).steps_per_second,
         t3dd_frame::settings::FrameSimSettings::default()
             .rate_hz
             .num(),
@@ -172,18 +300,14 @@ fn the_session_seed_of_the_builder_wins() {
     let _alone = alone();
     let project = Project::new(None);
     let given = t3dd_base::SessionSeed::from_drawn_bits(0x5eed);
-    let engine = started(builder(&project, &["--set=id.session_seed=7"]).session_seed(given));
-    assert_eq!(host_facts(&engine).session_seed, given);
-    drop(engine);
-    let written = engine_seed(&project);
+    let seven = ["--set=id.session_seed=7"];
     assert_eq!(
-        written,
+        host_facts(&project, &seven, Some(given)).session_seed,
+        given
+    );
+    assert_eq!(
+        host_facts(&project, &seven, None).session_seed,
         t3dd_base::SessionSeed::from_drawn_bits(7),
         "id.session_seed without a seed given"
     );
-}
-
-/// The seed of an engine of `project` launched with `id.session_seed = 7`.
-fn engine_seed(project: &Project) -> t3dd_base::SessionSeed {
-    host_facts(&engine(project, &["--set=id.session_seed=7"])).session_seed
 }

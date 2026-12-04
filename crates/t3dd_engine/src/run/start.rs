@@ -30,9 +30,10 @@ use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{ModuleHost, PrepareInputs};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
+use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingValue, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy};
 
+use super::pressure::PressureTimer;
 use super::sink::{CoreSink, TaskValues};
 use super::source::{FacadeServices, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
@@ -135,6 +136,31 @@ fn prepare_modules(
     )
 }
 
+/// The settings the counts of passes of generation 1 are read in: the index of the build, and the
+/// count the registry resolved for each setting of passes a system of a module names. Node S3
+/// reads them again for every later recipe.
+fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
+    let index = Arc::new(registry.decl_index().clone());
+    let mut counts: Vec<(SettingKey, u32)> = Vec::new();
+    for (_, declared) in host.declarations() {
+        for system in declared.systems() {
+            // A setting of passes refused is said by the compilation of the recipe.
+            let Ok(Some(key)) = system.passes_setting(&index) else {
+                continue;
+            };
+            if counts.iter().any(|(held, _)| *held == key) {
+                continue;
+            }
+            if let Some(SettingValue::Unsigned(count)) = registry.effective(key, Address::Common)
+                && let Ok(count) = u32::try_from(*count)
+            {
+                counts.push((key, count));
+            }
+        }
+    }
+    OwnedStepSettings { index, counts }
+}
+
 /// What the preparation of the modules lends them.
 struct PrepareParts<'a> {
     commands: &'a Arc<t3dd_command::Registry>,
@@ -165,6 +191,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         journal_wake,
         modules,
         status_board,
+        pressure,
         ..
     } = parts;
     let mut host = modules.ok_or_else(|| {
@@ -202,6 +229,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
             clock,
         },
     )?;
+    // The reading of the pressure: a timer of the scheduler, not the conductor's.
+    let mut pressure = PressureTimer::start(
+        pressure,
+        memory_values,
+        socle.memory_facts.allowed_bytes,
+        conductor.wake_handle(),
+        (clock, Arc::clone(&scheduler)),
+    );
+    pressure.follow(true);
     // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
     let task_values = Arc::new(TaskValues::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
@@ -212,6 +248,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         task_values: Arc::clone(&task_values),
         resolution_ns,
         journal_file: Arc::clone(&journal_file),
+        pressure: Arc::clone(pressure.out()),
     }));
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
@@ -230,10 +267,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         world: world.id(),
         types: Arc::new(types),
         authority: AuthorityCheck::Off,
-        settings: OwnedStepSettings {
-            index: Arc::new(registry.decl_index().clone()),
-            counts: Vec::new(),
-        },
+        settings: pass_counts(&host, registry),
     };
     let recipe = host.launch_recipe(target, registry.set_count())?;
     let cases = u32::try_from(scheduler.participant_slots())
@@ -307,8 +341,14 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         saves,
         fanout: None,
     });
-    let mut services =
-        FacadeServices::new(host, Arc::clone(&scheduler), recipes, task_values, topology);
+    let mut services = FacadeServices::new(
+        host,
+        Arc::clone(&scheduler),
+        recipes,
+        task_values,
+        topology,
+        pressure,
+    );
     services.main = Some(main);
     Ok(Engine {
         running: Some(Running {

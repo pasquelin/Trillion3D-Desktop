@@ -15,6 +15,7 @@ use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
 use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::SchedulerConfig;
 
+use super::pressure::PressureOut;
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::memory_sets;
 use crate::tasks::scheduler_config;
@@ -52,6 +53,9 @@ pub(crate) struct CoreSink {
     pub(crate) resolution_ns: u64,
     /// Whether the journal writes a file the stop closes, as the last pass left it.
     pub(crate) journal_file: Arc<AtomicBool>,
+    /// The reading of the pressure: the allowed memory it read last, which the rules of the
+    /// memory are evaluated on, and the passage of the values of `memory.*` to its watcher.
+    pub(crate) pressure: Arc<PressureOut>,
 }
 
 impl CoreSettingsSink for CoreSink {
@@ -65,9 +69,10 @@ impl CoreSettingsSink for CoreSink {
         if !parts.foundation_changed() {
             return;
         }
+        self.socle.memory_facts.allowed_bytes = self.pressure.allowed_bytes();
         let memory = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
         if let Some(memory) = memory.as_ref().filter(|_| parts.memory) {
-            let _values = self.socle.apply_memory(memory);
+            self.pressure.deposit(self.socle.apply_memory(memory));
         }
         self.socle.apply_journal_and_names(registry, parts);
         // Relaxed: read by the stop, once every lot is back.

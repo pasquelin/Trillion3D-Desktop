@@ -6,6 +6,7 @@
 //! without it does the same.
 
 mod modules;
+mod pressure;
 mod sink;
 mod source;
 mod start;
@@ -154,12 +155,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// The registry of commands, as a host without a track gives it: what a test or an agent
-    /// calls the host through. `None` once stopped.
-    pub fn commands(&self) -> Option<&Arc<Registry>> {
-        self.running.as_ref().map(|running| &running.commands)
-    }
-
     /// Runs the conductor on the calling thread until a stop is asked; gives the cause.
     ///
     /// # Errors

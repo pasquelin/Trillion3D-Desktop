@@ -24,6 +24,7 @@ use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{Band, GraphCompiler, Scheduler, TaskHandle, TaskTraits};
 use t3dd_topology::CpuTopology;
 
+use super::pressure::PressureTimer;
 use super::sink::TaskValues;
 use super::world::MAIN_BOUNDARY;
 
@@ -102,6 +103,8 @@ pub(crate) struct FacadeServices {
     applying: Option<Arc<AppliedFlag>>,
     /// The stop began: no application of `task.*` is posted any more.
     stopping: bool,
+    /// The timer of the reading of the pressure, and what the reading carries to node S3.
+    pressure: PressureTimer,
 }
 
 impl FacadeServices {
@@ -112,6 +115,7 @@ impl FacadeServices {
         recipes: Arc<RecipeCompiler>,
         task_values: Arc<TaskValues>,
         topology: CpuTopology,
+        pressure: PressureTimer,
     ) -> Self {
         Self {
             board: host.board(),
@@ -128,6 +132,7 @@ impl FacadeServices {
             topology,
             applying: None,
             stopping: false,
+            pressure,
         }
     }
 
@@ -140,6 +145,7 @@ impl FacadeServices {
     /// awaited (point 162), off the frame, asleep until its job wakes this thread.
     pub(crate) fn stop_applying(&mut self) {
         self.stopping = true;
+        self.pressure.stop();
         if let Some(applied) = self.applying.take() {
             while !applied.ended.load(Ordering::Acquire) {
                 std::thread::park();
@@ -325,7 +331,7 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::WORK) {
             demand = demand.with(ServiceDemand::MODULES);
         }
-        if word.contains(ModuleDemand::FACTS) {
+        if word.contains(ModuleDemand::FACTS) || self.pressure.out().facts_waiting() {
             demand = demand.with(ServiceDemand::FACTS);
         }
         if word.contains(ModuleDemand::TRIM_LEFT) {
@@ -375,14 +381,19 @@ impl ServiceSource for FacadeServices {
         }
         self.post_recipe();
         self.post_task_values();
+        if !self.stopping {
+            self.pressure.follow(false);
+        }
     }
 
     fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
-        if self.main != Some(track) || !self.board.facts_pending() {
+        let out = self.pressure.out();
+        if self.main != Some(track) || !(self.board.facts_pending() || out.facts_waiting()) {
             return;
         }
         let mut facts = FactSet::new();
         self.board.take_facts(&mut facts);
+        out.take_facts(&mut facts);
         entries.push(SettingsEntry::Facts(facts));
     }
 
