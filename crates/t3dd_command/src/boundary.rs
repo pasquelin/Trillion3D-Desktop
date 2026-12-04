@@ -320,11 +320,6 @@ impl TrackCommands {
         self.waiting.len()
     }
 
-    /// The number of calls accepted and not yet applied.
-    pub fn deferred(&self) -> usize {
-        self.deferred.len()
-    }
-
     /// The number of game actions waiting for their date.
     pub fn dated(&self) -> usize {
         self.dated.len()
@@ -484,16 +479,12 @@ pub struct BoundaryReport {
     pub reads: u32,
     /// Global commands handed to the service lot.
     pub global: u32,
-    /// Commands that alone passed the budget.
-    pub slow: u32,
     /// Slices of ends of jobs applied, the last slice of an end included: an end applied in
     /// several slices does something at each pass, though its call is answered only once.
     pub slices: u32,
     /// Envelopes left waiting given to the outbound queue, and starts held whose `pending`
     /// went out: work for a client that waited, though no call is applied.
     pub passed_on: u32,
-    /// Whether the endpoint was woken.
-    pub woke: bool,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
     /// for a pass of node S2, which ranges no read.
@@ -947,7 +938,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             let call_ended = boundary_clock(registry);
             last_end = Some(call_ended);
             if call_ended.saturating_sub(call_began) > budget_ns {
-                report.slow += 1;
                 registry
                     .counters
                     .slow_commands
@@ -981,7 +971,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     if woke {
         registry.wake();
     }
-    report.woke = woke;
     // Without a limit, no deadline; under one, its end from the instant the boundary began.
     report
 }
@@ -1061,7 +1050,7 @@ fn play_actions(
     if commands.order.is_empty() {
         return;
     }
-    commands.order.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    commands.order.sort_unstable_by_key(|entry| entry.0);
     // A step of the track: the quota of an action of a declared rate counts at its rate.
     let step_ns = budget.step_ns;
     let per_tick = limits.max_per_tick;
@@ -2001,7 +1990,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         Ordering::Release,
     );
     let ServicePass {
-        mut report,
+        report,
         woke,
         waiting,
         ..
@@ -2009,7 +1998,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     if woke {
         registry.wake();
     }
-    report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
     // What the next pass goes on with asks for it now: what the budget cut, and the ends whose
     // next slice is due (an end applied in several slices goes on once per pass) while the

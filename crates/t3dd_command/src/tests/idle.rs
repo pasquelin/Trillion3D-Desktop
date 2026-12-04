@@ -464,7 +464,6 @@ fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once()
         send_set(&mut sink, &mut track.world);
     });
     assert_eq!(looked, 2);
-    drop(sink);
     assert_eq!(track.world.value, 3);
     // Each recorded with its own command.
     let set = registry.find("demo.set").ok_or("demo.set")?.0;
