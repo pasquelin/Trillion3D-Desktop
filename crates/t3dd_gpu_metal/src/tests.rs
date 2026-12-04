@@ -580,6 +580,17 @@ fn a_heap_made_while_the_service_point_is_held_waits_for_it() {
 }
 
 #[test]
+fn the_service_point_comes_back_after_a_panic_that_held_it() {
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        metal.wait_with_service_point(|_| panic!("a panic while the service point is held"));
+    }));
+    assert!(held.is_err());
+    assert_eq!(metal.service.len(), 1, "the service point is back");
+}
+
+#[test]
 fn two_placements_into_one_heap_both_land() {
     const PER_THREAD: u64 = 100;
     let device = open(&DeviceOptions::default());

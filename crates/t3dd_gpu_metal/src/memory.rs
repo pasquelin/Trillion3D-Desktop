@@ -6,6 +6,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
+use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BufferDesc, BufferUsage, CreateRequest, Footprint, GpuError, MemoryKind, MemoryReading,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, RegionOutcome,
@@ -126,6 +127,24 @@ impl UploadRegion {
     }
 }
 
+/// The service point taken from its queue of one place, if it was there, given back to it when
+/// this goes, a panic included: a thread that waits for it never waits for ever.
+struct ServicePointHeld<'d> {
+    /// Its queue of one place.
+    home: &'d ArrayQueue<bridge::ServicePoint>,
+    /// The service point, if it was taken.
+    point: Option<bridge::ServicePoint>,
+}
+
+impl Drop for ServicePointHeld<'_> {
+    fn drop(&mut self) {
+        if let Some(point) = self.point.take() {
+            // Taken from this queue of one place: the push never fails.
+            let _ = self.home.push(point);
+        }
+    }
+}
+
 /// The kind of memory of the boundary for one of the layer.
 fn kind_of(kind: MemoryKind) -> bridge::MemoryKind {
     match kind {
@@ -243,13 +262,36 @@ impl MetalDevice {
         place(taken).map_err(|error| self.refused(request, error))
     }
 
-    /// The service point, taken from its queue of one place: a creation of a heap waits, off the
-    /// image, for the service in progress on another thread to give it back.
-    fn wait_for_service_point(&self) -> bridge::ServicePoint {
+    /// The service point, taken from its queue of one place, held for its use alone.
+    fn hold_service_point(&self) -> ServicePointHeld<'_> {
+        ServicePointHeld {
+            home: &self.service,
+            point: self.service.pop(),
+        }
+    }
+
+    /// Runs `with` on the service point if no other thread holds it, and gives it back after,
+    /// a panic included: what `with` returned, or `None`.
+    fn try_with_service_point<R>(
+        &self,
+        with: impl FnOnce(&mut bridge::ServicePoint) -> R,
+    ) -> Option<R> {
+        self.hold_service_point().point.as_mut().map(with)
+    }
+
+    /// Runs `with` on the service point, and gives it back after, a panic included: a creation
+    /// of a heap waits, off the image, for the service in progress on another thread to give it
+    /// back, which every holder does.
+    pub(crate) fn wait_with_service_point<R>(
+        &self,
+        with: impl FnOnce(&mut bridge::ServicePoint) -> R,
+    ) -> R {
         loop {
-            if let Some(service) = self.service.pop() {
-                return service;
+            let mut held = self.hold_service_point();
+            if let Some(point) = held.point.as_mut() {
+                return with(point);
             }
+            drop(held);
             std::thread::yield_now();
         }
     }
@@ -301,27 +343,23 @@ impl MetalDevice {
         let refused = |error| self.refused(request, error);
         match *request {
             CreateRequest::Heap(desc) => {
-                // The service point first: the heap made goes to it at once. Its one refusal, a
-                // service point of another device or ended, never comes with the device's own,
-                // live while the device is: the boundary has no call that takes back a heap
-                // made and not made resident.
-                let mut service = self.wait_for_service_point();
-                let resident = self
+                // The heap made first, the service point held for its residency alone: the
+                // service of an image runs meanwhile. The wait for the service point never
+                // fails, and its one refusal, a service point of another device or ended, never
+                // comes with the device's own, live while the device is: the boundary has no
+                // call that takes back a heap made and not made resident.
+                let made = self
                     .bridge
                     .create_heap(&bridge::HeapDesc {
                         bytes: desc.bytes,
                         kind: kind_of(desc.kind),
                     })
-                    .map_err(refused)
-                    .and_then(|made| {
-                        service
-                            .make_resident(&self.bridge, made)
-                            .map_err(|(error, _)| refusal(error))
-                    });
-                // The service point came from this queue of one place: it goes back.
-                let _ = self.service.push(service);
+                    .map_err(refused)?;
+                let creator = self
+                    .wait_with_service_point(|service| service.make_resident(&self.bridge, made))
+                    .map_err(|(error, _)| refusal(error))?;
                 Ok(Native::Heap {
-                    creator: Mutex::new(Some(resident?)),
+                    creator: Mutex::new(Some(creator)),
                 })
             }
             CreateRequest::Buffer {
@@ -463,15 +501,13 @@ impl ObjectBackend for MetalDevice {
         if !self.objects.is_retiring(slot) {
             return Err(NotYet);
         }
-        let Some(mut service) = self.service.pop() else {
-            return Err(NotYet);
-        };
-        let outcome = match held.as_deref() {
+        // The service point held by another thread: the release comes again.
+        let outcome = self.try_with_service_point(|service| match held.as_deref() {
             // Never waited for: a placement in progress makes the release come again.
             Some(Native::Heap { creator }) => match creator.try_lock() {
-                Ok(mut placer) => release_heap(&self.bridge, &mut service, &mut placer),
+                Ok(mut placer) => release_heap(&self.bridge, service, &mut placer),
                 Err(TryLockError::Poisoned(poisoned)) => {
-                    release_heap(&self.bridge, &mut service, &mut poisoned.into_inner())
+                    release_heap(&self.bridge, service, &mut poisoned.into_inner())
                 }
                 Err(TryLockError::WouldBlock) => Err(NotYet),
             },
@@ -496,9 +532,8 @@ impl ObjectBackend for MetalDevice {
                 None => Ok(Released::Gone),
             },
             None => Ok(Released::Gone),
-        };
-        // The service point came from this queue of one place: it goes back.
-        let _ = self.service.push(service);
+        });
+        let outcome = outcome.unwrap_or(Err(NotYet));
         drop(held);
         if outcome == Ok(Released::Gone) {
             self.objects.remove(slot);
@@ -507,14 +542,12 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn service(&self) {
-        let Some(mut service) = self.service.pop() else {
-            return;
-        };
-        // A second caller of the epochs returns at once: nothing to say here.
-        let _ = service.service(&self.bridge);
-        self.rings.release_pending(&self.bridge, &mut service);
-        // The service point came from this queue of one place: it goes back.
-        let _ = self.service.push(service);
+        // The service point held by another thread: nothing to do here.
+        let _ = self.try_with_service_point(|service| {
+            // A second caller of the epochs returns at once: nothing to say here.
+            let _ = service.service(&self.bridge);
+            self.rings.release_pending(&self.bridge, service);
+        });
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
