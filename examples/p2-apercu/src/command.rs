@@ -2588,13 +2588,14 @@ impl Shortcuts {
         out
     }
 
-    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]), each place given
-    /// by the same way as a capture gives it ([`Self::set`]): a combination a row of the menus
-    /// keeps ([`crate::sysmenu::kept_by_bar`]: its own keys, those a row the engine cannot play yet
-    /// keeps) is left out, the place keeping its keys by default; one another action holds is
-    /// taken from it. With what was left out, each combination and the action that loses it, for
-    /// the log to say. Or what is wrong with the file: a head of another version, an action or a
-    /// place unknown, keys no press makes. Nothing is half read.
+    /// The shortcuts the file of the shortcuts `text` says ([`Self::written`]): every place it
+    /// writes is put first, then each combination given is taken from another place that still
+    /// holds it, as a capture takes it ([`Self::set`]), so that the order of the lines tells
+    /// nothing. A combination a row of the menus keeps ([`crate::sysmenu::kept_by_bar`]: its own
+    /// keys, those a row the engine cannot play yet keeps) is left out, the place keeping its
+    /// keys by default. With what was left out, each combination and the action that loses it,
+    /// for the log to say. Or what is wrong with the file: a head of another version, an action or
+    /// a place unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(text: &str) -> Result<(Self, Vec<(Combination, Action)>), String> {
         let mut lines = text.lines();
         if lines.next() != Some(SHORTCUTS_HEAD) {
@@ -2622,17 +2623,26 @@ impl Shortcuts {
                         .ok_or_else(|| format!("« {keys} » are no keys a press makes"))?,
                 ),
             };
-            // Given as it is read: a file wrong further down is dropped whole all the same.
-            let action = BOUND[rank];
+            // Put as it is read: a file wrong further down is dropped whole all the same.
             if let Some(combination) = combination
                 && crate::sysmenu::kept_by_bar(combination).is_some()
             {
-                left_out.push((combination, action));
+                left_out.push((combination, BOUND[rank]));
                 continue;
             }
-            shortcuts.give(action, slot, Held::Given(combination), |holder| {
-                left_out.extend(combination.map(|taken| (taken, holder)));
-            });
+            shortcuts.held[rank][slot] = Held::Given(combination);
+        }
+        // Every place put: a combination still held twice is taken from the other place.
+        for rank in 0..BOUND_COUNT {
+            for slot in 0..SLOTS {
+                if let Held::Given(Some(combination)) = shortcuts.held[rank][slot] {
+                    let given = Held::Given(Some(combination));
+                    shortcuts.give(BOUND[rank], slot, given, |holder| {
+                        left_out.push((combination, holder));
+                    });
+                }
+            }
+            shortcuts.write_words(rank);
         }
         Ok((shortcuts, left_out))
     }
@@ -5328,6 +5338,34 @@ mod capture_tests {
             read.action_of(&g.0, g.1, ModifiersState::empty()),
             Some(Action::Undo)
         );
+    }
+
+    /// A combination moved from an action to another, the first one emptied, reads back without
+    /// a word for the log, whatever the order of their lines: only a combination still held twice
+    /// is told.
+    #[test]
+    fn a_combination_moved_to_another_action_reads_back_untold() {
+        let first = BOUND[0];
+        let Some((moved, keys)) = BOUND.into_iter().skip(1).find_map(|action| {
+            let keys = defaults(action)[0]?;
+            (action.context().meets(first.context())
+                && crate::sysmenu::kept_by_bar(keys).is_none())
+            .then_some((action, keys))
+        }) else {
+            panic!("an action after the first with keys of its own");
+        };
+        let mut shortcuts = Shortcuts::new();
+        assert!(shortcuts.set(first, 0, Held::Given(Some(keys))));
+        assert_eq!(shortcuts.places(moved)[0], Held::Given(None), "taken from it");
+        let words = shortcuts.written();
+        let (read, left_out) = match Shortcuts::read(&words) {
+            Ok(read) => read,
+            Err(why) => panic!("{why}: {words}"),
+        };
+        assert_eq!(left_out, [], "nothing to tell: {words}");
+        for action in BOUND {
+            assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
+        }
     }
 
     /// A combination given by the command is taken from the place that held it, as the page

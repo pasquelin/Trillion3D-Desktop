@@ -1002,8 +1002,9 @@ impl Running {
     /// Gives the hand to the zone a press at `at` lands in (`hand.rs`): the document, a panel, or
     /// for a button of a rail, of the header or of the status bar the editor of the scene.
     fn take_hand(&mut self, at: (f64, f64)) {
-        let pressed = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at);
-        self.hand = Hand::after_press(pressed);
+        if let Some(pressed) = pressed_for_hand(&self.zones, &self.session.editor, self.apart, at) {
+            self.hand = Hand::after_press(pressed);
+        }
     }
 
     /// Plays the step of the flight of the camera since the last image, if it flies: the camera
@@ -8833,19 +8834,24 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: crate::ui::Rect) -> widgets::Pl
 
 /// Where a press at `at` lands, as the hand reads it (`hand.rs`): in the window of its own of the
 /// panel `apart`, that panel; in the document, the document; in the zone of a panel, the panel
-/// `editor` has open there; elsewhere (a rail, the header, the status bar), a bar.
+/// `editor` has open there; on a rail, the header or the status bar, a bar; in a gutter, nowhere:
+/// the hand stays, as the focus does ([`pressed_part`]).
 fn pressed_for_hand(
     zones: &Zones,
     editor: &crate::session::Editor,
     apart: Option<PanelId>,
     at: (f64, f64),
-) -> Pressed {
+) -> Option<Pressed> {
+    let bars = [zones.left_rail, zones.right_rail, zones.header, zones.status];
     match apart {
-        Some(panel) => Pressed::Panel(Some(panel)),
-        None if zones.document.contains(at.0, at.1) => Pressed::Document,
+        Some(panel) => Some(Pressed::Panel(Some(panel))),
+        None if zones.document.contains(at.0, at.1) => Some(Pressed::Document),
         None => match zones.zone_at(at) {
-            Some(zone) => Pressed::Panel(editor.open_in(zone)),
-            None => Pressed::Bar,
+            Some(zone) => Some(Pressed::Panel(editor.open_in(zone))),
+            None => bars
+                .iter()
+                .any(|bar| bar.contains(at.0, at.1))
+                .then_some(Pressed::Bar),
         },
     }
 }
@@ -10884,7 +10890,10 @@ mod tests {
             assert_eq!(editor.open_in(zone), Some(panel));
             middle(rect)
         };
-        let press = |at| Hand::after_press(pressed_for_hand(&zones, &editor, None, at));
+        let press = |at| match pressed_for_hand(&zones, &editor, None, at) {
+            Some(pressed) => Hand::after_press(pressed),
+            None => panic!("{at:?} gives the hand"),
+        };
         let details = press(in_zone(PanelId::Properties));
         assert!(details.hears(Action::Remove), "Delete from the details");
         assert!(!details.hears(Action::ToolMove), "G is the view's");
@@ -10897,7 +10906,21 @@ mod tests {
             assert!(!after.hears(Action::ToolMove), "G waits for the view");
         }
         let apart = pressed_for_hand(&zones, &editor, Some(PanelId::Properties), (0.0, 0.0));
-        assert!(Hand::after_press(apart).hears(Action::Remove), "detached");
+        assert!(apart.is_some_and(|apart| Hand::after_press(apart).hears(Action::Remove)));
+        // The gutter between the view and the column of the right: the hand stays, as the focus.
+        let Some(right) = zones.right_top else {
+            panic!("the right column at the opening");
+        };
+        let gutter = (
+            ((zones.view.x + zones.view.width + right.x) / 2) as f64,
+            middle(right).1,
+        );
+        assert_eq!(pressed_part(&zones, gutter), None, "the focus stays");
+        assert_eq!(
+            pressed_for_hand(&zones, &editor, None, gutter),
+            None,
+            "the hand stays"
+        );
     }
 
     #[test]
