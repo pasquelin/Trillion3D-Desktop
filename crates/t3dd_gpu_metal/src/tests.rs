@@ -849,10 +849,11 @@ fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
         });
         waiter.join().map(|ends| {
             let mut posed = posed.into_iter();
+            // A wait ended before its pose took no time: `None`, which fails below.
             ends.map(|(outcome, at)| {
                 let took = posed
                     .next()
-                    .map_or(Duration::ZERO, |posed| at.saturating_duration_since(posed));
+                    .and_then(|posed| at.checked_duration_since(posed));
                 (outcome, took)
             })
         })
@@ -860,12 +861,14 @@ fn a_cut_or_a_wake_from_another_thread_ends_the_wait_within_its_slices() {
     let Ok([woken, cut]) = ends else {
         panic!("the watch thread ends");
     };
+    // Ended after its pose, within the slices a wait may take, its scheduling included.
+    let within = |took: Option<Duration>| took.is_some_and(|took| took < bound);
     assert!(
-        woken.0 == WaitOutcome::Woken && woken.1 < bound,
+        woken.0 == WaitOutcome::Woken && within(woken.1),
         "a wake ends the wait: {woken:?}"
     );
     assert!(
-        cut.0 == WaitOutcome::Cut && cut.1 < bound,
+        cut.0 == WaitOutcome::Cut && within(cut.1),
         "a cut ends the wait: {cut:?}"
     );
     // A cut stays.
