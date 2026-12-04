@@ -511,8 +511,9 @@ impl TrackClock {
             };
             self.real.tick = self.next;
             self.real.sim = end;
-            // Nothing of the beats to follow: at a variable step nothing is kept, and the step
-            // mode changes only once this step is played, by a new anchor that empties it all.
+            // Nothing of the beats to follow: at a variable step what the beats reached is not
+            // kept (the origin, the last beat and the count of beats are), and the step mode
+            // changes only once this step is played, by a new anchor that empties it all.
         }
         self.refresh_next_due();
     }
