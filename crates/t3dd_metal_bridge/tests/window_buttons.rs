@@ -1209,8 +1209,8 @@ mod apple {
 
         /// The faults of the exit itself in presentation.md 16.17 (f) 1, each judged whatever the
         /// others gave, since (f) and (g) share their posed fault: (f) a call made in the
-        /// transition; a return to the full screen, or the stop of (h) (5)
-        /// ([`StatesSeen::back_in_or_stop_fault`]); (g) the three
+        /// transition; a return to the full screen, or else the stop of (h) (5), which a return
+        /// leaves unjudged ([`StatesSeen::back_in_or_stop_fault`]); (g) the three
         /// buttons, the window and they still, more than [`TOLERANCE`] from `placed_before`, their
         /// place read before the entry, or one of them out of our window.
         fn faults(&self, placed_before: &ButtonsPlace) -> Vec<String> {
@@ -3517,6 +3517,8 @@ mod apple {
     /// A resending, past the bound of the sending before.
     const BY_RESENDING: &str = "a resending";
     /// The second request, which never sends: a sending it made is a fault ([`KeptExit::faults`]).
+    /// The label a fault posed by hand on the second request carries (presentation.md 16.17 (f) 8):
+    /// the caller of this test never sends with it.
     const BY_SECOND_REQUEST: &str = "the second request";
 
     /// How the window enters the full screen in the parts (a) and (b) of presentation.md
