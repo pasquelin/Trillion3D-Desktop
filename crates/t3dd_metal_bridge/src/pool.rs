@@ -13,16 +13,33 @@
 //! - Under Metal, the family of a pool is the rank of its native queue: each queue has its two
 //!   reservoirs.
 //! - Each reservoir is an `ArrayQueue` of `crossbeam-queue`, reserved at the opening of the device
-//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`); the way back
-//!   holds the sum of the bounds. A pool taken from a reservoir and let go (a thread that dies
+//!   at its bound of growth (its starting size times `gpu.pools.max_growth_factor`), the background
+//!   one with the places of the reserves of presentation besides; the way back holds the sum of the
+//!   bounds and of those places, times the queues. A pool taken from a reservoir and let go (a thread that dies
 //!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
 //!   is free, and grows a reservoir by its refusals since the last service point, up to its
 //!   bound, off the image; a growth refused (a queue at `gpu.pools.max_per_queue`, under Metal 4)
 //!   forgets the refusals it did not serve, which the counts of `gpu.status` keep. A pool on the
 //!   way back comes back with its parts: those of a spent batch let go come home by its box, which
 //!   it takes from when it is looked at.
+//! - **The reserves of presentation** of a queue ([`PresentReserves`]): pools a surface adds to the
+//!   background reservoir of the queue it is given, at its making, off the image, so that a
+//!   presentation in steady state is never refused for want of a pool. They have places of their
+//!   own, apart from the growth: P = `gpu.pools.max_per_queue` − (`spare` + `background`) ×
+//!   `max_growth_factor`, saturated at zero, on each path (under Metal 3 too, where it sizes these
+//!   places alone). The background reservoir of each family and the way back are reserved with P
+//!   places more, so that a reserve coming back always finds its place. A count of their own
+//!   ([`ReserveBook`]: per family, the reserves alive and those left to withdraw, one atomic word)
+//!   bounds them by P, past which the making of the surface is refused
+//!   (`BridgeError::PoolExhausted`), nothing made; the growth never sees them. The end of a surface
+//!   adds its reserves to withdraw (one atomic addition, from any thread); the service point takes
+//!   them out of the reservoir, each free since only free pools enter it, and only its surplus:
+//!   while it holds more free pools than `background_made` (one read of its length, without a
+//!   lock), so that the withdrawal never takes the part of the background work; without a
+//!   surplus, the withdrawal waits for a later service point. A surface made before that service
+//!   point takes back reserves left to withdraw instead of making new ones.
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -136,6 +153,9 @@ pub(crate) struct PoolHome {
     families: Box<[Family]>,
     /// The pools replaced or let go, until the service point puts them back, free.
     returning: ArrayQueue<(CommandPool, Origin)>,
+    /// The count of the reserves of presentation of each family, shared with every surface that
+    /// holds reserves (by its [`ReserveLease`]); a lease never holds this home nor its reservoirs.
+    reserves: Arc<ReserveBook>,
     spare_start: usize,
     background_start: usize,
     spare_bound: usize,
@@ -291,13 +311,291 @@ pub struct PoolSizes {
     pub max_growth_factor: NonZeroUsize,
     /// The command pools a native queue may have alive at once, and the places of the array of its
     /// submission token (`gpu.pools.max_per_queue`; Metal 4): a creation past it is refused
-    /// (`gpu.table_full`), and so is an opening whose reservoirs start past it.
+    /// (`gpu.table_full`), and so is an opening whose reservoirs start past it. On both paths, it
+    /// also gives the places of the reserves of presentation of a queue, P = this bound −
+    /// (`spare` + `background`) × `max_growth_factor`, saturated at zero: a surface whose reserves
+    /// go past P is refused at its making (`BridgeError::PoolExhausted`), nothing made.
     pub max_per_queue: NonZeroUsize,
 }
 
+/// The reserves of presentation a surface brings (F21 `create_surface`, F15): `count` pools of
+/// background work added to the background reservoir of `queue` at the making of the surface, off
+/// the image, and withdrawn at the service point after its end. The boundary does not know which
+/// queue presents: the caller gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresentReserves {
+    /// The queue whose background reservoir receives the reserves.
+    pub queue: NativeQueue,
+    /// The number of reserves.
+    pub count: NonZeroU32,
+}
+
+/// Fixed (structure): the shift of the half of the word of a family of [`ReserveBook`] that holds
+/// the reserves alive; the low half holds those left to withdraw.
+const ALIVE_SHIFT: u32 = u32::BITS;
+
+/// Fixed (structure): the low half of the word of a family of [`ReserveBook`], the reserves left to
+/// withdraw.
+const WITHDRAW_MASK: u64 = u32::MAX as u64;
+
+/// The two halves of the word of a family: the reserves alive, and those left to withdraw.
+#[inline]
+fn split(word: u64) -> (u32, u32) {
+    // The shift keeps the high half alone, the mask the low half: neither cast drops a bit.
+    ((word >> ALIVE_SHIFT) as u32, (word & WITHDRAW_MASK) as u32)
+}
+
+/// The word of a family from its two halves.
+#[inline]
+fn join(alive: u32, to_withdraw: u32) -> u64 {
+    (u64::from(alive) << ALIVE_SHIFT) | u64::from(to_withdraw)
+}
+
+/// The count of the reserves of presentation of a device, per family, at the rank of its queue:
+/// one atomic word each, its high half the reserves made and not yet withdrawn (`alive`, those
+/// waiting to be withdrawn included), its low half those that ended surfaces leave to withdraw
+/// (`to_withdraw`, never more than `alive` while every push of [`MadeReserves::publish`] is kept,
+/// which the places make sure of). Both change together, by one `try_update`, so that no reader
+/// ever sees one without the other. Held by the home of the reservoirs and by the leases of the
+/// surfaces; it holds no pool.
+#[derive(Debug)]
+pub(crate) struct ReserveBook {
+    families: Box<[AtomicU64]>,
+    /// P, the places of the reserves of a queue.
+    places: u32,
+}
+
+impl ReserveBook {
+    /// The word of the family of `queue`; the queue was checked against the families.
+    fn word(&self, queue: usize) -> Option<&AtomicU64> {
+        self.families.get(queue)
+    }
+
+    /// Takes back at most `count` reserves left to withdraw on `queue`: those of a surface ended
+    /// before the service point, still in the reservoir. The number taken back.
+    fn take_back(&self, queue: usize, count: u32) -> u32 {
+        let Some(word) = self.word(queue) else {
+            return 0;
+        };
+        let mut taken = 0;
+        // `Relaxed`: the pair says counts only; the pools are published by their queue.
+        let _ = word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            let (alive, to_withdraw) = split(current);
+            taken = to_withdraw.min(count);
+            (taken > 0).then(|| join(alive, to_withdraw - taken))
+        });
+        taken
+    }
+
+    /// Counts `made` reserves more on `queue`, if they stay within P: whether they do.
+    fn claim(&self, queue: usize, made: u32) -> bool {
+        let Some(word) = self.word(queue) else {
+            return false;
+        };
+        word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            let (alive, to_withdraw) = split(current);
+            let within = alive
+                .checked_add(made)
+                .filter(|&alive| alive <= self.places)?;
+            Some(join(within, to_withdraw))
+        })
+        .is_ok()
+    }
+
+    /// Gives back what a refused making counted: `made` reserves alive fewer, `taken` left to
+    /// withdraw again.
+    fn undo(&self, queue: usize, made: u32, taken: u32) {
+        if made == 0 && taken == 0 {
+            return;
+        }
+        if let Some(word) = self.word(queue) {
+            let _ = word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                let (alive, to_withdraw) = split(current);
+                Some(join(
+                    alive.saturating_sub(made),
+                    to_withdraw.saturating_add(taken),
+                ))
+            });
+        }
+    }
+
+    /// `count` reserves of an ended surface left to withdraw on `queue`: one atomic addition to the
+    /// low half, which never carries: it stays below `alive` but for a push refused at the making,
+    /// which the places make impossible, and far below the high half in any case.
+    fn leave(&self, queue: usize, count: u32) {
+        if let Some(word) = self.word(queue) {
+            word.fetch_add(u64::from(count), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether reserves are left to withdraw on `queue`: one atomic read.
+    fn pending(&self, queue: usize) -> bool {
+        self.word(queue)
+            .is_some_and(|word| split(word.load(Ordering::Relaxed)).1 > 0)
+    }
+
+    /// Withdraws one reserve of `queue`, if one is left to withdraw: one unit taken from
+    /// `to_withdraw` and one from `alive`, together. Whether one was.
+    fn withdraw_one(&self, queue: usize) -> bool {
+        self.word(queue).is_some_and(|word| {
+            word.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                let (alive, to_withdraw) = split(current);
+                (to_withdraw > 0).then(|| join(alive.saturating_sub(1), to_withdraw - 1))
+            })
+            .is_ok()
+        })
+    }
+
+    /// The reserves alive and left to withdraw of `queue`, for the tests.
+    #[cfg(test)]
+    fn pair(&self, queue: usize) -> (u32, u32) {
+        self.word(queue)
+            .map_or((0, 0), |word| split(word.load(Ordering::Relaxed)))
+    }
+}
+
+/// The reserves of a surface, held by it for its life: its end leaves them to withdraw at the next
+/// service point. It holds the count, never the reservoirs, so that the device closes without
+/// waiting for its surfaces (P194); after the device, the count it adds to is served by no one,
+/// and freed with its last holder.
+#[derive(Debug)]
+pub(crate) struct ReserveLease {
+    book: Arc<ReserveBook>,
+    queue: usize,
+    count: u32,
+}
+
+impl Drop for ReserveLease {
+    /// One atomic addition, from any thread, without allocation or wait.
+    fn drop(&mut self) {
+        self.book.leave(self.queue, self.count);
+    }
+}
+
+/// The reserves made for a surface while it is made, not yet published: out of every reservoir.
+/// Let go before [`MadeReserves::publish`] (a refusal of a later step of the making), it undoes
+/// what it did: its pools are let go (new, never submitted, free), the reserves it counted alive
+/// are given back, and those it took back are left to withdraw again; nothing is made.
+#[derive(Debug)]
+pub(crate) struct MadeReserves {
+    book: Arc<ReserveBook>,
+    queue: NativeQueue,
+    count: u32,
+    pools: Vec<CommandPool>,
+    /// The reserves it counted alive: its pools.
+    made: u32,
+    /// The reserves it took back from those left to withdraw.
+    taken: u32,
+}
+
+impl Drop for MadeReserves {
+    fn drop(&mut self) {
+        self.pools.clear();
+        self.book.undo(self.queue.index(), self.made, self.taken);
+    }
+}
+
+impl MadeReserves {
+    /// The end of the making of the surface: its pools pushed into the background reservoir of
+    /// their queue (never full, by its places; a push refused, which the places make impossible,
+    /// lets the pool go and counts one reserve alive fewer), and the lease the surface keeps.
+    pub(crate) fn publish(mut self, home: &PoolHome) -> ReserveLease {
+        let queue = self.queue.index();
+        let family = home.family(self.queue);
+        for pool in self.pools.drain(..) {
+            let kept = family.is_some_and(|family| family.background.push(pool).is_ok());
+            if !kept {
+                self.book.undo(queue, 1, 0);
+            }
+        }
+        self.made = 0;
+        self.taken = 0;
+        ReserveLease {
+            book: Arc::clone(&self.book),
+            queue,
+            count: self.count,
+        }
+    }
+}
+
 impl PoolHome {
-    /// The empty reservoirs of `queues` families, each queue reserved at its bound. Off the image:
-    /// it allocates, once.
+    /// The reserves of presentation of a surface, before its layer (F21 `create_surface`; §3.10):
+    /// (a) the queue checked (`gpu.unknown_queue`); (b) at most `count` reserves taken back from
+    /// those left to withdraw; (c) the rest counted within P, else `BridgeError::PoolExhausted`;
+    /// (d) the rest made, out of every reservoir (under Metal 4, a place refused,
+    /// `gpu.table_full`, reads `BridgeError::PoolExhausted`). Any refusal undoes what came before
+    /// (the `Drop` of [`MadeReserves`]). Off the image: it allocates.
+    pub(crate) fn make_reserves(
+        &self,
+        device: &BridgeDevice,
+        reserves: PresentReserves,
+    ) -> Result<MadeReserves, BridgeError> {
+        let queue = reserves.queue;
+        if queue.index() >= device.queue_count() || self.family(queue).is_none() {
+            return Err(BridgeError::UnknownQueue);
+        }
+        let count = reserves.count.get();
+        let mut made = MadeReserves {
+            book: Arc::clone(&self.reserves),
+            queue,
+            count,
+            pools: Vec::new(),
+            made: 0,
+            taken: 0,
+        };
+        made.taken = self.reserves.take_back(queue.index(), count);
+        let new = count - made.taken;
+        if !self.reserves.claim(queue.index(), new) {
+            return Err(BridgeError::PoolExhausted);
+        }
+        made.made = new;
+        made.pools.reserve_exact(new as usize);
+        for _ in 0..new {
+            match device.ready_pool(queue) {
+                Ok(pool) => made.pools.push(pool),
+                Err(BridgeError::TableFull) => return Err(BridgeError::PoolExhausted),
+                Err(refused) => return Err(refused),
+            }
+        }
+        Ok(made)
+    }
+
+    /// Withdraws the reserves left to withdraw, family by family, at the service point: while some
+    /// are left, and only while the background reservoir holds more free pools than
+    /// `background_made` (the surplus: fewer pools out of it than reserves alive), a pool comes out
+    /// of the reservoir first, then one `try_update` takes one unit of the pair; none to take, the
+    /// pool goes back to its place; else it is let go, free, as every pool in the reservoir is.
+    /// The withdrawal never takes the part of the background work, so no refusal of
+    /// `take_background_pool` nor of `reserve_frame_pools` comes from it. No surplus (its pools in
+    /// flight, on the way back, or kept by a worker), nothing is taken and the withdrawal waits
+    /// for the next service point; meanwhile the reserves stay counted alive, and a surface made
+    /// again takes them back. Cost: without a surface ended, one atomic read per family; while
+    /// reserves wait, one read of the length of the reservoir (without a lock) per family; per
+    /// reserve withdrawn, that read, a take from a queue without a lock and one atomic exchange.
+    fn withdraw_reserves(&self) {
+        for (index, family) in self.families.iter().enumerate() {
+            while self.reserves.pending(index) {
+                // `Relaxed`: a count of pools made, read against the length of the reservoir.
+                let base = family.background_made.load(Ordering::Relaxed);
+                if family.background.len() <= base {
+                    break;
+                }
+                let Some(pool) = family.background.pop() else {
+                    break;
+                };
+                if self.reserves.withdraw_one(index) {
+                    drop(pool);
+                } else {
+                    let _ = family.background.push(pool);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The empty reservoirs of `queues` families, each queue reserved at its bound, the background
+    /// reservoir of each family and the way back with the places of the reserves of presentation
+    /// too (P per family, apart from the growth). Off the image: it allocates, once.
     pub(crate) fn new(queues: usize, sizes: PoolSizes) -> Result<Arc<Self>, BridgeError> {
         let factor = sizes.max_growth_factor;
         let spare_bound = sizes
@@ -309,9 +607,22 @@ impl PoolHome {
             .checked_mul(factor)
             .ok_or(BridgeError::InvalidDescription)?;
         let queues_counted = NonZeroUsize::new(queues).ok_or(BridgeError::InvalidDescription)?;
-        let returning = spare_bound
+        let bounds = spare_bound
             .checked_add(background_bound.get())
-            .and_then(|bounds| bounds.checked_mul(queues_counted))
+            .ok_or(BridgeError::InvalidDescription)?;
+        // P, the places of the reserves of presentation of a queue: what the bound of the pools of
+        // a queue leaves past the growth of its reservoirs, none if it leaves nothing; held in a
+        // half of the word of a family, so no more than a half holds (the bounds of the setting
+        // keep it far below).
+        let reserve_places = sizes.max_per_queue.get().saturating_sub(bounds.get());
+        let reserve_places = u32::try_from(reserve_places).unwrap_or(u32::MAX);
+        let reserve_room = reserve_places as usize;
+        let background_room = background_bound
+            .checked_add(reserve_room)
+            .ok_or(BridgeError::InvalidDescription)?;
+        let returning = bounds
+            .checked_add(reserve_room)
+            .and_then(|room| room.checked_mul(queues_counted))
             .ok_or(BridgeError::InvalidDescription)?;
         // The guard of the parts awaiting their return: a place for every pool the queues may
         // have alive.
@@ -323,7 +634,7 @@ impl PoolHome {
             families: (0..queues)
                 .map(|_| Family {
                     spare: ArrayQueue::new(spare_bound.get()),
-                    background: ArrayQueue::new(background_bound.get()),
+                    background: ArrayQueue::new(background_room.get()),
                     spare_made: AtomicUsize::new(0),
                     background_made: AtomicUsize::new(0),
                     spare_refused: AtomicUsize::new(0),
@@ -331,6 +642,10 @@ impl PoolHome {
                 })
                 .collect(),
             returning: ArrayQueue::new(returning.get()),
+            reserves: Arc::new(ReserveBook {
+                families: (0..queues).map(|_| AtomicU64::new(0)).collect(),
+                places: reserve_places,
+            }),
             spare_start: sizes.spare.get(),
             background_start: sizes.background.get(),
             spare_bound: spare_bound.get(),
@@ -444,17 +759,21 @@ impl PoolHome {
     }
 
     /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
-    /// may make, but not the own pools of the workers replaced: full, the pool is let go, its
-    /// parts that are not free going to the guard (P38).
+    /// may make and every reserve of presentation (P places per family), but not the own pools of
+    /// the workers replaced: full, the pool is let go, its parts that are not free going to the
+    /// guard (P38).
     fn send_back(&self, pool: CommandPool, origin: Origin) {
         let _ = self.returning.push((pool, origin));
     }
 
     /// At a service point (§3.10): the parts the guard holds that are free are given back
     /// ([`InFlightParts::serve`]); every pool on the way back that is free goes back to its
-    /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
-    /// since the last point, up to its bound. The growths allocate (off the image); the rest does
-    /// not.
+    /// reservoir, the others wait for the next point; the reserves of presentation that ended
+    /// surfaces left are withdrawn from the surplus of each background reservoir alone, past its
+    /// `background_made` pools, one read of its length per family that waits
+    /// ([`PoolHome::withdraw_reserves`]); then each reservoir grows by
+    /// its refusals since the last point, up to its bound. The growths allocate (off the image);
+    /// the rest does not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
         self.serve_guard();
         for _ in 0..self.returning.len() {
@@ -467,6 +786,7 @@ impl PoolHome {
                 self.send_back(pool, origin);
             }
         }
+        self.withdraw_reserves();
         for (index, family) in self.families.iter().enumerate() {
             let queue = NativeQueue::from_index(index);
             self.grow(family, Reservoir::Spare, device, queue);
@@ -719,6 +1039,13 @@ impl BridgeDevice {
     /// The counts of the reservoirs (`gpu.status`, `gpu.pools.grown`).
     pub fn pool_counts(&self) -> PoolCounts {
         self.pool_home().counts()
+    }
+
+    /// P, the places of the reserves of presentation of each queue: `gpu.pools.max_per_queue` −
+    /// (`spare` + `background`) × `max_growth_factor`, saturated at zero, read at the opening. The
+    /// size the refusal `BridgeError::PoolExhausted` of `create_surface` names. One read.
+    pub fn present_reserve_places(&self) -> usize {
+        self.pool_home().reserves.places as usize
     }
 }
 
@@ -1006,21 +1333,23 @@ mod tests {
     }
 
     /// `own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback` (§3.10, P4, P209):
-    /// under Metal 4, a worker's own pool, busy with its parts home from a batch the GPU holds,
+    /// under Metal 3, a worker's own pool, busy with its parts home from a batch the GPU holds,
     /// exchanged by the reservation while the way back is full, is let go: its parts go to the
     /// guard of the device, counted once, nothing kept until the end of the process, their objects
-    /// alive and their place given to no new pool. The GPU let go and the feedback come, the next
-    /// service point gives them back: their objects go, and their place is taken again.
+    /// alive. The GPU let go, the next service point gives them back: their objects go. Under
+    /// Metal 4 the way back is never full: it has a place for every place of the queues of the
+    /// device (the places of the reserves of presentation included), and every pool alive takes
+    /// one of them.
     #[test]
     fn own_pool_let_go_by_a_full_way_back_keeps_nothing_past_its_feedback() {
-        let Some(adapter) = metal4_adapter() else {
+        let Some((adapter, api)) = paths().into_iter().find(|&(_, api)| api == ApiPath::Metal3)
+        else {
             return;
         };
-        let mut opened = open(adapter, &options(ApiPath::Metal4)).must();
+        let mut opened = open(adapter, &options(api)).must();
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut frames = [device.create_frame_pool(queue).must()];
-        let place = frames[0].place_index().must();
         let batch = device.open_batch(&mut frames[0], BatchKind::Frame).must();
         let held = batch.hold_on_gpu(device);
         let mut batches = vec![batch];
@@ -1035,7 +1364,6 @@ mod tests {
         }
         let commands = crate::encode::commands_kept_on_this_thread();
         device.reserve_frame_pools(&mut frames).must();
-        assert_ne!(frames[0].place_index(), Some(place), "exchanged");
         assert_eq!(
             (
                 device.pool_counts().dropped_in_flight,
@@ -1045,26 +1373,12 @@ mod tests {
             "held by the guard, counted once"
         );
         assert!(watched.iter().all(|object| object.load().is_some()));
-        let created = device.create_pool(queue).must();
-        assert_ne!(
-            created.place_index(),
-            Some(place),
-            "the place of parts alive given to another pool"
-        );
-        drop(created);
         held.setSignaledValue(1);
-        wait_until("never done", || {
-            device.completed(queue) >= value && device.timelines().feedback_up_to(queue, value)
-        });
+        wait_until("never done", || device.completed(queue) >= value);
         opened.service.service(&opened.device).must();
         for object in &watched {
-            wait_until("kept past their feedback", || object.load().is_none());
+            wait_until("kept past their value", || object.load().is_none());
         }
-        assert_eq!(
-            opened.device.create_pool(queue).must().place_index(),
-            Some(place),
-            "the place given back with the parts"
-        );
     }
 
     /// A device of the tests of the guard, opened with `close_wait`, whose guard holds one set of
@@ -1427,5 +1741,84 @@ mod tests {
             );
             assert_eq!(device.pool_counts(), counts, "{api:?}: nothing counted");
         }
+    }
+
+    /// The places of the reserves of a book of one family in the tests.
+    const BOOK_PLACES: u32 = 3;
+
+    /// `reserve_book_counts_within_its_places` (F15, F21): the count of the reserves of a family,
+    /// without a native pool. Reserves past the places are refused, nothing counted; those an
+    /// ended surface leaves to withdraw are taken back before any new one is counted; a making
+    /// undone gives back what it counted and took back; a withdrawal takes one unit of each half
+    /// together, and none once nothing is left to withdraw.
+    #[test]
+    fn reserve_book_counts_within_its_places() {
+        let book = ReserveBook {
+            families: Box::new([AtomicU64::new(0)]),
+            places: BOOK_PLACES,
+        };
+        assert!(book.claim(0, BOOK_PLACES), "the places, all of them");
+        assert!(!book.claim(0, 1), "one past the places");
+        assert_eq!(
+            book.pair(0),
+            (BOOK_PLACES, 0),
+            "nothing counted by a refusal"
+        );
+        book.leave(0, 2);
+        assert!(book.pending(0));
+        assert_eq!(book.take_back(0, 1), 1, "one taken back");
+        assert_eq!(book.pair(0), (BOOK_PLACES, 1));
+        book.undo(0, 0, 1);
+        assert_eq!(
+            book.pair(0),
+            (BOOK_PLACES, 2),
+            "the one taken back left again"
+        );
+        assert!(book.withdraw_one(0));
+        assert_eq!(book.pair(0), (BOOK_PLACES - 1, 1), "both halves, together");
+        assert!(book.withdraw_one(0));
+        assert!(!book.withdraw_one(0), "nothing left to withdraw");
+        assert!(!book.pending(0));
+        assert_eq!(book.pair(0), (1, 0));
+        assert!(book.claim(0, 2), "the places withdrawn are free again");
+        book.undo(0, 2, 0);
+        assert_eq!(book.pair(0), (1, 0), "a making undone");
+    }
+
+    /// `a_lease_does_not_hold_the_reservoirs` (F21, P194): a weak reference to the reservoirs of a
+    /// device, taken before it closes, no longer upgrades once the device is closed, while a lease
+    /// of reserves of a surface still lives; letting the lease go then does not panic (what is
+    /// kept at close is read by the test of the surface, whose binary runs one test at a time).
+    /// On each path.
+    #[test]
+    fn a_lease_does_not_hold_the_reservoirs() {
+        for (adapter, api) in paths() {
+            let opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let reserves = PresentReserves {
+                queue: device.queue(0).must(),
+                count: NonZeroU32::MIN,
+            };
+            let home = device.pool_home();
+            let lease = home.make_reserves(device, reserves).must().publish(home);
+            let weak = Arc::downgrade(home);
+            drop(opened);
+            assert!(weak.upgrade().is_none(), "{api:?}: the reservoirs are gone");
+            // The count it adds to is served by no one: no fault.
+            drop(lease);
+        }
+    }
+
+    /// `present_reserve_place_sizes` (F15): the size of a place of the reserves of presentation,
+    /// in the background reservoir and on the way back, said for the report; the way back holds the
+    /// origin of the pool besides.
+    #[test]
+    fn present_reserve_place_sizes() {
+        let reservoir = size_of::<CommandPool>();
+        let way_back = size_of::<(CommandPool, Origin)>();
+        println!(
+            "a place of a reserve: {reservoir} bytes in the reservoir, {way_back} on the way back"
+        );
+        assert!(way_back >= reservoir);
     }
 }

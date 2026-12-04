@@ -91,7 +91,8 @@ pub use memory::{
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
 pub use pool::{
-    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir,
+    BackgroundPool, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted, PoolSizes,
+    PresentReserves, Reservoir,
 };
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
@@ -183,6 +184,10 @@ pub enum BridgeError {
     NotResidentYet,
     /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
     PoolMismatch,
+    /// The reserves of presentation a surface brings past the places of the reserves of its queue
+    /// (`gpu.pool_exhausted`, F21 `create_surface`), on both paths; nothing made. The places are
+    /// read by [`BridgeDevice::present_reserve_places`].
+    PoolExhausted,
     /// A call of the presentation layer off the main thread (`gpu.not_main_thread`, P154).
     NotMainThread,
     /// A window handle of a kind the boundary does not attach, or a view of another class than
@@ -242,6 +247,7 @@ impl BridgeError {
             Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
             Self::PoolMismatch => "gpu.pool_mismatch",
+            Self::PoolExhausted => "gpu.pool_exhausted",
             Self::NotMainThread => "gpu.not_main_thread",
             Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
             Self::WindowUnavailable => "gpu.surface.window_unavailable",

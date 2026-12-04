@@ -25,7 +25,7 @@ mod main_thread_runner;
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
-    use core::num::NonZeroUsize;
+    use core::num::{NonZeroU32, NonZeroUsize};
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -39,12 +39,13 @@ mod apple {
     use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer, CATransaction};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
-        ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool, Cut,
-        DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace,
-        LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeSlot,
-        OpenedDevice, PassStages, PresentedKind, PresentedTimesMode, SpentBatch, SurfaceImage,
-        SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface, kept_at_close,
-        main_thread, open, prime_this_thread,
+        ApiPath, BackgroundRefusal, BatchKind, BridgeDevice, BridgeError, BridgeSurface,
+        ClearColor, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange,
+        HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind,
+        NativeBatch, NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassStages, PoolSizes,
+        PresentReserves, PresentedKind, PresentedTimesMode, SpentBatch, SurfaceImage, SurfaceTimes,
+        TextureDesc, TextureFormat, TextureUsage, create_surface, kept_at_close, main_thread, open,
+        prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
@@ -73,6 +74,8 @@ mod apple {
         extended_range: false,
         color_space: LayerColorSpace::Srgb,
         opaque: true,
+        images: None,
+        display_sync: true,
     };
 
     /// The times of the surfaces of the tests: a history of four places, the images presented
@@ -100,11 +103,31 @@ mod apple {
     /// A description of a layer of another format.
     const WIDE_LAYER: LayerDesc = LayerDesc {
         format: TextureFormat::Rgba16Float,
-        final_copy: FinalCopy::Copy,
-        extended_range: false,
-        color_space: LayerColorSpace::Srgb,
-        opaque: true,
+        ..COPY_LAYER
     };
+
+    /// The two numbers of images a layer takes, the low one and the high one.
+    const TWO_IMAGES: u32 = 2;
+    const THREE_IMAGES: u32 = 3;
+
+    /// The reservoirs of a device of the test of the reserves of presentation: one spare pool and
+    /// one background pool per queue, no growth, at most five pools per queue, so that the places
+    /// of the reserves of a queue are P = 5 − (1 + 1) × 1 = [`RESERVE_PLACES`].
+    const RESERVE_POOLS: PoolSizes = PoolSizes {
+        spare: NonZeroUsize::MIN,
+        background: NonZeroUsize::MIN,
+        max_growth_factor: NonZeroUsize::MIN,
+        max_per_queue: match NonZeroUsize::new(5) {
+            Some(bound) => bound,
+            None => NonZeroUsize::MIN,
+        },
+    };
+
+    /// The places of the reserves of a queue of a device opened with [`RESERVE_POOLS`].
+    const RESERVE_PLACES: usize = 3;
+
+    /// Numbers of images a layer does not take, on each side of those it takes.
+    const REFUSED_IMAGES: [u32; 2] = [1, 4];
 
     /// Metadata of HDR10 with right values: no light at the least, a thousand nits at the most, an
     /// output scale of a hundred.
@@ -141,7 +164,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 30] = [
+    const TESTS: [Test<Body>; 34] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -226,6 +249,26 @@ mod apple {
             name: "a_layer_says_the_opacity_it_was_given",
             allocation: false,
             body: a_layer_says_the_opacity_it_was_given,
+        },
+        Test {
+            name: "layer_images_are_set_at_creation",
+            allocation: false,
+            body: layer_images_are_set_at_creation,
+        },
+        Test {
+            name: "display_sync_off_is_immediate_on_macos",
+            allocation: false,
+            body: display_sync_off_is_immediate_on_macos,
+        },
+        Test {
+            name: "present_output_follows_the_layer_path",
+            allocation: false,
+            body: present_output_follows_the_layer_path,
+        },
+        Test {
+            name: "present_reserves_come_and_go_with_the_surface",
+            allocation: false,
+            body: present_reserves_come_and_go_with_the_surface,
         },
         Test {
             name: "presented_image_is_kept_until_its_time",
@@ -321,6 +364,29 @@ mod apple {
         value.ok_or_else(|| what.to_owned())
     }
 
+    /// One reserve of presentation on the first queue of `device`: what every surface of the tests
+    /// brings, far below the places of the reserves of a device of the tests.
+    fn one_reserve(device: &BridgeDevice) -> Result<PresentReserves, String> {
+        reserves_on(device, 0, 1)
+    }
+
+    /// `count` reserves of presentation on the queue `index` of `device`.
+    fn reserves_on(
+        device: &BridgeDevice,
+        index: usize,
+        count: u32,
+    ) -> Result<PresentReserves, String> {
+        Ok(PresentReserves {
+            queue: must(device.queue(index), "the queue")?,
+            count: some(NonZeroU32::new(count), "a number of reserves")?,
+        })
+    }
+
+    /// `count` as a number of images of a layer, or the failure of the test.
+    fn image_count(count: u32) -> Result<NonZeroU32, String> {
+        some(NonZeroU32::new(count), "a number of images")
+    }
+
     /// A failure of a test, with the fixed text `what`, unless the actions of the calling thread
     /// are on: no transaction that took them off stays open.
     fn transaction_closed(what: &str) -> Result<(), String> {
@@ -345,10 +411,15 @@ mod apple {
 
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
     fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
+        device_with(api, &options(api))
+    }
+
+    /// As [`device`], opened with `options`.
+    fn device_with(api: ApiPath, options: &OpenOptions) -> Result<Option<OpenedDevice>, String> {
         let Some((adapter, _)) = paths().into_iter().find(|&(_, path)| path == api) else {
             return Ok(None);
         };
-        must(open(adapter, &options(api)), "the device opens").map(Some)
+        must(open(adapter, options), "the device opens").map(Some)
     }
 
     /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
@@ -438,6 +509,7 @@ mod apple {
                 desc,
                 EXTENT,
                 TIMES,
+                one_reserve(&opened.device)?,
                 main,
             ),
             "the surface is made",
@@ -510,7 +582,7 @@ mod apple {
             at: Option<f64>,
         ) -> Result<Result<(), BridgeError>, String> {
             let mut batch = self.open(device)?;
-            let presented = batch.present(device, surface, self.texture, image, at);
+            let presented = batch.present(device, surface, Some(self.texture), image, at);
             self.submit(device, batch)?;
             Ok(presented)
         }
@@ -574,7 +646,7 @@ mod apple {
             let [before, after] = pools;
             let first = open_in(device, before)?;
             let mut shown = self.open(device)?;
-            let presented = shown.present(device, surface, self.texture, image, None);
+            let presented = shown.present(device, surface, Some(self.texture), image, None);
             let last = open_in(device, after)?;
             self.batches.extend([first, shown, last]);
             self.submit_and_wait(device)?;
@@ -624,7 +696,17 @@ mod apple {
         let web = RawWindowHandle::Web(WebWindowHandle::new(1));
         // SAFETY: P169 — a handle of the web holds no pointer, only a number.
         let web = unsafe { WindowHandle::borrow_raw(web) };
-        let refused = create_surface(&opened.device, &web, &COPY_LAYER, EXTENT, TIMES, main).err();
+        let reserve = one_reserve(&opened.device)?;
+        let refused = create_surface(
+            &opened.device,
+            &web,
+            &COPY_LAYER,
+            EXTENT,
+            TIMES,
+            reserve,
+            main,
+        )
+        .err();
         check(
             refused == Some(BridgeError::WindowKindUnsupported),
             "a handle of the web is refused",
@@ -636,6 +718,7 @@ mod apple {
             &COPY_LAYER,
             EXTENT,
             TIMES,
+            reserve,
             main,
         )
         .err();
@@ -737,6 +820,7 @@ mod apple {
                 &COPY_LAYER,
                 EXTENT,
                 TIMES,
+                one_reserve(&opened.device)?,
                 main,
             ),
             "the surface is made",
@@ -1176,6 +1260,352 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
+    /// `layer_images_are_set_at_creation` (F21): a surface made with two images, then one made
+    /// with three, has a layer of that many images, whatever the layer's own number is; the number
+    /// is fixed for the life of the surface, so `configure` with another one, or with none, is
+    /// refused (`gpu.invalid_description`), the layer as it was; a number the layer does not take
+    /// is refused at the making. On each path.
+    fn layer_images_are_set_at_creation(main: MainThreadMarker) -> Ran {
+        each_path(main, layer_images_on)
+    }
+
+    fn layer_images_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        for (count, other) in [(TWO_IMAGES, THREE_IMAGES), (THREE_IMAGES, TWO_IMAGES)] {
+            let desc = LayerDesc {
+                images: Some(image_count(count)?),
+                ..COPY_LAYER
+            };
+            let Some(mut made) = made_with(main, api, &desc)? else {
+                return Ok(Outcome::Skipped(NO_ADAPTER));
+            };
+            let layer = layer_of(&made.parent)?;
+            check(
+                layer.maximumDrawableCount() == count as usize,
+                &format!("a layer made with {count} images has them"),
+            )?;
+            let surface = some(made.surface.as_mut(), "the surface")?;
+            for changed in [Some(image_count(other)?), None] {
+                let refused = surface.configure(&LayerDesc {
+                    images: changed,
+                    ..desc
+                });
+                check(
+                    refused == Err(BridgeError::InvalidDescription),
+                    "another number of images is refused by `configure`",
+                )?;
+            }
+            must(surface.configure(&desc), "configure, the same number")?;
+            check(
+                layer.maximumDrawableCount() == count as usize && surface.desc() == desc,
+                "the layer keeps its number of images",
+            )?;
+        }
+        let Some(opened) = device(api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        for refused in REFUSED_IMAGES {
+            let desc = LayerDesc {
+                images: Some(image_count(refused)?),
+                ..COPY_LAYER
+            };
+            let made = create_surface(
+                &opened.device,
+                &handle_of(&parent),
+                &desc,
+                EXTENT,
+                TIMES,
+                one_reserve(&opened.device)?,
+                main,
+            );
+            check(
+                made.err() == Some(BridgeError::InvalidDescription),
+                &format!("a layer of {refused} images is refused"),
+            )?;
+        }
+        check(
+            subviews(&parent).is_empty(),
+            "a surface refused leaves no view",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `display_sync_off_is_immediate_on_macos` (F21): a surface made with the synchronisation
+    /// with the display off has a layer that does not wait for the display (the mode `Immediate`);
+    /// `configure` turns it on (the mode `Fifo`), then off again.
+    /// Each way is set, so the test fails whatever the default of the class is. On each path.
+    fn display_sync_off_is_immediate_on_macos(main: MainThreadMarker) -> Ran {
+        each_path(main, display_sync_on)
+    }
+
+    fn display_sync_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let immediate = LayerDesc {
+            display_sync: false,
+            ..COPY_LAYER
+        };
+        let Some(mut made) = made_with(main, api, &immediate)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        check(
+            !layer.displaySyncEnabled(),
+            "a layer made without the synchronisation",
+        )?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(surface.configure(&COPY_LAYER), "configure, synchronised")?;
+        check(layer.displaySyncEnabled(), "a layer set synchronised")?;
+        must(surface.configure(&immediate), "configure, immediate")?;
+        check(
+            !layer.displaySyncEnabled(),
+            "a layer set without the synchronisation again",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `present_output_follows_the_layer_path` (F21): on a layer of the path `copy`, a
+    /// presentation without an output is refused (`gpu.invalid_description`) and the image is held,
+    /// then presented with one; on a layer of the path `compose`, a presentation with an output is
+    /// refused the same way, and one without is refused by `gpu.path_blocked` (the path is not yet
+    /// written), the image held each time. On each path.
+    fn present_output_follows_the_layer_path(main: MainThreadMarker) -> Ran {
+        each_path(main, present_output_on)
+    }
+
+    fn present_output_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let first = image.drawable_id();
+        let mut batch = presenter.open(device)?;
+        check(
+            batch.present(device, surface, None, image, None)
+                == Err(BridgeError::InvalidDescription),
+            "a copy without an output is refused",
+        )?;
+        presenter.submit(device, batch)?;
+        let image = some(surface.acquire(), "the image held")?;
+        check(image.drawable_id() == first, "the image refused is held")?;
+        must(
+            presenter.present(device, surface, image, None)?,
+            "a copy with its output",
+        )?;
+        let compose = LayerDesc {
+            final_copy: FinalCopy::Compose,
+            ..COPY_LAYER
+        };
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let mut drawn = must(
+            create_surface(
+                device,
+                &handle_of(&parent),
+                &compose,
+                EXTENT,
+                TIMES,
+                one_reserve(device)?,
+                main,
+            ),
+            "the surface of the path compose",
+        )?;
+        // Let go unpresented: held, and taken again first.
+        let first = some(drawn.acquire(), "an image to draw")?.drawable_id();
+        for (output, code) in [
+            (Some(presenter.texture), BridgeError::InvalidDescription),
+            (None, BridgeError::PathBlocked),
+        ] {
+            let image = some(drawn.acquire(), "the image held")?;
+            check(image.drawable_id() == first, "the image refused is held")?;
+            let mut batch = presenter.open(device)?;
+            let presented = batch.present(device, &mut drawn, output, image, None);
+            presenter.submit(device, batch)?;
+            check(
+                presented == Err(code),
+                &format!("a composition with the output {output:?} is refused by {code:?}"),
+            )?;
+        }
+        check(
+            drawn.acquire().map(|image| image.drawable_id()) == Some(first),
+            "the image refused is held",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// A device of the path `api` opened with [`RESERVE_POOLS`] and `queues` native queues, or
+    /// `None` without an adapter at the floor that takes the path.
+    fn reserve_device(api: ApiPath, queues: NonZeroUsize) -> Result<Option<OpenedDevice>, String> {
+        let options = OpenOptions {
+            queues,
+            pools: RESERVE_POOLS,
+            ..options(api)
+        };
+        device_with(api, &options)
+    }
+
+    /// The pools in the background reservoir of `queue`, read by the public calls: pools taken
+    /// until the reservoir refuses, counted, then let go and put back by a service point (which
+    /// also withdraws the reserves left to withdraw). Nothing grows: the reservoirs of
+    /// [`RESERVE_POOLS`] start at their bound.
+    fn background_pools(opened: &mut OpenedDevice, queue: NativeQueue) -> Result<usize, String> {
+        let mut taken = Vec::new();
+        loop {
+            match opened.device.take_background_pool(queue) {
+                Ok(pool) => taken.push(pool),
+                Err(BackgroundRefusal::Exhausted(_)) => break,
+                Err(refused) => return Err(format!("the background pool: {refused:?}")),
+            }
+        }
+        let count = taken.len();
+        drop(taken);
+        must(opened.service.service(&opened.device), "the service point")?;
+        Ok(count)
+    }
+
+    /// A surface of [`COPY_LAYER`] on `parent` with `reserves`.
+    fn surface_with(
+        device: &BridgeDevice,
+        parent: &NSView,
+        reserves: PresentReserves,
+        main: MainThreadMarker,
+    ) -> Result<BridgeSurface, BridgeError> {
+        create_surface(
+            device,
+            &handle_of(parent),
+            &COPY_LAYER,
+            EXTENT,
+            TIMES,
+            reserves,
+            main,
+        )
+    }
+
+    /// `present_reserves_come_and_go_with_the_surface` (F21, F15): the reserves of presentation a
+    /// surface brings join the background reservoir of their queue at its making and leave it at
+    /// the service point after its end, within the places of the reserves of the queue. A queue
+    /// past the queues of the device is refused first (`gpu.unknown_queue`), nothing made; then,
+    /// the reservoir read: 1 at the start; 4 with a surface of 3 reserves; a surface of 1 more
+    /// refused by `BridgeError::PoolExhausted` (`gpu.pool_exhausted`), nothing made, still 4; the
+    /// first surface let go and one of 2 made before any service point (2 taken back), then 3
+    /// after one; that one let go without any image presented, a service point first, then 1; a
+    /// surface of 3 let go while a pool of the reservoir is kept in flight: the service point
+    /// withdraws 2 and leaves 1 waiting, the background work still takes a pool without a
+    /// refusal, and once the pools are back and a service point ran, 1; and a surface whose
+    /// device closes first ends without a fault, keeping nothing. On each path.
+    fn present_reserves_come_and_go_with_the_surface(main: MainThreadMarker) -> Ran {
+        each_path(main, reserves_on_path)
+    }
+
+    fn reserves_on_path(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let kept = kept_at_close();
+        let Some(two_queues) = NonZeroUsize::new(2) else {
+            return Err("two queues".to_owned());
+        };
+        let Some(mut opened) = reserve_device(api, two_queues)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        check(
+            opened.device.present_reserve_places() == RESERVE_PLACES,
+            "the places of the reserves of a queue",
+        )?;
+        let queue = must(opened.device.queue(0), "the queue")?;
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        // A queue of a device of two queues, given to a device of one.
+        let Some(mut alone) = reserve_device(api, NonZeroUsize::MIN)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let foreign = reserves_on(&opened.device, 1, 1)?;
+        check(
+            surface_with(&alone.device, &parent, foreign, main).err()
+                == Some(BridgeError::UnknownQueue),
+            "a queue past the queues of the device is refused",
+        )?;
+        let alone_queue = must(alone.device.queue(0), "the queue")?;
+        check(
+            background_pools(&mut alone, alone_queue)? == 1 && subviews(&parent).is_empty(),
+            "nothing made for a queue refused",
+        )?;
+        drop(alone);
+        check(background_pools(&mut opened, queue)? == 1, "1 at the start")?;
+        let views = [0; 5].map(|_| new_view(main, 0.0, 0.0, SIDE, SIDE));
+        let device = &opened.device;
+        let first = must(
+            surface_with(device, &views[0], reserves_on(device, 0, 3)?, main),
+            "a surface of 3 reserves",
+        )?;
+        check(
+            background_pools(&mut opened, queue)? == 4,
+            "4 with a surface of 3 reserves",
+        )?;
+        let device = &opened.device;
+        let refused = surface_with(device, &views[1], one_reserve(device)?, main).err();
+        check(
+            refused == Some(BridgeError::PoolExhausted)
+                && refused.map(BridgeError::code) == Some("gpu.pool_exhausted"),
+            "reserves past the places are refused",
+        )?;
+        check(
+            subviews(&views[1]).is_empty() && background_pools(&mut opened, queue)? == 4,
+            "nothing made for reserves refused",
+        )?;
+        drop(first);
+        let device = &opened.device;
+        let again = must(
+            surface_with(device, &views[2], reserves_on(device, 0, 2)?, main),
+            "a surface of 2 reserves before any service point, taken back",
+        )?;
+        must(opened.service.service(&opened.device), "the service point")?;
+        check(
+            background_pools(&mut opened, queue)? == 3,
+            "3 after a service point: one withdrawn, two taken back",
+        )?;
+        drop(again);
+        must(opened.service.service(&opened.device), "the service point")?;
+        check(
+            background_pools(&mut opened, queue)? == 1,
+            "1 once the reserves never used are withdrawn",
+        )?;
+        // A pool of the reservoir in flight when its surface ends: the withdrawal takes the
+        // surplus alone, never the part of the background work.
+        let device = &opened.device;
+        let ended = must(
+            surface_with(device, &views[3], reserves_on(device, 0, 3)?, main),
+            "a surface of 3 reserves, ended with a pool in flight",
+        )?;
+        let in_flight = must(
+            device.take_background_pool(queue),
+            "a pool of the reservoir kept",
+        )?;
+        drop(ended);
+        must(opened.service.service(&opened.device), "the service point")?;
+        let refused = opened.device.pool_counts().background_refused;
+        let taken = opened.device.take_background_pool(queue);
+        check(
+            taken.is_ok() && opened.device.pool_counts().background_refused == refused,
+            "the background work keeps its pool: two reserves withdrawn, one waits",
+        )?;
+        drop(taken);
+        drop(in_flight);
+        must(opened.service.service(&opened.device), "the service point")?;
+        check(
+            background_pools(&mut opened, queue)? == 1,
+            "1 once the pool in flight is back and the last reserve withdrawn",
+        )?;
+        let device = &opened.device;
+        let last = must(
+            surface_with(device, &views[4], one_reserve(device)?, main),
+            "a surface of 1 reserve",
+        )?;
+        drop(opened);
+        drop(last);
+        check(
+            kept_at_close() == kept,
+            "a surface after its device keeps nothing",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
     /// `late_present_thread_takes_the_newest_link_update` (§3.20, the sink): a first update is
     /// taken; then more updates come than the images in flight while the thread of presentation
     /// reads none, each replacing the one before, counted; the one the thread then takes is the
@@ -1254,6 +1684,7 @@ mod apple {
                     &COPY_LAYER,
                     EXTENT,
                     estimate,
+                    one_reserve(device)?,
                     main,
                 ),
                 "a surface set to estimate",
@@ -1619,6 +2050,7 @@ mod apple {
                 &COPY_LAYER,
                 EXTENT,
                 estimate,
+                one_reserve(device)?,
                 main,
             ),
             "the surface set to estimate",
@@ -1627,7 +2059,7 @@ mod apple {
         let image = some(surface.acquire(), "an image")?;
         let mut thrown = presenter.open(device)?;
         must(
-            thrown.present(device, &mut surface, presenter.texture, image, None),
+            thrown.present(device, &mut surface, Some(presenter.texture), image, None),
             "present",
         )?;
         must(presenter.pool.discard(thrown), "the batch thrown away")?;
@@ -1725,7 +2157,13 @@ mod apple {
         let mut batch = presenter.open(device)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         must(
-            batch.present(device, surface, presenter.texture, image, Some(ahead())),
+            batch.present(
+                device,
+                surface,
+                Some(presenter.texture),
+                image,
+                Some(ahead()),
+            ),
             "a presentation at a time, without a link",
         )?;
         let sink = DisplayLinkSink {
@@ -1762,7 +2200,7 @@ mod apple {
         let image = some(surface.acquire(), "an image")?;
         let mut thrown = presenter.open(device)?;
         must(
-            thrown.present(device, surface, presenter.texture, image, Some(PAST)),
+            thrown.present(device, surface, Some(presenter.texture), image, Some(PAST)),
             "a presentation at a time already past, then thrown away",
         )?;
         must(presenter.pool.discard(thrown), "the batch thrown away")?;
@@ -1773,7 +2211,7 @@ mod apple {
         let image = some(surface.acquire(), "the image held again")?;
         let mut batch = presenter.open(device)?;
         must(
-            batch.present(device, surface, presenter.texture, image, Some(PAST)),
+            batch.present(device, surface, Some(presenter.texture), image, Some(PAST)),
             "a presentation at a time already past",
         )?;
         let sink = DisplayLinkSink {
