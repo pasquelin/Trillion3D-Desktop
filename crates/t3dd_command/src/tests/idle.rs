@@ -1,7 +1,7 @@
 //! A boundary with nothing to do does nothing for it: no pop of an empty queue, no read of the
 //! clock, no walk of a table; and what comes is still taken at its step.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
 use crate::envelope::Status;
@@ -579,50 +579,120 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
 /// The rounds each sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake` sleeps.
 const LOAD_ROUNDS: usize = 2000;
 
-/// The steps each track takes after a sleeper of that test fell asleep before it calls
-/// itself lost. Not one step: two tracks whose walks each hold an entry of the other across
-/// its walk, then lower its step again, can pass each other for many steps before one finds
-/// its own; never lost (the proof of `Registry::wake_sleepers`). Both tracks count: a thread
-/// of the other track held aside while it holds the entry lets this one step alone.
+/// The steps each track takes, while the step of the sleepers of its track stays past its
+/// own, before a sleeper of that test calls itself lost. Waiting is not losing: two tracks
+/// whose walks each hold an entry of the other across its walk, then lower its step again,
+/// can pass each other for many steps before one finds its own (the proof of
+/// `Registry::wake_sleepers`); each time, the step comes back to the sleeper's. Lost is the
+/// step past its own for good. Both tracks count: a thread of the other track held aside
+/// while it holds the entry lets this one step alone.
 const WAKE_WITHIN_STEPS: u64 = 4096;
 
 /// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`
 /// asleep until the step its track (`own`, the steps it ended) is at, then waited for while
 /// the tracks step (`other`, the steps the other ended); whether it was woken before both
-/// took `WAKE_WITHIN_STEPS`.
+/// took `WAKE_WITHIN_STEPS` with the step of its track past its own all along.
 fn sleep_once(
     registry: &Registry,
     job: crate::ids::JobId,
     track: TrackId,
     [own, other]: [&AtomicU64; 2],
-    stepping: &AtomicBool,
+    load: &Load,
 ) -> bool {
     let due = own.load(Ordering::Acquire);
+    let Some(inbound) = registry.track(track) else {
+        return false;
+    };
     if !registry.sleep_until(job, track, TickIndex(due)) {
         return false;
     }
-    let other_then = other.load(Ordering::Acquire);
+    // Since when the step of its track was last seen past its own, on each track.
+    let (mut own_from, mut other_from) = (due, other.load(Ordering::Acquire));
     loop {
         // The steps read before the wake: a step ended has woken what it owed.
         let (own_now, other_now) = (own.load(Ordering::Acquire), other.load(Ordering::Acquire));
         if registry.jobs.take_wake(job) {
             return true;
         }
-        let both_stepped =
-            own_now >= due + WAKE_WITHIN_STEPS && other_now >= other_then + WAKE_WITHIN_STEPS;
-        if both_stepped || !stepping.load(Ordering::Acquire) {
+        if inbound.sleepers_due.load(Ordering::SeqCst) <= due {
+            // A walk owes it: the waiting starts again.
+            (own_from, other_from) = (own_now, other_now);
+        } else if own_now >= own_from + WAKE_WITHIN_STEPS
+            && other_now >= other_from + WAKE_WITHIN_STEPS
+        {
+            return false;
+        }
+        if !load.goes_on() {
             return false;
         }
         std::thread::yield_now();
     }
 }
 
-/// Lowers its flag when dropped: a thread of a track that stops, or panics, says it.
+/// The time past which the load test stops waiting, whatever it waits for: a thread of a
+/// track stopped without a panic must not keep it running.
+const LOAD_TIME_LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
+
+/// What the threads of the load test share to know whether it goes on.
+struct Load {
+    /// Raised by a sleeper lost, or by a thread that panics.
+    lost: AtomicBool,
+    /// Lowered by a thread of a track that stops, or panics.
+    up: [AtomicBool; 2],
+    /// The rounds the sleepers met, counted: one per sleeper and round.
+    arrived: AtomicUsize,
+    deadline: std::time::Instant,
+}
+
+impl Load {
+    fn new() -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            up: [AtomicBool::new(true), AtomicBool::new(true)],
+            arrived: AtomicUsize::new(0),
+            deadline: std::time::Instant::now() + LOAD_TIME_LIMIT,
+        }
+    }
+
+    /// Whether nothing was lost, both tracks step, and the time is not out.
+    fn goes_on(&self) -> bool {
+        !self.lost.load(Ordering::Acquire)
+            && self.up.iter().all(|up| up.load(Ordering::Acquire))
+            && std::time::Instant::now() < self.deadline
+    }
+
+    /// One of `sleepers` meets the others at `round`: whether all came while the test goes
+    /// on. Never waits for one gone: a sleeper that stops raises `lost` first.
+    fn meet(&self, round: usize, sleepers: usize) -> bool {
+        self.arrived.fetch_add(1, Ordering::AcqRel);
+        let all = sleepers * (round + 1);
+        while self.arrived.load(Ordering::Acquire) < all {
+            if !self.goes_on() {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+}
+
+/// Lowers a flag of a track when dropped: its thread stops, or panics.
 struct Stepping<'a>(&'a AtomicBool);
 
 impl Drop for Stepping<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Raises `lost` when dropped during a panic: a sleeper that panics ends the rounds.
+struct LostOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for LostOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -646,19 +716,20 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
     // The threads of the machine but those of the tracks, at least one sleeper per track.
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let per_track = (threads.saturating_sub(tracks.len()) / tracks.len())
-        .clamp(1, registry.jobs.places().get() / tracks.len());
+        .min(registry.jobs.places().get() / tracks.len())
+        .max(1);
     let mut source = interface();
     let mut jobs = Vec::new();
     for _ in 0..per_track * tracks.len() {
         jobs.push(paused_job(&registry, &runner, &mut source)?);
     }
-    // Every sleeper sleeps once a round, all at once, while both tracks step; one lost ends
-    // the rounds of all.
-    let (stop, lost) = (AtomicBool::new(false), AtomicBool::new(false));
-    let rounds = std::sync::Barrier::new(jobs.len());
-    let up = [AtomicBool::new(true), AtomicBool::new(true)];
+    // Every sleeper sleeps once a round, all at once, while both tracks step; one lost, a
+    // panic, a track stopped or the time out ends the rounds of all.
+    let stop = AtomicBool::new(false);
+    let load = Load::new();
+    let sleepers = jobs.len();
     std::thread::scope(|scope| {
-        for ((track, done), up) in stepping.iter_mut().zip(&steps).zip(&up) {
+        for ((track, done), up) in stepping.iter_mut().zip(&steps).zip(&load.up) {
             let (registry, stop) = (&registry, &stop);
             scope.spawn(move || {
                 let _up = Stepping(up);
@@ -668,36 +739,35 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
                 }
             });
         }
-        let sleepers: Vec<_> = jobs
+        let threads: Vec<_> = jobs
             .iter()
             .enumerate()
             .map(|(rank, &job)| {
                 let on = rank % tracks.len();
-                let (registry, rounds, steps, lost, up) = (&registry, &rounds, &steps, &lost, &up);
+                let (registry, steps, load) = (&registry, &steps, &load);
                 scope.spawn(move || {
-                    for _ in 0..LOAD_ROUNDS {
-                        // Every sleeper meets every round, so that none waits for one gone.
-                        rounds.wait();
-                        if lost.load(Ordering::Acquire) {
-                            continue;
-                        }
+                    let _lost = LostOnPanic(&load.lost);
+                    for round in 0..LOAD_ROUNDS {
                         let done = [&steps[on], &steps[1 - on]];
-                        if !sleep_once(registry, job, tracks[on], done, &up[on]) {
-                            lost.store(true, Ordering::Release);
+                        if !load.meet(round, sleepers)
+                            || !sleep_once(registry, job, tracks[on], done, load)
+                        {
+                            load.lost.store(true, Ordering::Release);
+                            break;
                         }
                     }
                 })
             })
             .collect();
-        for sleeper in sleepers {
+        for sleeper in threads {
             if sleeper.join().is_err() {
-                lost.store(true, Ordering::Release);
+                load.lost.store(true, Ordering::Release);
             }
         }
         stop.store(true, Ordering::Release);
     });
     assert!(
-        !lost.load(Ordering::Acquire),
+        !load.lost.load(Ordering::Acquire),
         "a sleeper not woken while both tracks took {WAKE_WITHIN_STEPS} steps"
     );
     Ok(())
