@@ -191,25 +191,47 @@ mod tests {
         let (look, text) = (Look::chart(2.0), test_kit::text(2.0));
         let rect = Checkbox::at_start(&look, Rect::new(0, 0, 80, look.control));
         assert_eq!((rect.w, rect.h), (look.tick, look.tick));
-        let inks = |on: bool, disabled: bool| {
+        let drawn = |on: bool, disabled: bool| {
             let mut canvas = test_kit::canvas(80, look.control as u32);
             let box_ = Checkbox {
                 disabled,
                 ..Checkbox::new()
             };
             box_.draw(&mut canvas, (&text, &look), rect, on);
-            let marked = (rect.x + rect.w / 2 - 3..rect.x + rect.w / 2 + 3)
-                .flat_map(|x| (rect.y + 2..rect.bottom() - 2).map(move |y| (x, y)))
-                .any(|(x, y)| canvas.pixel(x, y) == Some(look.text));
-            let edge = canvas.pixel(rect.x + rect.w / 2, rect.y);
-            (marked, edge)
+            canvas
         };
-        let (ticked, edge) = inks(true, false);
-        assert!(ticked, "the mark in the ink of text");
+        // The mark is smoothed: at the size of a box no pixel of its thin strokes is covered in
+        // full. Its ink is told by the mark drawn alone over the empty box, in each ink.
+        let side = look.tick_mark.min(rect.w).min(rect.h);
+        let marked = |disabled: bool, ink: crate::canvas::Pixel| {
+            let mut canvas = drawn(false, disabled);
+            let (x, y) = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+            text.icon(&mut canvas, Icon::Check, x, y, side, ink);
+            canvas
+        };
+        let pixels = |canvas: &Canvas| -> Vec<Option<crate::canvas::Pixel>> {
+            (rect.x..rect.right())
+                .flat_map(|x| (rect.y..rect.bottom()).map(move |y| (x, y)))
+                .map(|(x, y)| canvas.pixel(x, y))
+                .collect()
+        };
+        let ticked = pixels(&drawn(true, false));
+        assert_ne!(ticked, pixels(&drawn(false, false)), "a mark when ticked");
+        assert_eq!(
+            ticked,
+            pixels(&marked(false, look.text)),
+            "the mark in the ink of text"
+        );
+        let edge = drawn(true, false).pixel(rect.x + rect.w / 2, rect.y);
         assert_eq!(edge, Some(look.field_edge), "the edge of a field");
-        assert!(!inks(false, false).0, "no mark when not ticked");
-        let (greyed, greyed_edge) = inks(true, true);
-        assert!(!greyed, "greyed, the mark fades");
+        let greyed = pixels(&drawn(true, true));
+        assert_ne!(
+            greyed,
+            pixels(&marked(true, look.text)),
+            "greyed, the mark fades"
+        );
+        assert_eq!(greyed, pixels(&marked(true, look.faded(look.text, true))));
+        let greyed_edge = drawn(true, true).pixel(rect.x + rect.w / 2, rect.y);
         assert_ne!(greyed_edge, Some(look.field_edge));
     }
 }
