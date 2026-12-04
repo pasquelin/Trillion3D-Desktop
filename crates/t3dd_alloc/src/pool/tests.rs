@@ -73,7 +73,7 @@ fn a_stale_handle_never_reads_again() -> Outcome {
         );
         assert_ne!(again.generation(), handle.generation());
         assert_eq!(pool.get(handle), None);
-        assert!(pool.get_mut(handle).is_none(), "{layout:?}");
+        assert_eq!(pool.get_mut(handle), None, "{layout:?}");
         assert_eq!(pool.get(again), Some(&2));
         if let Some(value) = pool.get_mut(again) {
             *value = 3;
@@ -568,8 +568,8 @@ fn a_full_block_finds_room_after_a_removal_without_growing() -> Outcome {
     let handles = fill(&mut pool, 0..32)?;
     // Both blocks full; a slot of the first one is freed, then taken again, twice: the
     // second time from a slot that has already served again.
+    let freed = handles[3];
     for cycle in 0..2_u32 {
-        let freed = handles[3];
         let handle = if cycle == 0 {
             freed
         } else {
