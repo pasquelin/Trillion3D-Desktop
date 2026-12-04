@@ -1081,13 +1081,19 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::Licences),
                 Expect::Window(WindowKind::Licences, false),
             ),
-            // Window › a panel closed at the opening: the row opens it, then closes it again.
+            // Window › a panel closed at the opening: the row opens it; played again it leaves
+            // it open (a row of the menu shows its panel, it never hides it); the close of its
+            // head closes it.
             step(
                 Gesture::SystemMenu(Row::Panel(PanelId::History)),
                 Expect::Panel(PanelId::History, true),
             ),
             step(
                 Gesture::SystemMenu(Row::Panel(PanelId::History)),
+                Expect::Panel(PanelId::History, true),
+            ),
+            step(
+                Gesture::Click(Action::Panel(PanelId::History, false)),
                 Expect::Panel(PanelId::History, false),
             ),
             // The language applied changes the window, and « System » gives the first back.
@@ -1194,10 +1200,6 @@ impl SelfTest {
                 Expect::Surface(Some(Owner::Bar(BAR_SCENE))),
             ),
             step(key(KeyCode::Escape), Expect::Surface(None)),
-            step(
-                Gesture::Click(Action::Panel(PanelId::Generation, true)),
-                Expect::Panel(PanelId::Generation, true),
-            ),
             // The prompt of the form of the panel of generation takes what is typed.
             step(
                 Gesture::Form(crate::panels::FORM_GENERATION, "rocher"),
@@ -1249,7 +1251,13 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::History, true)),
                 Expect::Panel(PanelId::History, true),
             ),
-            // A click on a row of the history: the box hidden is shown again, as it stood.
+            // A click on a row of the history: the box hidden is shown again, as it stood. The
+            // choice let go first: a handle of the box chosen before lies over the nearest one,
+            // and a press on a handle takes it.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::Played("preview.selection.clear"),
+            ),
             step(Gesture::ChooseNearest, Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
@@ -1290,6 +1298,12 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
+            // The field of the sky is among the properties of the scene, which the details show
+            // while nothing is chosen: the box of the history let go.
+            step(
+                Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
+                Expect::Played("preview.selection.clear"),
+            ),
             // « Parcourir… » of the field of the sky, the last line of its list, asks the
             // system's box; cancelled, nothing changes; a file chosen, the engine does not read
             // it yet: the log says so.
