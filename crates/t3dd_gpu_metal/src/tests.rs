@@ -824,7 +824,7 @@ fn refusals_say_what_only_their_caller_knows() {
 }
 
 #[test]
-fn a_wait_submitted_after_its_refusal_is_said_with_the_value_read() {
+fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
     let card = Card::open();
     let empty = card
         .device
@@ -838,18 +838,27 @@ fn a_wait_submitted_after_its_refusal_is_said_with_the_value_read() {
         .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
     let submitted = metal.bridge.submitted(native);
     assert!(submitted > 0, "a value is submitted");
-    // Submitted between the refusal of the boundary and the reading of its queue: the first
-    // wait is said, with the value read.
-    let wait = bridge::NativeWait {
+    let wait = |value| bridge::NativeWait {
         queue: native,
-        value: submitted,
+        value,
     };
+    // Of two waits past the queue, the one furthest past it is said, wherever it stands.
+    let furthest = submitted + 2;
     assert_eq!(
-        metal.wait_refusal(bridge::BridgeError::WaitNotSubmitted, &[wait]),
+        metal.wait_refusal(
+            bridge::BridgeError::WaitNotSubmitted,
+            &[wait(submitted), wait(submitted + 1), wait(furthest)],
+        ),
         GpuError::WaitNotSubmitted {
-            value: submitted,
+            value: furthest,
             submitted,
         }
+    );
+    // Submitted between the refusal of the boundary and the reading of its queue: no wait read
+    // is the cause, none is named.
+    assert_eq!(
+        metal.wait_refusal(bridge::BridgeError::WaitNotSubmitted, &[wait(submitted)]),
+        crate::device::refusal(bridge::BridgeError::WaitNotSubmitted)
     );
 }
 
