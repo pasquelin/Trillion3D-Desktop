@@ -1360,7 +1360,9 @@ mod apple {
     /// and 3): a layer made with three images, its three images taken; `configure` with two sets
     /// two on the layer, without an exception and without a new chain: the three images taken
     /// before are presented, then the acquisition goes on; `recreate`, then `configure` without a
-    /// number, keep two; `configure` with three sets three again. Then a layer made with two
+    /// number, keep two; `configure` with three sets three again; images presented until the
+    /// keeper of the times holds three without a time, `configure` with two lets the oldest go,
+    /// counted (`without_time`). Then a layer made with two
     /// refuses three at `configure` (`gpu.invalid_description`, the number of the making passed),
     /// the layer as it was: the number of the making is the one read after it was set, so that a
     /// reading before the setting (three, the layer's own) fails here. On each path.
@@ -1421,6 +1423,26 @@ mod apple {
         check(
             layer.maximumDrawableCount() == THREE_IMAGES as usize && surface.desc() == three,
             "the layer has three images again after `configure` with three",
+        )?;
+        // Images presented until the keeper of the times lets one go past three: then it holds
+        // three, none with a time (the view is in no window, so no image shows).
+        let full = surface.counters().without_time;
+        let start = Instant::now();
+        while surface.counters().without_time == full {
+            check(
+                start.elapsed() < FAULT_DELAY,
+                "the keeper of the times never held three images",
+            )?;
+            let image = some(surface.acquire(), "an image of three again")?;
+            must(presenter.present(device, surface, image, None)?, "present")?;
+            // Reads the images presented, back once their batch is done.
+            surface.link_update();
+        }
+        let before = surface.counters().without_time;
+        must(surface.configure(&two), "configure, two images again")?;
+        check(
+            surface.counters().without_time == before + 1,
+            "the oldest image kept past the lowered number is let go, counted",
         )?;
         let Some(made_two) = made_with(main, api, &two)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));

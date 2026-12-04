@@ -332,7 +332,8 @@ mod tests {
     /// `kept_images_follow_the_layer_number` (`docs/design/gpu.md` amendment 17): three images
     /// kept at a bound of three; the bound lowered to two lets the oldest go, `Estimated` at its
     /// time aimed at and counted, and the next image kept lets one more go; raised to three, three
-    /// are kept again; asked past the places of the making, the bound stays at them.
+    /// are kept again; asked past the places of the making, the bound stays at them; lowered to
+    /// one, the two let go share one reading of the time.
     #[test]
     fn kept_images_follow_the_layer_number() {
         let mut keeper = TimeKeeper::new(3, 8);
@@ -363,6 +364,16 @@ mod tests {
         keeper.bound_kept(4, || 9.0);
         keeper.keep(5, 15, None, || 9.0);
         assert_eq!(keeper.kept(), 3, "never past the places of the making");
+        let mut reads = 0;
+        keeper.bound_kept(1, || {
+            reads += 1;
+            9.0
+        });
+        assert_eq!(keeper.kept(), 1, "lowered to one, two let go at once");
+        assert_eq!(
+            reads, 1,
+            "one reading of the time for all those let go at once"
+        );
     }
 
     /// A reading that settles several images into a full history keeps it oldest first.

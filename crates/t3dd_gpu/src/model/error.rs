@@ -260,8 +260,9 @@ pub mod codes {
         pub SURFACE_COPY_UNSUPPORTED = "gpu.surface.copy_unsupported"
     );
     t3dd_base::error_code!(
-        /// An image whose size or format are no longer those of its chain: let go, never held.
-        /// What to do: acquire again, after the recreation of the chain.
+        /// An image whose size, format or path are no longer those of its chain: let go, never
+        /// held.
+        /// What to do: acquire again; after a change of size, once the chain is recreated.
         pub SURFACE_IMAGE_STALE = "gpu.surface.image_stale"
     );
     t3dd_base::error_code!(
