@@ -422,7 +422,7 @@ impl<T> DerefMut for ScratchVec<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::account::{AccountsFull, declare_account};
     use t3dd_base::{KIB, NanoDuration};
@@ -757,8 +757,8 @@ mod tests {
         Ok(())
     }
 
-    /// A value that counts its drops.
-    struct Dropped<'a>(&'a core::cell::Cell<u32>);
+    /// A value that counts its drops; the pools' tests use it too.
+    pub(crate) struct Dropped<'a>(pub(crate) &'a core::cell::Cell<u32>);
 
     impl Drop for Dropped<'_> {
         fn drop(&mut self) {

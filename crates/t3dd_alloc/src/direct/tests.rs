@@ -14,6 +14,12 @@ fn page() -> u32 {
         .page_bytes
 }
 
+/// The bytes and the blocks `account` holds.
+fn tag_holds(account: crate::account::MemoryAccount) -> (u64, u64) {
+    let stats = account.stats();
+    (stats.reserved_bytes, stats.blocks)
+}
+
 fn policy(min_bytes: DirectMinBytes, huge_pages: HugePages, prefault: bool) -> DirectBufferPolicy {
     DirectBufferPolicy {
         min_bytes,
@@ -149,15 +155,9 @@ fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
     let account = declare_account("test.direct.one_block")?;
     // Empty, through `new`, with the policy in force.
     let empty = DirectBuffer::<u32>::new(account, 0)?;
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 1)
-    );
+    assert_eq!(tag_holds(account), (0, 1));
     drop(empty);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
+    assert_eq!(tag_holds(account), (0, 0));
     // Released, then dropped: still one block until the drop, never below zero.
     let mut released = DirectBuffer::<u32>::with_policy(
         account,
@@ -165,15 +165,9 @@ fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
         &policy(DirectMinBytes::Bytes(0), HugePages::Off, false),
     )?;
     assert!(released.release() > 0);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 1)
-    );
+    assert_eq!(tag_holds(account), (0, 1));
     drop(released);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
+    assert_eq!(tag_holds(account), (0, 0));
     Ok(())
 }
 
@@ -281,21 +275,12 @@ fn a_heap_buffer_counts_its_bytes_from_birth_to_release_and_drop() -> Outcome {
         &policy(DirectMinBytes::Never, HugePages::Off, false),
     )?;
     assert!(!buffer.is_direct());
-    let held = (4 << 10) as u64;
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (held, 1)
-    );
-    assert_eq!(buffer.release() as u64, held);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 1)
-    );
+    let bytes = (4 << 10) as u64;
+    assert_eq!(tag_holds(account), (bytes, 1));
+    assert_eq!(buffer.release() as u64, bytes);
+    assert_eq!(tag_holds(account), (0, 1));
     drop(buffer);
-    assert_eq!(
-        (account.stats().reserved_bytes, account.stats().blocks),
-        (0, 0)
-    );
+    assert_eq!(tag_holds(account), (0, 0));
     Ok(())
 }
 

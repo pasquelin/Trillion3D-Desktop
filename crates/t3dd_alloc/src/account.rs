@@ -308,12 +308,17 @@ mod tests {
     /// The names several threads declare at once, each one by every thread.
     const RACED_NAMES: usize = 64;
 
+    /// The threads of a race: one a core, two at least, so that there is a race.
+    fn racing_threads() -> usize {
+        std::thread::available_parallelism().map_or(2, |n| n.get().max(2))
+    }
+
     #[test]
     fn threads_that_declare_at_once_share_one_tag_per_name() -> Result<(), AccountsFull> {
         let names: Vec<&'static str> = (0..RACED_NAMES)
             .map(|at| &*Box::leak(format!("test.account.raced.{at}").into_boxed_str()))
             .collect();
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+        let threads = racing_threads();
         let barrier = std::sync::Barrier::new(threads);
         let seen: Vec<Vec<super::MemoryAccount>> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads)
@@ -352,7 +357,7 @@ mod tests {
     #[test]
     fn the_high_water_mark_is_the_peak_under_threads() -> Result<(), AccountsFull> {
         let account = declare_account("test.account.peak_threads")?;
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+        let threads = racing_threads();
         let blocks_per_thread = 10_000_u64;
         let barrier = std::sync::Barrier::new(threads);
         std::thread::scope(|scope| {
