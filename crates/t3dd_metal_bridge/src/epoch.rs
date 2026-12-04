@@ -552,11 +552,6 @@ impl KeptObjects {
         })
     }
 
-    /// The device the form belongs to.
-    pub fn device(&self) -> DeviceId {
-        self.device
-    }
-
     /// Checks the form before it is executed again, in the open guard `guard` of the batch that
     /// executes it (the type holds it: P71). Reads `R`; if it did not move since the last check,
     /// no object was retired since, nothing more to read. Otherwise reads the generation and
