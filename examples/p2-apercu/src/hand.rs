@@ -79,7 +79,7 @@ impl Hand {
         }
         match action.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => self == Self::View,
+            KeyContext::View | KeyContext::Flight => self == Self::View,
         }
     }
 }

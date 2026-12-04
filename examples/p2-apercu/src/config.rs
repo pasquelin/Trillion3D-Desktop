@@ -778,6 +778,7 @@ impl Config {
             let scope = match context {
                 KeyContext::View => Label::ScopeScene,
                 KeyContext::Everywhere => Label::ScopeGlobal,
+                KeyContext::Flight => Label::ScopeFlight,
             };
             shown(
                 PageId::Shortcuts,

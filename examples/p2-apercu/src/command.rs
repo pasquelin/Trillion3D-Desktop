@@ -19,6 +19,7 @@ use t3dd_reflect::Reflect;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::labels::{Label, Language};
+use crate::navigation::Way;
 use crate::session::{PanelId, PanelZone, WindowKind};
 
 /// The bounds of the numbers the arguments carry, read from the lists they name: the last panel,
@@ -2179,6 +2180,12 @@ impl Action {
             Self::Camera(_, up, _) if up < 0.0 => Label::TurnDown,
             Self::Camera(..) => Label::TurnUp,
             Self::Look(..) => Label::CameraLook,
+            Self::Fly(forward, ..) if forward > 0.0 => Label::FlyForward,
+            Self::Fly(forward, ..) if forward < 0.0 => Label::FlyBack,
+            Self::Fly(_, right, ..) if right > 0.0 => Label::FlyRight,
+            Self::Fly(_, right, ..) if right < 0.0 => Label::FlyLeft,
+            Self::Fly(_, _, rise, _) if rise > 0.0 => Label::FlyUp,
+            Self::Fly(_, _, rise, _) if rise < 0.0 => Label::FlyDown,
             Self::Fly(..) => Label::CameraFly,
             Self::Slide(..) => Label::CameraSlide,
             Self::CameraSpeed(_) => Label::RowFlySpeed,
@@ -2334,16 +2341,29 @@ const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
 const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
 const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
+/// The shortcuts of the flight of the camera, each a way and its action: a flight that way, of no
+/// length (the flight measures its steps at each image, `navigation.rs`). Their keys fly while a
+/// button of the mouse holds the flight, and are no command's then ([`KeyContext::Flight`]).
+const FLY_WAYS: [(Way, Action); 6] = [
+    (Way::Forward, Action::Fly(1.0, 0.0, 0.0, 0.0)),
+    (Way::Back, Action::Fly(-1.0, 0.0, 0.0, 0.0)),
+    (Way::Left, Action::Fly(0.0, -1.0, 0.0, 0.0)),
+    (Way::Right, Action::Fly(0.0, 1.0, 0.0, 0.0)),
+    (Way::Up, Action::Fly(0.0, 0.0, 1.0, 0.0)),
+    (Way::Down, Action::Fly(0.0, 0.0, -1.0, 0.0)),
+];
+
 /// The keys of each action the session plays by default, and the place of its shortcut each
 /// fills, read in this order: **the one place they are written**. The menus of the system, the
 /// tooltips and the page of the shortcuts read them through the shortcuts of the session; a row of
 /// a menu the engine cannot play yet writes its own key beside it in `shell::MENUS`, which no key
 /// here ever takes (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo
 /// and redo, Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types
-/// with fn; §5.1-5.3, profile `studio`: F frames, H hides, V chooses, G moves). A key and its other
-/// forms (the same key named, or at its place, or on the keypad) fill one place: a place given
-/// another combination drops them all.
-const KEYS: [(KeyMatch, Action, usize); 23] = [
+/// with fn; §5.1-5.3, profile `studio`: F frames, H hides, V chooses, G moves; W or ↑, S or ↓, A
+/// or ←, D or →, E and Q fly while a button holds the flight). A key and its other forms (the same
+/// key named, or at its place, or on the keypad) fill one place: a place given another combination
+/// drops them all.
+const KEYS: [(KeyMatch, Action, usize); 33] = [
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -2379,10 +2399,20 @@ const KEYS: [(KeyMatch, Action, usize); 23] = [
         0,
     ),
     (KeyMatch::Place(KeyCode::KeyH), Action::HideChosen, 0),
+    (KeyMatch::Place(KeyCode::KeyW), FLY_WAYS[0].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowUp), FLY_WAYS[0].1, 1),
+    (KeyMatch::Place(KeyCode::KeyS), FLY_WAYS[1].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowDown), FLY_WAYS[1].1, 1),
+    (KeyMatch::Place(KeyCode::KeyA), FLY_WAYS[2].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowLeft), FLY_WAYS[2].1, 1),
+    (KeyMatch::Place(KeyCode::KeyD), FLY_WAYS[3].1, 0),
+    (KeyMatch::Named(NamedKey::ArrowRight), FLY_WAYS[3].1, 1),
+    (KeyMatch::Place(KeyCode::KeyE), FLY_WAYS[4].1, 0),
+    (KeyMatch::Place(KeyCode::KeyQ), FLY_WAYS[5].1, 0),
 ];
 
 /// How many actions a key plays.
-const BOUND_COUNT: usize = 22;
+const BOUND_COUNT: usize = 28;
 
 /// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
 /// arguments of `preview.shortcut.set`.
@@ -2416,6 +2446,12 @@ pub(crate) const BOUND: [Action; BOUND_COUNT] = [
     Action::ToolMove,
     Action::ToggleMaximize,
     Action::HideChosen,
+    FLY_WAYS[0].1,
+    FLY_WAYS[1].1,
+    FLY_WAYS[2].1,
+    FLY_WAYS[3].1,
+    FLY_WAYS[4].1,
+    FLY_WAYS[5].1,
 ];
 
 /// The place of `action` among [`BOUND`], if a key plays it.
@@ -2673,9 +2709,45 @@ impl Shortcuts {
         physical: PhysicalKey,
         modifiers: ModifiersState,
     ) -> Option<Action> {
-        if let Some(pressed) = pressed(logical, modifiers) {
+        let pressed = pressed(logical, modifiers);
+        let played = |action: Action| action.context() != KeyContext::Flight;
+        self.action_where((logical, physical, modifiers), pressed, played)
+    }
+
+    /// The way the key `logical` at `physical`, pressed with `modifiers`, flies the camera, if a
+    /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
+    /// or Control, which make another shortcut.
+    pub(crate) fn way_of(
+        &self,
+        logical: &Key,
+        physical: PhysicalKey,
+        modifiers: ModifiersState,
+    ) -> Option<Way> {
+        if modifiers.super_key() || modifiers.control_key() {
+            return None;
+        }
+        let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
+        let pressed = pressed(logical, plain).map(|(key, mods)| (key, mods.with_shift(false)));
+        let flies = |action: Action| action.context() == KeyContext::Flight;
+        let action = self.action_where((logical, physical, plain), pressed, flies)?;
+        FLY_WAYS
+            .iter()
+            .find(|(_, known)| *known == action)
+            .map(|(way, _)| *way)
+    }
+
+    /// The action among those `wanted` keeps whose shortcut the key `logical` at `physical`,
+    /// pressed with `modifiers`, plays: a combination given (`pressed`, as the key makes it) first,
+    /// then the keys by default of the places that keep them, in their order.
+    fn action_where(
+        &self,
+        (logical, physical, modifiers): (&Key, PhysicalKey, ModifiersState),
+        pressed: Option<Combination>,
+        wanted: impl Fn(Action) -> bool,
+    ) -> Option<Action> {
+        if let Some(pressed) = pressed {
             for (rank, places) in self.held.iter().enumerate() {
-                if places.contains(&Held::Given(Some(pressed))) {
+                if wanted(BOUND[rank]) && places.contains(&Held::Given(Some(pressed))) {
                     return Some(BOUND[rank]);
                 }
             }
@@ -2684,7 +2756,7 @@ impl Shortcuts {
             .find(|(key, action, slot)| {
                 let kept =
                     bound_rank(*action).is_some_and(|rank| self.held[rank][*slot] == Held::Default);
-                kept && key.matches(logical, physical, modifiers)
+                wanted(*action) && kept && key.matches(logical, physical, modifiers)
             })
             .map(|(_, action, _)| *action)
     }
@@ -2908,21 +2980,24 @@ pub(crate) const KEY_WORDS: crate::widgets::KeyWords<'static> = crate::widgets::
 };
 
 /// Where the key of a command plays: everywhere in the editor, or only in the 3D view, which lies
-/// in the editor (its parent).
+/// in the editor (its parent); or while a button of the mouse holds the flight of the camera, when
+/// the keys of the flight are the camera's and no command's: it meets no other, so that a letter
+/// flies then and plays a command of the view otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyContext {
     Everywhere,
     View,
+    Flight,
 }
 
 impl KeyContext {
     /// Every context.
-    pub(crate) const ALL: [Self; 2] = [Self::Everywhere, Self::View];
+    pub(crate) const ALL: [Self; 3] = [Self::Everywhere, Self::View, Self::Flight];
 
     /// The context it lies in, if any.
     pub(crate) fn parent(self) -> Option<Self> {
         match self {
-            Self::Everywhere => None,
+            Self::Everywhere | Self::Flight => None,
             Self::View => Some(Self::Everywhere),
         }
     }
@@ -2954,7 +3029,6 @@ impl Action {
         match self {
             Self::Camera(..)
             | Self::Look(..)
-            | Self::Fly(..)
             | Self::Slide(..)
             | Self::CameraSpeed(_)
             | Self::CameraBack
@@ -2968,6 +3042,7 @@ impl Action {
             | Self::HideChosen
             | Self::CreateBox
             | Self::ToggleMaximize => KeyContext::View,
+            Self::Fly(..) => KeyContext::Flight,
             _ => KeyContext::Everywhere,
         }
     }
@@ -2992,7 +3067,7 @@ impl Action {
         }
         match self.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => in_front,
+            KeyContext::View | KeyContext::Flight => in_front,
         }
     }
 
@@ -3124,9 +3199,10 @@ impl LogTopic {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
             "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
-            | "entity_name"
-            | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility"
-            | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => Self::Document,
+            | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
+            | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => {
+                Self::Document
+            }
             "folder" | "folder_branch" | "sort" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
@@ -3751,7 +3827,8 @@ mod tests {
         // Every command a key plays on the view, those on what is chosen among them.
         for action in BOUND {
             let heard_off_the_scene = action.key_heard(false, true);
-            let of_the_scene = action.context() == KeyContext::View || action.acts_on_chosen();
+            let of_the_scene =
+                action.context() != KeyContext::Everywhere || action.acts_on_chosen();
             assert_eq!(heard_off_the_scene, !of_the_scene, "{action:?}");
         }
         // Choosing nothing acts on what is chosen in the scene: off the scene, nothing to do.
@@ -4372,7 +4449,10 @@ mod tests {
             assert!(super::gesture_step(name, Source::Mouse), "{name}");
             assert!(!super::gesture_step(name, Source::Key), "{name}");
         }
-        assert!(super::gesture_step("preview.colour_shown.set", Source::Mouse));
+        assert!(super::gesture_step(
+            "preview.colour_shown.set",
+            Source::Mouse
+        ));
         assert!(!super::gesture_step("preview.camera.restore", Source::Key));
         assert!(!super::gesture_step("preview.entity.create", Source::Mouse));
     }
@@ -5395,15 +5475,18 @@ mod capture_tests {
         let first = BOUND[0];
         let Some((moved, keys)) = BOUND.into_iter().skip(1).find_map(|action| {
             let keys = defaults(action)[0]?;
-            (action.context().meets(first.context())
-                && crate::sysmenu::kept_by_bar(keys).is_none())
-            .then_some((action, keys))
+            (action.context().meets(first.context()) && crate::sysmenu::kept_by_bar(keys).is_none())
+                .then_some((action, keys))
         }) else {
             panic!("an action after the first with keys of its own");
         };
         let mut shortcuts = Shortcuts::new();
         assert!(shortcuts.set(first, 0, Held::Given(Some(keys))));
-        assert_eq!(shortcuts.places(moved)[0], Held::Given(None), "taken from it");
+        assert_eq!(
+            shortcuts.places(moved)[0],
+            Held::Given(None),
+            "taken from it"
+        );
         let words = shortcuts.written();
         let (read, left_out) = match Shortcuts::read(&words) {
             Ok(read) => read,
@@ -5413,6 +5496,66 @@ mod capture_tests {
         for action in BOUND {
             assert_eq!(read.places(action), shortcuts.places(action), "{action:?}");
         }
+    }
+
+    /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
+    /// forward by default, Shift and Option held or not, never with Command or Control; out of a
+    /// flight W plays no command; a key given to a way flies it, Shift held, and W no more; a
+    /// letter of the flight given to a command of the view takes nothing from the flight.
+    #[test]
+    fn the_keys_of_the_flight_are_shortcuts_heard_without_command_nor_control() {
+        use crate::navigation::Way;
+        let mut shortcuts = Shortcuts::new();
+        let w = (
+            Logical::Character("w".into()),
+            PhysicalKey::Code(KeyCode::KeyW),
+        );
+        let up = (
+            Logical::Named(NamedKey::ArrowUp),
+            PhysicalKey::Code(KeyCode::ArrowUp),
+        );
+        let none = ModifiersState::empty();
+        let forward = super::FLY_WAYS[0].1;
+        assert!(BOUND.contains(&forward), "on the page of the shortcuts");
+        assert_eq!(
+            defaults(forward),
+            [Some((Key::Letter('w'), Mods::NONE)), Some((Key::Up, Mods::NONE))]
+        );
+        for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
+            assert_eq!(shortcuts.way_of(&w.0, w.1, held), Some(Way::Forward));
+            assert_eq!(shortcuts.way_of(&up.0, up.1, held), Some(Way::Forward));
+        }
+        for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
+            assert_eq!(shortcuts.way_of(&w.0, w.1, held), None, "{held:?}");
+            assert_eq!(shortcuts.way_of(&up.0, up.1, held), None, "{held:?}");
+        }
+        assert_eq!(shortcuts.action_of(&w.0, w.1, none), None, "no command");
+        // I given to the flight forward: I flies, Shift held too; W no more.
+        let Some(i) = crate::widgets::single_key("i") else {
+            panic!("i is one key");
+        };
+        assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
+        let capital = Logical::Character("I".into());
+        let i_place = PhysicalKey::Code(KeyCode::KeyI);
+        assert_eq!(
+            shortcuts.way_of(&capital, i_place, ModifiersState::SHIFT),
+            Some(Way::Forward)
+        );
+        assert_eq!(shortcuts.way_of(&w.0, w.1, none), None);
+        // S given to the tool that moves: the flight keeps it.
+        let Some(s) = crate::widgets::single_key("s") else {
+            panic!("s is one key");
+        };
+        assert!(shortcuts.set(Action::ToolMove, 0, Held::Given(Some(s))));
+        let s_key = (
+            Logical::Character("s".into()),
+            PhysicalKey::Code(KeyCode::KeyS),
+        );
+        assert_eq!(shortcuts.way_of(&s_key.0, s_key.1, none), Some(Way::Back));
+        assert_eq!(
+            shortcuts.action_of(&s_key.0, s_key.1, none),
+            Some(Action::ToolMove)
+        );
     }
 
     /// A combination given by the command is taken from the place that held it, as the page

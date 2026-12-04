@@ -1015,7 +1015,8 @@ impl Running {
             return;
         }
         let speed = self.session.editor.camera.speed();
-        if let Some(step) = self.flight.step(Instant::now(), speed) {
+        let faster = self.modifiers.shift_key();
+        if let Some(step) = self.flight.step(Instant::now(), speed, faster) {
             self.camera_moved = true;
             self.call(step, Source::Key);
         }
@@ -6231,10 +6232,16 @@ impl App {
         };
         if to == KeysTo::Main {
             running.surface_from = running.apart;
-            // While a button holds the flight, the keys of movement are the camera's: S flies
-            // back, it does not scale (`navigation.rs`).
+            // While a button holds the flight, the keys of its shortcuts are the camera's: S flies
+            // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
             if let PhysicalKey::Code(code) = physical
-                && running.flight.key(code, true, Instant::now())
+                && running.flight.held()
+                && let Some(way) =
+                    running
+                        .session
+                        .shortcuts
+                        .way_of(logical, physical, running.modifiers)
+                && running.flight.key_down(way, code, Instant::now())
             {
                 running.woken = true;
                 return;
@@ -6330,7 +6337,7 @@ impl App {
     /// A key let go in the main window: a flight of the camera stops going its way.
     fn key_up(&mut self, physical: PhysicalKey) {
         if let (Some(running), PhysicalKey::Code(code)) = (self.running.as_mut(), physical) {
-            running.flight.key(code, false, Instant::now());
+            running.flight.key_up(code, Instant::now());
         }
     }
 
@@ -8842,7 +8849,12 @@ fn pressed_for_hand(
     apart: Option<PanelId>,
     at: (f64, f64),
 ) -> Option<Pressed> {
-    let bars = [zones.left_rail, zones.right_rail, zones.header, zones.status];
+    let bars = [
+        zones.left_rail,
+        zones.right_rail,
+        zones.header,
+        zones.status,
+    ];
     match apart {
         Some(panel) => Some(Pressed::Panel(Some(panel))),
         None if zones.document.contains(at.0, at.1) => Some(Pressed::Document),
