@@ -225,6 +225,72 @@ fn iteration_gives_every_value_with_its_handle() -> Outcome {
 }
 
 #[test]
+fn iteration_passes_over_empty_blocks_and_keeps_a_lone_value() -> Outcome {
+    let account = declare_account("test.pool.iter_empty")?;
+    let mut pool = Pool::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 3, 3, PoolOverflow::Refuse),
+    )?;
+    let handles: Vec<_> = (0..48_u32)
+        .map(|value| pool.insert(value).map_err(|full| full.to_string()))
+        .collect::<Result<_, _>>()?;
+    // The first block keeps one value, the second none, the third one value with a
+    // retired slot beside it.
+    let keep = [handles[5], handles[40]];
+    let retiring = match &mut pool.storage {
+        Storage::Blocks(store) => store.spend_generation_for_test(handles[41]),
+        Storage::Flat(_) => None,
+    }
+    .ok_or("the occupant is found")?;
+    assert_eq!(pool.remove(retiring), Some(41));
+    for handle in handles
+        .iter()
+        .filter(|handle| !keep.contains(handle) && handle.index() != retiring.index())
+    {
+        assert!(pool.remove(*handle).is_some());
+    }
+    assert_eq!(pool.stats().retired_slots, 1);
+    let seen: Vec<_> = pool
+        .iter()
+        .map(|(handle, value)| (handle, *value))
+        .collect();
+    assert_eq!(seen, [(keep[0], 5), (keep[1], 40)]);
+    Ok(())
+}
+
+#[test]
+fn the_capacity_follows_the_blocks_held() -> Outcome {
+    let account = declare_account("test.pool.capacity")?;
+    let mut pool = Pool::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 2, 3, PoolOverflow::GrowAndReport),
+    )?;
+    let held_slots = |pool: &Pool<u32>| u64::from(pool.stats().blocks_held) * 16;
+    assert_eq!(pool.capacity_slots(), 32);
+    // A new block.
+    let handles: Vec<_> = (0..48_u32)
+        .map(|value| pool.insert(value).map_err(|full| full.to_string()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(pool.capacity_slots(), 48);
+    // Two blocks given back.
+    for handle in handles[..16].iter().chain(&handles[32..]) {
+        assert!(pool.remove(*handle).is_some());
+    }
+    assert!(pool.release_free_blocks() > 0);
+    assert_eq!(pool.capacity_slots(), 16);
+    assert_eq!(pool.capacity_slots(), held_slots(&pool));
+    // Both taken back, then the ceiling: the refusal names the capacity held.
+    for value in 0..32_u32 {
+        pool.insert(value).map_err(|full| full.to_string())?;
+        assert_eq!(pool.capacity_slots(), held_slots(&pool));
+    }
+    assert_eq!(pool.capacity_slots(), 48);
+    let full = pool.insert(99).err().map(|full| full.capacity_slots);
+    assert_eq!(full, Some(48));
+    Ok(())
+}
+
+#[test]
 fn limits_from_sizing() -> Outcome {
     let sizing = PoolSizing {
         layout: PoolLayout::Blocks,
