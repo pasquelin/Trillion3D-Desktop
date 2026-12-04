@@ -621,51 +621,51 @@ mod tests {
 
     #[test]
     fn the_bounds_of_a_change_are_those_found_byte_by_byte() {
-        // A buffer long enough for every length tried at every offset, its bytes varied; each
-        // change flips bits, so a changed byte never keeps its value.
+        // One buffer, its bytes varied, cut from its start at every length: the blocks are cut
+        // from the start of the slice, so what is found depends only on the length and on the
+        // places that change. Each change flips bits, so a changed byte never keeps its value.
         const LONGEST: usize = 40;
-        const OFFSETS: usize = 2 * COMPARE_BLOCK;
-        let old: Vec<u8> = (0..LONGEST + OFFSETS)
-            .map(|at| u8::try_from(at % 251).unwrap_or(0).wrapping_mul(7))
+        let old: Vec<u8> = (0..LONGEST)
+            .map(|at| u8::try_from(at).unwrap_or(0).wrapping_mul(7))
             .collect();
         let mut tried = 0_usize;
-        for offset in 0..OFFSETS {
-            for length in 0..=LONGEST {
-                let old = &old[offset..offset + length];
-                let mut new = old.to_vec();
-                let mut check = |new: &[u8]| {
-                    assert_eq!(
-                        changed_bounds(old, new),
-                        changed_bounds_by_byte(old, new),
-                        "offset {offset}, length {length}, {old:?} against {new:?}"
-                    );
-                    tried += 1;
-                };
-                // Nothing changed.
+        for length in 0..=LONGEST {
+            let old = &old[..length];
+            let mut new = old.to_vec();
+            let mut check = |new: &[u8]| {
+                assert_eq!(
+                    changed_bounds(old, new),
+                    changed_bounds_by_byte(old, new),
+                    "length {length}, {old:?} against {new:?}"
+                );
+                tried += 1;
+            };
+            // Nothing changed.
+            check(&new);
+            // One byte changed, then two: every place, at the start, in the middle, at the end,
+            // in the rest short of a block, and every pair, near and far apart.
+            for one in 0..length {
+                new[one] ^= 0x80;
                 check(&new);
-                // One byte changed, then two: every place, at the start, in the middle, at the
-                // end, in the rest short of a block, and every pair, near and far apart.
-                for one in 0..length {
-                    new[one] ^= 0x80;
+                for two in one + 1..length {
+                    new[two] ^= 0x01;
                     check(&new);
-                    for two in one + 1..length {
-                        new[two] ^= 0x01;
-                        check(&new);
-                        new[two] ^= 0x01;
-                    }
-                    new[one] ^= 0x80;
+                    new[two] ^= 0x01;
                 }
-                // Every byte changed.
-                for byte in &mut new {
-                    *byte = !*byte;
-                }
-                check(&new);
+                new[one] ^= 0x80;
             }
+            // Every byte changed.
+            for byte in &mut new {
+                *byte = !*byte;
+            }
+            check(&new);
         }
-        // Per offset and length n: nothing changed, all changed, n single bytes and
-        // n × (n − 1) ÷ 2 pairs, so 2 + n × (n + 1) ÷ 2 cases; summed over n from 0 to LONGEST.
-        let per_offset = 2 * (LONGEST + 1) + LONGEST * (LONGEST + 1) * (LONGEST + 2) / 6;
-        assert_eq!(tried, OFFSETS * per_offset);
+        // Per length n: nothing changed, all changed, n single bytes and n × (n − 1) ÷ 2 pairs,
+        // so 2 + n × (n + 1) ÷ 2 cases; summed over n from 0 to LONGEST.
+        assert_eq!(
+            tried,
+            2 * (LONGEST + 1) + LONGEST * (LONGEST + 1) * (LONGEST + 2) / 6
+        );
     }
 
     #[test]
