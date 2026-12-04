@@ -8794,6 +8794,11 @@ fn tip_of(hit: Hit) -> Option<(Label, Option<Action>, Option<Label>)> {
         }
         // A step of the history: its row says what it did.
         Hit::Act(Action::HistoryGo(_)) => return None,
+        // A button of a rail: the name of its panel, and the key that opens it.
+        Hit::Rail(panel) => {
+            let action = Action::Panel(panel, true);
+            (action.label(), Some(action), None)
+        }
         // The chooser of the project: what its menu offers.
         Hit::Project => (Label::ProjectSwitchHint, None, None),
         Hit::Act(action) => (action.label(), Some(action), None),
@@ -10679,6 +10684,18 @@ mod tests {
         assert_eq!(
             tip_of(Hit::Refused(Label::HistoryClearNone)),
             Some((Label::HistoryClearNone, None, None))
+        );
+        // A row of the history says what it did itself: no bubble over it.
+        assert_eq!(tip_of(Hit::Act(Action::HistoryGo(0))), None);
+    }
+
+    /// A button of a rail has its bubble: the name of its panel and the key that opens it.
+    #[test]
+    fn a_button_of_a_rail_says_its_panel() {
+        let open = Action::Panel(PanelId::Log, true);
+        assert_eq!(
+            tip_of(Hit::Rail(PanelId::Log)),
+            Some((open.label(), Some(open), None))
         );
     }
 
