@@ -2,14 +2,14 @@
 
 A surface is what the engine shows its images on: a window, the images a headset's runtime
 gives, or nothing at all (off screen). The module `gpu` makes and drives it; what is shown,
-when and how fast is decided by the presentation (`presentation.md`). This page says what a
-surface does, the two commands that read it, and what a capture writes.
+when and how fast is decided by the presentation of the engine. This page says what a surface
+does, the two commands that read it, and what a capture writes.
 
 ## Not wired yet
 
 - **Only the reference backend makes a surface.** It runs on the processor, reads no window
-  and shows nothing: its images stay in memory. The realizations of Metal, Vulkan and
-  Direct3D 12 come with their own lots.
+  and shows nothing: its images stay in memory. Metal, Vulkan and Direct3D 12 come in a later
+  version.
 - **Only the path `copy` is written.** The image is rendered into an output image of the
   engine, then copied into the image of the surface at the last moment. The paths `compose`
   (a final pass drawn into the image of the surface) and `direct` (the rendering into the
@@ -27,7 +27,8 @@ surface does, the two commands that read it, and what a capture writes.
    number of the image: the present is a small submission of its own on the main queue of the
    device, after what the image left waiting there. Its ticket carries the number of the
    image, the value of the main queue its submission signals, and what became of a time aimed
-   at (`not_given`, `kept`, or `ignored`, when no way of the API carries it).
+   at (`TargetTime::NotGiven`, `TargetTime::Kept`, or `TargetTime::Ignored`, when no way of the
+   API carries it).
 3. An image **let go** without a present is held by its surface and given back by the next
    acquisition, before any other: the images taken never grow from one missed present to the
    next.
@@ -77,4 +78,5 @@ gpu.surface.export {"surface": "surface:0v1", "path": "project:capture.png"}
 - `gpu.metal.presented_times`: under Metal, whether the presented images are kept until their
   time; without effect elsewhere.
 
-Their defaults, bounds and when they take effect are in the reference of the settings.
+Their defaults, bounds and when they take effect are in the reference of the settings of the
+registry: see [Settings](settings.md).
