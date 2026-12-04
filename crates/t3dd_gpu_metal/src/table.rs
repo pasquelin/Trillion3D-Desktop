@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::SegQueue;
-use t3dd_gpu::{BufferUsage, EXTENT_AXES, GpuError, NativeSlot, TextureFormat, TextureUsage};
+use t3dd_gpu::{
+    BufferUsage, EXTENT_AXES, GpuError, MemoryKind, NativeSlot, TextureFormat, TextureUsage,
+};
 use t3dd_metal_bridge as bridge;
 
 /// What a cell of the table holds.
@@ -35,6 +37,8 @@ pub(crate) enum Native {
         format: TextureFormat,
         /// The uses it was made with.
         usage: TextureUsage,
+        /// The memory it lives in, which a copy of rows into it checks.
+        kind: MemoryKind,
     },
     /// A view written into a case of the table of resources.
     View {

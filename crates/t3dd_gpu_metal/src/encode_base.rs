@@ -15,9 +15,10 @@ use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CommandTape, CopyKind, EXTENT_AXES, EncodeReport, GpuError,
-    HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, NativeBatch, NativeQueue,
-    NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason, SlotRead,
-    StageMask, SubmitBackend, SyncCut, TextureFormat, TextureUsage, WaitOutcome, read_cuts,
+    HandleTable, HandleWord, KeptBatch, KeptStale, LoadAction, MemoryKind, NativeBatch,
+    NativeQueue, NativeWait, Opcode, PLACE_FIELDS, ReadKind, ReadRingId, Resolved, SkipReason,
+    SlotRead, StageMask, SubmitBackend, SyncCut, TextureFormat, TextureUsage, WaitOutcome,
+    read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -45,6 +46,7 @@ struct NamedTexture {
     extent: [u32; EXTENT_AXES],
     format: TextureFormat,
     usage: TextureUsage,
+    kind: MemoryKind,
 }
 
 /// A case of a batch open.
@@ -293,7 +295,8 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
 }
 
 /// A copy of rows of a buffer of `source` uses into `target`, refused unless the buffer may be
-/// read by a copy and the texture written by one, and the texture is of colour.
+/// read by a copy and the texture written by one, and the texture is of colour and outside the
+/// memory of uploads, which the boundary does not copy rows into.
 fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     let refused = |what| Err((SkipReason::Faulty, GpuError::UsageMismatch { what }));
     if !source.contains(BufferUsage::COPY_SOURCE) {
@@ -304,6 +307,9 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     }
     if target.format == TextureFormat::Depth32Float {
         return refused("a copy of rows into a texture of a depth format");
+    }
+    if target.kind == MemoryKind::Upload {
+        return refused("a copy of rows into a texture in upload memory");
     }
     Ok(())
 }
@@ -412,11 +418,13 @@ impl MetalDevice {
                 extent,
                 format,
                 usage,
+                kind,
             }) => Ok(NamedTexture {
                 slot: *slot,
                 extent: *extent,
                 format: *format,
                 usage: *usage,
+                kind: *kind,
             }),
             _ => Err((
                 SkipReason::Faulty,
@@ -589,8 +597,8 @@ impl MetalDevice {
                 // Before what the boundary does not carry yet: the region inside the texture,
                 // of its one level and its one layer, then the buffer of the rows found and the
                 // range the tape declares inside it, the rows read inside that range, each as
-                // long as a row of the region, the last one tight, then the uses of both and a
-                // texture of colour.
+                // long as a row of the region, the last one tight, their start and their step
+                // on a texel, then the uses of both, a texture of colour and its memory.
                 let [level, layer, x, y] = place;
                 let fits = |start: u32, axis: usize| {
                     u64::from(start) + u64::from(extent[axis])
@@ -600,14 +608,17 @@ impl MetalDevice {
                     return Err(OUTSIDE);
                 }
                 let (source, shape) = self.buffer(handles, rows)?;
-                let row = u64::from(extent[0]) * destination.format.texel_bytes();
+                let texel = destination.format.texel_bytes();
+                let row = u64::from(extent[0]) * texel;
                 let needed = u64::from(extent[1].saturating_sub(1))
                     .saturating_mul(u64::from(row_bytes))
                     .saturating_add(row);
                 let in_buffer = offset
                     .checked_add(bytes)
                     .is_some_and(|end| end <= shape.bytes);
-                if !in_buffer || u64::from(row_bytes) < row || bytes < needed {
+                let on_texel =
+                    offset.is_multiple_of(texel) && u64::from(row_bytes).is_multiple_of(texel);
+                if !in_buffer || u64::from(row_bytes) < row || bytes < needed || !on_texel {
                     return Err(OUTSIDE);
                 }
                 copy_uses(shape.usage, destination)?;

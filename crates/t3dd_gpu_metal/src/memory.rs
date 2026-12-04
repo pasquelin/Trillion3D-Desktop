@@ -421,6 +421,7 @@ impl MetalDevice {
                     extent: [desc.width, desc.height],
                     format: desc.format,
                     usage: desc.usage,
+                    kind: desc.kind,
                 })
             }
             CreateRequest::View {

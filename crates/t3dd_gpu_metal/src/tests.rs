@@ -425,6 +425,13 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
         TextureFormat::Depth32Float,
         TextureUsage::COPY_DESTINATION.with(TextureUsage::RENDER_TARGET),
     );
+    let mut shared = texture_desc(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DESTINATION);
+    shared.kind = MemoryKind::Upload;
+    let uploaded = card
+        .device
+        .create_texture(&shared, None)
+        .unwrap_or_else(|error| panic!("a texture in upload memory: {error:?}"));
+    card.textures.push(uploaded);
     let rows = card.buffer(BufferUsage::COPY_SOURCE);
     let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
     card.settle();
@@ -433,7 +440,7 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
     let part = [EXTENT[0] / 2, EXTENT[1] / 2];
     let row = u64::from(part[0]) * TextureFormat::Rgba8Unorm.texel_bytes();
     let needed = u64::from(part[1] - 1) * u64::from(ROW_BYTES) + row;
-    let skip_of = |buffer: BufferId, offset: u64, bytes: u64, into: TextureId| {
+    let skip_of = |buffer: BufferId, offset: u64, bytes: u64, row_bytes: u32, into: TextureId| {
         let copy = TextureCopy::BufferToTexture {
             from: BufferTexels {
                 range: BufferRange {
@@ -441,7 +448,7 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
                     offset,
                     bytes,
                 },
-                row_bytes: ROW_BYTES,
+                row_bytes,
             },
             to: corner(into),
             extent: part,
@@ -465,20 +472,39 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
         report.first_skip
     };
     // A range one byte short of its last row.
-    let short = skip_of(rows, 0, needed - 1, texture);
+    let short = skip_of(rows, 0, needed - 1, ROW_BYTES, texture);
     assert!(
         matches!(short, Some(GpuError::OutOfBounds { .. })),
         "{short:?}"
     );
     // A range long enough that ends past its buffer.
-    let past = skip_of(rows, BUFFER_BYTES - needed + 1, needed, texture);
+    let past = skip_of(rows, BUFFER_BYTES - needed + 1, needed, ROW_BYTES, texture);
     assert!(
         matches!(past, Some(GpuError::OutOfBounds { .. })),
         "{past:?}"
     );
-    // A buffer a copy may not read, a texture a copy may not write, a texture of depth.
-    for (buffer, into) in [(unreadable, texture), (rows, unwritable), (rows, depth)] {
-        let refused = skip_of(buffer, 0, needed, into);
+    // Rows that start or step off a texel, inside their buffer: outside, as the boundary has it.
+    let off_texel = skip_of(rows, 1, needed, ROW_BYTES, texture);
+    assert!(
+        matches!(off_texel, Some(GpuError::OutOfBounds { .. })),
+        "{off_texel:?}"
+    );
+    let pitch = ROW_BYTES + 1;
+    let stepped = u64::from(part[1] - 1) * u64::from(pitch) + row;
+    let off_step = skip_of(rows, 0, stepped, pitch, texture);
+    assert!(
+        matches!(off_step, Some(GpuError::OutOfBounds { .. })),
+        "{off_step:?}"
+    );
+    // A buffer a copy may not read, a texture a copy may not write, a texture of depth, a
+    // texture in upload memory.
+    for (buffer, into) in [
+        (unreadable, texture),
+        (rows, unwritable),
+        (rows, depth),
+        (rows, uploaded),
+    ] {
+        let refused = skip_of(buffer, 0, needed, ROW_BYTES, into);
         assert!(
             matches!(refused, Some(GpuError::UsageMismatch { .. })),
             "{refused:?}"
