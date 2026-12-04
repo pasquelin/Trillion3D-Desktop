@@ -64,10 +64,6 @@ use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
 
-/// Fixed (format): the number of the local source by which the service calls
-/// `setting.user.save`; the source of the agent of the server follows it.
-pub const SAVES_SOURCE: u32 = 1;
-
 /// What wakes the loop: the registry, a task of the service, the end of the server, the stop.
 /// A wake is a mark the loop takes before it sleeps, and an unpark: one that comes while the
 /// loop decides to sleep is seen by its last look, or ends its park at once. The journal only

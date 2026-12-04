@@ -461,7 +461,6 @@ impl SchedulerControl {
             topology_changed,
         })
     }
-
 }
 
 /// `count`, or the rule's `auto`.

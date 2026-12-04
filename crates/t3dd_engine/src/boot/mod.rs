@@ -57,8 +57,8 @@ use self::files::{
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
-    JournalWaker, Lent, LoopWaker, RegistryWaker, SAVES_SOURCE, ServiceOnlyLoop, ServiceOnlyWorld,
-    TopologyWait, forget_posted_drain, lot_rate,
+    JournalWaker, Lent, LoopWaker, RegistryWaker, ServiceOnlyLoop, ServiceOnlyWorld, TopologyWait,
+    forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -160,6 +160,8 @@ impl MachineReads {
 pub struct RunningHost {
     pub(crate) service_loop: ServiceOnlyLoop,
     pub(crate) grants: LaunchGrants,
+    /// The number of the source of calls of the agent of the server, taken from the registry.
+    pub(crate) agent: u32,
     pub(crate) sets: &'static [&'static SettingSetDecl],
     pub(crate) resolved: Vec<Box<dyn Reflect>>,
     pub(crate) steps: Vec<BootStep>,
@@ -818,6 +820,7 @@ pub(crate) fn start_on(
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
+    builder.project(&project_name(&project));
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
@@ -838,6 +841,17 @@ pub(crate) fn start_on(
             .map_err(|refused| error::freeze("commands", &refused))?,
     );
     steps.push(BootStep::CommandsFrozen);
+    // The numbers of the two sources of the host, from the registry, just after its freeze: the
+    // saves of the files of the player first, then the agent of the server.
+    let (saves_number, agent) = commands
+        .take_source_number()
+        .zip(commands.take_source_number())
+        .ok_or_else(|| {
+            error::part(
+                "the sources of the host",
+                &"the registry has no number of a source left",
+            )
+        })?;
     commands.set_runner(Box::new(scheduler.job_runner(Arc::downgrade(&commands))));
     // The main track, without a world.
     let (budget, play) = (BOUNDARY_READER.read)(
@@ -869,7 +883,7 @@ pub(crate) fn start_on(
         })
         .collect();
     let compiler = registry.profile_compiler();
-    let mut saves = CallSource::interface(SAVES_SOURCE);
+    let mut saves = CallSource::interface(saves_number);
     saves.set_grants(Grants::NONE.grant(Effect::Persist));
     let service = SettingsService::new(registry, compiler, saves.id());
     steps.push(BootStep::ServiceBuilt);
@@ -939,6 +953,7 @@ pub(crate) fn start_on(
     Ok(RunningHost {
         service_loop,
         grants: launched.grants,
+        agent,
         sets: launch.sets,
         resolved: resolved_sets,
         steps,
@@ -946,6 +961,17 @@ pub(crate) fn start_on(
         threads: Arc::new(Mutex::new(Vec::new())),
         _journal_wake: journal_wake,
     })
+}
+
+/// The name of the project a host runs, as the registry of commands says it (`session.info`, the
+/// announcement of the link): the last part of the path of its folder, what is no text in it
+/// replaced by the character of replacement, as the fingerprint reads the path; empty for a
+/// folder without a name, the root of a file system.
+fn project_name(project: &Path) -> String {
+    project
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The fingerprint of the project: the head of the hash of its folder.
@@ -981,7 +1007,40 @@ fn holder_name(kind: HostKind, profile: HostProfile) -> &'static str {
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
 
-    use super::holder_name;
+    use super::{holder_name, project_name};
+
+    /// The name of a folder that is no text is still a name: what is no text in it is replaced
+    /// by the character of replacement, never an empty name.
+    #[test]
+    fn a_project_name_that_is_no_text_is_replaced() {
+        let folder = no_text_folder();
+        let name = project_name(&folder);
+        assert!(!name.is_empty(), "a name that is no text gave no name");
+        assert!(
+            name.contains(char::REPLACEMENT_CHARACTER),
+            "the name {name} does not carry the character of replacement"
+        );
+        assert!(name.starts_with("game"), "the name {name} lost its text");
+        // A folder with a name in text keeps it whole; the root has none.
+        assert_eq!(project_name(&std::env::temp_dir().join("a-game")), "a-game");
+        assert_eq!(project_name(std::path::Path::new("/")), "");
+    }
+
+    /// A path whose last part is no text: bytes out of UTF-8 on a system of the Unix family.
+    #[cfg(unix)]
+    fn no_text_folder() -> std::path::PathBuf {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = std::ffi::OsStr::from_bytes(b"game\xff");
+        std::env::temp_dir().join(name)
+    }
+
+    /// A path whose last part is no text: half of a pair of UTF-16 under Windows.
+    #[cfg(windows)]
+    fn no_text_folder() -> std::path::PathBuf {
+        use std::os::windows::ffi::OsStringExt as _;
+        let name = std::ffi::OsString::from_wide(&[0x67, 0x61, 0x6d, 0x65, 0xd800]);
+        std::env::temp_dir().join(name)
+    }
 
     /// The name of each host is its kind and its profile, in their text forms.
     #[test]

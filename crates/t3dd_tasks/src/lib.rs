@@ -84,8 +84,8 @@ pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, CallingThread,
     Choice, Count, Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint,
     NodeRank, OsThreadId, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
-    ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus, SettingNumber,
-    SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
+    ReserveRule, RunWait, Scheduler, SchedulerConfig, SchedulerControl, SchedulerStatus,
+    SettingNumber, SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
     probe_age_rule_ms,
 };

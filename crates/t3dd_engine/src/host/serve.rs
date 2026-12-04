@@ -60,6 +60,7 @@ impl RunningHost {
         let RunningHost {
             mut service_loop,
             grants,
+            agent,
             sets,
             resolved,
             threads,
@@ -68,6 +69,7 @@ impl RunningHost {
         let state = Arc::clone(&service_loop.state);
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
+            agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),
             grants,
             sets,
