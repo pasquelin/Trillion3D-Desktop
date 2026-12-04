@@ -345,6 +345,32 @@ impl Ui {
             .map(|(_, hit)| *hit)
     }
 
+    /// The field typed in that Tab reaches from `from` (Shift and Tab, `backward`, the one before
+    /// it), in the order of reading of the layer (from the top, then from the start of a line),
+    /// turning round at the ends; none when the layer shows no other. No allocation.
+    pub(crate) fn field_after(&self, from: Hit, backward: bool) -> Option<Hit> {
+        let place = |rect: &Rect| (rect.y, rect.x);
+        let here = self.rect_of(from).map(|rect| place(&rect))?;
+        let fields = self
+            .under
+            .iter()
+            .filter(|(_, hit)| *hit != from && typed(*hit))
+            .map(|(rect, hit)| (place(rect), *hit));
+        // Whether `at` comes first in the way Tab goes, before `seen`.
+        let first = |at: (i64, i64), seen: (i64, i64)| if backward { at > seen } else { at < seen };
+        let (mut next, mut round) = (None, None);
+        for (at, hit) in fields {
+            if first(here, at) && next.is_none_or(|(seen, _)| first(at, seen)) {
+                next = Some((at, hit));
+            }
+            // Past the end, the first from the other end.
+            if round.is_none_or(|(seen, _)| first(at, seen)) {
+                round = Some((at, hit));
+            }
+        }
+        next.or(round).map(|(_, hit)| hit)
+    }
+
     /// Where the piece `hit` is drawn, if it is.
     pub(crate) fn rect_of(&self, hit: Hit) -> Option<Rect> {
         self.over
@@ -504,7 +530,56 @@ pub(crate) const FORMS: usize = crate::panels::FORM_COUNT;
 /// The room of the words of a search, in bytes.
 const SEARCH_BYTES: usize = 64;
 
+/// Whether `hit` is a field one types in, which Tab reaches: a search of a panel, a line of a
+/// vector, the value of a colour.
+pub(crate) fn typed(hit: Hit) -> bool {
+    matches!(hit, Hit::Search(_) | Hit::Vector(_) | Hit::Colour(_))
+}
+
 impl Inputs {
+    /// Whether the field `hit` is being typed in.
+    pub(crate) fn typing(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Search(place) => self
+                .searches
+                .get(usize::from(place))
+                .is_some_and(widgets::TextField::is_editing),
+            Hit::Vector(place) => self
+                .vectors
+                .get(usize::from(place))
+                .is_some_and(|field| field.editing().is_some()),
+            Hit::Colour(place) => self
+                .colours
+                .get(usize::from(place))
+                .is_some_and(widgets::ColorField::is_typing),
+            _ => false,
+        }
+    }
+
+    /// Begins the typing of the field `hit`, all its text selected, reached by Tab (by Shift and
+    /// Tab, `backward`: a vector from its last axis); the values of a vector of `spec`.
+    pub(crate) fn start_typing(&mut self, hit: Hit, backward: bool, spec: &widgets::NumberSpec) {
+        let look = self.look;
+        match hit {
+            Hit::Search(place) => {
+                if let Some(field) = self.searches.get_mut(usize::from(place)) {
+                    field.start_selected();
+                }
+            }
+            Hit::Vector(place) => {
+                if let Some(field) = self.vectors.get_mut(usize::from(place)) {
+                    field.start_typing(backward, spec, &look);
+                }
+            }
+            Hit::Colour(place) => {
+                if let Some(field) = self.colours.get_mut(usize::from(place)) {
+                    field.start_typing();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The library shown at `place`.
     pub(crate) fn library_at(&self, place: LibraryPlace) -> &LibraryView {
         match place {
@@ -973,5 +1048,72 @@ impl Paint<'_> {
         }
         let control = line.control;
         Rect::new(control.x, control.y, control.w, control.h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_reaches_the_fields_in_the_order_of_reading_and_turns_round() {
+        let mut ui = Ui::new();
+        // Noted out of their order: a search under the title, two lines of vectors, a colour.
+        ui.under.push((Rect::new(10, 300, 200, 28), Hit::Colour(0)));
+        ui.under.push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
+        ui.under.push((Rect::new(10, 200, 200, 28), Hit::Vector(1)));
+        ui.under
+            .push((Rect::new(400, 40, 80, 28), Hit::Act(Action::Quit)));
+        ui.under.push((Rect::new(10, 100, 200, 28), Hit::Vector(0)));
+        let walk = |backward: bool| {
+            let mut at = Hit::Search(1);
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                at = ui.field_after(at, backward).unwrap_or(at);
+                seen.push(at);
+            }
+            seen
+        };
+        assert_eq!(
+            walk(false),
+            [
+                Hit::Vector(0),
+                Hit::Vector(1),
+                Hit::Colour(0),
+                Hit::Search(1)
+            ]
+        );
+        assert_eq!(
+            walk(true),
+            [
+                Hit::Colour(0),
+                Hit::Vector(1),
+                Hit::Vector(0),
+                Hit::Search(1)
+            ]
+        );
+        // Alone, it reaches no other.
+        let mut alone = Ui::new();
+        alone
+            .under
+            .push((Rect::new(10, 40, 200, 28), Hit::Search(1)));
+        assert_eq!(alone.field_after(Hit::Search(1), false), None);
+    }
+
+    #[test]
+    fn a_field_reached_by_tab_is_typed_all_its_text_selected() {
+        let mut inputs = Inputs::new();
+        let spec = widgets::NumberSpec::new(0.1, 2);
+        assert!(!inputs.typing(Hit::Search(0)));
+        inputs.start_typing(Hit::Search(0), false, &spec);
+        assert!(inputs.typing(Hit::Search(0)));
+        inputs.start_typing(Hit::Vector(0), true, &spec);
+        assert_eq!(
+            inputs.vectors[0].editing(),
+            Some(2),
+            "Shift and Tab: its last axis"
+        );
+        inputs.start_typing(Hit::Colour(0), false, &spec);
+        assert!(inputs.typing(Hit::Colour(0)));
     }
 }

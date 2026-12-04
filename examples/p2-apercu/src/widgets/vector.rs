@@ -320,6 +320,16 @@ impl VectorField {
         self.fields.iter().position(NumberField::is_editing)
     }
 
+    /// Begins the typing of its first axis (its last with `last`), all its value selected, each
+    /// value of `spec`: the field reached by Tab from the field before it (by Shift and Tab from
+    /// the one after it).
+    pub(crate) fn start_typing(&mut self, last: bool, spec: &NumberSpec, look: &Look) {
+        let axis = if last { AXES - 1 } else { 0 };
+        if let Some(field) = self.fields.get_mut(axis) {
+            field.start_typing(&spec.axis(look.axes[axis]), look);
+        }
+    }
+
     /// The letter the value of `axis` writes before its field at `parts`: none on the line of its
     /// own, which names it.
     fn letter(parts: &Parts, axis: usize) -> &'static str {
