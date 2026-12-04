@@ -177,8 +177,12 @@ the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3d
 registry of commands (`t3dd_command`), and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
-nor rendering of text yet). Its values are named constants (`src/theme.rs`) and arguments of its
-command line: it does not go through the registry of settings of the engine yet.
+nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
+Icons 7.4.47, filled by their coverage (`src/icons.rs`): each icon is the glyph the web draws for
+the element its documentation names, but where an icon also serves another element, that element
+may still show another glyph than the web's, until a later task gives it its own. Its values are
+named constants (`src/theme.rs`) and arguments of its command line: it does not go through the
+registry of settings of the engine yet.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an actor

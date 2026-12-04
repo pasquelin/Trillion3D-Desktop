@@ -1,27 +1,34 @@
-//! The icons of the window, drawn as smoothed strokes: each icon is a few shapes (lines, open
-//! paths, rings, arcs, outlined boxes, and a few filled ones) on a square of 24 units, scaled to
-//! the size asked and rasterized by the distance of each pixel to its shapes. No image and no font
-//! of icons: the drawings are ours, generic shapes of the trade, in outline as the chart asks
-//! (`docs/references/trillion3d-interface.md`, §2.9).
+//! The icons of the window: the glyphs of the set the web editor draws with, Material Design Icons
+//! (their outlines in [`glyphs`], on a square of 24 units: each glyph as the set draws it, in
+//! strokes or filled, the strokes the chart prefers where the set has them:
+//! `docs/references/trillion3d-interface.md`, §2.9). Each outline is read ([`outline`]), scaled to
+//! the size asked and filled by its coverage, smoothed, in the color asked.
 //!
 //! Sizes of the chart, in points: 12 (ticks of menus, small chevrons), 14 (rows of trees, menus,
 //! buttons of a header), 16 (buttons of a toolbar), 22 (rails), 32 (an empty panel). Color: `muted`
 //! at rest, `text` when hovered or active. The caller gives the size in pixels of the screen.
 //!
-//! Drawing an icon allocates nothing. Through an [`IconCache`] (the one [`crate::text::Text`]
-//! holds), an icon seen again costs its pixels alone; drawn without it, its pixels times its
-//! shapes.
+//! Through an [`IconCache`] (the one [`crate::text::Text`] holds), an icon is filled once at each
+//! size: its outline read and filled the first time (its pixels, and the pieces of its outline),
+//! then only mixed (its pixels alone), with no allocation. Drawn without it ([`draw`]), it is
+//! filled each time, into room kept from one time to the next.
+
+mod glyphs;
+mod outline;
+
+use std::cell::RefCell;
+
+use ab_glyph_rasterizer::{Rasterizer, point};
 
 use crate::canvas::{Canvas, Pixel, mix};
+use outline::Piece;
 
-/// Fixed (format): the side of the square the icons are drawn on, in units.
+/// Fixed (format): the side of the square the outlines are drawn on, in units.
 const GRID: f32 = 24.0;
 
-/// Fixed (style): the width of a stroke, in units (1.33 pixels at 16 pixels, 2.67 at 32).
-const STROKE: f32 = 2.0;
-
-/// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
-const HALF: f32 = 0.5;
+/// Fixed (geometry): the pixels of room around the square while an icon is filled, so that an
+/// edge on a side of the square stays inside the grid of the filling.
+const MARGIN: usize = 1;
 
 /// An icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,9 +37,9 @@ pub(crate) enum Icon {
     Plus,
     /// Close.
     Close,
-    /// Fold all: two chevrons toward the middle.
+    /// Fold all.
     Collapse,
-    /// Open all: two chevrons away from the middle.
+    /// Open all.
     Expand,
     /// Search: a lens.
     Search,
@@ -48,11 +55,11 @@ pub(crate) enum Icon {
     EyeOff,
     /// A scene: a cube in the corners of a frame that aims at it.
     Scene,
-    /// An image: a landscape in a frame.
+    /// An image.
     Picture,
     /// A cube.
     Cube,
-    /// A sphere, with its equator and a meridian.
+    /// A sphere.
     Sphere,
     /// A directional light: a sun.
     Sun,
@@ -70,7 +77,7 @@ pub(crate) enum Icon {
     Select,
     /// Move: four arrows.
     Move,
-    /// Scale: a small box, the larger one it grows to, and an arrow between them.
+    /// Scale: a small box and the larger one it grows to.
     Scale,
     /// A grid.
     Grid,
@@ -84,9 +91,9 @@ pub(crate) enum Icon {
     Tree,
     /// Properties: sliders.
     Properties,
-    /// Create: a plus in a box.
+    /// Create: shapes and a plus.
     Create,
-    /// The drawer of the files: two folders stacked.
+    /// The drawer of the files: folders stacked.
     Files,
     /// The log: lines in a sheet.
     Log,
@@ -94,7 +101,7 @@ pub(crate) enum Icon {
     Filter,
     /// A list.
     ListView,
-    /// A choice in a list: a rounded box with the point of its list at its end.
+    /// A choice in a list.
     ListChoice,
     /// Tiles.
     GridView,
@@ -116,11 +123,11 @@ pub(crate) enum Icon {
     ArrowDiagonal,
     /// A capsule.
     Capsule,
-    /// A trigger: a crosshair.
+    /// A trigger: a target.
     Crosshair,
-    /// A spotlight: a lamp and its cone.
+    /// A spotlight: a lamp and its beam.
     Spotlight,
-    /// An ambient light: a veiled sun.
+    /// An ambient light: bulbs together.
     AmbientLight,
     /// An empty square.
     Square,
@@ -142,23 +149,23 @@ pub(crate) enum Icon {
     Library,
     /// A spark.
     Sparkle,
-    /// The speed of the camera: a person walking.
+    /// The speed of the camera: a person running.
     Walk,
     /// The field of view: an aperture.
     Aperture,
-    /// An anchor.
+    /// Snapping onto a surface: an arrow down onto a line.
     Anchor,
     /// The mode of selection: a dashed box.
     SelectBox,
-    /// Collections: stacked cards.
+    /// Collections: stacked cards, a bookmark on them.
     Collections,
     /// A new folder.
     FolderPlus,
-    /// A folder taken away: a folder with a cross in it.
+    /// A folder taken away: a folder with a cross by it.
     FolderRemove,
-    /// A folder open: its back, and its front tipped forward.
+    /// A folder open.
     FolderOpen,
-    /// Many folders: a folder over the edges of two behind it.
+    /// Many folders.
     FolderStack,
     /// Code: braces.
     Code,
@@ -166,7 +173,7 @@ pub(crate) enum Icon {
     Audio,
     /// Effects: sparks.
     Effects,
-    /// Controls: a round gamepad.
+    /// Controls: a gamepad.
     Controls,
     /// A mesh: a hexagon.
     Hexagon,
@@ -194,13 +201,13 @@ pub(crate) enum Icon {
     Done,
     /// A warning: a triangle and its mark.
     Warning,
-    /// The views of the engine: two layers, and a lens over their corner.
+    /// The views of the engine: layers, and a lens over their corner.
     LayersSearch,
-    /// Shapes to place: a triangle over a square and a circle.
+    /// Shapes to place: a triangle, a square and a circle.
     Shapes,
     /// Objects to place: a square, a circle, a triangle and a plus.
     PlaceShapes,
-    /// Navigating the 3D view: the letters 3 and D drawn in strokes.
+    /// Navigating the 3D view: the letters 3 and D.
     ThreeD,
     /// Turning, about the axes of a transform: three arrows from one point.
     Axes,
@@ -208,7 +215,7 @@ pub(crate) enum Icon {
     AxesLocked,
     /// A copy: a sheet over the corner of another.
     Copy,
-    /// Framing: four corners, rounded outside.
+    /// Framing: four corners.
     CropFree,
     /// Isolating: an eye, a tick at its lower right.
     EyeCheck,
@@ -220,19 +227,19 @@ pub(crate) enum Icon {
     Clipboard,
     /// What hangs under a row at every level: a branch going down by steps.
     Descendants,
-    /// The same kind: dots in a square.
+    /// The same kind: boxes in a dashed square.
     DotGrid,
     /// Finding among the files: a folder, a lens over its corner.
     FolderSearch,
-    /// Piloting: an airplane seen from above.
+    /// Piloting: an airplane.
     Airplane,
     /// Played from the eyes of the avatar: a person, an eye at its foot.
     PersonEye,
-    /// Played from behind the avatar: a camera over a person.
+    /// Played from behind the avatar: a person in a camera.
     CameraPerson,
     /// Played from above: a map folded in three.
     MapFolded,
-    /// Played at the wheel: a car seen from its side.
+    /// Played at the wheel: a car.
     Car,
     /// Played in the air: an airplane leaving its runway.
     AirplaneTakeoff,
@@ -363,962 +370,222 @@ impl Icon {
     ];
 }
 
-/// A shape of an icon, in units of the square of 24.
-#[derive(Clone, Copy, Debug)]
-enum Shape {
-    /// A stroke through the points, in order (a closed outline repeats its first point).
-    Path(&'static [[f32; 2]]),
-    /// A ring: center and radius.
-    Ring([f32; 2], f32),
-    /// An arc: center, radius, and the angles it runs between, in degrees, the second larger
-    /// (0 to the right, 90 down).
-    Arc([f32; 2], f32, f32, f32),
-    /// An outlined box: left, top, right, bottom, and the radius of its corners.
-    Frame([f32; 4], f32),
-    /// A filled box: left, top, right, bottom, and the radius of its corners.
-    Block([f32; 4], f32),
-    /// A filled disc: center and radius.
-    Dot([f32; 2], f32),
-    /// A filled convex polygon, its points in order, the first not repeated: it closes by itself
-    /// (an edge of no length would leave its inside half covered).
-    Fill(&'static [[f32; 2]]),
-    /// The outline of the union of solid parts.
-    Union(&'static [Part]),
-}
-
-/// A solid part of a [`Shape::Union`].
-#[derive(Clone, Copy, Debug)]
-enum Part {
-    /// A disc: center and radius.
-    Disc([f32; 2], f32),
-    /// A bar with round ends: its two ends and its radius.
-    Bar([f32; 2], [f32; 2], f32),
-    /// A box: left, top, right, bottom, and the radius of its corners.
-    Slab([f32; 4], f32),
-}
-
-use Part::{Bar, Disc, Slab};
-use Shape::{Arc, Block, Dot, Fill, Frame, Path, Ring, Union};
-
-/// A folder, drawn alone or under a mark.
-const FOLDER: Shape = Path(&[
-    [3.0, 5.0],
-    [9.0, 5.0],
-    [11.0, 7.5],
-    [21.0, 7.5],
-    [21.0, 19.0],
-    [3.0, 19.0],
-    [3.0, 5.0],
-]);
-
-/// The shapes of `icon`.
-fn shapes(icon: Icon) -> &'static [Shape] {
+/// The outline of `icon`: the path data of its glyph, on the square of 24, named in [`glyphs`].
+/// Each is the glyph the web editor draws for the element the icon's documentation names; where an
+/// icon also serves another element, the web may draw that one with another glyph, which a later
+/// task gives its own icon.
+const fn outline_of(icon: Icon) -> &'static str {
     match icon {
-        Icon::Plus => &[
-            Path(&[[12.0, 5.0], [12.0, 19.0]]),
-            Path(&[[5.0, 12.0], [19.0, 12.0]]),
-        ],
-        Icon::Close => &[
-            Path(&[[6.0, 6.0], [18.0, 18.0]]),
-            Path(&[[18.0, 6.0], [6.0, 18.0]]),
-        ],
-        Icon::Collapse => &[
-            Path(&[[7.0, 4.0], [12.0, 9.0], [17.0, 4.0]]),
-            Path(&[[7.0, 20.0], [12.0, 15.0], [17.0, 20.0]]),
-        ],
-        Icon::Expand => &[
-            Path(&[[7.0, 9.0], [12.0, 4.0], [17.0, 9.0]]),
-            Path(&[[7.0, 15.0], [12.0, 20.0], [17.0, 15.0]]),
-        ],
-        Icon::Search => &[Ring([10.5, 10.5], 6.0), Path(&[[15.0, 15.0], [20.0, 20.0]])],
-        // The upper layer a lozenge, the lower one its edge under it, stopped short of the lens.
-        Icon::LayersSearch => &[
-            Path(&[
-                [2.5, 9.0],
-                [10.5, 4.0],
-                [18.5, 9.0],
-                [10.5, 14.0],
-                [2.5, 9.0],
-            ]),
-            Path(&[[2.5, 13.0], [10.5, 18.0], [12.0, 17.1]]),
-            Ring([17.0, 17.0], 3.25),
-            Path(&[[19.4, 19.4], [21.5, 21.5]]),
-        ],
-        Icon::ChevronRight => &[Path(&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]])],
-        Icon::ChevronDown => &[Path(&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]])],
-        Icon::ChevronUp => &[Path(&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]])],
-        Icon::Eye => &[
-            Arc([12.0, 15.75], 9.75, 202.6, 337.4),
-            Arc([12.0, 8.25], 9.75, 22.6, 157.4),
-            Ring([12.0, 12.0], 3.0),
-        ],
-        Icon::EyeOff => &[
-            Arc([12.0, 15.75], 9.75, 202.6, 337.4),
-            Arc([12.0, 8.25], 9.75, 22.6, 157.4),
-            Ring([12.0, 12.0], 3.0),
-            Path(&[[4.0, 4.0], [20.0, 20.0]]),
-        ],
-        Icon::Scene => &[
-            Path(&[[3.0, 8.0], [3.0, 3.0], [8.0, 3.0]]),
-            Path(&[[16.0, 3.0], [21.0, 3.0], [21.0, 8.0]]),
-            Path(&[[21.0, 16.0], [21.0, 21.0], [16.0, 21.0]]),
-            Path(&[[8.0, 21.0], [3.0, 21.0], [3.0, 16.0]]),
-            Path(&[
-                [12.0, 6.5],
-                [17.0, 9.25],
-                [17.0, 14.75],
-                [12.0, 17.5],
-                [7.0, 14.75],
-                [7.0, 9.25],
-                [12.0, 6.5],
-            ]),
-            Path(&[[7.0, 9.25], [12.0, 12.0], [17.0, 9.25]]),
-            Path(&[[12.0, 12.0], [12.0, 17.5]]),
-        ],
-        Icon::Picture => &[
-            Frame([3.0, 4.0, 21.0, 20.0], 2.0),
-            Path(&[
-                [3.5, 17.0],
-                [9.0, 11.5],
-                [13.0, 15.5],
-                [15.5, 13.0],
-                [20.5, 18.0],
-            ]),
-            Ring([16.0, 8.5], 1.5),
-        ],
-        Icon::Cube => &[
-            Path(&[
-                [12.0, 3.0],
-                [20.0, 7.5],
-                [20.0, 16.5],
-                [12.0, 21.0],
-                [4.0, 16.5],
-                [4.0, 7.5],
-                [12.0, 3.0],
-            ]),
-            Path(&[[4.0, 7.5], [12.0, 12.0], [20.0, 7.5]]),
-            Path(&[[12.0, 12.0], [12.0, 21.0]]),
-        ],
-        Icon::Sphere => &[
-            Ring([12.0, 12.0], 9.0),
-            Arc([12.0, 0.0], 15.0, 53.13, 126.87),
-            Arc([0.0, 12.0], 15.0, -36.87, 36.87),
-        ],
-        Icon::Sun => &[
-            Ring([12.0, 12.0], 4.0),
-            Path(&[[12.0, 2.5], [12.0, 5.0]]),
-            Path(&[[12.0, 19.0], [12.0, 21.5]]),
-            Path(&[[2.5, 12.0], [5.0, 12.0]]),
-            Path(&[[19.0, 12.0], [21.5, 12.0]]),
-            Path(&[[5.3, 5.3], [7.05, 7.05]]),
-            Path(&[[16.95, 16.95], [18.7, 18.7]]),
-            Path(&[[18.7, 5.3], [16.95, 7.05]]),
-            Path(&[[7.05, 16.95], [5.3, 18.7]]),
-        ],
-        Icon::Camera => &[
-            Frame([3.0, 7.0, 15.0, 17.0], 2.0),
-            Path(&[[15.0, 10.5], [21.0, 7.5], [21.0, 16.5], [15.0, 13.5]]),
-        ],
-        Icon::Folder => &[FOLDER],
-        // The folder, and in it a house: its roof, its walls.
-        Icon::FolderHome => &[
-            FOLDER,
-            Path(&[[8.5, 13.5], [12.0, 10.5], [15.5, 13.5]]),
-            Path(&[[9.75, 12.5], [9.75, 16.5], [14.25, 16.5], [14.25, 12.5]]),
-        ],
-        Icon::File => &[
-            Path(&[
-                [6.0, 3.0],
-                [14.0, 3.0],
-                [19.0, 8.0],
-                [19.0, 21.0],
-                [6.0, 21.0],
-                [6.0, 3.0],
-            ]),
-            Path(&[[14.0, 3.0], [14.0, 8.0], [19.0, 8.0]]),
-        ],
-        Icon::Settings => &[
-            Ring([12.0, 12.0], 3.0),
-            Ring([12.0, 12.0], 7.0),
-            Path(&[[12.0, 2.5], [12.0, 5.0]]),
-            Path(&[[12.0, 19.0], [12.0, 21.5]]),
-            Path(&[[2.5, 12.0], [5.0, 12.0]]),
-            Path(&[[19.0, 12.0], [21.5, 12.0]]),
-            Path(&[[5.3, 5.3], [7.05, 7.05]]),
-            Path(&[[16.95, 16.95], [18.7, 18.7]]),
-            Path(&[[18.7, 5.3], [16.95, 7.05]]),
-            Path(&[[7.05, 16.95], [5.3, 18.7]]),
-        ],
-        Icon::Select => &[Path(&[
-            [6.0, 3.5],
-            [6.0, 19.0],
-            [10.0, 15.0],
-            [13.0, 21.0],
-            [15.5, 19.8],
-            [12.6, 14.0],
-            [18.0, 14.0],
-            [6.0, 3.5],
-        ])],
-        Icon::Move => &[
-            Path(&[[12.0, 3.0], [12.0, 21.0]]),
-            Path(&[[3.0, 12.0], [21.0, 12.0]]),
-            Path(&[[9.5, 5.5], [12.0, 3.0], [14.5, 5.5]]),
-            Path(&[[9.5, 18.5], [12.0, 21.0], [14.5, 18.5]]),
-            Path(&[[5.5, 9.5], [3.0, 12.0], [5.5, 14.5]]),
-            Path(&[[18.5, 9.5], [21.0, 12.0], [18.5, 14.5]]),
-        ],
-        Icon::Axes => &[
-            Path(&[[12.0, 13.0], [12.0, 4.0]]),
-            Path(&[[9.8, 6.2], [12.0, 4.0], [14.2, 6.2]]),
-            Path(&[[12.0, 13.0], [4.5, 18.0]]),
-            Path(&[[5.8, 14.5], [4.5, 18.0], [8.2, 18.2]]),
-            Path(&[[12.0, 13.0], [19.5, 18.0]]),
-            Path(&[[18.2, 14.5], [19.5, 18.0], [15.8, 18.2]]),
-        ],
-        Icon::AxesLocked => &[
-            Path(&[[10.0, 14.0], [10.0, 5.0]]),
-            Path(&[[7.8, 7.2], [10.0, 5.0], [12.2, 7.2]]),
-            Path(&[[10.0, 14.0], [3.5, 18.5]]),
-            Path(&[[4.7, 15.1], [3.5, 18.5], [7.1, 18.8]]),
-            Path(&[[10.0, 14.0], [16.5, 18.5]]),
-            Path(&[[15.3, 15.1], [16.5, 18.5], [12.9, 18.8]]),
-            Block([14.5, 7.0, 21.0, 12.0], 1.0),
-            Arc([17.75, 7.0], 2.0, 180.0, 360.0),
-        ],
-        Icon::Shapes => &[
-            Path(&[[12.0, 3.0], [16.0, 9.5], [8.0, 9.5], [12.0, 3.0]]),
-            Frame([3.5, 13.5, 10.5, 20.5], 1.0),
-            Ring([17.0, 17.0], 3.5),
-        ],
-        Icon::PlaceShapes => &[
-            Frame([3.5, 3.5, 10.5, 10.5], 1.0),
-            Ring([17.0, 7.0], 3.5),
-            Path(&[[7.0, 13.5], [10.5, 20.0], [3.5, 20.0], [7.0, 13.5]]),
-            Path(&[[17.0, 13.5], [17.0, 20.5]]),
-            Path(&[[13.5, 17.0], [20.5, 17.0]]),
-        ],
-        Icon::ThreeD => &[
-            Path(&[
-                [3.5, 7.0],
-                [5.0, 5.5],
-                [8.5, 5.5],
-                [10.0, 7.0],
-                [10.0, 10.0],
-                [8.5, 11.5],
-                [6.5, 11.5],
-            ]),
-            Path(&[
-                [8.5, 11.5],
-                [10.0, 13.0],
-                [10.0, 16.5],
-                [8.5, 18.0],
-                [5.0, 18.0],
-                [3.5, 16.5],
-            ]),
-            Path(&[
-                [13.5, 5.5],
-                [17.0, 5.5],
-                [20.0, 8.5],
-                [20.0, 15.0],
-                [17.0, 18.0],
-                [13.5, 18.0],
-                [13.5, 5.5],
-            ]),
-        ],
-        Icon::Scale => &[
-            Frame([3.5, 12.5, 11.5, 20.5], 1.5),
-            Path(&[
-                [3.5, 8.5],
-                [3.5, 3.5],
-                [20.5, 3.5],
-                [20.5, 20.5],
-                [15.5, 20.5],
-            ]),
-            Path(&[[9.5, 14.5], [16.0, 8.0]]),
-            Path(&[[11.5, 8.0], [16.0, 8.0], [16.0, 12.5]]),
-        ],
-        Icon::Grid => &[
-            Frame([4.0, 4.0, 20.0, 20.0], 1.5),
-            Path(&[[9.33, 4.0], [9.33, 20.0]]),
-            Path(&[[14.67, 4.0], [14.67, 20.0]]),
-            Path(&[[4.0, 9.33], [20.0, 9.33]]),
-            Path(&[[4.0, 14.67], [20.0, 14.67]]),
-        ],
-        Icon::Angle => &[
-            Path(&[[16.0, 4.0], [4.0, 19.0], [20.0, 19.0]]),
-            Arc([4.0, 19.0], 9.0, -51.3, 0.0),
-        ],
-        Icon::Play => &[Fill(&[[7.0, 4.5], [19.5, 12.0], [7.0, 19.5]])],
-        Icon::Stop => &[Block([6.0, 6.0, 18.0, 18.0], 1.5)],
-        Icon::Tree => &[
-            Frame([3.0, 3.0, 10.0, 8.0], 1.0),
-            Path(&[[6.5, 8.0], [6.5, 18.0], [13.0, 18.0]]),
-            Path(&[[6.5, 12.0], [13.0, 12.0]]),
-            Frame([13.0, 10.0, 21.0, 14.0], 1.0),
-            Frame([13.0, 16.0, 21.0, 20.0], 1.0),
-        ],
-        Icon::Properties => &[
-            Path(&[[3.0, 7.0], [7.0, 7.0]]),
-            Ring([9.5, 7.0], 2.5),
-            Path(&[[12.0, 7.0], [21.0, 7.0]]),
-            Path(&[[3.0, 17.0], [12.0, 17.0]]),
-            Ring([14.5, 17.0], 2.5),
-            Path(&[[17.0, 17.0], [21.0, 17.0]]),
-        ],
-        Icon::Create => &[
-            Frame([4.0, 4.0, 20.0, 20.0], 3.0),
-            Path(&[[12.0, 8.0], [12.0, 16.0]]),
-            Path(&[[8.0, 12.0], [16.0, 12.0]]),
-        ],
-        Icon::Files => &[
-            Path(&[
-                [7.0, 4.0],
-                [11.0, 4.0],
-                [12.5, 6.0],
-                [21.0, 6.0],
-                [21.0, 16.0],
-                [7.0, 16.0],
-                [7.0, 4.0],
-            ]),
-            Path(&[[3.5, 8.0], [3.5, 20.0], [17.0, 20.0]]),
-        ],
-        Icon::Log => &[
-            Frame([4.0, 3.0, 20.0, 21.0], 1.5),
-            Path(&[[8.0, 8.0], [16.0, 8.0]]),
-            Path(&[[8.0, 12.0], [16.0, 12.0]]),
-            Path(&[[8.0, 16.0], [13.0, 16.0]]),
-        ],
-        Icon::Filter => &[
-            Path(&[[3.5, 7.0], [20.5, 7.0]]),
-            Path(&[[6.5, 12.0], [17.5, 12.0]]),
-            Path(&[[10.5, 17.0], [13.5, 17.0]]),
-        ],
-        Icon::ListView => &[
-            Path(&[[9.0, 6.0], [20.0, 6.0]]),
-            Path(&[[9.0, 12.0], [20.0, 12.0]]),
-            Path(&[[9.0, 18.0], [20.0, 18.0]]),
-            Dot([5.0, 6.0], 1.5),
-            Dot([5.0, 12.0], 1.5),
-            Dot([5.0, 18.0], 1.5),
-        ],
-        Icon::ListChoice => &[
-            Frame([2.5, 7.0, 21.5, 17.0], 5.0),
-            Fill(&[[14.0, 10.75], [19.0, 10.75], [16.5, 13.75]]),
-        ],
-        Icon::GridView => &[
-            Frame([4.0, 4.0, 10.5, 10.5], 1.0),
-            Frame([13.5, 4.0, 20.0, 10.5], 1.0),
-            Frame([4.0, 13.5, 10.5, 20.0], 1.0),
-            Frame([13.5, 13.5, 20.0, 20.0], 1.0),
-        ],
-        Icon::ArrowLeft => &[
-            Path(&[[5.0, 12.0], [19.0, 12.0]]),
-            Path(&[[11.0, 6.0], [5.0, 12.0], [11.0, 18.0]]),
-        ],
-        Icon::ArrowRight => &[
-            Path(&[[5.0, 12.0], [19.0, 12.0]]),
-            Path(&[[13.0, 6.0], [19.0, 12.0], [13.0, 18.0]]),
-        ],
-        Icon::ArrowUp => &[
-            Path(&[[12.0, 5.0], [12.0, 19.0]]),
-            Path(&[[6.0, 11.0], [12.0, 5.0], [18.0, 11.0]]),
-        ],
-        Icon::More => &[
-            Dot([5.5, 12.0], 1.75),
-            Dot([12.0, 12.0], 1.75),
-            Dot([18.5, 12.0], 1.75),
-        ],
-        Icon::Bulb => &[
-            Arc([12.0, 11.0], 5.5, 140.0, 400.0),
-            Path(&[[7.79, 14.54], [9.5, 17.5], [14.5, 17.5], [16.21, 14.54]]),
-            Path(&[[10.0, 20.5], [14.0, 20.5]]),
-            Path(&[[12.0, 1.5], [12.0, 3.0]]),
-            Path(&[[4.6, 4.1], [5.7, 5.2]]),
-            Path(&[[19.4, 4.1], [18.3, 5.2]]),
-            Path(&[[1.8, 11.0], [3.3, 11.0]]),
-            Path(&[[22.2, 11.0], [20.7, 11.0]]),
-        ],
-        Icon::Person => &[Ring([12.0, 7.5], 3.5), Arc([12.0, 21.0], 7.5, 195.0, 345.0)],
-        Icon::ArrowDiagonal => &[
-            Path(&[[5.0, 19.0], [18.0, 6.0]]),
-            Path(&[[10.0, 6.0], [18.0, 6.0], [18.0, 14.0]]),
-        ],
-        Icon::Capsule => &[
-            Union(&[Bar([7.5, 16.5], [16.5, 7.5], 4.5)]),
-            Path(&[[8.8, 8.8], [15.2, 15.2]]),
-        ],
-        Icon::Crosshair => &[
-            Ring([12.0, 12.0], 7.0),
-            Path(&[[12.0, 2.0], [12.0, 7.5]]),
-            Path(&[[12.0, 16.5], [12.0, 22.0]]),
-            Path(&[[2.0, 12.0], [7.5, 12.0]]),
-            Path(&[[16.5, 12.0], [22.0, 12.0]]),
-        ],
-        Icon::Spotlight => &[
-            Frame([9.0, 2.5, 15.0, 7.5], 1.0),
-            Path(&[[9.5, 7.5], [5.0, 18.5], [19.0, 18.5], [14.5, 7.5]]),
-            Path(&[[8.0, 21.5], [16.0, 21.5]]),
-        ],
-        Icon::AmbientLight => &[
-            Arc([12.0, 14.0], 4.0, 180.0, 360.0),
-            Path(&[[3.0, 14.0], [21.0, 14.0]]),
-            Path(&[[5.5, 17.5], [18.5, 17.5]]),
-            Path(&[[8.5, 21.0], [15.5, 21.0]]),
-            Path(&[[6.36, 11.95], [4.01, 11.09]]),
-            Path(&[[8.56, 9.09], [7.12, 7.04]]),
-            Path(&[[12.0, 8.0], [12.0, 5.5]]),
-            Path(&[[15.44, 9.09], [16.88, 7.04]]),
-            Path(&[[17.64, 11.95], [19.99, 11.09]]),
-        ],
-        Icon::Square => &[Frame([5.0, 5.0, 19.0, 19.0], 1.5)],
-        Icon::Magnet => &[
-            Arc([12.0, 11.0], 8.0, 0.0, 180.0),
-            Arc([12.0, 11.0], 3.0, 0.0, 180.0),
-            Path(&[[4.0, 11.0], [4.0, 4.0], [9.0, 4.0], [9.0, 11.0]]),
-            Path(&[[15.0, 11.0], [15.0, 4.0], [20.0, 4.0], [20.0, 11.0]]),
-            Path(&[[4.0, 7.5], [9.0, 7.5]]),
-            Path(&[[15.0, 7.5], [20.0, 7.5]]),
-        ],
-        Icon::Gamepad => &[
-            Frame([2.5, 7.0, 21.5, 18.0], 4.5),
-            Path(&[[7.5, 10.5], [7.5, 14.5]]),
-            Path(&[[5.5, 12.5], [9.5, 12.5]]),
-            Dot([15.5, 11.2], 1.2),
-            Dot([18.0, 13.8], 1.2),
-        ],
-        Icon::Gauge => &[
-            Arc([12.0, 13.0], 9.0, 150.0, 390.0),
-            Path(&[[12.0, 13.0], [16.0, 8.5]]),
-            Dot([12.0, 13.0], 1.8),
-        ],
-        Icon::History => &[
-            Arc([12.5, 12.0], 8.5, 200.0, 520.0),
-            Path(&[[2.3, 6.6], [4.51, 9.09], [7.4, 7.9]]),
-            Path(&[[12.5, 7.5], [12.5, 12.0], [15.5, 14.0]]),
-        ],
-        Icon::Alert => &[
-            Ring([12.0, 12.0], 9.0),
-            Path(&[[12.0, 7.0], [12.0, 13.0]]),
-            Dot([12.0, 16.5], 1.4),
-        ],
-        Icon::Cloud => &[Union(&[
-            Disc([8.0, 14.5], 4.0),
-            Disc([12.5, 11.0], 5.0),
-            Disc([17.0, 15.0], 3.5),
-            Slab([8.5, 12.0, 16.5, 18.5], 0.0),
-        ])],
-        Icon::Star => &[Path(&[
-            [12.00, 3.30],
-            [14.29, 9.64],
-            [21.04, 9.86],
-            [15.71, 14.01],
-            [17.58, 20.49],
-            [12.00, 16.70],
-            [6.42, 20.49],
-            [8.29, 14.01],
-            [2.96, 9.86],
-            [9.71, 9.64],
-            [12.00, 3.30],
-        ])],
-        Icon::Library => &[
-            Frame([3.5, 4.0, 8.0, 20.0], 1.0),
-            Frame([8.0, 4.0, 12.5, 20.0], 1.0),
-            Path(&[
-                [14.0, 5.2],
-                [18.2, 4.1],
-                [21.2, 19.2],
-                [17.0, 20.3],
-                [14.0, 5.2],
-            ]),
-        ],
-        Icon::Sparkle => &[Path(&[
-            [12.00, 2.50],
-            [14.02, 9.98],
-            [21.50, 12.00],
-            [14.02, 14.02],
-            [12.00, 21.50],
-            [9.98, 14.02],
-            [2.50, 12.00],
-            [9.98, 9.98],
-            [12.00, 2.50],
-        ])],
-        Icon::Walk => &[
-            Ring([14.0, 4.5], 2.0),
-            Path(&[[13.0, 8.0], [11.0, 14.0], [8.0, 20.5]]),
-            Path(&[[11.0, 14.0], [14.5, 17.0], [15.0, 21.0]]),
-            Path(&[
-                [7.5, 11.5],
-                [10.0, 8.5],
-                [13.0, 8.0],
-                [15.5, 11.0],
-                [18.0, 12.0],
-            ]),
-        ],
-        Icon::Aperture => &[
-            Ring([12.0, 12.0], 9.0),
-            Path(&[[14.10, 8.36], [19.27, 17.31]]),
-            Path(&[[16.20, 12.00], [11.03, 20.95]]),
-            Path(&[[14.10, 15.64], [3.77, 15.64]]),
-            Path(&[[9.90, 15.64], [4.73, 6.69]]),
-            Path(&[[7.80, 12.00], [12.97, 3.05]]),
-            Path(&[[9.90, 8.36], [20.23, 8.36]]),
-        ],
-        Icon::Anchor => &[
-            Ring([12.0, 5.0], 2.0),
-            Path(&[[12.0, 7.0], [12.0, 21.0]]),
-            Path(&[[8.0, 10.5], [16.0, 10.5]]),
-            Arc([12.0, 13.0], 8.0, 30.0, 150.0),
-            Path(&[[16.5, 16.2], [18.93, 17.0], [19.8, 14.6]]),
-            Path(&[[7.5, 16.2], [5.07, 17.0], [4.2, 14.6]]),
-        ],
-        Icon::SelectBox => &[
-            Path(&[[4.0, 7.0], [4.0, 4.0], [7.0, 4.0]]),
-            Path(&[[17.0, 4.0], [20.0, 4.0], [20.0, 7.0]]),
-            Path(&[[20.0, 17.0], [20.0, 20.0], [17.0, 20.0]]),
-            Path(&[[7.0, 20.0], [4.0, 20.0], [4.0, 17.0]]),
-            Path(&[[10.5, 4.0], [13.5, 4.0]]),
-            Path(&[[10.5, 20.0], [13.5, 20.0]]),
-            Path(&[[4.0, 10.5], [4.0, 13.5]]),
-            Path(&[[20.0, 10.5], [20.0, 13.5]]),
-        ],
-        Icon::Collections => &[
-            Frame([3.0, 9.0, 16.0, 21.0], 1.5),
-            Path(&[
-                [5.5, 9.0],
-                [5.5, 6.5],
-                [18.5, 6.5],
-                [18.5, 18.5],
-                [16.0, 18.5],
-            ]),
-            Path(&[
-                [8.0, 6.5],
-                [8.0, 4.0],
-                [21.0, 4.0],
-                [21.0, 16.0],
-                [18.5, 16.0],
-            ]),
-        ],
-        Icon::FolderPlus => &[
-            FOLDER,
-            Path(&[[12.0, 10.5], [12.0, 16.5]]),
-            Path(&[[9.0, 13.5], [15.0, 13.5]]),
-        ],
-        Icon::FolderRemove => &[
-            FOLDER,
-            Path(&[[9.75, 11.25], [14.25, 15.75]]),
-            Path(&[[14.25, 11.25], [9.75, 15.75]]),
-        ],
-        Icon::FolderOpen => &[
-            Path(&[
-                [3.0, 19.0],
-                [3.0, 5.0],
-                [9.0, 5.0],
-                [11.0, 7.5],
-                [18.0, 7.5],
-                [18.0, 10.0],
-            ]),
-            Path(&[
-                [3.0, 19.0],
-                [6.0, 10.0],
-                [22.0, 10.0],
-                [19.0, 19.0],
-                [3.0, 19.0],
-            ]),
-        ],
-        Icon::FolderStack => &[
-            Path(&[
-                [5.0, 8.0],
-                [5.0, 3.0],
-                [10.0, 3.0],
-                [11.5, 5.0],
-                [22.0, 5.0],
-                [22.0, 17.0],
-                [19.0, 17.0],
-            ]),
-            Path(&[
-                [2.0, 8.0],
-                [7.0, 8.0],
-                [8.5, 10.0],
-                [19.0, 10.0],
-                [19.0, 20.0],
-                [2.0, 20.0],
-                [2.0, 8.0],
-            ]),
-        ],
-        Icon::Code => &[
-            Path(&[
-                [9.0, 4.0],
-                [7.5, 4.0],
-                [6.5, 5.0],
-                [6.5, 10.0],
-                [5.0, 12.0],
-                [6.5, 14.0],
-                [6.5, 19.0],
-                [7.5, 20.0],
-                [9.0, 20.0],
-            ]),
-            Path(&[
-                [15.0, 4.0],
-                [16.5, 4.0],
-                [17.5, 5.0],
-                [17.5, 10.0],
-                [19.0, 12.0],
-                [17.5, 14.0],
-                [17.5, 19.0],
-                [16.5, 20.0],
-                [15.0, 20.0],
-            ]),
-        ],
-        Icon::Audio => &[
-            Path(&[
-                [3.5, 9.5],
-                [7.5, 9.5],
-                [12.5, 5.0],
-                [12.5, 19.0],
-                [7.5, 14.5],
-                [3.5, 14.5],
-                [3.5, 9.5],
-            ]),
-            Arc([12.5, 12.0], 4.0, -45.0, 45.0),
-            Arc([12.5, 12.0], 8.0, -45.0, 45.0),
-        ],
-        Icon::Effects => &[
-            Path(&[
-                [9.50, 6.50],
-                [11.09, 12.41],
-                [17.00, 14.00],
-                [11.09, 15.59],
-                [9.50, 21.50],
-                [7.91, 15.59],
-                [2.00, 14.00],
-                [7.91, 12.41],
-                [9.50, 6.50],
-            ]),
-            Path(&[
-                [18.00, 2.20],
-                [18.81, 5.19],
-                [21.80, 6.00],
-                [18.81, 6.81],
-                [18.00, 9.80],
-                [17.19, 6.81],
-                [14.20, 6.00],
-                [17.19, 5.19],
-                [18.00, 2.20],
-            ]),
-        ],
-        Icon::Controls => &[
-            Union(&[
-                Disc([7.0, 13.5], 5.0),
-                Disc([17.0, 13.5], 5.0),
-                Slab([7.0, 8.5, 17.0, 15.0], 0.0),
-            ]),
-            Path(&[[7.0, 11.5], [7.0, 15.5]]),
-            Path(&[[5.0, 13.5], [9.0, 13.5]]),
-            Dot([16.0, 12.5], 1.1),
-            Dot([18.0, 14.8], 1.1),
-        ],
-        Icon::Check => &[Path(&[[5.0, 12.5], [10.0, 17.5], [19.5, 7.0]])],
-        Icon::Minus => &[Path(&[[6.0, 12.0], [18.0, 12.0]])],
-        Icon::Reset => &[
-            Arc([12.0, 12.0], 8.0, 200.0, 520.0),
-            Path(&[[1.9, 6.8], [4.48, 9.26], [7.3, 7.6]]),
-            Dot([12.0, 12.0], 1.8),
-        ],
-        Icon::Hexagon => &[Path(&[
-            [12.0, 3.5],
-            [19.4, 7.75],
-            [19.4, 16.25],
-            [12.0, 20.5],
-            [4.6, 16.25],
-            [4.6, 7.75],
-            [12.0, 3.5],
-        ])],
-        Icon::Ground => &[
-            Path(&[[12.0, 4.0], [12.0, 15.0]]),
-            Path(&[[8.5, 11.5], [12.0, 15.0], [15.5, 11.5]]),
-            Path(&[[5.0, 19.5], [19.0, 19.5]]),
-        ],
-        Icon::Bot => &[
-            Frame([4.5, 9.0, 19.5, 19.5], 4.0),
-            Path(&[[12.0, 9.0], [12.0, 6.0]]),
-            Dot([12.0, 4.8], 1.4),
-            Path(&[[8.5, 14.25], [10.0, 14.25]]),
-            Path(&[[14.0, 14.25], [15.5, 14.25]]),
-        ],
-        Icon::Link => &[
-            Frame([2.5, 8.0, 11.5, 16.0], 4.0),
-            Frame([12.5, 8.0, 21.5, 16.0], 4.0),
-            Path(&[[8.0, 12.0], [16.0, 12.0]]),
-        ],
-        Icon::LinkOff => &[
-            Frame([2.5, 8.0, 11.5, 16.0], 4.0),
-            Frame([12.5, 8.0, 21.5, 16.0], 4.0),
-            Path(&[[3.0, 3.0], [21.0, 21.0]]),
-        ],
-        Icon::Padlock => &[
-            Block([5.0, 10.5, 19.0, 21.0], 2.0),
-            Path(&[[8.0, 10.5], [8.0, 7.0]]),
-            Path(&[[16.0, 10.5], [16.0, 7.0]]),
-            Arc([12.0, 7.0], 4.0, 180.0, 360.0),
-        ],
-        Icon::PadlockOpen => &[
-            Frame([5.0, 10.5, 19.0, 21.0], 2.0),
-            Dot([12.0, 15.75], 1.5),
-            Path(&[[16.0, 10.5], [16.0, 5.5]]),
-            Path(&[[8.0, 5.5], [8.0, 6.5]]),
-            Arc([12.0, 5.5], 4.0, 180.0, 360.0),
-        ],
-        Icon::Sweep => &[
-            Path(&[[2.5, 6.0], [13.5, 6.0]]),
-            Path(&[[6.0, 6.0], [6.0, 4.0], [10.0, 4.0], [10.0, 6.0]]),
-            Path(&[[4.0, 6.0], [4.5, 19.0], [11.5, 19.0], [12.0, 6.0]]),
-            Path(&[[16.0, 9.0], [22.0, 9.0]]),
-            Path(&[[16.0, 13.0], [21.0, 13.0]]),
-            Path(&[[16.0, 17.0], [19.0, 17.0]]),
-        ],
-        Icon::Done => &[
-            Ring([12.0, 12.0], 9.0),
-            Path(&[[8.0, 12.5], [11.0, 15.5], [16.5, 9.5]]),
-        ],
-        Icon::Warning => &[
-            Path(&[[12.0, 3.5], [21.5, 20.0], [2.5, 20.0], [12.0, 3.5]]),
-            Path(&[[12.0, 9.5], [12.0, 14.0]]),
-            Dot([12.0, 17.0], 1.3),
-        ],
-        Icon::Trash => &[
-            Path(&[[4.0, 6.5], [20.0, 6.5]]),
-            Path(&[[9.5, 6.5], [9.5, 3.5], [14.5, 3.5], [14.5, 6.5]]),
-            Path(&[[6.0, 6.5], [7.0, 21.0], [17.0, 21.0], [18.0, 6.5]]),
-            Path(&[[10.0, 10.5], [10.0, 17.0]]),
-            Path(&[[14.0, 10.5], [14.0, 17.0]]),
-        ],
-        // The sheet behind shows its left and top edges only, its corner rounded.
-        Icon::Copy => &[
-            Frame([8.0, 6.0, 20.0, 22.0], 2.0),
-            Path(&[[3.0, 17.0], [3.0, 4.0]]),
-            Arc([5.0, 4.0], 2.0, 180.0, 270.0),
-            Path(&[[5.0, 2.0], [16.0, 2.0]]),
-        ],
-        // Each corner a short arm on each side and a rounded elbow, on the edge of the square.
-        Icon::CropFree => &[
-            Path(&[[4.0, 9.0], [4.0, 6.0]]),
-            Arc([6.0, 6.0], 2.0, 180.0, 270.0),
-            Path(&[[6.0, 4.0], [9.0, 4.0]]),
-            Path(&[[15.0, 4.0], [18.0, 4.0]]),
-            Arc([18.0, 6.0], 2.0, 270.0, 360.0),
-            Path(&[[20.0, 6.0], [20.0, 9.0]]),
-            Path(&[[20.0, 15.0], [20.0, 18.0]]),
-            Arc([18.0, 18.0], 2.0, 0.0, 90.0),
-            Path(&[[18.0, 20.0], [15.0, 20.0]]),
-            Path(&[[9.0, 20.0], [6.0, 20.0]]),
-            Arc([6.0, 18.0], 2.0, 90.0, 180.0),
-            Path(&[[4.0, 18.0], [4.0, 15.0]]),
-        ],
-        // The eye of `Eye`, its lower lid stopped short of the tick.
-        Icon::EyeCheck => &[
-            Arc([12.0, 15.75], 9.75, 202.6, 337.4),
-            Arc([12.0, 8.25], 9.75, 80.0, 157.4),
-            Ring([12.0, 12.0], 3.0),
-            Path(&[[15.0, 18.0], [17.5, 20.5], [22.0, 16.0]]),
-        ],
-        // The pencil leaning to the right, its point at the lower left; the line under it.
-        Icon::Rename => &[
-            Path(&[
-                [5.0, 16.0],
-                [15.5, 5.5],
-                [18.5, 8.5],
-                [8.0, 19.0],
-                [4.0, 20.0],
-                [5.0, 16.0],
-            ]),
-            Path(&[[13.0, 8.0], [16.0, 11.0]]),
-            Path(&[[12.0, 20.0], [21.0, 20.0]]),
-        ],
-        // Two rings for the fingers, the blades crossing above them.
-        Icon::Scissors => &[
-            Ring([6.0, 18.0], 3.0),
-            Ring([18.0, 18.0], 3.0),
-            Path(&[[8.0, 15.8], [18.0, 4.0]]),
-            Path(&[[16.0, 15.8], [6.0, 4.0]]),
-        ],
-        Icon::Clipboard => &[
-            Frame([5.0, 5.0, 19.0, 21.0], 2.0),
-            Frame([9.0, 3.0, 15.0, 7.0], 1.0),
-        ],
-        // A box at the top, a line down from it, a step to a box, a further step to another.
-        Icon::Descendants => &[
-            Frame([3.0, 3.0, 9.0, 8.0], 1.0),
-            Path(&[[6.0, 8.0], [6.0, 13.0], [10.0, 13.0]]),
-            Path(&[[13.0, 13.0], [13.0, 18.5], [16.0, 18.5]]),
-            Frame([10.0, 11.0, 16.0, 15.0], 1.0),
-            Frame([16.0, 16.5, 21.0, 20.5], 1.0),
-        ],
-        Icon::DotGrid => &[
-            Dot([6.0, 6.0], 1.3),
-            Dot([10.0, 6.0], 1.3),
-            Dot([14.0, 6.0], 1.3),
-            Dot([18.0, 6.0], 1.3),
-            Dot([6.0, 10.0], 1.3),
-            Dot([10.0, 10.0], 1.3),
-            Dot([14.0, 10.0], 1.3),
-            Dot([18.0, 10.0], 1.3),
-            Dot([6.0, 14.0], 1.3),
-            Dot([10.0, 14.0], 1.3),
-            Dot([14.0, 14.0], 1.3),
-            Dot([18.0, 14.0], 1.3),
-            Dot([6.0, 18.0], 1.3),
-            Dot([10.0, 18.0], 1.3),
-            Dot([14.0, 18.0], 1.3),
-            Dot([18.0, 18.0], 1.3),
-        ],
-        // The folder stops short of the lens at its lower right.
-        Icon::FolderSearch => &[
-            Path(&[
-                [11.0, 19.0],
-                [3.0, 19.0],
-                [3.0, 5.0],
-                [9.0, 5.0],
-                [11.0, 7.5],
-                [21.0, 7.5],
-                [21.0, 11.0],
-            ]),
-            Ring([16.0, 16.0], 3.0),
-            Path(&[[18.2, 18.2], [21.0, 21.0]]),
-        ],
-        // The body from the nose to the tail, the wings across, the tail plane at its end.
-        Icon::Airplane => &[
-            Path(&[[12.0, 2.5], [12.0, 19.0]]),
-            Path(&[[3.0, 13.5], [12.0, 9.0], [21.0, 13.5]]),
-            Path(&[[8.5, 21.0], [12.0, 19.0], [15.5, 21.0]]),
-        ],
-        // The head and the shoulders, an eye of two lids and its pupil at the foot.
-        Icon::PersonEye => &[
-            Ring([9.0, 6.5], 3.5),
-            Arc([9.0, 19.0], 6.5, 195.0, 290.0),
-            Arc([17.0, 21.5], 5.0, 220.0, 320.0),
-            Arc([17.0, 13.5], 5.0, 40.0, 140.0),
-            Dot([17.0, 17.5], 1.4),
-        ],
-        // The camera and its lens on top, the head and the shoulders under it.
-        Icon::CameraPerson => &[
-            Frame([3.0, 3.0, 14.0, 10.0], 1.5),
-            Path(&[[14.0, 5.5], [19.0, 3.5], [19.0, 9.5], [14.0, 7.5]]),
-            Ring([12.0, 15.0], 2.5),
-            Arc([12.0, 23.5], 5.5, 200.0, 340.0),
-        ],
-        // Three panels, each folded down the next.
-        Icon::MapFolded => &[
-            Path(&[
-                [3.0, 6.0],
-                [9.0, 4.0],
-                [15.0, 6.0],
-                [21.0, 4.0],
-                [21.0, 18.0],
-                [15.0, 20.0],
-                [9.0, 18.0],
-                [3.0, 20.0],
-                [3.0, 6.0],
-            ]),
-            Path(&[[9.0, 4.0], [9.0, 18.0]]),
-            Path(&[[15.0, 6.0], [15.0, 20.0]]),
-        ],
-        // The body with its roof, the two wheels under it.
-        Icon::Car => &[
-            Path(&[
-                [5.0, 16.0],
-                [3.0, 16.0],
-                [3.0, 12.0],
-                [6.0, 11.0],
-                [8.0, 7.0],
-                [16.0, 7.0],
-                [18.0, 11.0],
-                [21.0, 12.0],
-                [21.0, 16.0],
-                [19.0, 16.0],
-            ]),
-            Path(&[[10.0, 16.0], [14.0, 16.0]]),
-            Ring([7.5, 16.5], 2.0),
-            Ring([16.5, 16.5], 2.0),
-        ],
-        // The runway, the airplane climbing over it: its body, its wing, its tail.
-        Icon::AirplaneTakeoff => &[
-            Path(&[[3.0, 21.0], [21.0, 21.0]]),
-            Path(&[[4.0, 16.0], [20.0, 8.0]]),
-            Path(&[[9.5, 8.5], [13.5, 11.5], [11.0, 16.5]]),
-            Path(&[[5.0, 12.0], [6.5, 15.5]]),
-        ],
-        // The page and its folded corner, a clock over its foot.
-        Icon::FileClock => &[
-            Path(&[
-                [10.0, 21.0],
-                [5.0, 21.0],
-                [5.0, 3.0],
-                [13.0, 3.0],
-                [18.0, 8.0],
-                [18.0, 10.0],
-            ]),
-            Path(&[[13.0, 3.0], [13.0, 8.0], [18.0, 8.0]]),
-            Ring([16.5, 16.5], 4.5),
-            Path(&[[16.5, 14.5], [16.5, 16.5], [18.0, 17.5]]),
-        ],
+        Icon::Plus => glyphs::PLUS,
+        Icon::Close => glyphs::CLOSE,
+        Icon::Collapse => glyphs::UNFOLD_LESS_HORIZONTAL,
+        Icon::Expand => glyphs::UNFOLD_MORE_HORIZONTAL,
+        Icon::Search => glyphs::MAGNIFY,
+        Icon::ChevronRight => glyphs::CHEVRON_RIGHT,
+        Icon::ChevronDown => glyphs::CHEVRON_DOWN,
+        Icon::ChevronUp => glyphs::CHEVRON_UP,
+        Icon::Eye => glyphs::EYE,
+        Icon::EyeOff => glyphs::EYE_OFF_OUTLINE,
+        Icon::Scene => glyphs::CUBE_SCAN,
+        Icon::Picture => glyphs::IMAGE_OUTLINE,
+        Icon::Cube => glyphs::CUBE,
+        Icon::Sphere => glyphs::SPHERE,
+        Icon::Sun => glyphs::WEATHER_SUNNY,
+        Icon::Camera => glyphs::VIDEO_OUTLINE,
+        Icon::Folder => glyphs::FOLDER_OUTLINE,
+        Icon::FolderHome => glyphs::FOLDER_HOME_OUTLINE,
+        Icon::File => glyphs::FILE_OUTLINE,
+        Icon::Settings => glyphs::COG,
+        Icon::Select => glyphs::CURSOR_DEFAULT_OUTLINE,
+        Icon::Move => glyphs::ARROW_ALL,
+        Icon::Scale => glyphs::RESIZE,
+        Icon::Grid => glyphs::GRID,
+        Icon::Angle => glyphs::ANGLE_ACUTE,
+        Icon::Play => glyphs::PLAY,
+        Icon::Stop => glyphs::STOP,
+        Icon::Tree => glyphs::FILE_TREE_OUTLINE,
+        Icon::Properties => glyphs::TUNE_VARIANT,
+        Icon::Create | Icon::PlaceShapes => glyphs::SHAPE_PLUS_OUTLINE,
+        Icon::Files | Icon::FolderStack => glyphs::FOLDER_MULTIPLE_OUTLINE,
+        Icon::Log => glyphs::TEXT_BOX_OUTLINE,
+        Icon::Filter => glyphs::FILTER_VARIANT,
+        Icon::ListView => glyphs::FORMAT_LIST_BULLETED,
+        Icon::ListChoice => glyphs::FORM_DROPDOWN,
+        Icon::GridView => glyphs::VIEW_GRID_OUTLINE,
+        Icon::ArrowLeft => glyphs::ARROW_LEFT,
+        Icon::ArrowRight => glyphs::ARROW_RIGHT,
+        Icon::ArrowUp => glyphs::ARROW_UP,
+        Icon::More => glyphs::DOTS_HORIZONTAL,
+        Icon::Trash => glyphs::TRASH_CAN_OUTLINE,
+        Icon::Bulb => glyphs::LIGHTBULB_ON,
+        Icon::Person => glyphs::ACCOUNT_OUTLINE,
+        Icon::ArrowDiagonal => glyphs::ARROW_TOP_RIGHT_THIN,
+        Icon::Capsule => glyphs::PILL,
+        Icon::Crosshair => glyphs::TARGET,
+        Icon::Spotlight => glyphs::SPOTLIGHT_BEAM,
+        Icon::AmbientLight => glyphs::LIGHTBULB_GROUP_OUTLINE,
+        Icon::Square => glyphs::SQUARE_OUTLINE,
+        Icon::Magnet => glyphs::MAGNET,
+        Icon::Gamepad | Icon::Controls => glyphs::GAMEPAD_VARIANT_OUTLINE,
+        Icon::Gauge => glyphs::SPEEDOMETER,
+        Icon::History => glyphs::HISTORY,
+        Icon::Alert => glyphs::ALERT_CIRCLE_OUTLINE,
+        Icon::Cloud => glyphs::CLOUD_OUTLINE,
+        Icon::Star => glyphs::STAR_OUTLINE,
+        Icon::Library => glyphs::BOOKSHELF,
+        Icon::Sparkle => glyphs::CREATION_OUTLINE,
+        Icon::Walk => glyphs::RUN,
+        Icon::Aperture => glyphs::CAMERA_IRIS,
+        Icon::Anchor => glyphs::FORMAT_VERTICAL_ALIGN_BOTTOM,
+        Icon::SelectBox => glyphs::SELECTION_DRAG,
+        Icon::Collections => glyphs::BOOKMARK_BOX_MULTIPLE_OUTLINE,
+        Icon::FolderPlus => glyphs::FOLDER_PLUS_OUTLINE,
+        Icon::FolderRemove => glyphs::FOLDER_REMOVE_OUTLINE,
+        Icon::FolderOpen => glyphs::FOLDER_OPEN_OUTLINE,
+        Icon::Code => glyphs::CODE_BRACES,
+        Icon::Audio => glyphs::VOLUME_HIGH,
+        Icon::Effects => glyphs::CREATION,
+        Icon::Hexagon => glyphs::HEXAGON_OUTLINE,
+        Icon::Ground => glyphs::ARROW_COLLAPSE_DOWN,
+        Icon::Bot => glyphs::ROBOT_OUTLINE,
+        Icon::Check => glyphs::CHECK,
+        Icon::Minus => glyphs::MINUS,
+        Icon::Reset => glyphs::BACKUP_RESTORE,
+        Icon::Link => glyphs::LINK,
+        Icon::LinkOff => glyphs::LINK_OFF,
+        Icon::Padlock => glyphs::LOCK,
+        Icon::PadlockOpen => glyphs::LOCK_OPEN_VARIANT_OUTLINE,
+        Icon::Sweep => glyphs::DELETE_SWEEP_OUTLINE,
+        Icon::Done => glyphs::CHECK_CIRCLE_OUTLINE,
+        Icon::Warning => glyphs::ALERT_OUTLINE,
+        Icon::LayersSearch => glyphs::LAYERS_SEARCH_OUTLINE,
+        Icon::Shapes => glyphs::SHAPE_OUTLINE,
+        Icon::ThreeD => glyphs::VIDEO_3D,
+        Icon::Axes => glyphs::AXIS_ARROW,
+        Icon::AxesLocked => glyphs::AXIS_ARROW_LOCK,
+        Icon::Copy => glyphs::CONTENT_COPY,
+        Icon::CropFree => glyphs::CROP_FREE,
+        Icon::EyeCheck => glyphs::EYE_CHECK_OUTLINE,
+        Icon::Rename => glyphs::RENAME_OUTLINE,
+        Icon::Scissors => glyphs::CONTENT_CUT,
+        Icon::Clipboard => glyphs::CLIPBOARD_OUTLINE,
+        Icon::Descendants => glyphs::FILE_TREE,
+        Icon::DotGrid => glyphs::SELECT_GROUP,
+        Icon::FolderSearch => glyphs::FOLDER_SEARCH_OUTLINE,
+        Icon::Airplane => glyphs::AIRPLANE,
+        Icon::PersonEye => glyphs::ACCOUNT_EYE_OUTLINE,
+        Icon::CameraPerson => glyphs::CAMERA_ACCOUNT,
+        Icon::MapFolded => glyphs::MAP_LEGEND,
+        Icon::Car => glyphs::CAR_OUTLINE,
+        Icon::AirplaneTakeoff => glyphs::AIRPLANE_TAKEOFF,
+        Icon::FileClock => glyphs::FILE_CLOCK_OUTLINE,
     }
 }
 
-/// Draws `icon` in `color` on `canvas`, in the square of `size` pixels whose top left is at `x`,
-/// `y`. Only the pixels inside the clip of the canvas are measured and drawn. The alpha of
-/// `color` is not read: the icon is laid as much as it covers, opaque. No allocation.
-pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, color: Pixel) {
-    let raster = Raster::new(icon, size);
-    blend(canvas, (x, y), size, color, |column, row| {
-        raster.covered(column, row)
-    });
+/// The icon a cache keeps `icon` as: the first of the icons drawing its outline, so that a glyph
+/// two icons share is filled and kept once at each size.
+const fn drawn_as(icon: Icon) -> Icon {
+    match icon {
+        Icon::PlaceShapes => Icon::Create,
+        Icon::FolderStack => Icon::Files,
+        Icon::Controls => Icon::Gamepad,
+        other => other,
+    }
 }
 
-/// An icon at a side in pixels, ready to say how much of each of its pixels it covers.
-struct Raster {
-    /// Its shapes.
-    shapes: &'static [Shape],
-    /// Pixels per unit.
-    scale: f32,
-    /// Half the stroke, in pixels.
-    half_stroke: f32,
+/// What fills an outline, and the room it fills into, kept from one icon to the next: once it
+/// filled an icon as large, filling another allocates nothing.
+struct Painter {
+    /// The filling of the outline, by its coverage.
+    raster: Rasterizer,
+    /// The coverage of an icon not kept, one byte a pixel, row after row.
+    scratch: Vec<u8>,
 }
 
-impl Raster {
-    /// `icon` at `size` pixels.
-    fn new(icon: Icon, size: i64) -> Self {
-        let scale = size as f32 / GRID;
+impl Painter {
+    /// A painter with no room yet.
+    fn new() -> Self {
         Self {
-            shapes: shapes(icon),
-            scale,
-            half_stroke: STROKE * scale / 2.0,
+            raster: Rasterizer::new(0, 0),
+            scratch: Vec::new(),
         }
     }
 
-    /// How much of the pixel at `column`, `row` of its square it covers, 0 to 255.
-    fn covered(&self, column: i64, row: i64) -> u8 {
-        let point = [
-            (column as f32 + HALF) / self.scale,
-            (row as f32 + HALF) / self.scale,
-        ];
-        let coverage = self
-            .shapes
-            .iter()
-            .map(|shape| coverage(*shape, point, self.scale, self.half_stroke))
-            .fold(0.0, f32::max);
-        (coverage * f32::from(u8::MAX)).round() as u8
+    /// Fills `icon` `side` pixels square into its own room, and gives it.
+    fn scratch(&mut self, icon: Icon, side: usize) -> &[u8] {
+        // Every byte is written by the filling: the room is only sized, never cleared.
+        self.scratch.resize(side * side, 0);
+        fill(&mut self.raster, icon, side, &mut self.scratch);
+        &self.scratch
     }
 }
 
-/// Mixes `color` into the square of `size` pixels at `x`, `y` of `canvas`, each pixel by what
-/// `covered` gives for its column and row in the square; nothing outside the canvas.
-fn blend(
-    canvas: &mut Canvas,
-    (x, y): (i64, i64),
-    size: i64,
-    color: Pixel,
-    covered: impl Fn(i64, i64) -> u8,
-) {
+/// Fills `icon` `side` pixels square with `raster` into `coverage` (`side` times `side` bytes, row
+/// after row): how much of each pixel its outline covers, 0 to 255. Every byte is written; what
+/// would fall outside its square is left out.
+fn fill(raster: &mut Rasterizer, icon: Icon, side: usize, coverage: &mut [u8]) {
+    let grid = side + 2 * MARGIN;
+    raster.reset(grid, grid);
+    let scale = side as f32 / GRID;
+    let shift = MARGIN as f32;
+    let at = |[x, y]: outline::Point| point(x * scale + shift, y * scale + shift);
+    // The outlines are read in full (their test checks it): its length read is not needed.
+    outline::read(outline_of(icon), |piece| match piece {
+        Piece::Line(a, b) => raster.draw_line(at(a), at(b)),
+        Piece::Quad(a, b, c) => raster.draw_quad(at(a), at(b), at(c)),
+        Piece::Cubic(a, b, c, d) => raster.draw_cubic(at(a), at(b), at(c), at(d)),
+    });
+    // The pixels come row after row: their place is counted, not divided out of their index.
+    let (mut column, mut row) = (0_usize, 0_usize);
+    raster.for_each_pixel(|_, value| {
+        let (x, y) = (column.wrapping_sub(MARGIN), row.wrapping_sub(MARGIN));
+        if x < side
+            && y < side
+            && let Some(byte) = coverage.get_mut(y * side + x)
+        {
+            *byte = (value.min(1.0) * f32::from(u8::MAX)).round() as u8;
+        }
+        column += 1;
+        if column == grid {
+            column = 0;
+            row += 1;
+        }
+    });
+}
+
+thread_local! {
+    /// The painter of the icons drawn without a cache, on this thread.
+    static PAINTER: RefCell<Painter> = RefCell::new(Painter::new());
+}
+
+/// Whether the square of `size` pixels at `x`, `y` misses `canvas` entirely.
+fn off(canvas: &Canvas, (x, y): (i64, i64), size: i64) -> bool {
+    x >= i64::from(canvas.width())
+        || y >= i64::from(canvas.height())
+        || x + size <= 0
+        || y + size <= 0
+}
+
+/// Draws `icon` in `color` on `canvas`, in the square of `size` pixels whose top left is at `x`,
+/// `y`. Only the pixels inside the clip of the canvas are drawn. The alpha of `color` is not read:
+/// the icon is laid as much as it covers, opaque. Filled each time, into room kept on the thread:
+/// no allocation once an icon as large was drawn.
+pub(crate) fn draw(canvas: &mut Canvas, icon: Icon, x: i64, y: i64, size: i64, color: Pixel) {
+    let Ok(side) = usize::try_from(size) else {
+        return;
+    };
+    if side == 0 || off(canvas, (x, y), size) {
+        return;
+    }
+    PAINTER.with_borrow_mut(|painter| {
+        let coverage = painter.scratch(icon, side);
+        blend(canvas, (x, y), size, color, coverage);
+    });
+}
+
+/// Mixes `color` into the square of `size` pixels at `x`, `y` of `canvas`, each pixel by its byte
+/// of `coverage` (row after row); nothing outside the canvas.
+fn blend(canvas: &mut Canvas, (x, y): (i64, i64), size: i64, color: Pixel, coverage: &[u8]) {
     if size <= 0 {
         return;
     }
@@ -1327,8 +594,10 @@ fn blend(
         let Some((left, pixels)) = canvas.span_mut(y + row, x, size) else {
             continue;
         };
-        for (column, pixel) in (left - x..).zip(pixels) {
-            let amount = covered(column, row);
+        // The bytes of the row, from the first pixel kept: no index to check per pixel.
+        let from = usize::try_from(row * size + left - x).unwrap_or(usize::MAX);
+        let line = coverage.get(from..).unwrap_or_default();
+        for (pixel, &amount) in pixels.iter_mut().zip(line) {
             if amount > 0 {
                 *pixel = mix(*pixel, color, amount);
             }
@@ -1380,12 +649,12 @@ thread_local! {
     static RASTERIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The coverage of each icon drawn at each side in pixels, rasterized once and then only mixed:
-/// an icon seen again costs its pixels, never its shapes. Two generations, each within the bounds:
+/// The coverage of each icon drawn at each side in pixels, filled once and then only mixed: an
+/// icon seen again costs its pixels, never its outline. Two generations, each within the bounds:
 /// new icons go into the current one; when it is full, it becomes the previous one and the one
 /// before is forgotten; an icon found in the previous one is copied into the current one, never
-/// rasterized again. So the icons a screen shows stay kept however many others pass, as long as
-/// they fit one generation. It forgets them all when the density changes. Its room is taken as it
+/// filled again. So the icons a screen shows stay kept however many others pass, as long as they
+/// fit one generation. It forgets them all when the density changes. Its room is taken as it
 /// fills, never past its bounds, and kept when it forgets: once the icons of a screen were seen,
 /// drawing them again allocates nothing.
 pub(crate) struct IconCache {
@@ -1397,6 +666,8 @@ pub(crate) struct IconCache {
     most_icons: usize,
     /// The bytes a generation holds at most.
     most_bytes: usize,
+    /// What fills the icons.
+    painter: Painter,
 }
 
 impl IconCache {
@@ -1408,6 +679,7 @@ impl IconCache {
             previous: IconGeneration::default(),
             most_icons,
             most_bytes,
+            painter: Painter::new(),
         }
     }
 
@@ -1462,29 +734,31 @@ impl IconCache {
         at
     }
 
-    /// Rasterizes the icon of `key` into the current generation, making a new one first when it
-    /// is full; gives where it starts.
-    fn rasterize(&mut self, (icon, size): IconKey, bytes: usize) -> usize {
+    /// Fills the icon of `key`, `side` pixels square, into the current generation, making a new
+    /// one first when it is full; gives where it starts.
+    fn rasterize(&mut self, key: IconKey, side: usize) -> usize {
         #[cfg(test)]
         RASTERIZED.with(|made| made.set(made.get() + 1));
+        let bytes = side * side;
         if self.full(bytes) {
             self.previous.clear();
             std::mem::swap(&mut self.current, &mut self.previous);
         }
         self.current.reserve(bytes, self.most_bytes);
         let at = self.current.coverage.len();
-        let raster = Raster::new(icon, size);
-        let rows = (0..size).flat_map(|row| (0..size).map(move |column| (column, row)));
-        self.current
-            .coverage
-            .extend(rows.map(|(column, row)| raster.covered(column, row)));
-        self.current.starts.insert((icon, size), at);
+        self.current.coverage.resize(at + bytes, 0);
+        fill(
+            &mut self.painter.raster,
+            key.0,
+            side,
+            &mut self.current.coverage[at..],
+        );
+        self.current.starts.insert(key, at);
         at
     }
 
-    /// Draws `icon` as [`draw`] does, its coverage taken from the cache (rasterized and kept the
-    /// first time). An icon larger than all the bytes of a generation is drawn without being
-    /// kept.
+    /// Draws `icon` as [`draw`] does, its coverage taken from the cache (filled and kept the first
+    /// time). An icon larger than all the bytes of a generation is filled each time, never kept.
     pub(crate) fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -1497,135 +771,25 @@ impl IconCache {
             return;
         };
         let bytes = side * side;
-        if size == 0 || bytes > self.most_bytes {
-            draw(canvas, icon, x, y, size, color);
+        if side == 0 || off(canvas, (x, y), size) {
             return;
         }
-        let key = (icon, size);
+        if bytes > self.most_bytes {
+            let coverage = self.painter.scratch(icon, side);
+            blend(canvas, (x, y), size, color, coverage);
+            return;
+        }
+        let key = (drawn_as(icon), size);
         let start = if let Some(start) = self.current.starts.get(&key) {
             *start
         } else if let Some(start) = self.previous.starts.get(&key) {
             self.promote(key, *start, bytes)
         } else {
-            self.rasterize(key, bytes)
+            self.rasterize(key, side)
         };
         let coverage = &self.current.coverage[start..start + bytes];
-        blend(canvas, (x, y), size, color, |column, row| {
-            let at = usize::try_from(row * size + column).unwrap_or(usize::MAX);
-            coverage.get(at).copied().unwrap_or(0)
-        });
+        blend(canvas, (x, y), size, color, coverage);
     }
-}
-
-/// How much of the pixel at `point` (in units) `shape` covers, 0 to 1, at `scale` pixels per
-/// unit, a stroke being `half_stroke` pixels on each side of its line.
-fn coverage(shape: Shape, point: [f32; 2], scale: f32, half_stroke: f32) -> f32 {
-    let stroke = |distance: f32| (half_stroke + HALF - distance * scale).clamp(0.0, 1.0);
-    let fill = |signed: f32| (HALF - signed * scale).clamp(0.0, 1.0);
-    match shape {
-        Path(points) => stroke(
-            points
-                .windows(2)
-                .map(|pair| segment_distance(point, pair[0], pair[1]))
-                .fold(f32::INFINITY, f32::min),
-        ),
-        Ring(center, radius) => stroke((length(sub(point, center)) - radius).abs()),
-        Arc(center, radius, from, to) => stroke(arc_distance(point, center, radius, from, to)),
-        Frame(bounds, radius) => stroke(box_distance(point, bounds, radius).abs()),
-        Block(bounds, radius) => fill(box_distance(point, bounds, radius)),
-        Dot(center, radius) => fill(length(sub(point, center)) - radius),
-        Fill(points) => fill(polygon_distance(point, points)),
-        Union(parts) => stroke(
-            parts
-                .iter()
-                .map(|part| part_distance(point, *part))
-                .fold(f32::INFINITY, f32::min)
-                .abs(),
-        ),
-    }
-}
-
-/// The signed distance from `p` to `part` (negative inside).
-fn part_distance(p: [f32; 2], part: Part) -> f32 {
-    match part {
-        Disc(center, radius) => length(sub(p, center)) - radius,
-        Bar(a, b, radius) => segment_distance(p, a, b) - radius,
-        Slab(bounds, radius) => box_distance(p, bounds, radius),
-    }
-}
-
-/// `a` minus `b`.
-fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-/// The length of `v`.
-fn length(v: [f32; 2]) -> f32 {
-    v[0].hypot(v[1])
-}
-
-/// The distance from `p` to the segment from `a` to `b`.
-fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let (along, side) = (sub(b, a), sub(p, a));
-    let squared = along[0] * along[0] + along[1] * along[1];
-    let t = if squared > 0.0 {
-        ((side[0] * along[0] + side[1] * along[1]) / squared).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    length([side[0] - along[0] * t, side[1] - along[1] * t])
-}
-
-/// The distance from `p` to the arc of `center` and `radius` between the angles `from` and `to`.
-fn arc_distance(p: [f32; 2], center: [f32; 2], radius: f32, from: f32, to: f32) -> f32 {
-    let offset = sub(p, center);
-    let angle = offset[1].atan2(offset[0]).to_degrees();
-    let swept = from + (angle - from).rem_euclid(360.0);
-    if swept <= to {
-        return (length(offset) - radius).abs();
-    }
-    let end = |degrees: f32| {
-        let radians = degrees.to_radians();
-        [
-            center[0] + radius * radians.cos(),
-            center[1] + radius * radians.sin(),
-        ]
-    };
-    length(sub(p, end(from))).min(length(sub(p, end(to))))
-}
-
-/// The signed distance from `p` to the box `bounds` with corners of `radius` (negative inside).
-fn box_distance(p: [f32; 2], bounds: [f32; 4], radius: f32) -> f32 {
-    let center = [(bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0];
-    let half = [(bounds[2] - bounds[0]) / 2.0, (bounds[3] - bounds[1]) / 2.0];
-    let q = [
-        (p[0] - center[0]).abs() - half[0] + radius,
-        (p[1] - center[1]).abs() - half[1] + radius,
-    ];
-    let outside = length([q[0].max(0.0), q[1].max(0.0)]);
-    outside + q[0].max(q[1]).min(0.0) - radius
-}
-
-/// The signed distance from `p` to the convex polygon `points` (negative inside), exact along its
-/// edges, close enough at its corners for a smoothed edge.
-fn polygon_distance(p: [f32; 2], points: &[[f32; 2]]) -> f32 {
-    // The winding of the polygon: the sign that turns an edge's normal outward.
-    let area: f32 = points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-        .sum();
-    let outward = if area >= 0.0 { 1.0 } else { -1.0 };
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| {
-            let edge = sub(*b, *a);
-            let normal = [edge[1] * outward, -edge[0] * outward];
-            let side = sub(p, *a);
-            (side[0] * normal[0] + side[1] * normal[1]) / length(normal).max(f32::EPSILON)
-        })
-        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 #[cfg(test)]
@@ -1641,33 +805,156 @@ mod tests {
         canvas
     }
 
+    /// The sizes of the chart, in points.
+    const CHART: [f64; 5] = [
+        theme::ICON_TINY,
+        theme::ICON_SMALL,
+        theme::ICON_BAR,
+        theme::RAIL_ICON,
+        theme::ICON_EMPTY,
+    ];
+
     #[test]
-    fn every_icon_draws_inside_its_square_and_smoothed() {
+    fn two_icons_are_kept_as_one_exactly_when_they_draw_one_outline() {
+        for icon in Icon::ALL {
+            assert_eq!(outline_of(drawn_as(icon)), outline_of(icon), "{icon:?}");
+            for other in Icon::ALL {
+                assert_eq!(
+                    outline_of(icon) == outline_of(other),
+                    drawn_as(icon) == drawn_as(other),
+                    "{icon:?} and {other:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_outline_reads_in_full_and_every_point_of_it_stays_in_its_square() {
+        // The filling cuts nothing across: a point past a side would write into the next row. An
+        // arc on a side may land a rounding error off it (a millionth of a unit): let through.
+        const ROUNDING: f32 = 1e-4;
+        let square = -ROUNDING..=GRID + ROUNDING;
+        let inside = |[x, y]: outline::Point| square.contains(&x) && square.contains(&y);
+        for icon in Icon::ALL {
+            let path = outline_of(icon);
+            let mut pieces = 0;
+            let read = outline::read(path, |piece| {
+                pieces += 1;
+                let points: &[outline::Point] = match &piece {
+                    Piece::Line(a, b) => &[*a, *b],
+                    Piece::Quad(a, b, c) => &[*a, *b, *c],
+                    Piece::Cubic(a, b, c, d) => &[*a, *b, *c, *d],
+                };
+                assert!(
+                    points.iter().all(|point| inside(*point)),
+                    "{icon:?}: {piece:?}"
+                );
+            });
+            assert_eq!(read, path.len(), "{icon:?} stops at {read}");
+            assert!(pieces > 2, "{icon:?}: {pieces} pieces");
+        }
+    }
+
+    /// The coverage of `icon` filled `side` pixels square.
+    fn filled(icon: Icon, side: usize) -> Vec<u8> {
+        let mut coverage = vec![0; side * side];
+        fill(&mut Rasterizer::new(0, 0), icon, side, &mut coverage);
+        coverage
+    }
+
+    #[test]
+    fn an_outline_lands_on_its_pixels_at_its_place_and_scale() {
+        // The stop: a square from 6 to 18 units. Each pixel covers the share of it along each
+        // axis, the product of the two.
+        let share = |from: f64, to: f64, pixel: usize| {
+            let pixel = pixel as f64;
+            (to.min(pixel + 1.0) - from.max(pixel)).clamp(0.0, 1.0)
+        };
+        for side in [12_usize, 14, 24] {
+            let scale = side as f64 / 24.0;
+            let (from, to) = (6.0 * scale, 18.0 * scale);
+            let coverage = filled(Icon::Stop, side);
+            for y in 0..side {
+                for x in 0..side {
+                    let expected = (share(from, to, x) * share(from, to, y) * 255.0).round() as u8;
+                    assert_eq!(coverage[y * side + x], expected, "{side}: {x}, {y}");
+                }
+            }
+        }
+        // At 14 pixels its sides fall at 3.5 and 10.5: half pixels there.
+        let coverage = filled(Icon::Stop, 14);
+        assert_eq!(coverage[7 * 14 + 3], 128);
+        assert_eq!(coverage[7 * 14 + 10], 128);
+        assert_eq!(coverage[7 * 14 + 4], 255);
+        // The empty square: its outer sides at 3 and 21 units, its hole from 5 to 19, on whole
+        // pixels at 24 and 48: the ring full, the hole and the outside empty.
+        for side in [24_usize, 48] {
+            let scale = side / 24;
+            let coverage = filled(Icon::Square, side);
+            for y in 0..side {
+                for x in 0..side {
+                    let within = |low: usize, high: usize| {
+                        (low * scale..high * scale).contains(&x)
+                            && (low * scale..high * scale).contains(&y)
+                    };
+                    let expected = if within(3, 21) && !within(5, 19) {
+                        255
+                    } else {
+                        0
+                    };
+                    assert_eq!(coverage[y * side + x], expected, "{side}: {x}, {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_icon_draws_inside_its_square_at_every_size_of_the_chart() {
         const WHITE: Pixel = rgb(255, 255, 255);
         const BLACK: Pixel = rgb(0, 0, 0);
         for icon in Icon::ALL {
-            let mut canvas = canvas(64, 64, BLACK);
-            draw(&mut canvas, icon, 16, 16, 32, WHITE);
-            let mut inked = 0;
             let mut partial = 0;
-            for y in 0..64 {
-                for x in 0..64 {
-                    let Some(pixel) = canvas.pixel(x, y) else {
-                        continue;
-                    };
-                    if pixel != BLACK {
-                        assert!(
-                            (16..48).contains(&x) && (16..48).contains(&y),
-                            "{icon:?} drew at {x}, {y}"
-                        );
-                        inked += 1;
-                        partial += usize::from(pixel[1] < u8::MAX);
+            for density in [1.0, 1.5, 2.0] {
+                for points in CHART {
+                    let size = (points * density).round() as i64;
+                    let mut canvas = canvas(96, 96, BLACK);
+                    draw(&mut canvas, icon, 8, 8, size, WHITE);
+                    let mut inked = 0;
+                    for y in 0..96 {
+                        for x in 0..96 {
+                            let pixel = canvas.pixel(x, y).unwrap_or(BLACK);
+                            if pixel == BLACK {
+                                continue;
+                            }
+                            assert!(
+                                (8..8 + size).contains(&x) && (8..8 + size).contains(&y),
+                                "{icon:?} at {size} drew at {x}, {y}"
+                            );
+                            inked += 1;
+                            partial += usize::from(pixel[1] < u8::MAX);
+                        }
                     }
+                    assert!(inked >= size, "{icon:?} at {size}: {inked} pixels");
                 }
             }
-            assert!(inked > 20, "{icon:?}: {inked} pixels");
             assert!(partial > 0, "{icon:?} has smoothed edges");
         }
+    }
+
+    #[test]
+    fn an_icon_drawn_again_without_the_cache_allocates_nothing() {
+        const INK: Pixel = rgb(200, 120, 40);
+        let mut canvas = canvas(64, 64, rgb(0, 0, 0));
+        for icon in Icon::ALL {
+            draw(&mut canvas, icon, 0, 0, 32, INK);
+        }
+        let counted = allocation_counter::measure(|| {
+            for icon in Icon::ALL {
+                draw(&mut canvas, icon, 4, 4, 32, INK);
+                draw(&mut canvas, icon, 4, 4, 16, INK);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 
     #[test]
@@ -1684,7 +971,7 @@ mod tests {
             assert!(kept.bytes() == drawn.bytes(), "{icon:?} as drawn");
         }
         assert_eq!(cache.len(), 3);
-        // Seen again: no shape rasterized, nothing allocated.
+        // Seen again: nothing filled, nothing allocated.
         let mut again = canvas(64, 64, BLACK);
         let counted = allocation_counter::measure(|| {
             for icon in [Icon::Cube, Icon::Settings, Icon::Close] {
@@ -1696,8 +983,12 @@ mod tests {
         cache.draw(&mut again, Icon::Trash, (0, 0), 32, INK);
         assert_eq!(cache.len(), 1);
         // Larger than all the bytes of a generation: drawn, never kept.
-        cache.draw(&mut again, Icon::Trash, (0, 0), 60, INK);
+        let mut large = canvas(64, 64, BLACK);
+        cache.draw(&mut large, Icon::Trash, (0, 0), 60, INK);
         assert_eq!(cache.len(), 1);
+        let mut drawn = canvas(64, 64, BLACK);
+        draw(&mut drawn, Icon::Trash, 0, 0, 60, INK);
+        assert!(large.bytes() == drawn.bytes(), "drawn as without the cache");
     }
 
     #[test]
@@ -1727,7 +1018,7 @@ mod tests {
         assert_eq!(
             rasterized() - before,
             passing.len() - 1,
-            "only the icons passing are rasterized, the two of the screen never again"
+            "only the icons passing are filled, the two of the screen never again"
         );
         // Their room taken, drawing them again allocates nothing, the generations turning.
         for other in passing {
@@ -1798,19 +1089,40 @@ mod tests {
     }
 
     #[test]
+    fn the_window_of_the_licences_names_the_set_of_the_icons() {
+        assert!(
+            crate::sample_data::LICENCES.contains(&[
+                "Material Design Icons",
+                "7.4.47",
+                "Apache-2.0"
+            ]),
+            "the set the outlines come from, its version and its licence"
+        );
+    }
+
+    #[test]
     fn the_sheet_of_the_icons() {
-        // Every icon at 16 and 32 pixels, muted at rest and in the color of the text, written
-        // where `P2_APERCU_ICON_SHEET` says, to be looked at.
-        let columns = 12;
-        let rows = Icon::ALL.len().div_ceil(columns) as i64;
-        let (width, height) = (columns as i64 * 48 + 16, rows * 88 + 16);
+        // Every icon at the five sizes of the chart, at the density 1 over the density 2, muted
+        // and in the color of the text, written where `P2_APERCU_ICON_SHEET` says, to be looked at.
+        let columns = 6_i64;
+        let (cell_width, cell_height) = (2 * 248, 128);
+        let rows = (Icon::ALL.len() as i64 + columns - 1) / columns;
+        let (width, height) = (columns * cell_width + 16, rows * cell_height + 16);
         let mut canvas = canvas(width as u32, height as u32, theme::PANEL);
         for (index, icon) in (0..).zip(Icon::ALL) {
-            let (column, row) = (index % columns as i64, index / columns as i64);
-            let (left, top) = (16 + column * 48, 16 + row * 88);
-            draw(&mut canvas, icon, left, top, 16, theme::MUTED);
-            draw(&mut canvas, icon, left + 18, top, 16, theme::TEXT);
-            draw(&mut canvas, icon, left, top + 28, 32, theme::TEXT);
+            let (left, top) = (
+                16 + (index % columns) * cell_width,
+                16 + (index / columns) * cell_height,
+            );
+            for (ink, shift) in [(theme::MUTED, 0), (theme::TEXT, cell_width / 2)] {
+                let mut x = left + shift;
+                for points in CHART {
+                    draw(&mut canvas, icon, x, top, points as i64, ink);
+                    let large = (points * 2.0) as i64;
+                    draw(&mut canvas, icon, x, top + 40, large, ink);
+                    x += large + 8;
+                }
+            }
         }
         if let Some(path) = std::env::var_os("P2_APERCU_ICON_SHEET")
             && let Err(error) = crate::snapshot::write(&canvas, std::path::Path::new(&path))
