@@ -3151,11 +3151,15 @@ impl Action {
         refused && self.edits_the_world()
     }
 
-    /// Whether its command edits the world, and so is refused while a world is being made.
+    /// Whether its command edits the world, and so is refused while a world is being made: the
+    /// history played back too.
     fn edits_the_world(self) -> bool {
         matches!(
             self,
-            Self::MoreBoxes
+            Self::Undo
+                | Self::Redo
+                | Self::HistoryGo(_)
+                | Self::MoreBoxes
                 | Self::FewerBoxes
                 | Self::CreateBox
                 | Self::Remove
@@ -4769,7 +4773,8 @@ mod tests {
     }
 
     /// While a world is being made, every row whose command edits the world is greyed, by the
-    /// rule its command refuses with: none is live and then refused.
+    /// rule its command refuses with, and its key waits by the same rule: none is live and then
+    /// refused.
     #[test]
     fn what_edits_the_world_is_greyed_while_one_is_being_made() {
         let (mut host, mut session) = opened();
@@ -4792,6 +4797,7 @@ mod tests {
             Action::Place(entity, Vec3::ZERO),
             Action::Move(entity, Vec3::ZERO, Vec3::ONE),
             Action::Show(entity, false),
+            Action::HistoryGo(0),
         ];
         for action in BOUND.into_iter().chain(edits) {
             let live = action.has_work(&session.editor);
@@ -4805,6 +4811,8 @@ mod tests {
             };
             if code == Some(codes::MAKING) {
                 assert!(!live, "{action:?} live, then refused");
+                // Its key, its button of the view and the palette read the same rule.
+                assert!(action.waits(&session.editor), "{action:?} played, then refused");
             }
             session.editor.making = Some(1);
             session.editor.closing = false;
