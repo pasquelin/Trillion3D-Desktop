@@ -244,6 +244,15 @@ impl ReadRings {
         self.pending.len()
     }
 
+    /// Holds `buffer` back as the one of a ring let go, on a rank taken from the free ones:
+    /// whether a rank was free.
+    #[cfg(test)]
+    pub(crate) fn hold_back(&self, buffer: bridge::NativeSlot) -> bool {
+        self.free
+            .pop()
+            .is_some_and(|rank| self.pending.push((rank, buffer)).is_ok())
+    }
+
     /// Gives back the buffers of the rings let go whose epoch is reached, and their ranks, at the
     /// service point.
     pub(crate) fn release_pending(
@@ -256,14 +265,15 @@ impl ReadRings {
                 return;
             };
             match service.release(device, slot) {
-                // Taken from this queue just now: its place is free.
-                Err(bridge::ReleaseRefusal::NotYet(_)) => {
-                    let _ = self.pending.push((rank, slot));
-                }
-                // Given back, or no longer the boundary's to give: the rank is free again. The
-                // free ranks and the pending ones are never more than the places.
-                Ok(()) | Err(bridge::ReleaseRefusal::Refused(_)) => {
+                // Given back now, or already (stale): the rank is free again. The free ranks and
+                // the pending ones are never more than the places.
+                Ok(()) | Err(bridge::ReleaseRefusal::Refused(bridge::BridgeError::StaleHandle)) => {
                     let _ = self.free.push(rank);
+                }
+                // Any other refusal leaves the buffer to the boundary, and its rank taken until
+                // the boundary gives it back. Taken from this queue just now: its place is free.
+                Err(bridge::ReleaseRefusal::NotYet(_) | bridge::ReleaseRefusal::Refused(_)) => {
+                    let _ = self.pending.push((rank, slot));
                 }
             }
         }

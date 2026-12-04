@@ -483,8 +483,12 @@ impl ObjectBackend for MetalDevice {
                     {
                         Ok(Released::Nulled)
                     }
-                    // A refusal leaves the object to the boundary: the cell stays, never given
-                    // back before the boundary gave its object back.
+                    // Stale: the boundary gave its object back already, the cell goes.
+                    Err(bridge::ReleaseRefusal::Refused(bridge::BridgeError::StaleHandle)) => {
+                        Ok(Released::Gone)
+                    }
+                    // Any other refusal leaves the object to the boundary: the cell stays, never
+                    // given back before the boundary gave its object back.
                     Err(bridge::ReleaseRefusal::NotYet(_) | bridge::ReleaseRefusal::Refused(_)) => {
                         Err(NotYet)
                     }

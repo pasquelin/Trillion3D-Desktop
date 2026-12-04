@@ -24,7 +24,7 @@ use t3dd_gpu::{
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, SLICE_US_UNTIL_DECLARED};
-use crate::table::Found;
+use crate::table::{Found, Native};
 
 /// How long a step waits for the card.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -670,6 +670,62 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
         metal.service();
         std::thread::yield_now();
     }
+}
+
+/// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
+/// held, given back.
+fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSlot {
+    let Found::Live(held) = metal.objects.find(slot) else {
+        panic!("the object is live");
+    };
+    let Some(native) = held.as_deref().and_then(Native::bridge_slot) else {
+        panic!("the object has a slot of the boundary");
+    };
+    drop(held);
+    assert_eq!(metal.retire(slot), Ok(()));
+    let deadline = Instant::now() + PATIENCE;
+    while metal.release(slot) != Ok(Released::Gone) {
+        assert!(Instant::now() < deadline, "the object is given back");
+        metal.service();
+        std::thread::yield_now();
+    }
+    native
+}
+
+#[test]
+fn an_object_the_boundary_gave_back_already_is_gone() {
+    let device = open(&DeviceOptions::default());
+    let metal = metal(&device);
+    let first = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
+    let given_back = release_to_the_end(metal, first);
+    // A cell that still names it, retired: the boundary refuses it as stale, and it is gone.
+    let Some(rank) = metal.objects.reserve() else {
+        panic!("a cell is free");
+    };
+    let stale = metal
+        .objects
+        .fill(rank, Native::Buffer { slot: given_back });
+    assert_eq!(metal.objects.mark_retiring(stale), Ok(()));
+    metal.objects.end_marking(stale, true);
+    assert_eq!(metal.release(stale), Ok(Released::Gone));
+    assert!(matches!(metal.objects.find(stale), Found::Stale));
+    // The same for the buffer of a ring let go: its rank is free again.
+    assert!(metal.rings.hold_back(given_back));
+    metal.service();
+    assert_eq!(metal.rings.pending(), 0);
+    // A buffer the boundary did not retire stays held back, its rank with it.
+    let live = metal
+        .bridge
+        .create_buffer(&bridge::BufferDesc {
+            bytes: BUFFER_BYTES,
+            kind: bridge::MemoryKind::Device,
+            usage: bridge::BufferUsage::COPY_SOURCE,
+            upload_ring: false,
+        })
+        .unwrap_or_else(|error| panic!("a buffer of the boundary: {error:?}"));
+    assert!(metal.rings.hold_back(live));
+    metal.service();
+    assert_eq!(metal.rings.pending(), 1);
 }
 
 #[test]
