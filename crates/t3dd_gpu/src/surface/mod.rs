@@ -575,6 +575,7 @@ pub(crate) mod tests {
     use crate::model::handles::TextureId;
     use crate::queue::QueueRole;
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
+    use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
     use crate::surface::present::tests::BOUND;
     use crate::watch::tests::{Outcome, scheduler};
@@ -1185,6 +1186,19 @@ pub(crate) mod tests {
             Some(FinalPath::Copy)
         );
         assert_eq!(device.surfaces.live().count(), 0, "every record given back");
+    }
+
+    #[test]
+    fn the_choices_carried_read_back_as_they_were_set() {
+        let device = device(&DeviceOptions::default());
+        for choice in FinalCopyChoice::ALL {
+            device.surfaces.set_final_copy(choice);
+            assert_eq!(device.surfaces.final_copy(), choice);
+        }
+        for times in PresentedTimes::ALL {
+            device.surfaces.set_presented_times(times);
+            assert_eq!(device.surfaces.presented_times(), times);
+        }
     }
 
     #[test]

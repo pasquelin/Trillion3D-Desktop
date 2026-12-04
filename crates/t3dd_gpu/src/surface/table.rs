@@ -293,12 +293,10 @@ impl SurfaceTable {
 
     /// The path `gpu.surface.final_copy` asks now.
     pub(crate) fn final_copy(&self) -> FinalCopyChoice {
-        match self.final_copy.load(Ordering::Relaxed) {
-            1 => FinalCopyChoice::Compose,
-            2 => FinalCopyChoice::Copy,
-            3 => FinalCopyChoice::Direct,
-            _ => FinalCopyChoice::Auto,
-        }
+        FinalCopyChoice::ALL
+            .get(usize::from(self.final_copy.load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The size of the history of the times of a surface made now.
@@ -308,10 +306,10 @@ impl SurfaceTable {
 
     /// What a realization under Metal keeps of the presented images.
     pub(crate) fn presented_times(&self) -> PresentedTimes {
-        match self.presented_times.load(Ordering::Relaxed) {
-            1 => PresentedTimes::Estimate,
-            _ => PresentedTimes::Keep,
-        }
+        PresentedTimes::ALL
+            .get(usize::from(self.presented_times.load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Carries `gpu.surface.final_copy`.
