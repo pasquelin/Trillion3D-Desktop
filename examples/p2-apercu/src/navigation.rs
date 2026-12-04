@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use crate::command::Action;
+use crate::command::{Action, SLOTS};
 use crate::space::Camera;
 use crate::theme;
 
@@ -138,31 +138,25 @@ pub(crate) enum Way {
 /// How many ways the keys fly: the last one and those before it.
 const WAY_COUNT: usize = Way::Down as usize + 1;
 
-/// The bit of `button` among the buttons that hold the flight.
-fn button_bit(button: ViewButton) -> u8 {
-    1 << button as u8
-}
-
-/// The flight of the camera on the keys: the buttons of the mouse that hold it; the key that holds
-/// each way, if one does; when it last stepped.
+/// The flight of the camera on the keys: the button of the mouse that holds it (one gesture of
+/// the camera at a time: a press of another button starts none); the keys held for each way, one
+/// a place of its shortcut at most; when it last stepped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Flight {
-    holders: u8,
-    keys: [Option<KeyCode>; WAY_COUNT],
+    holder: Option<ViewButton>,
+    keys: [[Option<KeyCode>; SLOTS]; WAY_COUNT],
     stepped: Option<Instant>,
 }
 
 impl Flight {
-    /// The flight held by `button` too.
+    /// The flight held by `button`.
     pub(crate) fn hold(&mut self, button: ViewButton) {
-        self.holders |= button_bit(button);
+        self.holder = Some(button);
     }
 
-    /// `button` let go: the flight ends with the last button that held it, the keys it held with
-    /// it.
+    /// `button` let go: the flight ends if it held it, the keys it held with it.
     pub(crate) fn let_go(&mut self, button: ViewButton) {
-        self.holders &= !button_bit(button);
-        if self.holders == 0 {
+        if self.holder == Some(button) {
             *self = Self::default();
         }
     }
@@ -174,7 +168,7 @@ impl Flight {
 
     /// Whether a button holds the flight: the keys of its shortcuts are the camera's.
     pub(crate) fn held(&self) -> bool {
-        self.holders != 0
+        self.holder.is_some()
     }
 
     /// The ways the camera flies, forward, right and up, each -1, 0 or 1, if it flies: a way held
@@ -184,7 +178,11 @@ impl Flight {
         if !self.held() {
             return None;
         }
-        let held = |way: Way| f32::from(u8::from(self.keys[way as usize].is_some()));
+        let held = |way: Way| {
+            f32::from(u8::from(
+                self.keys[way as usize].iter().any(Option::is_some),
+            ))
+        };
         let ways = (
             held(Way::Forward) - held(Way::Back),
             held(Way::Right) - held(Way::Left),
@@ -199,23 +197,29 @@ impl Flight {
     }
 
     /// The key at `code`, whose shortcut flies `way`, pressed at `now`: whether the flight takes
-    /// it (while a button holds the flight). A flight that starts to go somewhere starts its
+    /// it (while a button holds the flight). The way goes on until every key held for it is let
+    /// go; a key that repeats is held once. A flight that starts to go somewhere starts its
     /// clock.
     pub(crate) fn key_down(&mut self, way: Way, code: KeyCode, now: Instant) -> bool {
         if !self.held() {
             return false;
         }
         let was = self.flies();
-        self.keys[way as usize] = Some(code);
+        let keys = &mut self.keys[way as usize];
+        if !keys.contains(&Some(code))
+            && let Some(free) = keys.iter_mut().find(|key| key.is_none())
+        {
+            *free = Some(code);
+        }
         self.restart(was, now);
         true
     }
 
-    /// The key at `code` let go at `now`: the ways it held stop (never taken: the key let go may
-    /// come after the flight).
+    /// The key at `code` let go at `now`: the ways no other key holds stop (never taken: the key
+    /// let go may come after the flight).
     pub(crate) fn key_up(&mut self, code: KeyCode, now: Instant) {
         let was = self.flies();
-        for key in &mut self.keys {
+        for key in self.keys.iter_mut().flatten() {
             if *key == Some(code) {
                 *key = None;
             }
@@ -337,7 +341,7 @@ mod tests {
     /// The keys fly only while a button holds the flight: out of it they are not taken (S scales
     /// then); held, they are, each image steps the ways held as far as the speed for the time
     /// passed (Shift faster, as held at the image, never more than the longest step); the flight
-    /// ends with the last button that held it.
+    /// ends with the button that holds it, not with another.
     #[test]
     fn the_keys_fly_only_while_a_button_holds_the_flight() {
         let start = Instant::now();
@@ -367,16 +371,31 @@ mod tests {
             "{metres}"
         );
         flight.key_up(KeyCode::KeyW, later(10_060));
-        // The left button held too, then let go: the right one still holds it.
-        flight.hold(ViewButton::Left);
+        // A button that does not hold it let go: nothing ends.
         flight.let_go(ViewButton::Left);
-        assert!(flight.flies(), "the right button still holds it");
-        // A button that never held it let go: nothing ends.
-        flight.let_go(ViewButton::Middle);
         assert!(flight.flies());
         flight.let_go(ViewButton::Right);
         assert!(!flight.held() && !flight.flies());
         assert_eq!(flight.step(later(10_100), 4.0, false), None);
+    }
+
+    /// Two keys held for one way (W and ↑ forward): one let go, the other still flies it; the
+    /// way stops with the last; a key that repeats is let go once.
+    #[test]
+    fn a_way_goes_on_while_one_of_its_keys_is_held() {
+        let start = Instant::now();
+        let mut flight = Flight::default();
+        flight.hold(ViewButton::Left);
+        assert!(flight.key_down(Way::Forward, KeyCode::KeyW, start));
+        assert!(
+            flight.key_down(Way::Forward, KeyCode::KeyW, start),
+            "it repeats"
+        );
+        assert!(flight.key_down(Way::Forward, KeyCode::ArrowUp, start));
+        flight.key_up(KeyCode::ArrowUp, start);
+        assert!(flight.flies(), "W still holds it");
+        flight.key_up(KeyCode::KeyW, start);
+        assert!(!flight.flies());
     }
 
     /// Two opposite keys go nowhere: no step is played and the camera does not fly (no image is

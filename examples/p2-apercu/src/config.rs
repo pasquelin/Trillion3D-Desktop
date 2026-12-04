@@ -3849,10 +3849,7 @@ mod tests {
             .conflict
             .as_ref()
             .map(|conflict| conflict.words.as_str());
-        assert_eq!(
-            words,
-            Some(Label::ShortcutKeyAlone.text(Language::French))
-        );
+        assert_eq!(words, Some(Label::ShortcutKeyAlone.text(Language::French)));
         assert!(
             !config.press_replace(setup, &session),
             "no button to replace"

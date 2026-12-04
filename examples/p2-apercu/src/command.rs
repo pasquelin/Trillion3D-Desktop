@@ -3746,7 +3746,11 @@ mod tests {
         );
         let up = Key::Named(NamedKey::ArrowUp);
         let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
-        for held in [ModifiersState::empty(), ModifiersState::ALT, ModifiersState::SHIFT] {
+        for held in [
+            ModifiersState::empty(),
+            ModifiersState::ALT,
+            ModifiersState::SHIFT,
+        ] {
             assert_eq!(
                 session.shortcuts.way_of(&up, up_place, held),
                 Some(Way::Back),
