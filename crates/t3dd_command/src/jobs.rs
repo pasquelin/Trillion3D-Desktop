@@ -3011,13 +3011,52 @@ impl Registry {
         track: TrackId,
         tick: t3dd_base::TickIndex,
     ) -> bool {
-        self.sleepers.push((job, track, tick.0)).is_ok()
+        if self.sleepers.push((job, track, tick.0)).is_err() {
+            return false;
+        }
+        // The step of its track lowered after the push (see `wake_sleepers`); the track looked
+        // up after it too: one born since starts with its step due, and walks once.
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
+            inbound.sleepers_due.fetch_min(tick.0, Ordering::SeqCst);
+        }
+        true
     }
 
-    /// Wakes the jobs asleep until `tick` of `track` or before: what the boundary of a
-    /// track does. Never allocates; the others go back to sleep.
-    pub(crate) fn wake_sleepers(&self, track: TrackId, tick: t3dd_base::TickIndex) {
+    /// Wakes the jobs asleep until `tick` of the track of `inbound` (`track`), or before:
+    /// what the boundary of a track does. Never allocates; the others go back to sleep.
+    ///
+    /// Nothing due on the track (`TrackInbound::sleepers_due` past `tick`): one atomic read,
+    /// no entry touched. Otherwise the step is raised to none, then every entry is walked: one
+    /// of the track that is due wakes, every other is put back and lowers again the step of
+    /// its own track.
+    ///
+    /// Why none is lost. Every push of an entry (by `sleep_until`, or put back here) is
+    /// followed, on the same thread, by the lowering of the step of its track, a read-modify-
+    /// write; the raise is a read-modify-write too (an exchange), so that the only plain write
+    /// of the step is its first value, due (a track born after an entry was pushed walks once).
+    /// Take an entry's last push and the lowering after it. If the lowering comes after the
+    /// raise in the order of the step, the step stays due and a later boundary walks. If it
+    /// comes before, the exchange reads it or a later read-modify-write, so the push happens
+    /// before the walk: the entry is in the list when the walk counts it, and no one takes it
+    /// after (a take would be followed by a later push, or by its wake). The list is first in,
+    /// first out and every push goes to its back, so the walk, whose takes and the others'
+    /// only take entries before it, reaches it within the count. The walk of another track may
+    /// hold an entry of this one across its step: it puts it back and lowers this step again,
+    /// so the entry waits one step more at most, as it did when every boundary walked every
+    /// entry.
+    pub(crate) fn wake_sleepers(
+        &self,
+        inbound: &crate::registry::TrackInbound,
+        track: TrackId,
+        tick: t3dd_base::TickIndex,
+    ) {
+        if inbound.sleepers_due.load(Ordering::SeqCst) > tick.0 {
+            return;
+        }
+        inbound.sleepers_due.swap(u64::MAX, Ordering::SeqCst);
         for _ in 0..self.sleepers.len() {
+            #[cfg(test)]
+            crate::probe::count(crate::probe::Probe::SleeperPop);
             let Some((job, on, due)) = self.sleepers.pop() else {
                 break;
             };
@@ -3025,6 +3064,8 @@ impl Registry {
                 self.wake_job(job);
             } else if let Err(back) = self.sleepers.push((job, on, due)) {
                 self.wake_job(back.0);
+            } else if let Some(sleeping) = self.tracks.get(usize::from(on.to_raw())) {
+                sleeping.sleepers_due.fetch_min(due, Ordering::SeqCst);
             }
         }
     }

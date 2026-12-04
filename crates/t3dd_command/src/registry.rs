@@ -113,6 +113,11 @@ pub(crate) struct TrackSlots<T> {
 /// more than the bits of a `TrackId`, enough for every number of a track.
 const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
 
+/// Fixed (structure): the step of the sleepers of a track at its birth, the first: its first
+/// boundary walks the sleepers once, for those that slept until one of its steps before it
+/// was born.
+const FIRST_STEP_DUE: u64 = 0;
+
 impl<T> TrackSlots<T> {
     fn new() -> Self {
         Self {
@@ -179,6 +184,12 @@ pub(crate) struct TrackInbound {
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
     /// the table, reserved with the place of the track, never at a boundary.
     pub(crate) ends_waiting_room: BoundedQueue<crate::ids::JobId>,
+    /// No job asleep until a step of the track (`Registry::sleep_until`) is due before this
+    /// step: `u64::MAX` when none sleeps. Lowered by the job that sleeps and by a boundary
+    /// that puts an entry back, raised only by the boundary of the track as it walks the
+    /// sleepers (`Registry::wake_sleepers`), so that a boundary before it walks nothing.
+    /// Due at the birth of the track: a job may have slept until one of its steps before.
+    pub(crate) sleepers_due: AtomicU64,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -1392,6 +1403,7 @@ impl Registry {
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
+                sleepers_due: AtomicU64::new(FIRST_STEP_DUE),
             })?;
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, is no wake its new boundary owes.

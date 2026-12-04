@@ -707,9 +707,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             .retry_after_ms
             .store(budget.retry_after_ms(), Ordering::Relaxed);
     }
-    if !registry.sleepers.is_empty() {
-        registry.wake_sleepers(track, tick);
-    }
+    registry.wake_sleepers(inbound, track, tick);
     if !commands.gestures.open.is_empty() {
         let gesture_max_ns =
             u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;

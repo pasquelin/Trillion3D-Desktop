@@ -23,10 +23,12 @@ pub(crate) enum Probe {
     RevisionWrite,
     /// A pop tried on the head of the global queue by node S2.
     GlobalFrontPop,
+    /// A pop tried on the list of the jobs asleep until a step, by a boundary.
+    SleeperPop,
 }
 
 /// The number of probes.
-const PROBES: usize = 8;
+const PROBES: usize = 9;
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
