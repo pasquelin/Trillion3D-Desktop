@@ -925,6 +925,48 @@ mod tests {
     }
 
     #[test]
+    fn a_beat_reaches_its_step_from_an_origin_off_the_whole_periods() {
+        // A period of 41 708 333⅓ ns, for the track and its source: one step per beat.
+        let rate = Rate::new_const(24_000, 1_001);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::External, rate),
+            Nanos(0),
+        );
+        clock.set_external_source(rate);
+        // The steps due, played in as many lots as it takes: the last one played.
+        let play_due = |clock: &mut TrackClock| {
+            while clock.next_due() == Due::Now {
+                let plan = clock.plan_lot(Nanos(1), 0);
+                assert!(plan.ticks > 0 && plan.dropped.is_none());
+                clock.complete_lot(&plan, plan.ticks);
+            }
+            clock.next_tick()
+        };
+        // Two beats from step 0: steps 0 and 1 played.
+        clock.external_beat(Some(0));
+        clock.external_beat(Some(1));
+        clock.settle_beats();
+        assert_eq!(play_due(&mut clock), TickIndex(2));
+        // A new real anchor keeps the rate anchor at step 0: the next beat is the origin, at
+        // the start of step 2, 83 416 666⅔ ns rounded down to 83 416 666.
+        clock.re_anchor(Nanos(1));
+        clock.external_beat(Some(2));
+        clock.external_beat(Some(3));
+        clock.settle_beats();
+        // One beat after the origin: 41 708 333⅓ ns, rounded up to 41 708 334, reach
+        // 125 125 000 ns, the start of step 3 (exactly 3 × 41 708 333⅓): step 3 is due. A
+        // span rounded down would stop a nanosecond short, at step 2.
+        let Some(beats) = clock.external else {
+            panic!("a source");
+        };
+        assert_eq!(beats.reached, Some(SimInstant(125_125_000)));
+        assert_eq!(clock.last_due_external(), Some(TickIndex(3)));
+        assert_eq!(play_due(&mut clock), TickIndex(4));
+    }
+
+    #[test]
     fn a_burst_of_beats_is_computed_once() {
         let rate = Rate::new_const(24_000, 1_001);
         let mut clock = TrackClock::new(
