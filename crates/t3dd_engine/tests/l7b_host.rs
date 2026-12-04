@@ -1,15 +1,19 @@
 //! The facade, what the rest of it gives every host: the name of its project said by the
 //! registry of commands, and the numbers of its sources taken from the registry. Each test starts
-//! a host on a project of its own (`l7b_common::Folder`); the tests run one at a time.
+//! a host on a project of its own (`common::Project`); the tests run one at a time.
 
-mod l7b_common;
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the facade, shared whole: this program starts hosts on projects of its own"
+)]
+mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants};
 
-use self::l7b_common::{Folder, alone};
+use self::common::{Project, alone};
 
 /// A source of calls of a person at the interface.
 fn person() -> CallSource {
@@ -23,8 +27,8 @@ fn person() -> CallSource {
 #[test]
 fn the_registry_names_the_project_of_the_host() {
     let _alone = alone();
-    let folder = Folder::new("the-named-game");
-    let host = folder.launch();
+    let project = Project::named("the-named-game", None);
+    let host = project.launch(&[], &[]);
     assert_eq!(host.commands().project(), "the-named-game");
     let envelope = match host
         .commands()
@@ -50,8 +54,8 @@ fn the_registry_names_the_project_of_the_host() {
 #[test]
 fn the_host_sources_come_from_the_registry() {
     let _alone = alone();
-    let folder = Folder::new("sources");
-    let mut host = folder.launch();
+    let project = Project::named("sources", None);
+    let mut host = project.launch(&[], &[]);
     let saves = host.settings_service().save_source();
     assert_eq!(saves.number, 1, "the saves take the first number");
     let agent = Arc::new(AtomicU32::new(0));
