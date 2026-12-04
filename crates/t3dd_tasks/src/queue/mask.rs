@@ -137,10 +137,13 @@ impl ParticipantMask {
     }
 
     /// A start for a walk of the set drawn at random among its bits, `except` left out, every
-    /// bit with the same chance (§3.6): one read per word, no division, no allocation. With
-    /// `domain`, two starts in the same pass, one among the bits inside the domain and one
+    /// bit with the same chance (§3.6): one read per word, no division, no allocation. With a
+    /// domain, two starts in the same pass, one among the bits inside the domain and one
     /// among those outside; without, the one start among all the bits is `rest`. A part
     /// without a bit when read has no start: an empty set gives none at all.
+    ///
+    /// `domain` finds the domain, and is called once, at the first word with bits: an empty
+    /// set costs its read alone, never the search of the domain.
     ///
     /// Each word with bits replaces the word kept so far with the chance of its bits among
     /// those counted so far (a draw of a reservoir, weighed by a multiplication and a shift);
@@ -149,15 +152,17 @@ impl ParticipantMask {
     /// each part, past the first word of that part — with a domain, one word can call it for
     /// both parts — and once per start.
     #[inline]
-    pub(crate) fn random_starts(
+    pub(crate) fn random_starts<'d>(
         &self,
         except: usize,
-        domain: Option<&Self>,
+        domain: impl FnOnce() -> Option<&'d Self>,
         mut draw: impl FnMut() -> u64,
     ) -> RandomStarts {
         let (except_word, except_bit) = Self::place(except);
         let mut inside = Reservoir::default();
         let mut rest = Reservoir::default();
+        let mut find = Some(domain);
+        let mut domain = None;
         for (at, word) in self.words.iter().enumerate() {
             let mut bits = word.load(Ordering::Acquire);
             if at == except_word {
@@ -165,6 +170,9 @@ impl ParticipantMask {
             }
             if bits == 0 {
                 continue;
+            }
+            if let Some(find) = find.take() {
+                domain = find();
             }
             match domain {
                 Some(domain) => {
@@ -347,19 +355,19 @@ mod tests {
             seed
         };
         for _ in 0..64 {
-            let starts = mask.random_starts(129, Some(&domain), &mut draw);
+            let starts = mask.random_starts(129, || Some(&domain), &mut draw);
             assert_eq!(starts.inside, Some(70));
             assert_eq!(starts.rest, Some(2));
-            let all = mask.random_starts(usize::MAX, None, &mut draw);
+            let all = mask.random_starts(usize::MAX, || None, &mut draw);
             assert_eq!(all.inside, None);
             assert!(matches!(all.rest, Some(2 | 70 | 129)));
         }
         mask.remove(70, Ordering::SeqCst);
-        let starts = mask.random_starts(129, Some(&domain), &mut draw);
+        let starts = mask.random_starts(129, || Some(&domain), &mut draw);
         assert_eq!(starts.inside, None);
         assert!(!starts.is_none());
         mask.remove(2, Ordering::SeqCst);
-        let starts = mask.random_starts(129, Some(&domain), &mut draw);
+        let starts = mask.random_starts(129, || Some(&domain), &mut draw);
         assert_eq!(
             starts,
             RandomStarts {
@@ -368,6 +376,30 @@ mod tests {
             }
         );
         assert!(starts.is_none());
+    }
+
+    /// The domain is looked up once, at the first word with bits: never for an empty set, nor
+    /// for a set whose only bit is the one left out.
+    #[test]
+    fn the_domain_is_looked_up_only_for_a_set_with_bits() {
+        let mask = ParticipantMask::new(130);
+        let domain = ParticipantMask::new(130);
+        let lookups = core::cell::Cell::new(0);
+        // Both closures hold shared borrows only: each call takes a copy.
+        let draw = || u64::MAX;
+        let find = || {
+            lookups.set(lookups.get() + 1);
+            Some(&domain)
+        };
+        assert!(mask.random_starts(usize::MAX, find, draw).is_none());
+        mask.insert(129, Ordering::SeqCst);
+        assert!(mask.random_starts(129, find, draw).is_none());
+        assert_eq!(lookups.get(), 0);
+        for participant in [3, 64, 100] {
+            mask.insert(participant, Ordering::SeqCst);
+        }
+        assert!(!mask.random_starts(129, find, draw).is_none());
+        assert_eq!(lookups.get(), 1);
     }
 
     #[test]

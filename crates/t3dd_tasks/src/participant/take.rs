@@ -219,14 +219,20 @@ impl Seeker {
     fn steal(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<TaskRef> {
         let mask = &shared.band_masks[band.index()];
         let me = &shared.slots[self.place];
-        let domain = if shared.tunables.domain_first.load(Ordering::Relaxed) {
-            usize::try_from(me.state.domain.load(Ordering::Relaxed))
-                .ok()
-                .and_then(|domain| shared.domain_masks.get(domain))
-        } else {
-            None
+        // Its domain is looked up at the first word of the mask with bits only: an empty band
+        // costs the read of its mask alone.
+        let mut domain = None;
+        let find = || {
+            domain = if shared.tunables.domain_first.load(Ordering::Relaxed) {
+                usize::try_from(me.state.domain.load(Ordering::Relaxed))
+                    .ok()
+                    .and_then(|domain| shared.domain_masks.get(domain))
+            } else {
+                None
+            };
+            domain
         };
-        let starts = mask.random_starts(self.place, domain, || self.next_draw());
+        let starts = mask.random_starts(self.place, find, || self.next_draw());
         if starts.is_none() {
             return None;
         }
@@ -494,7 +500,7 @@ mod tests {
             for place in 0..64 {
                 let mut seeker = Seeker::new(place, Occupant::FrameWorker);
                 for _ in 0..64 {
-                    let starts = mask.random_starts(usize::MAX, None, || seeker.next_draw());
+                    let starts = mask.random_starts(usize::MAX, || None, || seeker.next_draw());
                     let mut first = None;
                     if let Some(start) = starts.rest {
                         mask.each_from(start, usize::MAX, Within::All, |victim| {
