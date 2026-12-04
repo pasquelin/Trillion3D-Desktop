@@ -1745,17 +1745,28 @@ impl Registry {
     /// node 2 of a track left something that waits for room there, it has work, and the
     /// service is woken: once until node S2 runs; once for all the boundaries and nodes 2 that
     /// asked since the last take that woke for them (one flag for every track).
+    ///
+    /// Why no wake is lost, with no barrier here. Who raises a mark: the end of a pass of
+    /// node S2 writes `room_wanted` (`wait_for_room`), the end of a boundary or of a node 2
+    /// raises `tracks_want_room` (`want_room_for_tracks`); each then passes a sequentially
+    /// consistent barrier, then looks whether the outbound queue is full (`is_full`, a look
+    /// in the one total order of `BoundedQueue`). Who reads it: the entry point here, after
+    /// its pop, a move of the head of the queue in that same total order, by a sequentially
+    /// consistent read of each mark. If that read misses the mark, it comes before the
+    /// raise, so before the barrier of the one that raised it; the pop comes before the read,
+    /// so before that barrier too, and the look that follows the barrier sees the head moved:
+    /// the queue not full, the one that raised the mark wakes for itself (node S2 through
+    /// `room_made`; for the tracks, the exchange of the mark lets one of the two wake). A
+    /// barrier here would order nothing more: the pop and the reads are already in the one
+    /// total order.
     pub(crate) fn outbound_room_made(&self) {
-        // Against the end of a pass of node S2 and the end of a boundary of a track, which
-        // write what they want then read the room: one of the two sees the other.
-        core::sync::atomic::fence(Ordering::SeqCst);
         // Answers a boundary of a track left waiting: the service is woken as it is (the
         // track that waits is not known here), this take waking it at most once; node S2
         // learns of the room all the same.
-        let for_tracks = self.tracks_want_room.load(Ordering::Relaxed)
+        let for_tracks = self.tracks_want_room.load(Ordering::SeqCst)
             && self.tracks_want_room.swap(false, Ordering::Relaxed);
-        let for_service = self.room_wanted.load(Ordering::Relaxed)
-            && !self.room_made.swap(true, Ordering::AcqRel);
+        let for_service =
+            self.room_wanted.load(Ordering::SeqCst) && !self.room_made.swap(true, Ordering::AcqRel);
         // Both at once: the mark of the global work is raised all the same, or node S2 would
         // never get the pass the room was made for; the conductor is woken once.
         let woke = for_service && self.wake_service();
