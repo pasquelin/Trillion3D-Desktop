@@ -50,6 +50,9 @@ mod font;
 // The guard: no control drawn by hand outside the components.
 #[cfg(all(test, target_os = "macos"))]
 mod guard;
+// Who has the hand: where the keys that are no field's go.
+#[cfg(target_os = "macos")]
+mod hand;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]
@@ -60,6 +63,9 @@ mod input;
 mod labels;
 #[cfg(target_os = "macos")]
 mod layout;
+// How the mouse and the keys drive the camera of the view.
+#[cfg(target_os = "macos")]
+mod navigation;
 #[cfg(target_os = "macos")]
 mod panel_menu;
 #[cfg(target_os = "macos")]

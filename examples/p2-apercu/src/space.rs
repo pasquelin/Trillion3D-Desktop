@@ -60,8 +60,8 @@ const MIN_PITCH: f32 = -MAX_PITCH;
 const MIN_DISTANCE: f32 = theme::CAMERA_DISTANCES.0 as f32;
 const MAX_DISTANCE: f32 = theme::CAMERA_DISTANCES.1 as f32;
 
-/// The turn of a drag of the mouse, in radians per point moved.
-const DRAG_TURN_PER_POINT: f32 = theme::CAMERA_DRAG_TURN as f32;
+/// The speed of the camera at the start, in metres a second: that of a flight and of a walk.
+const START_SPEED: f32 = theme::CAMERA_SPEED as f32;
 
 /// The factor of the distance at one step closer (a key, or a line of the wheel).
 const ZOOM_FACTOR: f32 = theme::CAMERA_ZOOM_FACTOR as f32;
@@ -537,7 +537,8 @@ const CUBE_FACES: [Face; FACES] = [
 /// stands.
 const SHAPELESS_FRAME: f32 = theme::FRAME_SHAPELESS_HALF as f32;
 
-/// The camera: it turns around its target and looks at it.
+/// The camera: it turns around its target and looks at it; it turns its head where it stands,
+/// walks, flies and slides, its target carried along.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Camera {
     /// Its turn around the vertical axis, in radians.
@@ -551,6 +552,8 @@ pub(crate) struct Camera {
     /// What it sees through: its field of view from the top of the view to its bottom, in
     /// radians (that chosen in the bar of the view), and the width of the view over its height.
     lens: (f32, f32),
+    /// How fast it flies and walks, in metres a second (the speed chosen in the bar of the view).
+    speed: f32,
 }
 
 impl Camera {
@@ -561,15 +564,72 @@ impl Camera {
         distance: START_DISTANCE,
         target: TARGET,
         lens: (FIELD_OF_VIEW, 1.0),
+        speed: START_SPEED,
     };
 
     /// Goes back where it started, still seeing through the field of view and on the shape of the
-    /// view it saw through: a frame asked right after reads them, never those of the start.
+    /// view it saw through, at the speed chosen: a frame asked right after reads them, never those
+    /// of the start.
     pub(crate) fn restart(&mut self) {
         *self = Self {
             lens: self.lens,
+            speed: self.speed,
             ..Self::START
         };
+    }
+
+    /// How fast it flies and walks, in metres a second.
+    pub(crate) fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Flies and walks at `speed` metres a second.
+    pub(crate) fn set_speed(&mut self, speed: f32) {
+        self.speed = speed;
+    }
+
+    /// The height of the world its view frames at its target, in metres: what a slide of the
+    /// whole height of the view moves it by, a point taken keeping under the pointer.
+    pub(crate) fn framed_height(&self) -> f32 {
+        2.0 * self.distance * tan_f32(self.lens.0 * HALF)
+    }
+
+    /// Turns its head where it stands, by `across` radians around the vertical axis (to the left
+    /// for more) and `up` radians up, within its bounds; then walks `forward` metres along the floor
+    /// the way it looks (back for less), never up nor down. Its target goes along, ahead of it.
+    pub(crate) fn look(&mut self, across: f32, up: f32, forward: f32) {
+        let eye = self.eye();
+        self.yaw = (self.yaw + across).rem_euclid(TAU);
+        self.pitch = (self.pitch - up).clamp(MIN_PITCH, MAX_PITCH);
+        let rotation = self.rotation();
+        let gaze = rotation.rotate(-Vec3::Z);
+        // Looking straight down, the floor ahead is where the top of the view points.
+        let ahead = Vec3::new(gaze.x, 0.0, gaze.z)
+            .try_normalize()
+            .or_else(|| {
+                let top = rotation.rotate(Vec3::Y);
+                Vec3::new(top.x, 0.0, top.z).try_normalize()
+            })
+            .unwrap_or(Vec3::ZERO);
+        let eye = eye + ahead * forward;
+        self.target = eye - rotation.rotate(Vec3::Z * self.distance);
+    }
+
+    /// Flies `metres` metres along the ways it is given, weighed: `forward` where it looks (up
+    /// and down with it), `right` to its right along the floor, `rise` straight up; the way their
+    /// sum gives, whatever its length. Its target goes along.
+    pub(crate) fn fly(&mut self, (forward, right, rise): (f32, f32, f32), metres: f32) {
+        let gaze = self.rotation().rotate(-Vec3::Z);
+        let side = gaze.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::ZERO);
+        let way = gaze * forward + side * right + Vec3::Y * rise;
+        self.target += way.try_normalize().unwrap_or(Vec3::ZERO) * metres;
+    }
+
+    /// Slides in the plane of its view, `right` metres to its right and `up` metres to its top,
+    /// its target with it: nothing turns.
+    pub(crate) fn slide(&mut self, right: f32, up: f32) {
+        let rotation = self.rotation();
+        self.target += rotation.rotate(Vec3::X) * right + rotation.rotate(Vec3::Y) * up;
     }
 
     /// Sees through a field of view of `field` radians from top to bottom, on a view `aspect`
@@ -664,17 +724,6 @@ impl Camera {
     pub(crate) fn view(&self) -> Affine {
         self.placed().inverse()
     }
-}
-
-/// The turn a drag of the mouse from `from` to `to` (in pixels, `scale` pixels to the point) gives
-/// the camera, `(across, up)` in radians: dragged to the right, the world turns to the right;
-/// dragged down, the camera rises.
-pub(crate) fn drag_turn(from: (f64, f64), to: (f64, f64), scale: f64) -> (f32, f32) {
-    let per_pixel = f64::from(DRAG_TURN_PER_POINT) / scale.max(f64::MIN_POSITIVE);
-    (
-        (-(to.0 - from.0) * per_pixel) as f32,
-        ((to.1 - from.1) * per_pixel) as f32,
-    )
 }
 
 /// The rectangle of the image the view fills, in pixels.
@@ -2366,9 +2415,59 @@ mod tests {
             panic!("in front");
         };
         assert!(near(middle.x, 110.0) && near(middle.y, 70.0), "{middle:?}");
-        // Dragged to the right, the camera turns the other way round its target.
-        assert!(drag_turn((0.0, 0.0), (10.0, 0.0), 2.0).0 < 0.0);
-        assert!(drag_turn((0.0, 0.0), (0.0, 10.0), 2.0).1 > 0.0);
+    }
+
+    /// Its head turned where it stands, the camera keeps its place and looks the other way, never
+    /// past its bounds; a walk goes along the floor the way it looks, never up nor down, its target
+    /// carried ahead; a flight goes the ways given at their length; a slide moves it in the plane of
+    /// its view; the speed and the lens are kept when it goes back to its start.
+    #[test]
+    fn the_camera_turns_its_head_walks_flies_and_slides_its_target_carried_along() {
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
+        let mut camera = Camera::START;
+        let eye = camera.eye();
+        camera.look(0.5, 0.2, 0.0);
+        assert!(close(camera.eye(), eye), "the head turns where it stands");
+        assert_ne!(camera.target, TARGET);
+        assert!(near(camera.yaw, START_YAW + 0.5));
+        assert!(
+            near(camera.pitch, START_PITCH - 0.2),
+            "looking up lowers the pitch"
+        );
+        camera.look(0.0, -100.0, 0.0);
+        assert_eq!(camera.pitch, MAX_PITCH, "within its bounds");
+        // A walk forward: along the floor, as far as asked, the target as far.
+        let mut walker = Camera::START;
+        let (eye, target) = (walker.eye(), walker.target);
+        walker.look(0.0, 0.0, 2.0);
+        let went = walker.eye() - eye;
+        assert!(near(went.y, 0.0) && near(went.length(), 2.0), "{went:?}");
+        assert!(close(walker.target - target, went));
+        let gaze = walker.rotation().rotate(-Vec3::Z);
+        assert!(went.dot(gaze) > 0.0, "forward is the way it looks");
+        // A flight up and to the right, two metres along their sum.
+        let mut flyer = Camera::START;
+        let eye = flyer.eye();
+        flyer.fly((0.0, 1.0, 1.0), 2.0);
+        let went = flyer.eye() - eye;
+        assert!(near(went.length(), 2.0) && went.y > 0.0, "{went:?}");
+        let right = flyer.rotation().rotate(Vec3::X);
+        assert!(went.dot(right) > 0.0);
+        flyer.fly((0.0, 0.0, 0.0), 5.0);
+        assert!(close(flyer.eye() - eye, went), "no way given: it stays");
+        // A slide: its rotation and distance kept.
+        let mut slider = Camera::START;
+        slider.slide(1.0, -0.5);
+        assert!(close(slider.target - TARGET, {
+            let rotation = slider.rotation();
+            rotation.rotate(Vec3::X) - rotation.rotate(Vec3::Y) * 0.5
+        }));
+        assert_eq!(slider.yaw_pitch(), Camera::START.yaw_pitch());
+        // Back to its start, its speed kept.
+        slider.set_speed(16.0);
+        slider.restart();
+        assert_eq!(slider.speed(), 16.0);
+        assert_eq!(slider.target, TARGET);
     }
 
     #[test]

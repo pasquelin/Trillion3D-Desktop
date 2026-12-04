@@ -100,6 +100,73 @@ pub struct CameraArgs {
     pub closer: f32,
 }
 
+/// The most a turn of the head of the camera goes at a call, each way, in radians: a full turn.
+const TURN_LEAST: f32 = -std::f32::consts::TAU;
+const TURN_MOST: f32 = std::f32::consts::TAU;
+
+/// The most the camera travels at a call, each way, in metres: farther than any world of the
+/// preview is wide.
+const TRAVEL_LEAST: f32 = -1.0e6;
+const TRAVEL_MOST: f32 = 1.0e6;
+
+/// The least and the most a way of a flight weighs, each way.
+const WAY_LEAST: f32 = -1.0;
+const WAY_MOST: f32 = 1.0;
+
+/// The least and the most speed of the camera, in metres a second.
+const SPEED_LEAST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.0 as f32;
+const SPEED_MOST: f32 = crate::theme::CAMERA_SPEED_BOUNDS.1 as f32;
+
+/// A turn of the head of the camera where it stands, across (to the left for more) and up, in
+/// radians; then a walk along the floor the way it looks, in metres (back when negative).
+#[t3dd_command::command_args]
+#[reflect(name = "preview.look_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LookArgs {
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub across: f32,
+    #[reflect(range(TURN_LEAST..=TURN_MOST))]
+    pub up: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub forward: f32,
+}
+
+/// A flight of the camera: the ways it goes, each weighed from -1 to 1 (forward where it looks,
+/// to its right, straight up), and the metres it travels along their sum.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.fly_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlyArgs {
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub forward: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub right: f32,
+    #[reflect(range(WAY_LEAST..=WAY_MOST))]
+    pub rise: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub metres: f32,
+}
+
+/// A slide of the camera in the plane of its view: metres to its right and to its top.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.slide_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlideArgs {
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub right: f32,
+    #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
+    pub up: f32,
+}
+
+/// The speed the camera flies and walks at, in metres a second.
+#[t3dd_command::command_args]
+#[reflect(name = "preview.speed_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpeedArgs {
+    #[reflect(range(SPEED_LEAST..=SPEED_MOST))]
+    pub speed: f32,
+}
+
 /// A window of the editor, by its number, opened or closed.
 #[t3dd_command::command_args]
 #[reflect(name = "preview.window_args", default)]
@@ -310,6 +377,11 @@ pub(crate) mod codes {
         pub NOTHING_TO_REDO = "preview.nothing_to_redo"
     );
     t3dd_base::error_code!(
+        /// The document in front keeps no history to undo or redo: the welcome, or a document
+        /// the engine does not edit yet.
+        pub NO_HISTORY = "preview.no_history"
+    );
+    t3dd_base::error_code!(
         /// The entity named is gone.
         pub GONE = "preview.gone"
     );
@@ -357,13 +429,14 @@ pub(crate) mod codes {
 }
 
 /// Every code of the preview and the words the log writes for it.
-static REFUSALS: [(&t3dd_base::ErrorCode, Label); 14] = [
+static REFUSALS: [(&t3dd_base::ErrorCode, Label); 15] = [
     (&codes::BAD_KEYS, Label::RefusedKeys),
     (&codes::AT_BOUND, Label::RefusedMost),
     (&codes::MAKING, Label::RefusedMaking),
     (&codes::NONE_CHOSEN, Label::RefusedNoneChosen),
     (&codes::NOTHING_TO_UNDO, Label::RefusedNothingToUndo),
     (&codes::NOTHING_TO_REDO, Label::RefusedNothingToRedo),
+    (&codes::NO_HISTORY, Label::RefusedNoHistory),
     (&codes::GONE, Label::RefusedGone),
     (&codes::NO_SHAPE, Label::RefusedNotMovable),
     (&codes::SETTING_REFUSED, Label::RefusedSetting),
@@ -384,10 +457,10 @@ pub mod preview {
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, LogFilterArgs, ModuleArgs,
-        MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs,
-        SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SwitchArgs, UnbuiltField,
-        UnbuiltList, WindowArgs, codes,
+        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LogFilterArgs,
+        LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs,
+        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs,
+        SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
     };
     use crate::engine_settings::{PreviewSettings, Refusal};
     use crate::history::Edit;
@@ -617,6 +690,73 @@ pub mod preview {
         nothing(args)
     }
 
+    /// Turn the head of the camera where it stands, then walk it along the floor.
+    ///
+    /// `across` (to the left for more) and `up` in radians; `forward` in metres the way it looks,
+    /// never up nor down (back when negative). What it looks at goes along.
+    #[command(name = "preview.camera.move_head", effect = control,
+              example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
+    fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .editor
+            .camera
+            .look(args.across, args.up, args.forward);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_look_plan(args: &LookArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Fly the camera.
+    ///
+    /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
+    /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
+    /// along.
+    #[command(name = "preview.camera.step", effect = control,
+              example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
+    fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .editor
+            .camera
+            .fly((args.forward, args.right, args.rise), args.metres);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_fly_plan(args: &FlyArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
+    #[command(name = "preview.camera.move_across", effect = control,
+              example(args = r#"{"right": 1.0, "up": 0.0}"#))]
+    fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.slide(args.right, args.up);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_slide_plan(args: &SlideArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// The speed the camera flies and walks at, in metres a second.
+    #[command(name = "preview.camera_speed.set", effect = control,
+              example(args = r#"{"speed": 8.0}"#))]
+    fn camera_speed_set(
+        args: &SpeedArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?.editor.camera.set_speed(args.speed);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn camera_speed_set_plan(
+        args: &SpeedArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Point the camera at an entity.
     ///
     /// It looks at its middle from the side it looked from, as near as its whole box stays in
@@ -674,12 +814,27 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Undo the last edit of the scene.
+    /// The document in front keeps a history: refused otherwise (the welcome, or a document the
+    /// engine does not edit yet), so that nothing is undone out of sight.
+    fn history_in_front(session: &Session) -> Result<(), CommandError> {
+        if !session.editor.history.in_front() {
+            return Err(refuse(
+                &codes::NO_HISTORY,
+                t3dd_base::message!("the document in front keeps no history"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Undo the last edit of the document in front.
+    ///
+    /// The scene is the one document that keeps a history: refused while another is in front.
     #[command(name = "preview.edit.undo", effect = control,
-              errors(codes::MAKING, codes::NOTHING_TO_UNDO, codes::GONE),
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
+        history_in_front(session)?;
         not_making(session)?;
         let edit = session.editor.history.undo().ok_or_else(|| {
             refuse(
@@ -696,12 +851,15 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Redo the last edit undone.
+    /// Redo the last edit undone of the document in front.
+    ///
+    /// Refused while it keeps no history.
     #[command(name = "preview.edit.redo", effect = control,
-              errors(codes::MAKING, codes::NOTHING_TO_REDO, codes::GONE),
+              errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
+        history_in_front(session)?;
         not_making(session)?;
         let edit = session.editor.history.redo().ok_or_else(|| {
             refuse(
@@ -944,6 +1102,33 @@ pub mod preview {
     }
     #[plan]
     fn visibility_set_plan(args: &ShowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
+    /// Show the entity chosen in the view (`on`), or hide it, as `preview.visibility.set` does.
+    #[command(name = "preview.visibility.set_chosen", effect = control,
+              errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
+              example(args = r#"{"on": false}"#))]
+    fn visibility_set_chosen(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let entity = session
+            .editor
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let args = ShowArgs {
+            entity: super::entity_args(entity),
+            shown: args.on,
+        };
+        visibility_set(&args, ctx)
+    }
+    #[plan]
+    fn visibility_set_chosen_plan(
+        args: &SwitchArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
         nothing(args)
     }
 
@@ -1630,6 +1815,15 @@ pub(crate) enum Action {
     CameraBack,
     /// The camera turned, raised, brought closer.
     Camera(f32, f32, f32),
+    /// The head of the camera turned across and up where it stands, then walked forward along
+    /// the floor ([`crate::space::Camera::look`]).
+    Look(f32, f32, f32),
+    /// The camera flown: the ways forward, right and up, weighed, and the metres along their sum.
+    Fly(f32, f32, f32, f32),
+    /// The camera slid in the plane of its view, metres right and up.
+    Slide(f32, f32),
+    /// The speed of the camera, in metres a second.
+    CameraSpeed(f32),
     /// Close the editor.
     Quit,
     Undo,
@@ -1658,6 +1852,8 @@ pub(crate) enum Action {
     Move(EntityHandle, Vec3, Vec3),
     /// An entity shown or hidden.
     Show(EntityHandle, bool),
+    /// The entity chosen hidden.
+    HideChosen,
     /// A panel opened or closed.
     Panel(PanelId, bool),
     /// A panel moved to a zone, at a rank among its icons.
@@ -1757,6 +1953,28 @@ impl Action {
             Self::FewerBoxes => ("preview.swarm.remove", none()),
             Self::CameraBack => ("preview.camera.restore", none()),
             Self::Camera(across, up, closer) => ("preview.camera.move", camera(across, up, closer)),
+            Self::Look(across, up, forward) => (
+                "preview.camera.move_head",
+                Box::new(LookArgs {
+                    across,
+                    up,
+                    forward,
+                }),
+            ),
+            Self::Fly(forward, right, rise, metres) => (
+                "preview.camera.step",
+                Box::new(FlyArgs {
+                    forward,
+                    right,
+                    rise,
+                    metres,
+                }),
+            ),
+            Self::Slide(right, up) => (
+                "preview.camera.move_across",
+                Box::new(SlideArgs { right, up }),
+            ),
+            Self::CameraSpeed(speed) => ("preview.camera_speed.set", Box::new(SpeedArgs { speed })),
             Self::Quit => ("preview.app.close", none()),
             Self::Undo => ("preview.edit.undo", none()),
             Self::Redo => ("preview.edit.redo", none()),
@@ -1800,6 +2018,7 @@ impl Action {
                     shown,
                 }),
             ),
+            Self::HideChosen => ("preview.visibility.set_chosen", switch(false)),
             Self::Panel(panel, open) => ("preview.panel.set", panel_args(panel, open)),
             Self::PanelMove(panel, zone, rank) => (
                 "preview.panel.move",
@@ -1882,6 +2101,10 @@ impl Action {
             Self::Camera(across, _, _) if across < 0.0 => Label::TurnRight,
             Self::Camera(_, up, _) if up < 0.0 => Label::TurnDown,
             Self::Camera(..) => Label::TurnUp,
+            Self::Look(..) => Label::CameraLook,
+            Self::Fly(..) => Label::CameraFly,
+            Self::Slide(..) => Label::CameraSlide,
+            Self::CameraSpeed(_) => Label::RowFlySpeed,
             Self::Quit => Label::Quit,
             Self::Undo => Label::Undo,
             Self::Redo => Label::Redo,
@@ -1896,6 +2119,7 @@ impl Action {
             Self::ChooseNone => Label::ChooseNone,
             Self::Place(..) | Self::Move(..) => Label::MoveAlong,
             Self::Show(..) => Label::ToggleShown,
+            Self::HideChosen => Label::MenuHide,
             Self::Panel(panel, _)
             | Self::PanelMove(panel, ..)
             | Self::PanelRail(panel, _)
@@ -1978,8 +2202,8 @@ enum KeyMatch {
     /// A key that gives this sign, under the layout of the keyboard, without Command, Control
     /// nor Option (Shift may be what types it): a chord of those is another shortcut.
     Sign(&'static str),
-    /// The key at this place of the keyboard, without Command, Control nor Option: a chord of
-    /// those is another shortcut.
+    /// The key at this place of the keyboard, without Command, Control, Option nor Shift: a chord
+    /// of those is another shortcut (Shift and F follow what is chosen, F alone frames it).
     Place(KeyCode),
     /// The key at this place, with Command held (and not Shift).
     CommandPlace(KeyCode),
@@ -1999,7 +2223,9 @@ impl KeyMatch {
             Self::Sign(sign) => {
                 !chord && matches!(logical, Key::Character(text) if text.as_str() == sign)
             }
-            Self::Place(code) => !chord && physical == PhysicalKey::Code(code),
+            Self::Place(code) => {
+                !chord && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
+            }
             Self::CommandPlace(code) => {
                 command && !modifiers.shift_key() && physical == PhysicalKey::Code(code)
             }
@@ -2020,7 +2246,9 @@ pub(crate) type Combination = (crate::widgets::Key, crate::widgets::Mods);
 pub(crate) const SLOTS: usize = 2;
 
 /// A step of the camera a key plays, each way: one `preview.key_turn` across or up, one
-/// `preview.key_steps` closer ([`Action::stepped`]).
+/// `preview.key_steps` closer ([`Action::stepped`]). No key plays them by default (the letters of
+/// the left hand fly the camera while a button holds it, and are the tools' otherwise): the page
+/// of the shortcuts gives them one.
 const TURN_LEFT: Action = Action::Camera(1.0, 0.0, 0.0);
 const TURN_RIGHT: Action = Action::Camera(-1.0, 0.0, 0.0);
 const TURN_UP: Action = Action::Camera(0.0, 1.0, 0.0);
@@ -2028,13 +2256,16 @@ const TURN_DOWN: Action = Action::Camera(0.0, -1.0, 0.0);
 const CLOSER: Action = Action::Camera(0.0, 0.0, 1.0);
 const FARTHER: Action = Action::Camera(0.0, 0.0, -1.0);
 
-/// The keys of each action by default, and the place of its shortcut each fills, read in this
-/// order (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo and redo,
-/// Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types with fn; F
-/// frames what is chosen, as the menu of a row of the tree says). A key and its
-/// other forms (the same key named, or at its place, or on the keypad) fill one place: a place
-/// given another combination drops them all.
-const KEYS: [(KeyMatch, Action, usize); 28] = [
+/// The keys of each action the session plays by default, and the place of its shortcut each
+/// fills, read in this order: **the one place they are written**. The menus of the system, the
+/// tooltips and the page of the shortcuts read them through the shortcuts of the session; a row of
+/// a menu the engine cannot play yet writes its own key beside it in `shell::MENUS`, which no key
+/// here ever takes (charte §5.4: Escape chooses nothing, Cmd+Q closes, Cmd+Z and Cmd+Shift+Z undo
+/// and redo, Delete removes, the key every keyboard has first, ⌫, then ⌦, which a laptop types
+/// with fn; §5.1-5.3, profile `studio`: F frames, H hides, V chooses, G moves). A key and its other
+/// forms (the same key named, or at its place, or on the keypad) fill one place: a place given
+/// another combination drops them all.
+const KEYS: [(KeyMatch, Action, usize); 23] = [
     (KeyMatch::CommandPlace(KeyCode::KeyQ), Action::Quit, 0),
     (
         KeyMatch::CommandPlace(KeyCode::Comma),
@@ -2061,32 +2292,29 @@ const KEYS: [(KeyMatch, Action, usize); 28] = [
     (KeyMatch::Place(KeyCode::KeyF), Action::FrameChosen, 0),
     (KeyMatch::Place(KeyCode::KeyC), Action::CameraBack, 0),
     (KeyMatch::Named(NamedKey::Home), Action::CameraBack, 1),
-    (KeyMatch::Place(KeyCode::KeyA), TURN_LEFT, 0),
-    (KeyMatch::Place(KeyCode::KeyD), TURN_RIGHT, 0),
-    (KeyMatch::Place(KeyCode::KeyW), TURN_UP, 0),
-    (KeyMatch::Place(KeyCode::KeyS), TURN_DOWN, 0),
-    (KeyMatch::Place(KeyCode::KeyZ), CLOSER, 0),
-    (KeyMatch::Place(KeyCode::KeyX), FARTHER, 0),
     (KeyMatch::Place(KeyCode::KeyN), Action::CreateBox, 0),
     (KeyMatch::Place(KeyCode::KeyV), Action::ToolSelect, 0),
-    (KeyMatch::Place(KeyCode::KeyM), Action::ToolMove, 0),
+    (KeyMatch::Place(KeyCode::KeyG), Action::ToolMove, 0),
     (
         KeyMatch::ShiftPlace(KeyCode::Space),
         Action::ToggleMaximize,
         0,
     ),
+    (KeyMatch::Place(KeyCode::KeyH), Action::HideChosen, 0),
 ];
 
 /// How many actions a key plays.
-const BOUND_COUNT: usize = 21;
+const BOUND_COUNT: usize = 22;
 
 /// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
 /// arguments of `preview.shortcut.set`.
 const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
 const LAST_SLOT: u64 = SLOTS as u64 - 1;
 
-/// Every action a key plays, each once, in the order its first key comes in [`KEYS`]: the lines
-/// of the page of the shortcuts, and the numbers `preview.shortcut.set` names them by.
+/// Every action a key plays, each once: the lines of the page of the shortcuts, and the numbers
+/// `preview.shortcut.set` and the file of the shortcuts name them by, which never change (an action
+/// added comes last; the steps of the camera keep their numbers, though no key plays them by
+/// default any more).
 pub(crate) const BOUND: [Action; BOUND_COUNT] = [
     Action::Quit,
     Action::Settings(true),
@@ -2109,6 +2337,7 @@ pub(crate) const BOUND: [Action; BOUND_COUNT] = [
     Action::ToolSelect,
     Action::ToolMove,
     Action::ToggleMaximize,
+    Action::HideChosen,
 ];
 
 /// The place of `action` among [`BOUND`], if a key plays it.
@@ -2612,6 +2841,10 @@ impl Action {
     pub(crate) fn context(self) -> KeyContext {
         match self {
             Self::Camera(..)
+            | Self::Look(..)
+            | Self::Fly(..)
+            | Self::Slide(..)
+            | Self::CameraSpeed(_)
             | Self::CameraBack
             | Self::ToolSelect
             | Self::ToolMove
@@ -2619,9 +2852,16 @@ impl Action {
             | Self::MoreBoxes
             | Self::FewerBoxes
             | Self::Remove
-            | Self::FrameChosen => KeyContext::View,
+            | Self::FrameChosen
+            | Self::HideChosen => KeyContext::View,
             _ => KeyContext::Everywhere,
         }
+    }
+
+    /// Whether it acts on what is chosen in the scene: removes it, frames it, hides it. Its key
+    /// plays from the tree of the scene too (`hand.rs`).
+    pub(crate) fn acts_on_chosen(self) -> bool {
+        matches!(self, Self::Remove | Self::FrameChosen | Self::HideChosen)
     }
 
     /// Whether the key of this action is heard: one of the view only while the scene is shown, as
@@ -2631,9 +2871,24 @@ impl Action {
     pub(crate) fn key_heard(self, scene_shown: bool, chosen: bool) -> bool {
         match self.context() {
             KeyContext::Everywhere => true,
-            KeyContext::View => {
-                scene_shown && (chosen || !matches!(self, Self::Remove | Self::FrameChosen))
-            }
+            KeyContext::View => scene_shown && (chosen || !self.acts_on_chosen()),
+        }
+    }
+
+    /// Whether its row of a menu has anything to do with `editor` as it stands: greyed otherwise
+    /// (charte §7.1). Undo and redo while the document in front keeps a step to undo or to redo;
+    /// what acts on what is chosen, and choosing nothing, while the scene is in front and something
+    /// is chosen in it; the rest of the view while the scene is in front; any other always.
+    pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
+        let in_front = editor.history.in_front();
+        let (undo, redo) = editor.history.depths();
+        match self {
+            Self::Undo => in_front && undo > 0,
+            Self::Redo => in_front && redo > 0,
+            Self::ChooseNone => in_front && editor.chosen.is_some(),
+            _ if self.acts_on_chosen() => in_front && editor.chosen.is_some(),
+            Self::CreateBox | Self::ToggleMaximize => in_front,
+            _ => self.context() == KeyContext::Everywhere || in_front,
         }
     }
 
@@ -3042,13 +3297,50 @@ mod tests {
             key_action(&z, z_place, ModifiersState::SUPER | ModifiersState::SHIFT),
             Some(Action::Redo)
         );
-        assert_eq!(key_action(&z, z_place, none), Some(CLOSER));
+        // Z alone is the way the view draws, which the engine has not yet: nothing.
+        assert_eq!(key_action(&z, z_place, none), None);
     }
 
-    /// A key that moves the camera moves it by the steps its settings give, as the session plays
-    /// it.
+    /// The letters of the profile `studio`: V chooses, G moves, F frames, H hides; R, S, L, M
+    /// (pivot, scale, space of the handles, snapping), which the engine has not yet, play nothing,
+    /// nor do the letters that fly the camera while a button holds it (W, A, S, D, Q, E). Shift and
+    /// a letter is another shortcut.
     #[test]
-    fn a_key_of_the_camera_turns_and_brings_closer_by_its_settings() {
+    fn the_letters_of_the_tools_are_those_of_the_profile_studio() {
+        let none = ModifiersState::empty();
+        let press = |letter: &str, code, held| {
+            key_action(
+                &Key::Character(letter.into()),
+                PhysicalKey::Code(code),
+                held,
+            )
+        };
+        assert_eq!(press("v", KeyCode::KeyV, none), Some(Action::ToolSelect));
+        assert_eq!(press("g", KeyCode::KeyG, none), Some(Action::ToolMove));
+        assert_eq!(press("f", KeyCode::KeyF, none), Some(Action::FrameChosen));
+        assert_eq!(press("h", KeyCode::KeyH, none), Some(Action::HideChosen));
+        for (letter, code) in [
+            ("r", KeyCode::KeyR),
+            ("s", KeyCode::KeyS),
+            ("l", KeyCode::KeyL),
+            ("m", KeyCode::KeyM),
+            ("w", KeyCode::KeyW),
+            ("a", KeyCode::KeyA),
+            ("d", KeyCode::KeyD),
+            ("q", KeyCode::KeyQ),
+            ("e", KeyCode::KeyE),
+            ("x", KeyCode::KeyX),
+        ] {
+            assert_eq!(press(letter, code, none), None, "{letter}");
+        }
+        assert_eq!(press("F", KeyCode::KeyF, ModifiersState::SHIFT), None, "⇧F");
+        assert_eq!(press("G", KeyCode::KeyG, ModifiersState::SHIFT), None, "⇧G");
+    }
+
+    /// A step of the camera given a key moves it by the steps its settings give, as the session
+    /// plays it.
+    #[test]
+    fn a_key_given_to_the_camera_turns_and_brings_closer_by_its_settings() {
         let (mut host, mut session) = opened();
         for (name, value) in [("preview.key_turn", "0.25"), ("preview.key_steps", "2")] {
             let json = format!(r#"{{"name": "{name}", "value": "{value}"}}"#);
@@ -3057,20 +3349,33 @@ mod tests {
                 None
             );
         }
-        let press = |letter: &str, code| {
-            let logical = Key::Character(letter.into());
+        let letter = |sign: char| {
+            (
+                crate::widgets::Key::Letter(sign),
+                crate::widgets::Mods::NONE,
+            )
+        };
+        for (step, sign) in [(TURN_LEFT, 'j'), (TURN_DOWN, 'k'), (FARTHER, 'u')] {
+            assert!(
+                session
+                    .shortcuts
+                    .set(step, 0, Held::Given(Some(letter(sign))))
+            );
+        }
+        let press = |sign: &str, code| {
+            let logical = Key::Character(sign.into());
             session.key_action(&logical, PhysicalKey::Code(code), ModifiersState::empty())
         };
         assert_eq!(
-            press("a", KeyCode::KeyA),
+            press("j", KeyCode::KeyJ),
             Some(Action::Camera(0.25, 0.0, 0.0))
         );
         assert_eq!(
-            press("s", KeyCode::KeyS),
+            press("k", KeyCode::KeyK),
             Some(Action::Camera(0.0, -0.25, 0.0))
         );
         assert_eq!(
-            press("x", KeyCode::KeyX),
+            press("u", KeyCode::KeyU),
             Some(Action::Camera(0.0, 0.0, -2.0))
         );
         assert_eq!(press("n", KeyCode::KeyN), Some(Action::CreateBox));
@@ -3367,11 +3672,16 @@ mod tests {
             Action::ClearLog => 41,
             Action::ClearHistory => 42,
             Action::Shortcut(..) => 43,
+            Action::Look(..) => 44,
+            Action::Fly(..) => 45,
+            Action::Slide(..) => 46,
+            Action::CameraSpeed(_) => 47,
+            Action::HideChosen => 48,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 44;
+    const ACTION_KINDS: usize = 49;
 
     #[test]
     fn every_action_names_a_command_of_the_set() {
@@ -3430,6 +3740,11 @@ mod tests {
             Action::ClearLog,
             Action::ClearHistory,
             Action::Shortcut(0, 0, Held::Default),
+            Action::Look(0.1, 0.0, 1.0),
+            Action::Fly(1.0, 0.0, 0.0, 0.5),
+            Action::Slide(1.0, 0.0),
+            Action::CameraSpeed(8.0),
+            Action::HideChosen,
         ] {
             listed[kind_rank(action)] = true;
             for paused in [false, true] {
@@ -3982,6 +4297,95 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
+        let (mut host, mut session) = opened();
+        let (name, args) = Action::CreateBox.request(false);
+        assert!(host.call(name, args).is_none());
+        host.boundary(&mut session);
+        let _ = host.answer();
+        assert_eq!(session.editor.history.depths(), (1, 0));
+        let editor = &session.editor;
+        assert!(Action::Undo.has_work(editor) && !Action::Redo.has_work(editor));
+        // The box made is chosen: what acts on it has work.
+        for action in [
+            Action::Remove,
+            Action::FrameChosen,
+            Action::HideChosen,
+            Action::ChooseNone,
+        ] {
+            assert!(action.has_work(editor), "{action:?}");
+        }
+        // The welcome, or another document, in front: Undo has nothing to act on, and says so.
+        assert!(session.editor.history.set_in_front(false));
+        let editor = &session.editor;
+        for action in [
+            Action::Undo,
+            Action::Remove,
+            Action::ToolMove,
+            Action::CreateBox,
+        ] {
+            assert!(!action.has_work(editor), "{action:?}");
+        }
+        assert!(Action::Quit.has_work(editor) && Action::Settings(true).has_work(editor));
+        for name in ["preview.edit.undo", "preview.edit.redo"] {
+            let refused = code_of((&mut host, &mut session), name, "{}");
+            assert_eq!(refused, Some(codes::NO_HISTORY), "{name}");
+        }
+        assert_eq!(
+            session.editor.history.depths(),
+            (1, 0),
+            "nothing undone out of sight"
+        );
+        // The scene in front again: undone; nothing more to undo, a step to redo.
+        session.editor.history.set_in_front(true);
+        assert_eq!(
+            code_of((&mut host, &mut session), "preview.edit.undo", "{}"),
+            None
+        );
+        let editor = &session.editor;
+        assert!(!Action::Undo.has_work(editor) && Action::Redo.has_work(editor));
+        assert!(!Action::ChooseNone.has_work(editor), "nothing chosen");
+        assert!(!Action::HideChosen.has_work(editor));
+    }
+
+    /// The camera moved by its commands: its head turned and walked, flown, slid, its speed set
+    /// within its bounds; the entity chosen hidden by its command, refused with none chosen.
+    #[test]
+    fn the_camera_walks_flies_and_slides_and_the_entity_chosen_hides_by_their_commands() {
+        let (mut host, mut session) = opened();
+        let start = session.editor.camera;
+        let mut play = |json: (&str, &str)| code_of((&mut host, &mut session), json.0, json.1);
+        for call in [
+            (
+                "preview.camera.move_head",
+                r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#,
+            ),
+            (
+                "preview.camera.step",
+                r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#,
+            ),
+            ("preview.camera.move_across", r#"{"right": 1.0, "up": 0.0}"#),
+            ("preview.camera_speed.set", r#"{"speed": 8.0}"#),
+        ] {
+            assert_eq!(play(call), None, "{}", call.0);
+        }
+        assert_eq!(
+            play(("preview.visibility.set_chosen", r#"{"on": false}"#)),
+            Some(codes::NONE_CHOSEN)
+        );
+        assert_ne!(session.editor.camera, start);
+        assert_eq!(session.editor.camera.speed(), 8.0);
+        assert!(
+            host.call_json("preview.camera_speed.set", r#"{"speed": 0.1}"#)
+                .is_some()
+        );
+        assert!(
+            host.call_json("preview.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action| {
@@ -4472,19 +4876,20 @@ mod capture_tests {
         );
     }
 
-    /// The list of the actions a key plays is that of the keys, each once in its order, and
-    /// each has a combination the page of the shortcuts captures.
+    /// Every action a key plays by default is listed once on the page of the shortcuts, and has a
+    /// combination it captures; the steps of the camera are listed with none (the letters of the
+    /// left hand fly the camera while a button holds it).
     #[test]
-    fn every_action_a_key_plays_is_listed_once_in_the_order_of_its_keys_with_a_combination() {
-        let mut seen: Vec<Action> = Vec::new();
-        for (_, action, _) in &KEYS {
-            if !seen.contains(action) {
-                seen.push(*action);
-            }
+    fn every_action_a_key_plays_is_listed_once_with_a_combination() {
+        for (index, action) in BOUND.iter().enumerate() {
+            assert_eq!(bound_rank(*action), Some(index), "{action:?} listed once");
+            let keyed = KEYS.iter().any(|(_, known, _)| known == action);
+            let step = matches!(action, Action::Camera(..));
+            assert_eq!(keyed, !step, "{action:?}");
+            assert_eq!(defaults(*action) != [None, None], !step, "{action:?}");
         }
-        assert_eq!(seen, BOUND);
-        for action in BOUND {
-            assert_ne!(defaults(action), [None, None], "{action:?}");
+        for (_, action, _) in &KEYS {
+            assert!(bound_rank(*action).is_some(), "{action:?}");
         }
     }
 
@@ -4679,33 +5084,30 @@ mod capture_tests {
     }
 
     /// A letter captured is the sign its key types, never taken for the key by default at a
-    /// place that writes the same: on a French keyboard, « closer » captured on the key marked Z
-    /// (the place of W) plays on that key, and no longer on the place of Z, marked W.
+    /// place that writes the same: on a French keyboard, quitting captured on the key marked Q
+    /// (the place of A) plays on that key, and no longer on the place of Q, marked A.
     #[test]
     fn a_letter_captured_like_its_default_plays_on_the_key_that_types_it() {
         let mut shortcuts = Shortcuts::new();
-        let closer = super::CLOSER;
-        let Some(typed) = crate::widgets::single_key("z") else {
-            panic!("z is one key");
-        };
-        assert_eq!(Some(typed), defaults(closer)[0], "the same words");
-        assert!(shortcuts.set(closer, 0, Held::Given(Some(typed))));
-        assert_eq!(shortcuts.places(closer)[0], Held::Given(Some(typed)));
-        let none = ModifiersState::empty();
-        // The key marked Z, at the place of W, types z.
-        let marked_z = (
-            Logical::Character("z".into()),
-            PhysicalKey::Code(KeyCode::KeyW),
+        let typed = (Key::Letter('q'), Mods::NONE.with_command(true));
+        assert_eq!(Some(typed), defaults(Action::Quit)[0], "the same words");
+        assert!(shortcuts.set(Action::Quit, 0, Held::Given(Some(typed))));
+        assert_eq!(shortcuts.places(Action::Quit)[0], Held::Given(Some(typed)));
+        let command = ModifiersState::SUPER;
+        // The key marked Q, at the place of A, types q.
+        let marked_q = (
+            Logical::Character("q".into()),
+            PhysicalKey::Code(KeyCode::KeyA),
         );
         assert_eq!(
-            shortcuts.action_of(&marked_z.0, marked_z.1, none),
-            Some(closer)
+            shortcuts.action_of(&marked_q.0, marked_q.1, command),
+            Some(Action::Quit)
         );
-        // The key marked W, at the place of Z, which brought closer by default: no longer.
-        let marked_w = (
-            Logical::Character("w".into()),
-            PhysicalKey::Code(KeyCode::KeyZ),
+        // The key marked A, at the place of Q, which quit by default: no longer.
+        let marked_a = (
+            Logical::Character("a".into()),
+            PhysicalKey::Code(KeyCode::KeyQ),
         );
-        assert_eq!(shortcuts.action_of(&marked_w.0, marked_w.1, none), None);
+        assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
     }
 }

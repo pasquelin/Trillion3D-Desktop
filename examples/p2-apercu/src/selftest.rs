@@ -5,9 +5,11 @@
 //! positions and clicks given: the swarm made by its key, paused, played (it moves), paused,
 //! undone, refused at the fewest; a button of a rail pointed at (seen lighter), held (seen lit),
 //! released (its panel opens), closed again, held and released off it (nothing); the tree closed
-//! and opened by its rail; a box made by the « + », undone, redone, removed; an entity chosen by
-//! the tree and by the view; the camera put back and the view noted, turned by a key and by a
-//! drag, brought closer by the wheel, taken farther by a key, put back (the view as noted); the
+//! and opened by its rail; a box made by its key once the view has the hand (not before), undone,
+//! redone, removed (not while the band of the tabs has the hand); an entity chosen by the tree and
+//! by the view; the camera put back and the view noted, S moving nothing out of a flight, walked,
+//! orbited, slid, brought closer and turned by the gestures of each button, flown on W while the
+//! right button is held, brought closer by the wheel, put back (the view as noted); the
 //! box chosen moved along an axis and coloured, each undone (the view as noted); the tools taken in
 //! turn; the window of settings opened by Cmd+, and by the gear, closed by Escape; at last Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
@@ -29,12 +31,13 @@
 use std::time::{Duration, Instant};
 
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, ModifiersState};
 
 use crate::command::Action;
 use crate::config::CaptureSeen;
 use crate::editor_windows::Part;
 use crate::labels::Language;
+use crate::navigation::ViewButton;
 use crate::panels::{
     BAR_FILES, BAR_SCENE, LIST_GAME_VIEW as GAME_VIEW, LIST_GEN_FAMILY as GEN_FAMILY,
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
@@ -124,8 +127,15 @@ pub(crate) enum Gesture {
     Click(Action),
     /// Presses the key at this place of the keyboard, with Command held or not.
     Key(KeyCode, bool),
-    /// Moves the mouse to the middle of the view, presses, moves by this many pixels, releases.
-    Drag(f64, f64),
+    /// Moves the mouse to the middle of the view, away from any button, presses the button of
+    /// this gesture of the camera with its keys held, moves by this many pixels, releases.
+    Drag(CameraDrag, f64, f64),
+    /// Presses the middle button in the middle of the view, away from any button, and releases
+    /// it there: the view takes the hand, nothing moves, nothing is chosen.
+    HandToView,
+    /// Presses the right button in the middle of the view, away from any button, then this key
+    /// of the flight (on), which it holds; or lets the key and the button go (off).
+    Fly(KeyCode, bool),
     /// Moves the mouse to the middle of the view, turns the wheel by this many lines.
     Wheel(f32),
     /// Clicks the row of this rank among those the tree shows: its entity is to be chosen.
@@ -215,6 +225,34 @@ pub(crate) enum Gesture {
     ClosePickerBySystem,
     /// Drags the handle of this edge between the zones by this many pixels across and down.
     DragEdge(Edge, f64, f64),
+}
+
+/// A gesture of the camera a drag in the view plays (`navigation.rs`, profile `studio`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameraDrag {
+    /// The left button alone.
+    Walk,
+    /// Option and the left button.
+    Orbit,
+    /// The middle button.
+    Pan,
+    /// Option and the right button.
+    Dolly,
+    /// The right button alone.
+    Look,
+}
+
+impl CameraDrag {
+    /// The button it presses and the keys it holds.
+    pub(crate) fn press(self) -> (ViewButton, ModifiersState) {
+        match self {
+            Self::Walk => (ViewButton::Left, ModifiersState::empty()),
+            Self::Orbit => (ViewButton::Left, ModifiersState::ALT),
+            Self::Pan => (ViewButton::Middle, ModifiersState::empty()),
+            Self::Dolly => (ViewButton::Right, ModifiersState::ALT),
+            Self::Look => (ViewButton::Right, ModifiersState::empty()),
+        }
+    }
 }
 
 /// A part of the line of a vector.
@@ -584,24 +622,57 @@ impl SelfTest {
                 Gesture::CloseWindowBySystem(WindowKind::NewDocument),
                 Expect::Window(WindowKind::NewDocument, false),
             ),
-            // A box made by its key, undone, redone, removed.
+            // A box made by its key, undone, redone, removed: the keys of the view go to the view
+            // once it has the hand (a rail pressed last had it).
+            step(key(KeyCode::KeyN), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
             step(command(KeyCode::KeyZ), Expect::Entities(entities)),
             step(command(KeyCode::KeyZ), Expect::Refused),
             step(key(KeyCode::KeyN), Expect::Entities(entities + 1)),
+            // The band of the tabs pressed has the hand: Delete removes nothing there; the view
+            // given the hand back, it removes.
+            step(
+                Gesture::Point(Target::Over(Hit::Tabs)),
+                Expect::Pointer(Cursor::Grab),
+            ),
+            step(Gesture::Press, Expect::Calm),
+            step(Gesture::Release, Expect::Calm),
+            step(key(KeyCode::Delete), Expect::Calm),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::Delete), Expect::Entities(entities)),
             // Chosen by the tree, by the view; nothing chosen by Escape.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
             step(Gesture::ChooseNearest, Expect::Chosen),
-            // The camera.
+            // The camera, by the gestures of the profile `studio`: S out of a flight moves
+            // nothing (the tool of a size is not in the engine); the left button walks, Option and
+            // the left button orbit, the middle slides, Option and the right bring closer, the
+            // right looks around; held, the right button flies on W; the wheel brings closer.
             step(key(KeyCode::KeyC), Expect::ViewNoted),
-            step(key(KeyCode::KeyD), Expect::ViewChanged),
+            step(key(KeyCode::KeyS), Expect::ViewBack),
             step(
-                Gesture::Drag(DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Gesture::Drag(CameraDrag::Walk, 0.0, -DRAG_PIXELS.1),
                 Expect::ViewChanged,
             ),
+            step(
+                Gesture::Drag(CameraDrag::Orbit, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Pan, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Dolly, DRAG_PIXELS.0, 0.0),
+                Expect::ViewChanged,
+            ),
+            step(
+                Gesture::Drag(CameraDrag::Look, DRAG_PIXELS.0, DRAG_PIXELS.1),
+                Expect::ViewChanged,
+            ),
+            step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
+            step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
-            step(key(KeyCode::KeyX), Expect::ViewChanged),
             step(key(KeyCode::KeyC), Expect::ViewBack),
             // The tools; the box moved along an axis and coloured, each undone.
             step(
@@ -640,6 +711,7 @@ impl SelfTest {
                 Gesture::Click(Action::Panel(PanelId::SceneTree, false)),
                 Expect::Panel(PanelId::SceneTree, false),
             ),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Colour("#E05A3C"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -731,6 +803,7 @@ impl SelfTest {
             ),
             // A field of the position typed in, the move undone; the tree searched.
             step(Gesture::ChooseRow(TREE_ROW), Expect::Chosen),
+            step(Gesture::HandToView, Expect::Calm),
             step(key(KeyCode::KeyC), Expect::ViewNoted),
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),

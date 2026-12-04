@@ -42,13 +42,27 @@ type Played = (&'static Line, RowItem, Option<KeyAccelerator>);
 /// those keys, which it shows while the bar holds its keys ([`SystemMenu::hold_keys`]).
 type Fixed = (RowItem, Accelerator);
 
+/// A row of the bar that plays an action: the row of the table it is, its item, and whether it is
+/// shown active, written again only when the action finds work or none
+/// ([`command::Action::has_work`]).
+type Live = (&'static Line, RowItem, bool);
+
 /// The item of a row of the bar that holds keys: a row that ticks or not.
+#[derive(Clone)]
 enum RowItem {
     Plain(MenuItem),
     Check(CheckMenuItem),
 }
 
 impl RowItem {
+    /// Shows it active, or greyed.
+    fn enable(&self, on: bool) {
+        match self {
+            Self::Plain(item) => item.set_enabled(on),
+            Self::Check(check) => check.set_enabled(on),
+        }
+    }
+
     /// Gives it the shortcut `keys`, read by the sign its key types (none: no shortcut).
     fn hold(&self, keys: Option<KeyAccelerator>) -> Result<(), muda::Error> {
         match self {
@@ -107,6 +121,8 @@ pub(crate) struct SystemMenu {
     language: Language,
     /// The rows that tick.
     ticks: Vec<Tick>,
+    /// The rows that play an action, greyed while it has nothing to do.
+    live: Vec<Live>,
     /// The rows whose action the shortcuts of the session play.
     played: Vec<Played>,
     /// The rows that hold the keys the table writes beside them.
@@ -203,6 +219,15 @@ pub(crate) fn recent_of(event: &MenuEvent) -> Option<usize> {
     (line.row == Row::Recent && document < DOCUMENT_COUNT).then_some(document)
 }
 
+/// Whether the row `line` has anything to do as `editor` stands: a row that plays an action while
+/// that action finds work (charte §7.1: greyed otherwise); any other row that plays, always.
+fn has_work(line: &Line, editor: &Editor) -> bool {
+    match line.row {
+        Row::Act(action) => action.has_work(editor),
+        _ => true,
+    }
+}
+
 /// Whether the row `line` names a panel in a window of its own, as `editor` stands.
 fn apart(line: &Line, editor: &Editor) -> bool {
     matches!(line.row, Row::Panel(panel) if editor.layout.window(panel).is_some())
@@ -286,10 +311,12 @@ fn table_combination(keys: &str) -> Option<Combination> {
     Some((key, mods))
 }
 
-/// The row of the bar that keeps `combination`, if one does: a row the session does not play
-/// whose keys held with Command write it, which the bar holds by itself, or which a field of text
-/// edits with ([`FIELD_KEYS`]). A shortcut of the session is never given it: the system would play
-/// that row, or the field, and never the shortcut.
+/// The row of the menus that keeps `combination`, if one does: a row the session does not play
+/// whose keys write it: held with Command, the bar holds them by itself, or a field of text edits
+/// with them ([`FIELD_KEYS`]); without, they are the keys a row the engine cannot play yet keeps
+/// for itself (R pivots, S scales, M snaps), which no other action ever plays. A shortcut of the
+/// session is never given it: the system would play that row, or the field, and never the
+/// shortcut; or the key would play another thing than its row says.
 pub(crate) fn kept_by_bar(combination: Combination) -> Option<&'static Line> {
     static KEPT: std::sync::OnceLock<Vec<(Combination, &'static Line)>> =
         std::sync::OnceLock::new();
@@ -302,10 +329,7 @@ pub(crate) fn kept_by_bar(combination: Combination) -> Option<&'static Line> {
                 _ => std::slice::from_ref(line),
             })
             .filter(|line| !session_plays(line))
-            .filter_map(|line| {
-                let combination = table_combination(line.keys)?;
-                combination.1.command.then_some((combination, line))
-            })
+            .filter_map(|line| Some((table_combination(line.keys)?, line)))
             .collect()
     });
     kept.iter()
@@ -362,6 +386,7 @@ pub(crate) struct MenuState<'a> {
 #[derive(Default)]
 struct Kept {
     ticks: Vec<Tick>,
+    live: Vec<Live>,
     played: Vec<Played>,
     fixed: Vec<Fixed>,
     recent: Option<RecentMenu>,
@@ -435,21 +460,28 @@ fn item_of(
             });
             return Ok(Box::new(hung));
         }
-        _ => match line.row.ticked(editor) {
-            Some(on) => {
-                let check = CheckMenuItem::with_id(id, words, true, on, fixed);
-                let shown = Shown {
-                    tick: Some(on),
-                    apart: apart(line, editor),
-                };
-                kept.ticks.push((line, check.clone(), shown));
-                (Box::new(check.clone()), RowItem::Check(check))
+        _ => {
+            let enabled = has_work(line, editor);
+            let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row.ticked(editor) {
+                Some(on) => {
+                    let check = CheckMenuItem::with_id(id, words, enabled, on, fixed);
+                    let shown = Shown {
+                        tick: Some(on),
+                        apart: apart(line, editor),
+                    };
+                    kept.ticks.push((line, check.clone(), shown));
+                    (Box::new(check.clone()), RowItem::Check(check))
+                }
+                None => {
+                    let plain = MenuItem::with_id(id, words, enabled, fixed);
+                    (Box::new(plain.clone()), RowItem::Plain(plain))
+                }
+            };
+            if matches!(line.row, Row::Act(_)) {
+                kept.live.push((line, keyed.clone(), enabled));
             }
-            None => {
-                let plain = MenuItem::with_id(id, words, true, fixed);
-                (Box::new(plain.clone()), RowItem::Plain(plain))
-            }
-        },
+            (item, keyed)
+        }
     };
     kept.keys_of((line, keyed), fixed, state.shortcuts)?;
     Ok(item)
@@ -474,6 +506,7 @@ impl SystemMenu {
             _bar: bar,
             language: state.language,
             ticks: kept.ticks,
+            live: kept.live,
             played: kept.played,
             fixed: kept.fixed,
             holding: true,
@@ -518,11 +551,17 @@ impl SystemMenu {
         }
     }
 
-    /// Ticks the rows as `editor` stands, words anew the row of a panel that went into a window
-    /// of its own or came back, gives the rows the session plays the keys of `shortcuts` once
-    /// they changed, and lists again in File › Recent documents the documents `recent` once they
+    /// Ticks the rows as `editor` stands, greys the rows whose action has nothing to do and makes
+    /// active again those that have, words anew the row of a panel that went into a window of its
+    /// own or came back, gives the rows the session plays the keys of `shortcuts` once they
+    /// changed, and lists again in File › Recent documents the documents `recent` once they
     /// changed: only the rows that show otherwise are written, none asked to the system.
     pub(crate) fn follow(&mut self, editor: &Editor, shortcuts: &Shortcuts, recent: &[usize]) {
+        for (line, item, shown) in &mut self.live {
+            if let Some(on) = enabled_to_write(shown, has_work(line, editor)) {
+                item.enable(on);
+            }
+        }
         if self.shortcuts != shortcuts.version() {
             self.write_played(shortcuts);
         }
@@ -560,6 +599,15 @@ impl SystemMenu {
     }
 }
 
+/// Whether a row shown active (`shown`) is to be written so that it shows `now`: the state to
+/// write, then shown; none when it shows it already.
+fn enabled_to_write(shown: &mut bool, now: bool) -> Option<bool> {
+    (*shown != now).then(|| {
+        *shown = now;
+        now
+    })
+}
+
 /// Forgets the tick shown of each of `ticks` (its row, what it shows) that is the row `clicked`.
 fn forget_clicked<'s>(ticks: impl Iterator<Item = (Row, &'s mut Shown)>, clicked: Row) {
     for (row, shown) in ticks {
@@ -577,7 +625,9 @@ mod tests {
 
     /// Each menu as the editor of the style lists it with the scene in front, in French: a rule
     /// is `—`, a heading starts with `#`, a row that hangs is indented under its parent, a
-    /// greyed row ends with `(grey)`, and the keys follow in brackets.
+    /// greyed row ends with `(grey)`, and the keys follow in brackets, as the editor of the style
+    /// writes them; those of a row that plays an action are its keys by default, place by place
+    /// (removing has two: ⌫, the key every keyboard has, then ⌦; the box made has N, the preview's).
     const WEB: [&[&str]; MENU_COUNT] = [
         &[
             "À propos de Trillion3D",
@@ -633,7 +683,7 @@ mod tests {
             "Poser au sol (grey) [End]",
             "Placer à la caméra (grey)",
             "Verrouiller le déplacement (grey)",
-            "Supprimer [Delete]",
+            "Supprimer [Backspace / Delete]",
             "—",
             "Tout sélectionner (grey) [Meta+KeyA]",
             "Sélectionner les enfants (grey) [Ctrl+Alt+KeyD]",
@@ -646,7 +696,7 @@ mod tests {
         ],
         &[
             "# Formes",
-            "Cube",
+            "Cube [KeyN]",
             "Sphère (grey)",
             "Cylindre (grey)",
             "Cône (grey)",
@@ -688,12 +738,12 @@ mod tests {
             "☐ Problèmes",
             "☐ Historique d’annulation",
             "—",
-            "Cadrer la sélection (grey) [KeyF]",
+            "Cadrer la sélection [KeyF]",
             "○ Suivre la sélection (grey) [Shift+KeyF]",
             "Piloter l’acteur (grey) [Shift+Meta+KeyP]",
             "○ Projection (grey) [KeyO]",
             "Isoler la sélection (grey) [Slash]",
-            "Masquer la sélection (grey) [KeyH]",
+            "Masquer la sélection [KeyH]",
             "Tout afficher (grey) [Alt+KeyH]",
             "Sélectionner [KeyV]",
             "Déplacer [KeyG]",
@@ -778,6 +828,46 @@ mod tests {
         "Aide",
     ];
 
+    /// The keys of `combination` as the editor of the style writes them (`Shift+Meta+KeyZ`).
+    fn signature((key, mods): Combination) -> String {
+        use crate::widgets::Key;
+        let mut out = String::new();
+        for (held, word) in [
+            (mods.shift, "Shift+"),
+            (mods.alt, "Alt+"),
+            (mods.command, "Meta+"),
+        ] {
+            if held {
+                out.push_str(word);
+            }
+        }
+        match key {
+            Key::Letter(',') => out.push_str("Comma"),
+            Key::Letter(digit) if digit.is_ascii_digit() => out.push_str(&format!("Digit{digit}")),
+            Key::Letter(letter) => out.push_str(&format!("Key{}", letter.to_ascii_uppercase())),
+            Key::Space => out.push_str("Space"),
+            named => match command::named_key(named) {
+                Some(name) => out.push_str(&format!("{name:?}")),
+                None => panic!("{named:?} has no name on the keyboard"),
+            },
+        }
+        out
+    }
+
+    /// The keys a row shows: those the table writes beside it, or, for a row that plays an action
+    /// of the shortcuts of the session, its keys by default, place by place.
+    fn shown_keys(line: &Line) -> String {
+        match line.row {
+            Row::Act(action) if command::plays(action) => command::defaults(action)
+                .into_iter()
+                .flatten()
+                .map(signature)
+                .collect::<Vec<_>>()
+                .join(" / "),
+            _ => line.keys.to_owned(),
+        }
+    }
+
     /// How the test writes `line`, `indent` before it.
     fn written(line: &Line, indent: &str, out: &mut Vec<String>) {
         let words = line.text(Language::French);
@@ -796,8 +886,9 @@ mod tests {
             }
             _ => format!("{indent}{words}"),
         };
-        if !line.keys.is_empty() {
-            text.push_str(&format!(" [{}]", line.keys));
+        let keys = shown_keys(line);
+        if !keys.is_empty() {
+            text.push_str(&format!(" [{keys}]"));
         }
         out.push(text);
         if let Row::Sub(lines) = line.row {
@@ -817,6 +908,153 @@ mod tests {
             }
             assert_eq!(out, WEB[menu], "menu {}", TITLES[menu]);
         }
+    }
+
+    /// The press of the keys `signature` writes (`Shift+Meta+KeyZ`), as the window hears it: what
+    /// the key types, its place on the keyboard, the keys held.
+    fn press_of(
+        signature: &str,
+    ) -> (
+        winit::keyboard::Key,
+        winit::keyboard::PhysicalKey,
+        winit::keyboard::ModifiersState,
+    ) {
+        use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+        const LETTERS: [KeyCode; 26] = [
+            KeyCode::KeyA,
+            KeyCode::KeyB,
+            KeyCode::KeyC,
+            KeyCode::KeyD,
+            KeyCode::KeyE,
+            KeyCode::KeyF,
+            KeyCode::KeyG,
+            KeyCode::KeyH,
+            KeyCode::KeyI,
+            KeyCode::KeyJ,
+            KeyCode::KeyK,
+            KeyCode::KeyL,
+            KeyCode::KeyM,
+            KeyCode::KeyN,
+            KeyCode::KeyO,
+            KeyCode::KeyP,
+            KeyCode::KeyQ,
+            KeyCode::KeyR,
+            KeyCode::KeyS,
+            KeyCode::KeyT,
+            KeyCode::KeyU,
+            KeyCode::KeyV,
+            KeyCode::KeyW,
+            KeyCode::KeyX,
+            KeyCode::KeyY,
+            KeyCode::KeyZ,
+        ];
+        const DIGITS: [KeyCode; 10] = [
+            KeyCode::Digit0,
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+        ];
+        let mut parts = signature.split('+');
+        let Some(key) = parts.next_back() else {
+            panic!("no key in {signature}");
+        };
+        let mut held = ModifiersState::empty();
+        for part in parts {
+            held |= match part {
+                "Shift" => ModifiersState::SHIFT,
+                "Meta" => ModifiersState::SUPER,
+                "Alt" => ModifiersState::ALT,
+                "Ctrl" => ModifiersState::CONTROL,
+                other => panic!("{other} held in {signature}"),
+            };
+        }
+        let typed = |sign: char| {
+            let sign = if held.shift_key() {
+                sign.to_ascii_uppercase()
+            } else {
+                sign
+            };
+            Key::Character(sign.to_string().as_str().into())
+        };
+        let named = |name, code| (Key::Named(name), PhysicalKey::Code(code), held);
+        match key {
+            "Escape" => named(NamedKey::Escape, KeyCode::Escape),
+            "Delete" => named(NamedKey::Delete, KeyCode::Delete),
+            "Backspace" => named(NamedKey::Backspace, KeyCode::Backspace),
+            "End" => named(NamedKey::End, KeyCode::End),
+            "Enter" => named(NamedKey::Enter, KeyCode::Enter),
+            "F11" => named(NamedKey::F11, KeyCode::F11),
+            "Space" => named(NamedKey::Space, KeyCode::Space),
+            "Comma" => (typed(','), PhysicalKey::Code(KeyCode::Comma), held),
+            "Slash" => (typed('/'), PhysicalKey::Code(KeyCode::Slash), held),
+            _ => {
+                let (codes, sign, base) = match (key.strip_prefix("Key"), key.strip_prefix("Digit"))
+                {
+                    (Some(letter), _) => (&LETTERS[..], letter, b'A'),
+                    (_, Some(digit)) => (&DIGITS[..], digit, b'0'),
+                    _ => panic!("{key} is no key the test presses"),
+                };
+                let &[sign] = sign.as_bytes() else {
+                    panic!("{key}");
+                };
+                let code = codes[usize::from(sign - base)];
+                (
+                    typed(char::from(sign).to_ascii_lowercase()),
+                    PhysicalKey::Code(code),
+                    held,
+                )
+            }
+        }
+    }
+
+    /// Every key a row shows is the one that plays it: those of a row that plays an action, read
+    /// from the shortcuts of the session (never written beside the row), play that action; those a
+    /// row the engine cannot play yet keeps play nothing, and a shortcut of the session is never
+    /// given them.
+    #[test]
+    fn every_key_a_row_shows_plays_that_row_and_those_a_row_keeps_play_nothing() {
+        let shortcuts = Shortcuts::new();
+        let mut checked = (0, 0);
+        for (_, lines) in &MENUS {
+            for line in *lines {
+                let hung: &[Line] = match line.row {
+                    Row::Sub(lines) => lines,
+                    _ => std::slice::from_ref(line),
+                };
+                for one in hung {
+                    let words = one.text(Language::French);
+                    let played = match one.row {
+                        Row::Act(action) if command::plays(action) => Some(action),
+                        _ => None,
+                    };
+                    if played.is_some() {
+                        assert!(one.keys.is_empty(), "{words}: its keys written twice");
+                    }
+                    let keys = shown_keys(one);
+                    for signature in keys.split(" / ").filter(|keys| !keys.is_empty()) {
+                        let (key, place, held) = press_of(signature);
+                        let plays = shortcuts.action_of(&key, place, held);
+                        assert_eq!(plays, played, "{words}: {signature}");
+                        match played {
+                            Some(_) => checked.0 += 1,
+                            None => checked.1 += 1,
+                        }
+                        let Some(combination) = table_combination(signature) else {
+                            continue;
+                        };
+                        let kept = kept_by_bar(combination).is_some();
+                        assert_eq!(kept, played.is_none(), "{words}: {signature} kept");
+                    }
+                }
+            }
+        }
+        assert!(checked.0 > 10 && checked.1 > 30, "{checked:?}");
     }
 
     #[test]
@@ -1096,6 +1334,60 @@ mod tests {
         let inked =
             (0..side).any(|y| (0..side).any(|x| pixel(x, y) == [red, green, blue, u8::MAX]));
         assert!(inked, "the glyph in its tint, red first");
+    }
+
+    /// A row that plays an action is greyed while it has nothing to do (nothing to undo or redo,
+    /// nothing chosen, the scene not in front) and active again once it has, written only when
+    /// that changes; Window › Frame and Hide the selection play their commands with something
+    /// chosen; a row of a panel is always active.
+    #[test]
+    fn a_row_that_plays_is_greyed_while_its_action_has_nothing_to_do() {
+        use crate::command::Action;
+        let row = |action| {
+            MENUS
+                .iter()
+                .flat_map(|(_, lines)| lines.iter())
+                .find(|line| line.row == Row::Act(action))
+                .copied()
+                .unwrap_or_else(|| panic!("a row plays {action:?}"))
+        };
+        let (undo, frame, hide) = (
+            row(Action::Undo),
+            row(Action::FrameChosen),
+            row(Action::HideChosen),
+        );
+        let mut editor = Editor::new(crate::history::DEPTH);
+        let mut shown = has_work(&undo, &editor);
+        assert!(!shown, "nothing to undo");
+        for _ in 0..10 {
+            assert_eq!(enabled_to_write(&mut shown, has_work(&undo, &editor)), None);
+        }
+        let entity = t3dd_ecs::EntityHandle::DANGLING;
+        editor
+            .history
+            .record(crate::history::Edit::Shown(entity, false));
+        assert_eq!(
+            enabled_to_write(&mut shown, has_work(&undo, &editor)),
+            Some(true)
+        );
+        editor.history.set_in_front(false);
+        assert_eq!(
+            enabled_to_write(&mut shown, has_work(&undo, &editor)),
+            Some(false)
+        );
+        editor.history.set_in_front(true);
+        assert!(
+            !has_work(&frame, &editor) && !has_work(&hide, &editor),
+            "none chosen"
+        );
+        editor.chosen = Some(entity);
+        assert!(has_work(&frame, &editor) && has_work(&hide, &editor));
+        let panel = Line {
+            row: Row::Panel(crate::session::PanelId::Log),
+            ..undo
+        };
+        editor.history.set_in_front(false);
+        assert!(has_work(&panel, &editor));
     }
 
     /// A row that ticks is written only when the editor stands otherwise than it shows, never at
