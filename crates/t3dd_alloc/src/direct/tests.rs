@@ -245,23 +245,32 @@ fn a_value_aligned_past_the_page_stays_on_the_heap() -> Outcome {
     Ok(())
 }
 
+/// A value aligned on 16 bytes on every target, as a vector of four `f32` is.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, PartialEq, Debug, bytemuck::Zeroable, bytemuck::Pod)]
+struct Aligned16([u64; 2]);
+
 #[test]
 fn a_value_aligned_on_16_bytes_has_its_view_in_a_mapping() -> Outcome {
     let account = declare_account("test.direct.aligned_16")?;
-    assert!(align_of::<u128>() >= 16);
+    let last = Aligned16([u64::MAX, 7]);
     for huge_pages in [HugePages::Off, HugePages::On] {
-        let mut buffer = DirectBuffer::<u128>::with_policy(
+        let mut buffer = DirectBuffer::<Aligned16>::with_policy(
             account,
             1 << 16,
             &policy(DirectMinBytes::Bytes(0), huge_pages, false),
         )?;
         assert!(buffer.is_direct(), "{huge_pages:?}");
         assert_eq!(buffer.as_slice().len(), 1 << 16, "{huge_pages:?}");
-        assert_eq!(buffer.as_slice().as_ptr().addr() % align_of::<u128>(), 0);
+        assert_eq!(
+            buffer.as_slice().as_ptr().addr() % align_of::<Aligned16>(),
+            0,
+            "{huge_pages:?}"
+        );
         if let Some(value) = buffer.as_mut_slice().last_mut() {
-            *value = u128::MAX;
+            *value = last;
         }
-        assert_eq!(buffer.as_slice().last(), Some(&u128::MAX));
+        assert_eq!(buffer.as_slice().last(), Some(&last));
     }
     Ok(())
 }
