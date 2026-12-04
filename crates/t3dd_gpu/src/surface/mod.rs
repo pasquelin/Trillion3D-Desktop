@@ -286,7 +286,9 @@ impl GpuDevice {
     ///
     /// `gpu.table_full` naming `gpu.surface.max` when every record of the table is taken;
     /// `gpu.surface.copy_unsupported` when no path is left, naming the paths tried; what the
-    /// realization refused (`gpu.invalid_description`, `gpu.path_blocked`, …). Nothing made.
+    /// realization refused (`gpu.invalid_description`, `gpu.path_blocked`, …; under a native
+    /// backend, `gpu.pool_exhausted` naming `present_reserves`: the reserves of presentation of
+    /// the main queue at their bound, nothing made). Nothing made.
     ///
     /// # The surface owns its window
     ///

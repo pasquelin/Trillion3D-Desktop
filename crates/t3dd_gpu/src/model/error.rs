@@ -510,9 +510,12 @@ pub enum GpuError {
     ReadbackAbandoned,
     /// `gpu.kept_tape_writes_readback`: a tape that writes a case of reading back, never kept.
     KeptTapeWritesReadback,
-    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped.
+    /// `gpu.pool_exhausted`: a reservoir the image needs is empty; the image is skipped; or, at
+    /// `create_surface`, the reserves of presentation at their bound (`present_reserves`),
+    /// nothing made.
     PoolExhausted {
-        /// The reservoir: `image_case`, the cases where an image deposits its batches.
+        /// The reservoir: `image_case`, the cases where an image deposits its batches;
+        /// `present_reserves`, the reserves of presentation of the main queue.
         reservoir: &'static str,
         /// Its places.
         size: u32,
