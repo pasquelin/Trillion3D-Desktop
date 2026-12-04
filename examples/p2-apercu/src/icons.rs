@@ -1,5 +1,6 @@
 //! The icons of the window: the glyphs of the set the web editor draws with, Material Design Icons
-//! (their outlines in [`glyphs`], on a square of 24 units, in outline as the chart asks:
+//! (their outlines in [`glyphs`], on a square of 24 units: each glyph as the set draws it, in
+//! strokes or filled, the strokes the chart prefers where the set has them:
 //! `docs/references/trillion3d-interface.md`, §2.9). Each outline is read ([`outline`]), scaled to
 //! the size asked and filled by its coverage, smoothed, in the color asked.
 //!
@@ -369,8 +370,10 @@ impl Icon {
     ];
 }
 
-/// The outline of `icon`: the path data of its glyph, on the square of 24. Each is the glyph the
-/// web editor draws for the same thing, named in [`glyphs`].
+/// The outline of `icon`: the path data of its glyph, on the square of 24, named in [`glyphs`].
+/// Each is the glyph the web editor draws for the element the icon's documentation names; where an
+/// icon also serves another element, the web may draw that one with another glyph, which a later
+/// task gives its own icon.
 const fn outline_of(icon: Icon) -> &'static str {
     match icon {
         Icon::Plus => glyphs::PLUS,
