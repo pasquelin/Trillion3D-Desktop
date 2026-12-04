@@ -2236,23 +2236,15 @@ pub(crate) fn library_searched(session: &Session, place: LibraryPlace) -> &str {
     }
 }
 
-/// Paints the library at `rect` (§7.4): in its head, its title, the search of the templates, the
-/// button that closes; under it, the library itself ([`library_browser`]).
+/// Paints the library at `rect` (§7.4): in its head, its title, the bar of its collection (its
+/// search of the templates alone), the button that closes; under it, the library itself
+/// ([`library_browser`]).
 pub(crate) fn library(paint: &mut Paint<'_>, rect: Rect, session: &Session) {
     let (head, body, (x, right)) =
         band_card(paint, rect, (PanelId::Library, Label::PanelLibrary), None);
-    let control = paint.p(theme::CONTROL);
     let inset = paint.p(theme::INSET);
-    let y = head.y + (head.height - control) / 2;
-    // The width of the search of a bar in a line of title, shrinking to its least, as the bar of a
-    // collection lays it.
-    let (wide, least) = paint.inputs.look.header_search;
-    let search = wide.min(right - x);
-    if let Some(place) = crate::ui::search_of(PanelId::Library)
-        && search >= least
-    {
-        paint.search(Rect::new(x, y, search, control), place);
-    }
+    let bar = Rect::new(x, head.y, (right - x).max(0), head.height);
+    draw_bar(paint, bar, BAR_LIBRARY, false);
     let area = Rect::new(body.x, body.y, body.width, body.height - inset);
     let place = LibraryPlace::Band;
     library_browser(paint, area, (place, library_searched(session, place)));
@@ -4023,20 +4015,31 @@ fn files_as_tiles(
 }
 
 /// The places of the bars of the collections in [`crate::ui::Inputs::bars`]: the content
-/// browser's, in its line of title; the tree of the scene's, on a line of its own.
+/// browser's, in its line of title; the tree of the scene's, on a line of its own; the library's,
+/// in its line of title.
 pub(crate) const BAR_FILES: u8 = 0;
 pub(crate) const BAR_SCENE: u8 = 1;
+pub(crate) const BAR_LIBRARY: u8 = 2;
 /// The count of the bars of the collections.
-pub(crate) const BARS: usize = 2;
+pub(crate) const BARS: usize = 3;
+
+/// The panel whose search the bar of place `place` holds.
+pub(crate) fn bar_panel(place: u8) -> PanelId {
+    match place {
+        BAR_SCENE => PanelId::SceneTree,
+        BAR_LIBRARY => PanelId::Library,
+        _ => PanelId::Files,
+    }
+}
 
 /// What the search of the bar of place `place` finds, as its bubble says it under its name: in
 /// the whole project for the content browser, the entities and what holds them for the tree of
-/// the scene.
+/// the scene, the templates for the library.
 pub(crate) fn search_help(place: u8) -> Label {
-    if place == BAR_SCENE {
-        Label::SceneSearchHelp
-    } else {
-        Label::FilesSearchHelp
+    match place {
+        BAR_SCENE => Label::SceneSearchHelp,
+        BAR_LIBRARY => Label::LibrarySearchHelp,
+        _ => Label::FilesSearchHelp,
     }
 }
 
@@ -4092,6 +4095,21 @@ impl BarSetup {
             tick,
             disabled: true,
         });
+        // The library: its search alone, in its line of title, as the web's.
+        if place == BAR_LIBRARY {
+            return Self {
+                lay: BarLay::Header,
+                words,
+                orders: [""; LIST_CHOICES_MOST],
+                count: 0,
+                order: 0,
+                display: false,
+                grid: false,
+                tile,
+                tools,
+                tool_count: 0,
+            };
+        }
         if place == BAR_SCENE {
             let (orders, count, order) =
                 kept_choices(LIST_SCENE_ORDER, language, &inputs.list_chosen);
@@ -5422,9 +5440,6 @@ mod tests {
             Ok(opened) => opened,
             Err(error) => panic!("the registry: {error}"),
         };
-        let Some(place) = crate::ui::search_of(PanelId::Library) else {
-            panic!("the library has a search");
-        };
         let mut search_at = |width: i64| {
             let mut ui = crate::ui::Ui::new();
             let mut paint = Paint {
@@ -5436,7 +5451,20 @@ mod tests {
                 inputs: &mut inputs,
             };
             library(&mut paint, Rect::new(0, 100, width, 480), &session);
-            ui.rect_of(Hit::Search(place)).map(|rect| rect.width)
+            let bar = ui.rect_of(Hit::Bar(BAR_LIBRARY))?.control();
+            let setup = BarSetup::of(BAR_LIBRARY, &inputs, false, Language::French);
+            let view = setup.view();
+            assert!(view.orders.is_empty() && view.tools.is_empty() && !view.display);
+            let part = |part| {
+                crate::widgets::BrowserBar::part_rect(
+                    (&text, &inputs.look),
+                    (bar, setup.lay),
+                    &view,
+                    part,
+                )
+            };
+            assert_eq!(part(crate::widgets::BarPart::Order), None, "no order");
+            part(crate::widgets::BarPart::Search).map(|rect| rect.w)
         };
         assert_eq!(search_at(1800), Some(wide), "wide in a wide band");
         let narrow = search_at(least + 200);
@@ -5444,7 +5472,6 @@ mod tests {
             narrow.is_some_and(|width| width >= least && width < wide),
             "shrunk to the room: {narrow:?}"
         );
-        assert_eq!(search_at(least), None, "under its least, none");
     }
 
     #[test]

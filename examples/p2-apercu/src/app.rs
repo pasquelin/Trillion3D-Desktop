@@ -3120,11 +3120,7 @@ impl Running {
     /// for the content browser, the order by its command, the view and the side of the tiles
     /// kept by the browser; for the tree of the scene, the order kept by its list.
     fn take_bar(&mut self, place: u8, intent: widgets::BarIntent) {
-        let searched = if place == panels::BAR_SCENE {
-            PanelId::SceneTree
-        } else {
-            PanelId::Files
-        };
+        let searched = panels::bar_panel(place);
         match intent {
             widgets::BarIntent::Searched => {
                 let words = self
@@ -10918,6 +10914,8 @@ mod tests {
         assert_eq!(scene.explains, Label::SceneSearchHelp.text(language));
         let files = search_tip(panels::BAR_FILES, language);
         assert_eq!(files.explains, Label::FilesSearchHelp.text(language));
+        let library = search_tip(panels::BAR_LIBRARY, language);
+        assert_eq!(library.explains, Label::LibrarySearchHelp.text(language));
     }
 
     #[test]
