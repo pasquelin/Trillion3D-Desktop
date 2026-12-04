@@ -12,6 +12,8 @@ fn the_table_takes_every_tag_then_refuses_with_its_code() {
     assert!(first.is_ok(), "{first:?}");
     let mut declared = 1;
     let refused = loop {
+        // The table keeps every name it is given for the life of the process: so does this
+        // one, made at run time, whose leak is its true lifetime.
         let name: &'static str = Box::leak(format!("test.full.{declared}").into_boxed_str());
         match declare_account(name) {
             Ok(_) => declared += 1,

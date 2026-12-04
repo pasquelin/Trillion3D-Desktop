@@ -308,6 +308,20 @@ mod tests {
     /// The names several threads declare at once, each one by every thread.
     const RACED_NAMES: usize = 64;
 
+    /// The text the raced names are cut from, one character after the dot a name: name `at`
+    /// is its prefix that ends on the `at`-th of them.
+    const RACED_TEXT: &str =
+        "test.account.raced.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+
+    /// The raced names: prefixes of `RACED_TEXT`, which lives as long as the process, as a
+    /// declared name must; nothing is leaked.
+    fn raced_names() -> Vec<&'static str> {
+        let common = RACED_TEXT.len() - RACED_NAMES;
+        (1..=RACED_NAMES)
+            .filter_map(|at| RACED_TEXT.get(..common + at))
+            .collect()
+    }
+
     /// The threads of a race: one a core, two at least, so that there is a race.
     fn racing_threads() -> usize {
         std::thread::available_parallelism().map_or(2, |n| n.get().max(2))
@@ -315,9 +329,8 @@ mod tests {
 
     #[test]
     fn threads_that_declare_at_once_share_one_tag_per_name() -> Result<(), AccountsFull> {
-        let names: Vec<&'static str> = (0..RACED_NAMES)
-            .map(|at| &*Box::leak(format!("test.account.raced.{at}").into_boxed_str()))
-            .collect();
+        let names = raced_names();
+        assert_eq!(names.len(), RACED_NAMES);
         let threads = racing_threads();
         let barrier = std::sync::Barrier::new(threads);
         let seen: Vec<Vec<super::MemoryAccount>> = std::thread::scope(|scope| {
