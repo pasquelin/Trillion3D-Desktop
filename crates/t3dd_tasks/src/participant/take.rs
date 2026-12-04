@@ -34,9 +34,11 @@ const XORSHIFT: (u32, u32, u32) = (13, 7, 17);
 /// starts at 0 (where xorshift stays): the fractional part of the golden ratio, in 64 bits.
 const SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// Fixed (structure): the rule of the tail never takes the last task of a queue (amendment 5
-/// point 8, amendment 10 point 2): a queue gives one to a slow helper only when it holds two
-/// at least.
+/// Fixed (structure): the rule of the tail leaves the last task of a queue to the fast family
+/// (§3.23, an approached rule): a queue, or the global shelf, gives one to a slow helper only
+/// when a read of its length finds two at least. The length is read, then the task taken, in
+/// two steps: a race between them can still give the last task to a slow helper, never a
+/// wrong result (a task is taken once).
 const TAIL_LEAST: usize = 2;
 
 /// What a participant needs to search: its place, what it is, its generator.
