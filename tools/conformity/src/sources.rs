@@ -114,7 +114,6 @@ pub fn changed(present: &[FileFingerprint]) -> Vec<String> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     use conformity_check::{Section, Settings, check_and_fingerprint};
 
@@ -189,9 +188,7 @@ mod tests {
             copy(&format!("{PACKAGE}{path}"))?;
         }
         copy(".gitignore")?;
-        let made = Command::new("git")
-            .arg("-C")
-            .arg(&scratch.0)
+        let made = conformity_check::git_command(&scratch.0)
             .env(
                 "GIT_CONFIG_GLOBAL",
                 scratch.0.join(".git-absent-configuration"),

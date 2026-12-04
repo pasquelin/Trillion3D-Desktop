@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A folder that lasts as long as the value, under the temporary folder of the system.
 pub struct Scratch(pub PathBuf);
@@ -36,9 +35,7 @@ pub fn write(path: &Path, content: &str) -> Result<(), String> {
 /// Runs git in `root`, with none of the configuration or hooks of whoever runs the test.
 pub fn git(root: &Path, arguments: &[&str]) -> Result<(), String> {
     let absent = root.join(".git-absent-configuration");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = conformity_check::git_command(root)
         .env("GIT_CONFIG_GLOBAL", &absent)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])

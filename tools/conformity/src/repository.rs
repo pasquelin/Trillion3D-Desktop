@@ -180,11 +180,45 @@ pub fn root_of(start: &Path) -> Result<PathBuf, CheckError> {
     Ok(PathBuf::from(top.trim_end_matches(['\n', '\r'])))
 }
 
+/// Variables through which a caller, such as a git hook or the command of a rebase, can point
+/// git at another repository than the one of the folder it is given, or at another index: the
+/// variables local to a repository that `git rev-parse --local-env-vars` prints (git 2.54),
+/// which git itself clears when it moves to another one. The same list as the benches' (this
+/// package depends on no crate of the repository).
+const GIT_REDIRECTING_VARIABLES: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// A git command that acts on the repository of `folder` and on no other: none of the
+/// variables that would point it elsewhere, and no optional lock (it never takes `index.lock`
+/// nor rewrites the index, so another session's `git add` there is not disturbed). The one way
+/// this package, its binary and its tests run git.
+pub fn git_command(folder: &Path) -> Command {
+    let mut command = Command::new("git");
+    for variable in GIT_REDIRECTING_VARIABLES {
+        command.env_remove(variable);
+    }
+    command.arg("--no-optional-locks").arg("-C").arg(folder);
+    command
+}
+
 /// What `git <arguments>` writes, run in `folder`.
 fn git(folder: &Path, arguments: &[&str]) -> Result<String, CheckError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(folder)
+    let output = git_command(folder)
         .args(arguments)
         .output()
         .map_err(|error| CheckError::new(format!("cannot run git: {error}")))?;
