@@ -666,11 +666,7 @@ impl Host {
     /// (`gpu.surface.window_unavailable`): under AppKit its weak reference no longer loads, under
     /// UIKit the layer has no parent layer any more.
     fn fit(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        let fitted = self.fit_now(layer, width);
-        CATransaction::commit();
-        fitted
+        in_transaction(|| self.fit_now(layer, width))
     }
 
     /// [`Host::fit`], inside its transaction.
@@ -695,6 +691,32 @@ impl Host {
             layer.setContentsScale(f64::from(width) / bounds.size.width);
         }
         Ok(())
+    }
+}
+
+/// Runs `writes`, the writes of properties of a layer, in an explicit transaction of Core
+/// Animation without actions, closed before the return on every path, refusal and panic included
+/// (§3.20): what they set reaches the compositor from whatever thread calls, the thread of
+/// presentation included, which has no run loop to commit a transaction made on its own. On the
+/// main thread, the transaction nests in the implicit one of the turn if there is one, and is sent
+/// at its commit otherwise. Never `flush`: an explicit transaction in no other is sent at its
+/// commit. Every write of a property of a layer off the main thread goes through here: a bare one
+/// would open an implicit transaction, in which the next would nest without being sent. Three
+/// messages of class, off the image.
+fn in_transaction<R>(writes: impl FnOnce() -> R) -> R {
+    CATransaction::begin();
+    let _closes = TransactionCommit;
+    CATransaction::setDisableActions(true);
+    writes()
+}
+
+/// The commit of the transaction [`in_transaction`] began, at the exit of its scope, unwinding
+/// included.
+struct TransactionCommit;
+
+impl Drop for TransactionCommit {
+    fn drop(&mut self) {
+        CATransaction::commit();
     }
 }
 
@@ -1318,17 +1340,26 @@ impl BridgeSurface {
     /// taken before belong to the chain before, and are refused at their presentation (the
     /// generation moves on). A change of the color space or of the range takes off the metadata of
     /// extended range set before (P112): none stays on a space it does not describe. A color space
-    /// the system does not make is refused, nothing changed (`gpu.path_blocked`). Off the image:
-    /// the color space is made here, in a pool of its own (P181).
+    /// the system does not make is refused, nothing changed (`gpu.path_blocked`). The settings and
+    /// the metadata taken off go in one transaction of Core Animation, closed before the return:
+    /// the compositor receives the new space and the absence of metadata together, from whatever
+    /// thread holds the surface (§3.20). Off the image: the color space is made here, in a pool of
+    /// its own (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
-        crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc))?;
+        let layer = &self.layer.0;
         // Metadata of extended range describe one space: none stays on another (P112).
-        if desc.color_space != self.desc.color_space
-            || desc.extended_range != self.desc.extended_range
-        {
-            self.layer.0.setEDRMetadata(None);
-        }
+        let clears = desc.color_space != self.desc.color_space
+            || desc.extended_range != self.desc.extended_range;
+        crate::autorelease::per_call(|| {
+            in_transaction(|| {
+                apply_desc(layer, desc)?;
+                if clears {
+                    layer.setEDRMetadata(None);
+                }
+                Ok(())
+            })
+        })?;
         self.desc = *desc;
         self.next_generation();
         Ok(())
@@ -1551,7 +1582,9 @@ impl BridgeSurface {
 
     /// Gives the layer `metadata` (F21 `set_hdr_metadata`, P112): only on a layer set to show
     /// content of extended range (`gpu.usage_mismatch` otherwise), where the system has the
-    /// metadata (`gpu.path_blocked` otherwise). Off the image: the metadata is made here.
+    /// metadata (`gpu.path_blocked` otherwise). Every refusal comes before any write; the metadata
+    /// are set in a transaction of Core Animation, closed before the return, from whatever thread
+    /// holds the surface (§3.20). Off the image: the metadata is made here.
     pub fn set_hdr_metadata(&mut self, metadata: &HdrMetadata) -> Result<(), BridgeError> {
         crate::autorelease::per_call(|| {
             if !self.desc.extended_range {
@@ -1589,7 +1622,7 @@ impl BridgeSurface {
                 }
                 HdrMetadata::Hlg => CAEDRMetadata::HLGMetadata(),
             };
-            self.layer.0.setEDRMetadata(Some(&made));
+            in_transaction(|| self.layer.0.setEDRMetadata(Some(&made)));
             Ok(())
         })
     }
