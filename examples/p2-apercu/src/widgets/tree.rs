@@ -35,6 +35,14 @@ use crate::text::{Cut, Style, Text};
 /// The columns a flat tree is drawn under, and where they lie.
 type HeadOfColumns<'a> = (&'a [Column<'a>], &'a Spans);
 
+/// What the rows are drawn with besides their source: the row renamed and its field, the head of
+/// columns, and who is told where each eye lies.
+type RowsDrawn<'f, 'c, 'e> = (
+    Option<(usize, &'f mut TextField)>,
+    Option<HeadOfColumns<'c>>,
+    Option<&'e mut dyn FnMut(Rect)>,
+);
+
 /// What a row shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TreeSpec<'a> {
@@ -262,6 +270,7 @@ impl TreeRow {
 
     /// Draws the row at `rect` showing `spec`, with the button of `action` at its end if given
     /// (always there, muted, raised under the pointer); its name is `rename` while it is renamed.
+    /// Where its parts lie, laid once for the drawing.
     pub(crate) fn draw_with(
         &self,
         canvas: &mut Canvas,
@@ -269,7 +278,7 @@ impl TreeRow {
         rect: Rect,
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
         rename: Option<&mut TextField>,
-    ) {
+    ) -> RowParts {
         let parts = Self::parts(look, rect, (spec, action));
         if spec.chosen {
             paint::chosen_line(canvas, look, rect);
@@ -364,6 +373,7 @@ impl TreeRow {
                 (false, false, None),
             );
         }
+        parts
     }
 }
 
@@ -497,21 +507,6 @@ impl ScrolledTree {
     /// Where the row `index` of a tree of `count` rows at `rect` lies.
     pub(crate) fn row_rect(&self, look: &Look, rect: Rect, (count, index): (usize, usize)) -> Rect {
         self.rows_of(look, rect, count).place(index)
-    }
-
-    /// Where the eyes of the rows of `branches` in view at `rect` lie: where a caller that greys
-    /// them ([`Self::grey_eyes`]) says why.
-    pub(crate) fn eyes<'a, B: Branches + ?Sized>(
-        &self,
-        look: &'a Look,
-        rect: Rect,
-        branches: &'a B,
-    ) -> impl Iterator<Item = Rect> + use<'a, B> {
-        let rows = self.rows(look, rect, branches);
-        rows.seen().filter_map(move |index| {
-            let spec = branches.row(index);
-            TreeRow::parts(look, rows.place(index), (&spec, branches.action(index))).eye
-        })
     }
 
     /// The row the keys walk from: the one chosen last (read by the tests).
@@ -715,7 +710,21 @@ impl ScrolledTree {
         branches: &B,
         renamed: Option<(usize, &mut TextField)>,
     ) {
-        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None));
+        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None, None));
+    }
+
+    /// [`Self::draw`], each eye of the rows drawn told to `eye` where it lies within `rect`, as
+    /// it is laid for the drawing: where a caller that greys them ([`Self::grey_eyes`]) says why.
+    pub(crate) fn draw_telling_eyes<B: Branches + ?Sized>(
+        &self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, branches): (Rect, &B),
+        renamed: Option<(usize, &mut TextField)>,
+        eye: &mut dyn FnMut(Rect),
+    ) {
+        let parts = (renamed, None, Some(eye));
+        self.draw_rows(canvas, (text, look), rect, branches, parts);
     }
 
     /// Draws the tree at `rect` showing `branches` flat under a head of `columns` laid at `spans`
@@ -735,19 +744,19 @@ impl ScrolledTree {
             (text, look),
             rect,
             branches,
-            (None, Some((columns, spans))),
+            (None, Some((columns, spans)), None),
         );
     }
 
     /// Draws the rows in view and the bar, with the field of the row renamed, under columns if
-    /// given.
+    /// given; each eye drawn told to `eyes`, if given, cut to `rect`.
     fn draw_rows<B: Branches + ?Sized>(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         rect: Rect,
         branches: &B,
-        (mut renamed, columns): (Option<(usize, &mut TextField)>, Option<HeadOfColumns<'_>>),
+        (mut renamed, columns, mut eyes): RowsDrawn<'_, '_, '_>,
     ) {
         let rows = self.rows(look, rect, branches);
         let before = paint::clip(canvas, rect);
@@ -763,7 +772,7 @@ impl ScrolledTree {
             let spec = branches.row(index);
             let line = rows.place(index);
             let action = branches.action(index);
-            match columns {
+            let parts = match columns {
                 None => state.draw_with(canvas, (text, look), line, (&spec, action), field),
                 Some((columns, spans)) => {
                     let row = (line, index, spec.chosen);
@@ -774,8 +783,13 @@ impl ScrolledTree {
                         chosen: false,
                         ..spec
                     };
-                    state.draw_with(canvas, (text, look), name, (&spec, action), field);
+                    state.draw_with(canvas, (text, look), name, (&spec, action), field)
                 }
+            };
+            if let Some(tell) = eyes.as_mut()
+                && let Some(eye) = parts.eye.and_then(|eye| eye.cut_to(rect))
+            {
+                tell(eye);
             }
         }
         canvas.restore(before);

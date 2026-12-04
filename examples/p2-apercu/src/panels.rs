@@ -2814,21 +2814,25 @@ pub(crate) fn tree(
         .renaming
         .and_then(|entity| rows.read().find(|(_, read)| *read == entity))
         .map(|(index, _)| (index, inputs.rename.field()));
-    // While a world is being made, the eyes show and hide nothing: greyed, their bubble says why.
+    // While a world is being made, the eyes show and hide nothing: greyed, their bubble says why,
+    // where each is drawn.
     let refused = session.editor.edits_refused();
     inputs.tree.grey_eyes(refused.is_some());
-    inputs.tree.draw(
-        paint.canvas,
-        (paint.text, &inputs.look),
-        list,
-        &branches,
-        renamed,
-    );
-    if let Some(why) = refused {
-        let look = paint.inputs.look;
-        for eye in paint.inputs.tree.eyes(&look, list, &branches) {
-            paint.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
+    let setup = (paint.text, &inputs.look);
+    match refused {
+        Some(why) => {
+            let ui = &mut *paint.ui;
+            let mut tell = |eye: crate::widgets::Rect| {
+                ui.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
+            };
+            let source = (list, &branches);
+            inputs
+                .tree
+                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell);
         }
+        None => inputs
+            .tree
+            .draw(paint.canvas, setup, list, &branches, renamed),
     }
     Ok(())
 }

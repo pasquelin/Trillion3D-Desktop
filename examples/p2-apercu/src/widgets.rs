@@ -265,6 +265,16 @@ impl Rect {
         )
     }
 
+    /// The part of it inside `bounds`, if it has one.
+    pub(crate) fn cut_to(self, bounds: Self) -> Option<Self> {
+        let (x, y) = (self.x.max(bounds.x), self.y.max(bounds.y));
+        let (right, bottom) = (
+            self.right().min(bounds.right()),
+            self.bottom().min(bounds.bottom()),
+        );
+        (right > x && bottom > y).then(|| Self::new(x, y, right - x, bottom - y))
+    }
+
     /// Moved the least to lie inside `bounds`: its start kept when it is larger than them.
     pub(crate) fn kept_within(self, bounds: Self) -> Self {
         Self {

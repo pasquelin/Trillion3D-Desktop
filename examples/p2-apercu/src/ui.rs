@@ -322,6 +322,11 @@ impl Ui {
         pressed.filter(|_| pressed == self.hovered)
     }
 
+    /// Notes `rect` as the piece `hit` of the layer.
+    pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
+        self.under.push((rect, hit));
+    }
+
     /// The layer is painted again: its pieces are noted again.
     pub(crate) fn begin_under(&mut self) {
         self.under.clear();
@@ -744,7 +749,7 @@ impl Paint<'_> {
 
     /// Notes `rect`, in the layer, as playing `hit`.
     pub(crate) fn note(&mut self, rect: Rect, hit: Hit) {
-        self.ui.under.push((rect, hit));
+        self.ui.note(rect, hit);
     }
 
     /// Notes `rect` as a control the engine has not yet.

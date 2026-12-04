@@ -3168,6 +3168,43 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+/// The eyes of the rows drawn are told where they lie as the rows are laid for the drawing, each
+/// row read once, and cut to the tree: a row half scrolled out gives only the part in view.
+#[test]
+fn the_eyes_told_are_those_drawn_each_row_read_once_and_cut_to_the_tree() {
+    let (look, text) = (Look::chart(1.0), text(1.0));
+    let rect = tree_rect(&look);
+    let forest = Forest::new(100);
+    let mut tree = ScrolledTree::default();
+    tree.scroll_to(look.control / 2);
+    let mut canvas = canvas(300, 400);
+    let mut eyes = Vec::new();
+    let mut tell = |eye: Rect| eyes.push(eye);
+    tree.draw_telling_eyes(
+        &mut canvas,
+        (&text, &look),
+        (rect, &forest),
+        None,
+        &mut tell,
+    );
+    let seen = tree.in_view(&look, rect, forest.count);
+    assert_eq!(forest.reads.get(), seen.len(), "each row read once");
+    assert_eq!(eyes.len(), seen.len(), "an eye a row seen");
+    let inside = |eye: &Rect| {
+        eye.x >= rect.x
+            && eye.y >= rect.y
+            && eye.right() <= rect.right()
+            && eye.bottom() <= rect.bottom()
+    };
+    assert!(eyes.iter().all(inside), "{eyes:?} within {rect:?}");
+    assert!(eyes.iter().all(|eye| eye.w > 0 && eye.h > 0));
+    let side = look.control_inline;
+    assert!(
+        eyes.first().is_some_and(|eye| eye.h < side),
+        "the first, cut"
+    );
+}
+
 #[test]
 fn a_tree_goes_where_a_command_asks_and_says_where_its_rows_lie() {
     let look = Look::chart(1.0);
