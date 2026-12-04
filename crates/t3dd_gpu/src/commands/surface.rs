@@ -9,6 +9,7 @@ use t3dd_command::CommandError;
 use crate::backend::surface::PresentMode;
 use crate::commands::read::gpu_refusal;
 use crate::device::GpuDevice;
+use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::model::handles::TextureId;
 use crate::surface::table::SurfaceSnapshot;
@@ -37,7 +38,8 @@ fn surface_named(text: &str) -> Option<RawHandle> {
 /// # Errors
 ///
 /// `command.invalid_arguments` for a text that names no surface; `gpu.stale_handle` for a
-/// surface given back or taken again since, or one that presented nothing yet.
+/// surface given back or taken again since, one that presented nothing yet, or one whose output
+/// was destroyed since, each said by its message.
 fn last_output(device: &GpuDevice, handle: &str) -> Result<TextureId, CommandError> {
     let named = surface_named(handle).ok_or_else(|| {
         CommandError::new(
@@ -62,7 +64,16 @@ fn last_output(device: &GpuDevice, handle: &str) -> Result<TextureId, CommandErr
             object: "output of a surface that presented no image yet",
         })
     })?;
-    Ok(TextureId::from_raw(output))
+    let output = TextureId::from_raw(output);
+    if !matches!(
+        device.described(DeviceObject::Texture(output)),
+        Some((_, Some(_), _))
+    ) {
+        return Err(gpu_refusal(&GpuError::StaleHandle {
+            object: "output the surface presented last, destroyed since",
+        }));
+    }
+    Ok(output)
 }
 
 /// The names of the modes of the mask `modes`.
@@ -427,15 +438,18 @@ mod tests {
             code_of(last_output(&device, &first_handle)),
             Some(codes::STALE_HANDLE)
         );
-        // An output destroyed since: refused by the export.
+        // An output destroyed since: refused, the message naming the output of the surface.
+        let second_handle = handles.get(1).cloned().unwrap_or_default();
+        assert!(last_output(&device, &second_handle).is_ok());
         assert!(device.destroy(DeviceObject::Texture(two)).is_ok());
         service_point(&device);
-        let second_handle = handles.get(1).cloned().unwrap_or_default();
-        let output = last_output(&device, &second_handle);
-        assert!(output.is_ok());
-        let refused =
-            output.map(|output| texture_png(&device, output, (0, 0), deadline_of(&device)));
-        assert!(matches!(refused, Ok(Err(_))));
+        let refused = last_output(&device, &second_handle);
+        assert_eq!(code_of(refused.clone()), Some(codes::STALE_HANDLE));
+        let said = refused
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(said.contains("output the surface presented last"), "{said}");
         // A text that names no surface.
         assert_eq!(
             code_of(last_output(&device, "texture:0v1")),
