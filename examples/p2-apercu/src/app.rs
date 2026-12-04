@@ -1002,7 +1002,8 @@ impl Running {
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
     /// does nothing while the scene is not in front, one that acts on what is chosen nothing either
     /// while nothing is chosen ([`Action::key_heard`], the rule its row and its button read too),
-    /// and neither plays while the zone that has the hand is not theirs ([`Hand::hears`]).
+    /// one that edits the world nothing while one is being made ([`Action::waits`]), and none
+    /// plays while the zone that has the hand is not theirs ([`Hand::hears`]).
     fn call_key(&mut self, action: Action) {
         let editor = &self.session.editor;
         if action.key_heard(editor.history.in_front(), editor.chosen.is_some())

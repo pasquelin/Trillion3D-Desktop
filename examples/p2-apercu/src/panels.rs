@@ -2825,17 +2825,9 @@ pub(crate) fn tree(
         renamed,
     );
     if let Some(why) = refused {
-        use crate::widgets::Branches as _;
         let look = paint.inputs.look;
-        let tree = paint.inputs.tree;
-        let count = branches.count();
-        for index in tree.in_view(&look, list, count) {
-            let row = tree.row_rect(&look, list, (count, index));
-            let spec = branches.row(index);
-            let parts = crate::widgets::TreeRow::parts(&look, row, (&spec, branches.action(index)));
-            if let Some(eye) = parts.eye {
-                paint.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
-            }
+        for eye in paint.inputs.tree.eyes(&look, list, &branches) {
+            paint.note(Rect::new(eye.x, eye.y, eye.w, eye.h), Hit::Refused(why));
         }
     }
     Ok(())

@@ -444,8 +444,7 @@ impl ScrolledTree {
     }
 
     /// The state of a row, its eye greyed with the others.
-    fn row_state(&self, row: TreeRow) -> TreeRow {
-        let mut row = row;
+    fn row_state(&self, mut row: TreeRow) -> TreeRow {
         row.eye.disabled = self.eyes_greyed;
         row
     }
@@ -498,6 +497,21 @@ impl ScrolledTree {
     /// Where the row `index` of a tree of `count` rows at `rect` lies.
     pub(crate) fn row_rect(&self, look: &Look, rect: Rect, (count, index): (usize, usize)) -> Rect {
         self.rows_of(look, rect, count).place(index)
+    }
+
+    /// Where the eyes of the rows of `branches` in view at `rect` lie: where a caller that greys
+    /// them ([`Self::grey_eyes`]) says why.
+    pub(crate) fn eyes<'a, B: Branches + ?Sized>(
+        &self,
+        look: &'a Look,
+        rect: Rect,
+        branches: &'a B,
+    ) -> impl Iterator<Item = Rect> + use<'a, B> {
+        let rows = self.rows(look, rect, branches);
+        rows.seen().filter_map(move |index| {
+            let spec = branches.row(index);
+            TreeRow::parts(look, rows.place(index), (&spec, branches.action(index))).eye
+        })
     }
 
     /// The row the keys walk from: the one chosen last (read by the tests).

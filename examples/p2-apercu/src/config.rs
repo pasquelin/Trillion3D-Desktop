@@ -1541,7 +1541,8 @@ impl Config {
     }
 
     /// Shows the warning that `holder` holds `combination` (the command of a line, or a row of the
-    /// menus of the system, named), under the line `index`, for its place `slot`.
+    /// menus of the system, named; or the flight, which takes a key alone), under the line
+    /// `index`, for its place `slot`.
     fn warn_held(
         &mut self,
         (index, slot): (usize, usize),
@@ -1550,22 +1551,16 @@ impl Config {
         (text, look): (&Text, &Look),
     ) {
         let mut words = String::new();
-        let menu_row;
-        let name = match holder {
-            Holder::Line(line) => Some(self.rows.get(line).map_or("", |row| &*row.title)),
-            Holder::Menu(row) => {
-                menu_row = row.text(self.language);
-                Some(menu_row.as_str())
+        let taken = Label::ShortcutTaken.text(self.language);
+        match holder {
+            Holder::Line(line) => {
+                let name = self.rows.get(line).map_or("", |row| &*row.title);
+                crate::labels::fill(&mut words, taken, &[name]);
             }
-            Holder::KeyAlone => None,
-        };
-        match name {
-            Some(name) => crate::labels::fill(
-                &mut words,
-                Label::ShortcutTaken.text(self.language),
-                &[name],
-            ),
-            None => words.push_str(Label::ShortcutKeyAlone.text(self.language)),
+            Holder::Menu(row) => {
+                crate::labels::fill(&mut words, taken, &[row.text(self.language).as_str()])
+            }
+            Holder::KeyAlone => words.push_str(Label::ShortcutKeyAlone.text(self.language)),
         }
         self.conflict = Some(Conflict {
             row: index,
