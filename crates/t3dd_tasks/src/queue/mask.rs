@@ -134,6 +134,50 @@ impl ParticipantMask {
         }
     }
 
+    /// A start for a walk of the set drawn at random among its bits, `except` left out, every
+    /// bit with the same chance (§3.6): one read per word, no division, no allocation. With
+    /// `domain`, two starts in the same pass, one among the bits inside the domain and one
+    /// among those outside; without, the one start among all the bits is `rest`. A part
+    /// without a bit when read has no start: an empty set gives none at all.
+    ///
+    /// Each word with bits replaces the word kept so far with the chance of its bits among
+    /// those counted so far (a draw of a reservoir, weighed by a multiplication and a shift);
+    /// the start is then the bit of a random rank in the word kept. `draw` gives 64 random
+    /// bits a call, of which the high 32 are used; it is called once per word with bits past
+    /// the first, and once per start.
+    #[inline]
+    pub(crate) fn random_starts(
+        &self,
+        except: usize,
+        domain: Option<&Self>,
+        mut draw: impl FnMut() -> u64,
+    ) -> RandomStarts {
+        let (except_word, except_bit) = (except / PER_WORD, 1_u64 << (except % PER_WORD));
+        let mut inside = Reservoir::default();
+        let mut rest = Reservoir::default();
+        for (at, word) in self.words.iter().enumerate() {
+            let mut bits = word.load(Ordering::Acquire);
+            if at == except_word {
+                bits &= !except_bit;
+            }
+            if bits == 0 {
+                continue;
+            }
+            match domain {
+                Some(domain) => {
+                    let near = domain.word(at);
+                    inside.offer(at, bits & near, &mut draw);
+                    rest.offer(at, bits & !near, &mut draw);
+                }
+                None => rest.offer(at, bits, &mut draw),
+            }
+        }
+        RandomStarts {
+            inside: inside.start(&mut draw),
+            rest: rest.start(&mut draw),
+        }
+    }
+
     /// Takes one participant out of the set, the first found from `start`; the one taken.
     #[inline]
     pub(crate) fn take_one(&self, start: usize) -> Option<usize> {
@@ -170,11 +214,156 @@ impl ParticipantMask {
     }
 }
 
+/// The random starts of a walk: one inside a domain, one for the rest (all the bits without
+/// a domain); none for a part without a bit when read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct RandomStarts {
+    /// Among the bits inside the domain.
+    pub(crate) inside: Option<usize>,
+    /// Among the other bits: all of them without a domain.
+    pub(crate) rest: Option<usize>,
+}
+
+impl RandomStarts {
+    /// Whether no part had a bit: nothing to walk.
+    #[inline]
+    pub(crate) fn is_none(self) -> bool {
+        self.inside.is_none() && self.rest.is_none()
+    }
+}
+
+/// A draw of one bit among a stream of words, every bit with the same chance.
+#[derive(Default)]
+struct Reservoir {
+    /// The bits counted so far.
+    total: u64,
+    /// The word kept: its place and its bits.
+    kept: Option<(usize, u64)>,
+}
+
+impl Reservoir {
+    /// Offers the word `at` and its `bits`: kept with the chance of its bits among all those
+    /// counted so far.
+    #[inline]
+    fn offer(&mut self, at: usize, bits: u64, draw: &mut impl FnMut() -> u64) {
+        let count = u64::from(bits.count_ones());
+        if count == 0 {
+            return;
+        }
+        self.total += count;
+        if self.kept.is_none() || below(draw(), self.total) < count {
+            self.kept = Some((at, bits));
+        }
+    }
+
+    /// The start drawn: a bit of random rank in the word kept.
+    #[inline]
+    fn start(&self, draw: &mut impl FnMut() -> u64) -> Option<usize> {
+        let (at, bits) = self.kept?;
+        let rank = below(draw(), u64::from(bits.count_ones()));
+        Some(at * PER_WORD + nth_bit(bits, rank))
+    }
+}
+
+/// A number below `bound` from the high 32 bits of `random`, by a multiplication and a
+/// shift, no division: `bound` stays far below 2^32 (participants), so the bias is below
+/// `bound / 2^32`.
+#[inline]
+fn below(random: u64, bound: u64) -> u64 {
+    let half = u64::BITS / 2;
+    ((random >> half) * bound) >> half
+}
+
+/// The place of the bit of rank `rank` (from the lowest, from 0) among the bits of `bits`,
+/// which holds more than `rank`: a binary search on the halves of the word, one count of
+/// bits per halving, whatever the rank.
+#[inline]
+fn nth_bit(bits: u64, rank: u64) -> usize {
+    let (mut bits, mut rank, mut at) = (bits, rank, 0_u32);
+    let mut width = u64::BITS;
+    while width > 1 {
+        let half = width / 2;
+        let low = bits & ((1_u64 << half) - 1);
+        let below_half = u64::from(low.count_ones());
+        if rank < below_half {
+            bits = low;
+        } else {
+            rank -= below_half;
+            bits >>= half;
+            at += half;
+        }
+        width = half;
+    }
+    at as usize
+}
+
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{ParticipantMask, Within};
+    use super::{ParticipantMask, RandomStarts, Within, nth_bit};
+
+    /// The bit of each rank is found, in a full word, a sparse one, and at both ends.
+    #[test]
+    fn the_bit_of_a_rank_is_found() {
+        for bits in [
+            u64::MAX,
+            1,
+            1 << 63,
+            0b1010_0110,
+            (1 << 40) | (1 << 3) | (1 << 63),
+        ] {
+            let mut walk = bits;
+            let mut rank = 0;
+            while walk != 0 {
+                assert_eq!(nth_bit(bits, rank), walk.trailing_zeros() as usize);
+                walk &= walk - 1;
+                rank += 1;
+            }
+        }
+    }
+
+    /// The starts are drawn among the bits of their part, the excepted bit left out; an
+    /// empty part has none.
+    #[test]
+    fn the_starts_are_drawn_within_their_part() {
+        let mask = ParticipantMask::new(130);
+        let domain = ParticipantMask::new(130);
+        for participant in [2, 70, 129] {
+            mask.insert(participant, Ordering::SeqCst);
+        }
+        domain.insert(70, Ordering::SeqCst);
+        domain.insert(5, Ordering::SeqCst);
+        let mut seed = 0x1234_5678_9ABC_DEF1_u64;
+        let mut draw = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..64 {
+            let starts = mask.random_starts(129, Some(&domain), &mut draw);
+            assert_eq!(starts.inside, Some(70));
+            assert_eq!(starts.rest, Some(2));
+            let all = mask.random_starts(usize::MAX, None, &mut draw);
+            assert_eq!(all.inside, None);
+            assert!(matches!(all.rest, Some(2 | 70 | 129)));
+        }
+        mask.remove(70, Ordering::SeqCst);
+        let starts = mask.random_starts(129, Some(&domain), &mut draw);
+        assert_eq!(starts.inside, None);
+        assert!(!starts.is_none());
+        mask.remove(2, Ordering::SeqCst);
+        let starts = mask.random_starts(129, Some(&domain), &mut draw);
+        assert_eq!(
+            starts,
+            RandomStarts {
+                inside: None,
+                rest: None
+            }
+        );
+        assert!(starts.is_none());
+    }
 
     #[test]
     fn the_set_is_walked_from_any_start_and_wraps() {

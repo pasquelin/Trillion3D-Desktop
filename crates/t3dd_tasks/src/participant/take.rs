@@ -2,7 +2,7 @@
 //! from the highest to the lowest, a participant looks at its own queue, its inbox (an
 //! attached thread), the global shelf, then steals; it stops at the first task found. An
 //! empty band is told by one read per word of its mask, never by walking the queues. The
-//! thief starts from a random place, steals in its domain first when it knows it, and
+//! thief starts from a queue drawn at random among those of the mask, steals in its domain first when it knows it, and
 //! leaves the last batches of a frame to the fast family when the slow one helps. The shelf of
 //! steps is taken by the frame workers between two runs and by the service family at any
 //! time (amendment 21 point 7); a take on a background shelf takes back a token its list of
@@ -59,14 +59,14 @@ impl Seeker {
         }
     }
 
-    /// The next random start.
+    /// The next 64 random bits of its generator.
     #[inline]
-    fn next_start(&mut self, participants: usize) -> usize {
+    fn next_draw(&mut self) -> u64 {
         let (a, b, c) = XORSHIFT;
         self.rng ^= self.rng << a;
         self.rng ^= self.rng >> b;
         self.rng ^= self.rng << c;
-        usize::try_from(self.rng % (participants.max(1) as u64)).unwrap_or(0)
+        self.rng
     }
 
     /// Searches every band it serves, from the highest; the first task found.
@@ -205,18 +205,17 @@ impl Seeker {
         }
     }
 
-    /// Steals in `band`: from a random start, in its domain first when it steals by
-    /// domain, then anywhere; a steal lost to a race is tried again `task.steal_retries`
-    /// times.
+    /// Steals in `band`: from a start drawn at random among the bits of the mask, every queue
+    /// that may hold work with the same chance of being tried first, in its domain first when
+    /// it steals by domain, then anywhere; a steal lost to a race is tried again
+    /// `task.steal_retries` times. The one read per word that draws the starts also tells an
+    /// empty band. A mask that changes between the draw and the walk leaves the steal right:
+    /// the walk reads the mask again and tries every queue whose bit it finds before giving
+    /// up; a bit gone moves the start to the next bit set, a part empty when drawn is not
+    /// walked.
     #[inline]
     fn steal(&mut self, shared: &Shared, band: Band, tail: bool) -> Option<TaskRef> {
         let mask = &shared.band_masks[band.index()];
-        if mask.is_empty(Ordering::Acquire) {
-            return None;
-        }
-        let retries = shared.tunables.steal_retries.load(Ordering::Relaxed);
-        let start = self.next_start(shared.participant_count());
-        let counting = shared.counting();
         let me = &shared.slots[self.place];
         let domain = if shared.tunables.domain_first.load(Ordering::Relaxed) {
             usize::try_from(me.state.domain.load(Ordering::Relaxed))
@@ -225,8 +224,14 @@ impl Seeker {
         } else {
             None
         };
+        let starts = mask.random_starts(self.place, domain, || self.next_draw());
+        if starts.is_none() {
+            return None;
+        }
+        let retries = shared.tunables.steal_retries.load(Ordering::Relaxed);
+        let counting = shared.counting();
         let mut taken = None;
-        if let Some(domain) = domain {
+        if let (Some(domain), Some(start)) = (domain, starts.inside) {
             mask.each_from(start, self.place, Within::Inside(domain), |victim| {
                 taken = try_victim(shared, me, victim, band, tail, retries, counting);
                 taken.is_none()
@@ -236,11 +241,13 @@ impl Seeker {
             }
         }
         // The second pass leaves out the domain the first one walked.
-        let rest = domain.map_or(Within::All, Within::Outside);
-        mask.each_from(start, self.place, rest, |victim| {
-            taken = try_victim(shared, me, victim, band, tail, retries, counting);
-            taken.is_none()
-        });
+        if let Some(start) = starts.rest {
+            let rest = domain.map_or(Within::All, Within::Outside);
+            mask.each_from(start, self.place, rest, |victim| {
+                taken = try_victim(shared, me, victim, band, tail, retries, counting);
+                taken.is_none()
+            });
+        }
         taken
     }
 }
@@ -465,8 +472,51 @@ mod tests {
 
     use super::Seeker;
     use crate::participant::{Choice, Count, Occupant, Scheduler, SchedulerConfig, TaskError};
-    use crate::queue::{Band, TaskRef};
+    use crate::queue::{Band, ParticipantMask, TaskRef};
     use crate::threads::NoThreads;
+
+    /// The first queue a thief tries is drawn among the bits set, each with the same chance,
+    /// however unevenly they are spaced: places 0 and 1 of 16, then places 3, 64 and 100 of
+    /// 128 (two words). Fixed seeds: the generators of 64 seekers, 64 draws each; each bit is
+    /// tried first within 15% of its fair share.
+    #[test]
+    fn the_first_victim_is_drawn_evenly_among_the_bits() {
+        let cases: [(usize, &[usize]); 2] = [(16, &[0, 1]), (128, &[3, 64, 100])];
+        for (participants, set) in cases {
+            let mask = ParticipantMask::new(participants);
+            for &place in set {
+                mask.insert(place, Ordering::SeqCst);
+            }
+            let mut firsts = vec![0_u32; participants];
+            let mut trials = 0_u32;
+            for place in 0..64 {
+                let mut seeker = Seeker::new(place, Occupant::FrameWorker);
+                for _ in 0..64 {
+                    let starts = mask.random_starts(usize::MAX, None, || seeker.next_draw());
+                    let mut first = None;
+                    if let Some(start) = starts.rest {
+                        mask.each_from(start, usize::MAX, crate::queue::Within::All, |victim| {
+                            first = Some(victim);
+                            false
+                        });
+                    }
+                    let Some(first) = first else {
+                        panic!("a mask with bits set gives a first victim");
+                    };
+                    firsts[first] += 1;
+                    trials += 1;
+                }
+            }
+            let share = f64::from(trials) / set.len() as f64;
+            for &place in set {
+                let seen = f64::from(firsts[place]);
+                assert!(
+                    (seen - share).abs() <= share * 0.15,
+                    "place {place} tried first {seen} times of {trials}, fair share {share}"
+                );
+            }
+        }
+    }
 
     /// Two domains of two places each, given; places 0 and 1 in the first, 2 and 3 in the
     /// second, as the rule of placement would put four placed workers. Work waits in the
