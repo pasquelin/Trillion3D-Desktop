@@ -3123,13 +3123,29 @@ impl LogTopic {
     pub(crate) fn of_command(name: &str) -> Self {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
-            "world" | "swarm" | "camera" | "camera_target" | "entity" | "entity_name"
+            "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
+            | "entity_name"
             | "colour" | "colour_shown" | "tool" | "selection" | "position" | "visibility"
             | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => Self::Document,
             "folder" | "folder_branch" | "sort" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
         }
+    }
+}
+
+/// Whether the command `name` played by `source` is a step of a gesture: a move of the pointer
+/// that turns, slides or walks the camera, an image of a flight, an entity put or shown in a colour
+/// while a drag lasts (none a step of undo). A key that turns the camera once or puts an entity
+/// back is not.
+fn gesture_step(name: &str, source: Source) -> bool {
+    match name {
+        "preview.camera.step"
+        | "preview.camera.move_head"
+        | "preview.camera.move_across"
+        | "preview.colour_shown.set" => true,
+        "preview.camera.move" | "preview.position.set" => source == Source::Mouse,
+        _ => false,
     }
 }
 
@@ -3256,9 +3272,14 @@ impl Log {
     }
 
     /// Writes the answer `envelope` of the command `name`, in `language`.
+    /// The step of a gesture done writes nothing: one a pointer move or an image of a flight would
+    /// fill the log and paint its panel again at every image.
     pub(crate) fn answered(&mut self, name: &str, envelope: &Envelope, language: Language) {
         let source = self.sources.pop_front().unwrap_or(Source::Mouse);
         let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        if !refused && gesture_step(name, source) {
+            return;
+        }
         let level = if refused {
             LogLevel::Error
         } else {
@@ -4334,6 +4355,28 @@ mod tests {
         }
     }
 
+    /// The steps of a gesture, by the pointer or a flight, write no line; a key that turns the
+    /// camera once or puts an entity back, and every other command, does.
+    #[test]
+    fn the_steps_of_a_gesture_of_the_camera_write_no_line_of_the_log() {
+        for name in [
+            "preview.camera.step",
+            "preview.camera.move_head",
+            "preview.camera.move_across",
+        ] {
+            for source in [Source::Key, Source::Mouse] {
+                assert!(super::gesture_step(name, source), "{name}");
+            }
+        }
+        for name in ["preview.camera.move", "preview.position.set"] {
+            assert!(super::gesture_step(name, Source::Mouse), "{name}");
+            assert!(!super::gesture_step(name, Source::Key), "{name}");
+        }
+        assert!(super::gesture_step("preview.colour_shown.set", Source::Mouse));
+        assert!(!super::gesture_step("preview.camera.restore", Source::Key));
+        assert!(!super::gesture_step("preview.entity.create", Source::Mouse));
+    }
+
     #[test]
     fn a_line_of_the_log_is_about_what_its_command_acts_on() {
         assert_eq!(
@@ -4362,6 +4405,10 @@ mod tests {
         assert_eq!(
             LogTopic::of_command("preview.module.set"),
             LogTopic::Project
+        );
+        assert_eq!(
+            LogTopic::of_command("preview.camera_speed.set"),
+            LogTopic::Document
         );
         assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
