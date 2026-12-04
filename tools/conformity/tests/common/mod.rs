@@ -36,6 +36,7 @@ pub fn write(path: &Path, content: &str) -> Result<(), String> {
 pub fn git(root: &Path, arguments: &[&str]) -> Result<(), String> {
     let absent = root.join(".git-absent-configuration");
     let output = conformity_check::git_command(root)
+        .map_err(|error| error.to_string())?
         .env("GIT_CONFIG_GLOBAL", &absent)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])

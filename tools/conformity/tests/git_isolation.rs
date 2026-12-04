@@ -56,6 +56,7 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         return Ok(());
     };
     let output = conformity_check::git_command(Path::new(&folder))
+        .map_err(|error| error.to_string())?
         .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;
