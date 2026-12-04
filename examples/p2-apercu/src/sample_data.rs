@@ -406,6 +406,7 @@ pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
 /// version, its licence (the dependencies of the preview, as its lock file pins them).
 pub(crate) static LICENCES: &[[&str; 3]] = &[
     ["ab_glyph", "0.2.32", "Apache-2.0"],
+    ["Material Design Icons", "7.4.47", "Apache-2.0"],
     ["muda", "0.21.2", "Apache-2.0 OR MIT"],
     ["objc2", "0.6.5", "MIT"],
     ["objc2-foundation", "0.3.2", "MIT"],
