@@ -89,7 +89,7 @@ mod set {
         CommandError, ControlCtx, JobCtx, JobStep, NoArgs, ObserveCtx, Plan, Prepared,
     };
 
-    use super::{LIVE, handle_of, last_output, mode_names};
+    use super::{LIVE, SurfaceSnapshot, handle_of, last_output, mode_names};
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
         HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
@@ -216,58 +216,56 @@ mod set {
     ) -> Result<SurfaceListResult, CommandError> {
         observe_device(ctx, |device| {
             Ok(SurfaceListResult {
-                surfaces: device
-                    .surfaces
-                    .live()
-                    .map(|snapshot| {
-                        let counters = snapshot.counters;
-                        SurfaceLine {
-                            handle: handle_of(&snapshot),
-                            name: snapshot
-                                .name
-                                .map(|name| name.text().to_owned())
-                                .unwrap_or_default(),
-                            state: LIVE.to_owned(),
-                            target: snapshot.target.as_str().to_owned(),
-                            window: snapshot.window.as_str().to_owned(),
-                            width: snapshot.extent[0],
-                            height: snapshot.extent[1],
-                            format: snapshot.format.as_str().to_owned(),
-                            color_space: snapshot.color_space.as_str().to_owned(),
-                            extended_range: snapshot.extended_range,
-                            opaque: snapshot.opaque,
-                            path: snapshot.path.as_str().to_owned(),
-                            images: snapshot.images,
-                            cases: snapshot.cases,
-                            modes: mode_names(snapshot.modes),
-                            mode: snapshot.mode.as_str().to_owned(),
-                            acquire_bound_ns: snapshot.acquire_bound.given_ns(),
-                            acquire_bound_of_the_layer: snapshot.acquire_bound
-                                == AcquireBound::OfTheLayer,
-                            frame: snapshot.frame.0,
-                            output: snapshot
-                                .output
-                                .map(|output| handle_text(ResourceSort::Texture, output))
-                                .unwrap_or_default(),
-                            missed_acquisitions: counters.missed_acquisitions,
-                            expired_acquisitions: counters.expired_acquisitions,
-                            last_acquire_wait_ns: counters.last_acquire_wait.0,
-                            rejected_presents: counters.rejected_presents,
-                            skipped_presents: counters.skipped_presents,
-                            lost: counters.lost,
-                            past_target_times: counters.past_target_times,
-                            link_replaced: counters.link_replaced,
-                            delegate_off_main: counters.delegate_off_main,
-                            replaced_images: counters.replaced_images,
-                            overwritten_times: counters.overwritten_times,
-                            estimated_times: counters.estimated_times,
-                            occluded: counters.occluded,
-                            fresh_images: counters.fresh_images,
-                        }
-                    })
-                    .collect(),
+                surfaces: device.surfaces.live().map(line_of).collect(),
             })
         })
+    }
+
+    /// The line `gpu.surface.list` writes for the record `snapshot`.
+    pub(super) fn line_of(snapshot: SurfaceSnapshot) -> SurfaceLine {
+        let counters = snapshot.counters;
+        SurfaceLine {
+            handle: handle_of(&snapshot),
+            name: snapshot
+                .name
+                .map(|name| name.text().to_owned())
+                .unwrap_or_default(),
+            state: LIVE.to_owned(),
+            target: snapshot.target.as_str().to_owned(),
+            window: snapshot.window.as_str().to_owned(),
+            width: snapshot.extent[0],
+            height: snapshot.extent[1],
+            format: snapshot.format.as_str().to_owned(),
+            color_space: snapshot.color_space.as_str().to_owned(),
+            extended_range: snapshot.extended_range,
+            opaque: snapshot.opaque,
+            path: snapshot.path.as_str().to_owned(),
+            images: snapshot.images,
+            cases: snapshot.cases,
+            modes: mode_names(snapshot.modes),
+            mode: snapshot.mode.as_str().to_owned(),
+            acquire_bound_ns: snapshot.acquire_bound.given_ns(),
+            acquire_bound_of_the_layer: snapshot.acquire_bound == AcquireBound::OfTheLayer,
+            frame: snapshot.frame.0,
+            output: snapshot
+                .output
+                .map(|output| handle_text(ResourceSort::Texture, output))
+                .unwrap_or_default(),
+            missed_acquisitions: counters.missed_acquisitions,
+            expired_acquisitions: counters.expired_acquisitions,
+            last_acquire_wait_ns: counters.last_acquire_wait.0,
+            rejected_presents: counters.rejected_presents,
+            skipped_presents: counters.skipped_presents,
+            lost: counters.lost,
+            past_target_times: counters.past_target_times,
+            link_replaced: counters.link_replaced,
+            delegate_off_main: counters.delegate_off_main,
+            replaced_images: counters.replaced_images,
+            overwritten_times: counters.overwritten_times,
+            estimated_times: counters.estimated_times,
+            occluded: counters.occluded,
+            fresh_images: counters.fresh_images,
+        }
     }
 
     /// The format of the file `gpu.surface.export` writes.
@@ -386,14 +384,34 @@ pub(crate) use set::SET;
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::surface::SurfaceDesc;
     use crate::commands::read::{deadline_of, texture_png};
     use crate::memory::kinds::DeviceObject;
     use crate::model::error::codes;
     use crate::retire::tests::device;
     use crate::submit::tests::service_point;
-    use crate::surface::tests::{acquired, output, presented, surface};
+    use crate::surface::tests::{acquired, desc, output, presented, surface, surface_of};
+
+    #[test]
+    fn the_list_says_the_images_in_service_and_the_cases() {
+        let device = device(&DeviceOptions::default());
+        let mut made = surface_of(&device, 3);
+        let fewer = SurfaceDesc {
+            images: NonZeroU32::new(2),
+            ..desc()
+        };
+        assert_eq!(made.configure(&device, &fewer), Ok(()));
+        let line = device.surfaces.live().next().map(set::line_of);
+        assert_eq!(
+            line.map(|line| (line.images, line.cases)),
+            Some((2, 3)),
+            "the images in service, then the bound of the cases"
+        );
+    }
 
     /// The code of the refusal of a command.
     fn code_of<T>(answered: Result<T, CommandError>) -> Option<t3dd_base::ErrorCode> {

@@ -40,7 +40,7 @@ use crate::tape::format::EXTENT_AXES;
 /// draw.
 const REFERENCE_IMAGES_MIN: u32 = 2;
 /// Fixed (structure): the images of a chain of the reference when the caller leaves the
-/// choice to it, as `None` takes it elsewhere.
+/// choice to it, the least it takes, as `None` takes the least the API takes elsewhere.
 const REFERENCE_IMAGES_DEFAULT: u32 = REFERENCE_IMAGES_MIN;
 /// Fixed (structure): the mode of a surface of the reference when the caller leaves the choice
 /// to it, the one mode every API announces.
@@ -134,8 +134,8 @@ fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
         CopyStep::Stages {
             before: StageMask::COPY,
             after: StageMask::COPY,
-            before_access: AccessMask::default(),
-            after_access: AccessMask::default(),
+            before_access: AccessMask(0),
+            after_access: AccessMask(0),
         },
         CopyStep::Layout {
             range: WHOLE_OUTPUT,

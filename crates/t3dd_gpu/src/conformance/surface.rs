@@ -241,7 +241,9 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
         present_mode: Some(mode),
         ..desc(stage)
     };
-    let held = match stage
+    // The modes announced are read on the surface made, or, when the creation refused the
+    // choices by their name, on a surface made without them.
+    let (held, made) = match stage
         .device
         .create_surface(SurfaceTarget::Offscreen, &asked)
     {
@@ -249,11 +251,14 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
             let recorded = surface
                 .snapshot()
                 .map(|record| (record.images, record.mode));
-            surface.case_bound() == CHAIN_IMAGES && recorded == Some((CHAIN_IMAGES, mode))
+            let held =
+                surface.case_bound() == CHAIN_IMAGES && recorded == Some((CHAIN_IMAGES, mode));
+            (held, surface)
         }
-        Err(GpuError::PathBlocked { capability, .. }) => {
-            capability == "surface_images" || capability == "present_mode_at_creation"
-        }
+        Err(GpuError::PathBlocked { capability, .. }) => (
+            capability == "surface_images" || capability == "present_mode_at_creation",
+            surface(stage, &desc(stage))?,
+        ),
         Err(error) => {
             return Err(CaseFailure::refused(
                 "images and a mode are kept or refused by their name",
@@ -261,11 +266,10 @@ pub(super) fn images_and_mode(stage: &mut Stage<'_>) -> Result<CaseOutcome, Case
             ));
         }
     };
-    let plain = surface(stage, &desc(stage))?;
     let missing = PresentMode::ALL
         .into_iter()
-        .find(|mode| !plain.present_modes().contains(mode));
-    drop(plain);
+        .find(|mode| !made.present_modes().contains(mode));
+    drop(made);
     let missing_refused = missing.is_none_or(|missing| {
         let unannounced = SurfaceDesc {
             present_mode: Some(missing),

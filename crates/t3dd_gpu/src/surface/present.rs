@@ -291,7 +291,8 @@ pub(crate) mod tests {
 
     #[test]
     fn configure_lowers_images_within_the_creation_count() {
-        let device = device(&DeviceOptions::default());
+        let (device, calls) =
+            device_probing_surfaces(SurfaceProbe::Forward, &DeviceOptions::default());
         let mut surface = surface_of(&device, 3);
         let listed = |surface: &GpuSurface| {
             surface
@@ -310,8 +311,15 @@ pub(crate) mod tests {
         assert_eq!(surface.configure(&device, &asking(3)), Ok(()));
         assert_eq!(listed(&surface), Some((3, 3)));
         // Past the images of the creation: refused, nothing changed, the message saying the
-        // number of the creation and that the surface is to be made again.
+        // number of the creation and that the surface is to be made again; the realization is
+        // not called.
+        let before = calls.load(Ordering::SeqCst);
         let refused = surface.configure(&device, &asking(4));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            before,
+            "no call of the realization"
+        );
         assert_eq!(
             refused.map_err(|error| error.code()),
             Err(codes::INVALID_DESCRIPTION)
@@ -360,8 +368,8 @@ pub(crate) mod tests {
                 CopyStep::Stages {
                     before: StageMask::COPY,
                     after: StageMask::COPY,
-                    before_access: AccessMask::default(),
-                    after_access: AccessMask::default(),
+                    before_access: AccessMask(0),
+                    after_access: AccessMask(0),
                 },
                 CopyStep::Layout {
                     range: whole,

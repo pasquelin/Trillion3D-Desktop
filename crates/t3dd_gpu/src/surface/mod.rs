@@ -474,17 +474,17 @@ impl GpuSurface {
     /// past them, make the surface again); what the realization refused. Nothing changed.
     pub fn configure(&mut self, device: &GpuDevice, desc: &SurfaceDesc) -> Result<(), GpuError> {
         self.check_device(device)?;
-        if desc.extent != self.backend.extent() {
-            return Err(GpuError::InvalidDescription {
-                reason: "a configuration keeps the size of the surface; change it by resize_layer, then recreate",
-            });
-        }
         if desc
             .images
             .is_some_and(|images| images.get() > self.creation_images)
         {
             return Err(GpuError::MoreImagesThanMade {
                 made: self.creation_images,
+            });
+        }
+        if desc.extent != self.backend.extent() {
+            return Err(GpuError::InvalidDescription {
+                reason: "a configuration keeps the size of the surface; change it by resize_layer, then recreate",
             });
         }
         let Self {
@@ -511,7 +511,8 @@ impl GpuSurface {
     }
 
     /// Recreates its chain at `extent` (under Metal, the size `resize_layer` set is read
-    /// instead): the images held or lost leave its count with the former chain.
+    /// instead): the images held or lost leave its count with the former chain; the number of
+    /// images in service is kept.
     ///
     /// # Errors
     ///

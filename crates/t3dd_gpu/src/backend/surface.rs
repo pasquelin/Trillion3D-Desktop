@@ -476,7 +476,7 @@ pub enum FinalStep<'t> {
 
 impl FinalStep<'_> {
     /// The path it is the step of.
-    pub const fn path(&self) -> FinalPath {
+    pub(crate) const fn path(&self) -> FinalPath {
         match self {
             Self::Copy { .. } => FinalPath::Copy,
             Self::Compose(_) => FinalPath::Compose,
