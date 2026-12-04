@@ -349,24 +349,12 @@ fn rows<'l, L: Lines + ?Sized>(
     lines: &'l L,
     (menu, offset): (Rect, i64),
 ) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
-    rows_from(look, lines, (menu, offset), 0)
-}
-
-/// The entries of a list of `lines` at `menu` scrolled by `offset` from the entry `first`, each
-/// with its index and its rectangle; the entries before `first` are lines of an even list, not
-/// read.
-fn rows_from<'l, L: Lines + ?Sized>(
-    look: &Look,
-    lines: &'l L,
-    (menu, offset): (Rect, i64),
-    first: usize,
-) -> impl Iterator<Item = (usize, MenuEntry<'l>, Rect)> {
     let (x, w) = line_span(look, menu);
     let (pitch, gap) = even_pitch(look, lines);
     // Every line of an even list is a line of the pitch: none is measured.
     let uniform = even(lines);
-    let mut y = menu.y + even_top(look, (pitch, gap), first) - offset;
-    (first..lines.count()).map(move |index| {
+    let mut y = menu.y + look.menu_padding - offset;
+    (0..lines.count()).map(move |index| {
         let entry = lines.entry(index);
         let height = if uniform {
             pitch
@@ -400,10 +388,9 @@ fn seen_even<L: Lines + ?Sized>(
     let first = usize::try_from(above).unwrap_or(0).min(lines.count());
     let (x, w) = line_span(look, view.rect);
     let top = view.rect.y - view.offset;
-    let pad = look.menu_padding;
     (first..lines.count())
         .map(move |index| {
-            let y = top + even_top_within(pad, (pitch, gap), index);
+            let y = top + even_top(look, (pitch, gap), index);
             (index, Rect::new(x, y, w, pitch))
         })
         .take_while(move |(_, row)| row.y < view.rect.bottom())
@@ -413,12 +400,7 @@ fn seen_even<L: Lines + ?Sized>(
 /// The top of the line `index` of an even list whose lines are `pitch` high with `gap` after
 /// each, from the top of the list, its margin counted.
 fn even_top(look: &Look, (pitch, gap): (i64, i64), index: usize) -> i64 {
-    even_top_within(look.menu_padding, (pitch, gap), index)
-}
-
-/// The same, the margin of the list `pad`.
-fn even_top_within(pad: i64, (pitch, gap): (i64, i64), index: usize) -> i64 {
-    pad + i64::try_from(index).unwrap_or(i64::MAX) * (pitch + gap)
+    look.menu_padding + i64::try_from(index).unwrap_or(i64::MAX) * (pitch + gap)
 }
 
 /// The lines of an even list of `lines` a list at `frame` shows at once, one at least.
@@ -445,7 +427,7 @@ fn seen<'l, L: Lines + ?Sized>(
         .map(|(index, row)| (index, lines.entry(index), row));
     let measured = (!even)
         .then(|| {
-            rows_from(look, lines, (view.rect, view.offset), 0)
+            rows(look, lines, (view.rect, view.offset))
                 .take_while(move |(.., row)| row.y < view.rect.bottom())
                 .filter(move |(.., row)| row.bottom() > view.rect.y)
         })

@@ -112,6 +112,13 @@ enum Pressed {
     Margin,
 }
 
+impl Pressed {
+    /// Whether what the press went down on is the search, and whether it is the list.
+    fn goes_to(self) -> (bool, bool) {
+        (self == Self::Search, self == Self::List)
+    }
+}
+
 /// The state of the choice of a model, kept by the caller.
 #[derive(Clone, Debug)]
 pub(crate) struct ModelChoice {
@@ -366,16 +373,10 @@ impl ModelChoice {
                     Pressed::Margin
                 };
                 self.pressed = Some(pressed);
-                (pressed == Pressed::Search, pressed == Pressed::List)
+                pressed.goes_to()
             }
-            Event::Move(..) => match self.pressed {
-                Some(pressed) => (pressed == Pressed::Search, pressed == Pressed::List),
-                None => (true, true),
-            },
-            Event::Up(..) => match self.pressed.take() {
-                Some(pressed) => (pressed == Pressed::Search, pressed == Pressed::List),
-                None => (false, false),
-            },
+            Event::Move(..) => self.pressed.map_or((true, true), Pressed::goes_to),
+            Event::Up(..) => self.pressed.take().map_or((false, false), Pressed::goes_to),
             Event::Wheel(point, _) => (false, list.contains(point)),
             Event::Tick(_) => (false, true),
             _ => (false, false),

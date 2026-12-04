@@ -84,49 +84,45 @@ fn read(source: &str) -> String {
 /// its own), or past the brace that closes its first (the braces of its texts and of its
 /// characters in quotes not counted); its end when it is never closed.
 fn module_end(module: &str) -> usize {
+    // Every sign looked for is ASCII, which no byte of another character is: read by bytes.
+    let bytes = module.as_bytes();
     let mut depth = 0_usize;
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut chars = module.char_indices().peekable();
-    while let Some((at, one)) = chars.next() {
-        if quoted {
-            match (escaped, one) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, '"') => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
+    let mut at = 0;
+    while let Some(&one) = bytes.get(at) {
+        at += 1;
         match one {
-            '"' => quoted = true,
+            // A text is not code: passed to its closing quote, each sign escaped passed over.
+            b'"' => {
+                while let Some(&inner) = bytes.get(at) {
+                    at += if inner == b'\\' { 2 } else { 1 };
+                    if inner == b'"' {
+                        break;
+                    }
+                }
+            }
             // A character in quotes (`'{'`, `'"'`, `'\''`) is not code: passed whole. A quote
             // that opens none (a lifetime) is passed alone.
-            '\'' => {
-                let after = &module[at + 1..];
-                let length = match after.strip_prefix('\\') {
+            b'\'' => {
+                let after = &module[at..];
+                at += match after.as_bytes() {
                     // Past the sign escaped, to the quote that closes it.
-                    Some(escaped) => escaped
-                        .char_indices()
-                        .skip(1)
-                        .find(|(_, one)| *one == '\'')
-                        .map(|(end, _)| end + 2),
-                    None => after
+                    [b'\\', _, rest @ ..] => rest
+                        .iter()
+                        .position(|sign| *sign == b'\'')
+                        .map_or(0, |end| end + 3),
+                    _ => after
                         .chars()
                         .next()
                         .filter(|first| after[first.len_utf8()..].starts_with('\''))
-                        .map(|first| first.len_utf8() + 1),
+                        .map_or(0, |first| first.len_utf8() + 1),
                 };
-                for _ in 0..length.map_or(0, |bytes| after[..bytes].chars().count()) {
-                    chars.next();
-                }
             }
-            ';' if depth == 0 => return at + 1,
-            '{' => depth += 1,
-            '}' => {
+            b';' if depth == 0 => return at,
+            b'{' => depth += 1,
+            b'}' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return at + 1;
+                    return at;
                 }
             }
             _ => {}
