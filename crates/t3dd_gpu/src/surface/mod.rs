@@ -94,8 +94,9 @@ pub struct SurfaceImage {
 }
 
 impl SurfaceImage {
-    /// Its case in the chain of its surface.
-    pub fn case(&self) -> u32 {
+    /// Its case in the chain of its surface: for the conformance suite.
+    #[cfg(feature = "conformance")]
+    pub(crate) fn case(&self) -> u32 {
         self.image.case
     }
 
@@ -399,8 +400,10 @@ impl GpuSurface {
         self.path
     }
 
-    /// The bound of the cases of its images, fixed for its life.
-    pub fn case_bound(&self) -> u32 {
+    /// The bound of the cases of its images, fixed for its life: for the conformance suite and
+    /// the tests.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) fn case_bound(&self) -> u32 {
         self.backend.case_bound()
     }
 
