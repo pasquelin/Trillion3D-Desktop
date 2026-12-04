@@ -411,10 +411,15 @@ mod apple {
 
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
     fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
+        device_with(api, &options(api))
+    }
+
+    /// As [`device`], opened with `options`.
+    fn device_with(api: ApiPath, options: &OpenOptions) -> Result<Option<OpenedDevice>, String> {
         let Some((adapter, _)) = paths().into_iter().find(|&(_, path)| path == api) else {
             return Ok(None);
         };
-        must(open(adapter, &options(api)), "the device opens").map(Some)
+        must(open(adapter, options), "the device opens").map(Some)
     }
 
     /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
@@ -1431,15 +1436,12 @@ mod apple {
     /// A device of the path `api` opened with [`RESERVE_POOLS`] and `queues` native queues, or
     /// `None` without an adapter at the floor that takes the path.
     fn reserve_device(api: ApiPath, queues: NonZeroUsize) -> Result<Option<OpenedDevice>, String> {
-        let Some((adapter, _)) = paths().into_iter().find(|&(_, path)| path == api) else {
-            return Ok(None);
-        };
         let options = OpenOptions {
             queues,
             pools: RESERVE_POOLS,
             ..options(api)
         };
-        must(open(adapter, &options), "the device opens").map(Some)
+        device_with(api, &options)
     }
 
     /// The pools in the background reservoir of `queue`, read by the public calls: pools taken
