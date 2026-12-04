@@ -143,8 +143,9 @@ impl ParticipantMask {
     /// Each word with bits replaces the word kept so far with the chance of its bits among
     /// those counted so far (a draw of a reservoir, weighed by a multiplication and a shift);
     /// the start is then the bit of a random rank in the word kept. `draw` gives 64 random
-    /// bits a call, of which the high 32 are used; it is called once per word with bits past
-    /// the first, and once per start.
+    /// bits a call, of which the high 32 are used; it is called once per word with bits in
+    /// each part, past the first word of that part — with a domain, one word can call it for
+    /// both parts — and once per start.
     #[inline]
     pub(crate) fn random_starts(
         &self,
