@@ -32,12 +32,15 @@ use crate::change::WorldVersion;
 use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
 use crate::query::access::{ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit};
-use crate::query::fetch::{ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedStore};
+use crate::query::fetch::{
+    ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedColumn, TypedStore,
+};
 use crate::query::write::set_row_switch;
+use crate::registry::ArchetypeId;
 use crate::registry::decl::{Component, ComponentDecl, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::storage::{ChunkMeta, MetaShared};
+use crate::storage::{BlockIndex, ChunkMeta, MetaShared};
 
 /// Reads the switch of the type `T`, declared `toggle`, with each row of a walk: a run gives a
 /// `SwitchRun`, a row a `SwitchRow`. Optional: an archetype without `T` matches, its rows off.
@@ -343,6 +346,7 @@ impl<T: Component> RowAccess for Switch<T> {
     type Run<'r> = SwitchRun<'r>;
     type Item<'r> = SwitchRow<'r>;
     type ReadItem<'q> = SwitchRow<'q>;
+    type Columns<'s> = Option<TypedColumn<'s, T>>;
     type Chunks<'s> = Option<SharedChunk<'s, T>>;
     type RowChunks<'s> = Option<SharedChunk<'s, T>>;
     const TYPES: usize = ONE_TYPE;
@@ -352,8 +356,21 @@ impl<T: Component> RowAccess for Switch<T> {
         declare_one::<T>(types, out, false, true)
     }
 
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
-        absent_as_none(SharedChunk::borrow(first(stores)?, at))
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError> {
+        absent_as_none(first(stores)?.column(archetype))
+    }
+
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        columns
+            .as_ref()
+            .map(|column| SharedChunk::borrow(column, block))
+            .transpose()
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -398,7 +415,7 @@ impl<T: Component> RowAccess for Switch<T> {
         at: ChunkAt,
         _entity: EntityHandle,
     ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks(stores, at)
+        Self::chunks_at(stores, at)
     }
 
     fn row_item<'r>(
@@ -426,6 +443,7 @@ impl<T: Component> RowAccess for SwitchMut<T> {
     type Run<'r> = SwitchRunMut<'r>;
     type Item<'r> = SwitchRowMut<'r>;
     type ReadItem<'q> = SwitchRow<'q>;
+    type Columns<'s> = Option<TypedColumn<'s, T>>;
     type Chunks<'s> = Option<ExclusiveChunk<'s, T>>;
     type RowChunks<'s> = Option<ExclusiveChunk<'s, T>>;
     const TYPES: usize = ONE_TYPE;
@@ -438,8 +456,21 @@ impl<T: Component> RowAccess for SwitchMut<T> {
         declare_one::<T>(types, out, true, true)
     }
 
-    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
-        absent_as_none(ExclusiveChunk::borrow(first(stores)?, at))
+    fn columns<'s>(
+        stores: &'s [TypedStore<'_>],
+        archetype: ArchetypeId,
+    ) -> Result<Self::Columns<'s>, EcsError> {
+        absent_as_none(first(stores)?.column(archetype))
+    }
+
+    fn chunks<'s>(
+        columns: &Self::Columns<'s>,
+        block: BlockIndex,
+    ) -> Result<Self::Chunks<'s>, EcsError> {
+        columns
+            .as_ref()
+            .map(|column| ExclusiveChunk::borrow(column, block))
+            .transpose()
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -491,7 +522,7 @@ impl<T: Component> RowAccess for SwitchMut<T> {
         at: ChunkAt,
         _entity: EntityHandle,
     ) -> Result<Self::RowChunks<'s>, EcsError> {
-        Self::chunks(stores, at)
+        Self::chunks_at(stores, at)
     }
 
     fn row_item<'r>(
