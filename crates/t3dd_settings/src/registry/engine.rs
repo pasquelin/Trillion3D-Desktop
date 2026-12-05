@@ -331,13 +331,6 @@ impl SettingsRegistry {
         &self.pass.marked_sets
     }
 
-    /// Takes the sets of `from` and the list of those whose changed bits are raised: a copy
-    /// of the registry clears what it copied, and nothing else.
-    pub(crate) fn copy_sets_from(&mut self, from: &SettingsRegistry) {
-        self.sets.clone_from(&from.sets);
-        self.pass.marked_sets.clone_from(&from.pass.marked_sets);
-    }
-
     /// Moves into `into` the user profiles whose own source the registry posed itself since
     /// the last call: their files are to be written.
     pub(crate) fn take_users_posed(&mut self, into: &mut Vec<UserProfileId>) {
@@ -5310,12 +5303,49 @@ mod tests {
         pins: SettingList<u32>,
     }
 
+    /// A first set of two fields a session writes.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "mark.first", version = 1, default)]
+    #[settings(domain = "mark", group = none)]
+    struct MarkFirstSettings {
+        /// A near count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        near: u32,
+
+        /// A far count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        far: u32,
+    }
+
+    /// A second set of two fields a session writes.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "mark.second", version = 1, default)]
+    #[settings(domain = "mark", group = "second")]
+    struct MarkSecondSettings {
+        /// A wide count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        wide: u32,
+
+        /// A deep count.
+        #[reflect(range(0..=100), unit = "count(items)")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = author)]
+        deep: u32,
+    }
+
     #[test]
     fn the_list_of_the_sets_a_pass_marks_never_grows() {
-        // Room for every set from the freeze: a pass that marks each set allocates nothing for
-        // the list, and the next one clears it.
+        // Room for every set from the freeze: a pass that writes every field of every set,
+        // more fields than sets, marks each set once, never grows the list, and the next
+        // opening clears it.
         let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        for decl in [WalkSettings::DECL, PinSettings::DECL] {
+        for decl in [MarkFirstSettings::DECL, MarkSecondSettings::DECL] {
             if let Err(error) = start.add_set(ModuleName("mark"), decl) {
                 panic!("the set is declared: {error}");
             }
@@ -5327,14 +5357,39 @@ mod tests {
         let room = registry.pass.marked_sets.capacity();
         let mut out = VersionOut::new();
         registry.open_pass(Nanos(1), false, &mut out);
-        for set in 0..registry.sets.len() {
-            if let Some(state) = registry.sets.get_mut(set) {
-                state.changed.mark(FieldIndex(0));
-            }
-            registry.pass.marked_sets.push(set);
+        let names = ["mark.wide", "mark.near", "mark.deep", "mark.far"];
+        for (invocation, name) in (1..).zip(names) {
+            let outcome =
+                registry.apply_entry(invocation, write(name, Source::Session, 5), &mut out);
+            assert!(
+                matches!(outcome, ReplyOutcome::Written(Ok(_))),
+                "{name}: {outcome:?}"
+            );
         }
+        assert!(
+            registry.close_pass(&mut out).is_some(),
+            "the pass changed values"
+        );
         assert_eq!(registry.pass.marked_sets.capacity(), room);
-        let _ = registry.close_pass(&mut out);
+        // The two sets written, each once, in the order of their ranks; the own settings of
+        // the registry, not written, are not marked.
+        let written: Vec<usize> = (0..registry.sets.len())
+            .filter(|&rank| {
+                registry.sets.get(rank).is_some_and(|state| {
+                    core::ptr::eq(state.decl, MarkFirstSettings::DECL)
+                        || core::ptr::eq(state.decl, MarkSecondSettings::DECL)
+                })
+            })
+            .collect();
+        assert_eq!(written.len(), 2);
+        assert_eq!(registry.pass.marked_sets, written);
+        assert!(
+            registry
+                .sets
+                .iter()
+                .enumerate()
+                .all(|(rank, state)| { state.changed.is_clear() != written.contains(&rank) })
+        );
         registry.open_pass(Nanos(2), false, &mut out);
         assert!(registry.pass.marked_sets.is_empty());
         assert!(registry.sets.iter().all(|state| state.changed.is_clear()));

@@ -157,7 +157,7 @@ impl SettingsRegistry {
     pub fn profile_compiler(&self) -> ProfileCompiler {
         let mut shadow = SettingsRegistry::empty(self.profile, self.index.clone());
         shadow.settings = self.settings.clone();
-        shadow.copy_sets_from(self);
+        shadow.sets = self.sets.clone();
         shadow.set_addresses = self.set_addresses.clone();
         shadow.own_rank = self.own_rank;
         shadow.project = self.project.clone();
