@@ -1939,8 +1939,7 @@ fn ends_registry() -> Result<(Registry, std::sync::Arc<RecordingRunner>), Box<dy
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let runner = recording_runner(&registry);
     Ok((registry, runner))
 }
 
@@ -2585,8 +2584,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
-    let runner = std::sync::Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let runner = recording_runner(&registry);
     let mut main = Track::open(&registry, MAIN)?;
     main.world.resources.push(Box::new(ToolSlot {
         tool: None,

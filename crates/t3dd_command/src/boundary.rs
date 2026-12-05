@@ -986,7 +986,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // 4. The other calls, in their order of arrival, under the budget. The clock is read
     // only under a budget: the end of a call timed just before is read once its record is
     // written and its answer put out, so that the budget counts them; the instant a call is
-    // judged at is the instant it begins at, one read for both.
+    // judged at is the instant it begins at, one read for both, except after the hook of a
+    // change of players, whose time is not the call's: the clock is read again before the
+    // application.
     let mut timed = false;
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let mut now = core::mem::take(&mut timed).then(|| boundary_clock(registry));

@@ -1199,3 +1199,103 @@ fn the_record_and_the_answer_of_a_call_count_in_the_budget() -> Outcome {
     assert_eq!(track.world.value, 2);
     Ok(())
 }
+
+/// A hook that applies each change of players here, the clock of the boundary pushed by
+/// `advance_ns` while it is asked: a hook whose time is long.
+struct SlowChangeHook<'a> {
+    registry: &'a Registry,
+    advance_ns: u64,
+    asked: u32,
+}
+
+impl crate::play::BoundaryHook for SlowChangeHook<'_> {
+    fn before_input(
+        &mut self,
+        _stamp: &crate::play::PlayStamp,
+        _command: crate::decl::CommandId,
+    ) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    fn after_input(
+        &mut self,
+        _stamp: &crate::play::PlayStamp,
+        _command: crate::decl::CommandId,
+        _args: &dyn crate::decl::PlayArgs,
+    ) {
+    }
+
+    fn player_change(
+        &mut self,
+        _call: crate::ids::InvocationId,
+        _change: &crate::play::PlayerChange,
+    ) -> crate::play::ChangeRoute {
+        self.asked += 1;
+        self.registry
+            .boundary_clock_advance
+            .store(self.advance_ns, Ordering::Relaxed);
+        crate::play::ChangeRoute::Here
+    }
+}
+
+/// Queues `demo.set` then `play.player.add`, and runs one boundary of `track` with `hook`:
+/// the reads of the clock, and the envelope of the change of players.
+fn set_then_add_player(
+    registry: &Registry,
+    track: &mut Track,
+    hook: Option<&mut dyn crate::play::BoundaryHook>,
+) -> Result<(u64, Box<Envelope>), Box<dyn std::error::Error>> {
+    let mut source = interface();
+    queue_set(registry, &mut source, 1)?;
+    let CallTicket::Queued(invocation) =
+        registry.call(&mut source, CallRequest::json("play.player.add", "{}"))
+    else {
+        return Err("a change of players waits for a boundary".into());
+    };
+    let mut report = None;
+    let read = counted_during(Probe::BoundaryClock, || {
+        report = Some(track.step_with(registry, hook));
+    });
+    assert_eq!(report.ok_or("a boundary ran")?.applied, 2);
+    let added = drain(registry)
+        .into_iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or("the change of players is answered")?;
+    Ok((read, added))
+}
+
+#[test]
+fn the_time_of_the_hook_of_a_change_of_players_is_not_the_call_s() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // A budget of three steps of the test clock: a call timed from after the hook takes one
+    // step; timed from before it, the advance the hook gives too.
+    let step = crate::boundary::BOUNDARY_CLOCK_TEST_STEP_NS;
+    track.budget = crate::settings::BoundaryBudget {
+        budget_permille: 1000,
+        step_ns: step * 3,
+        ..track.budget
+    };
+    // Without a hook, the change of players is judged at the end of the call before it.
+    let (unhooked, added) = set_then_add_player(&registry, &mut track, None)?;
+    assert_eq!(added.status, Status::Done, "{added:?}");
+    // A hook that takes ten steps: the call is timed again from after it.
+    let mut hook = SlowChangeHook {
+        registry: &registry,
+        advance_ns: step * 10,
+        asked: 0,
+    };
+    let (hooked, added) = set_then_add_player(&registry, &mut track, Some(&mut hook))?;
+    assert_eq!(hook.asked, 1);
+    assert_eq!(added.status, Status::Done, "{added:?}");
+    assert!(
+        !added
+            .warnings
+            .codes()
+            .contains(&crate::codes::SLOW_AT_BOUNDARY),
+        "the time of the hook counted for the call: {added:?}"
+    );
+    assert_eq!(registry.counters.slow_commands.load(Ordering::Relaxed), 0);
+    assert_eq!(hooked, unhooked + 1, "one read more, after the hook");
+    Ok(())
+}
