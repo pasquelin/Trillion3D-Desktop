@@ -58,6 +58,12 @@ pub struct ServeReport {
     pub overran: u32,
     /// Whether a recipe of graphs was built.
     pub recipe_built: bool,
+    /// The requests deposited that the decider applied.
+    pub applied: u32,
+    /// The outcomes of preparations taken.
+    pub outcomes: u32,
+    /// The preparations posted.
+    pub posted: u32,
     /// What the modules stopped left, which the host removed itself.
     pub left_over: LeftOver,
     /// Whether the share of the lot ran out with work left, which the next service takes.
@@ -460,13 +466,23 @@ impl ModuleHost {
             facts_moved = self.reads.moved(service.registry().facts_generation());
         }
         let threads_wait = !self.waiting.is_empty();
-        // A due held: the clock is read once, here, and that reading is the instant of the
-        // pass; none held, no clock is read at rest.
-        let entered = self.nearest_due.map(|_| self.clock.now());
+        // A due held, or a look at a switch-on that waits: the clock is read once, here, and
+        // that reading is the instant of the pass; none held, no clock is read at rest.
+        let entered = self.nearest_due.or(self.wait_due).map(|_| self.clock.now());
         let due_passed = self
             .nearest_due
             .zip(entered)
             .is_some_and(|(due, now)| due <= now);
+        // The look at a switch-on that waits is due: the starts are looked at again, as the
+        // word of demand asks them.
+        let look_due = self
+            .wait_due
+            .zip(entered)
+            .is_some_and(|(due, now)| due <= now);
+        if look_due {
+            self.wait_due = None;
+        }
+        let had_work = had_work || look_due;
         if !(had_work || sets_changed || facts_moved || threads_wait || due_passed) {
             return report;
         }
@@ -483,7 +499,7 @@ impl ModuleHost {
             // The requests deposited first, in the order of the queue, each applied whole by
             // the decider; one deposited from here waits for the next pass, which its wake
             // plays.
-            self.apply_deposited();
+            report.applied = self.apply_deposited();
             for place in 0..self.modules.len() {
                 if core::mem::take(&mut self.modules[place].trim_panicked) {
                     let registry = settings.as_deref().map(SettingsService::registry);
@@ -493,6 +509,7 @@ impl ModuleHost {
             }
             while let Some(outcome) = self.outcomes.results.pop() {
                 let facts = facts_of(settings.as_deref());
+                report.outcomes += 1;
                 if self.take_outcome(outcome, Some(&mut *ctx), facts).is_err() {
                     report.failed += 1;
                 }
@@ -663,7 +680,9 @@ impl ModuleHost {
         report: &mut ServeReport,
     ) -> bool {
         let in_force = self.board.generation_in_force();
-        let mut keep_awake = false;
+        // The nearest instant a switch-on that waits passes its time: a thread of an earlier
+        // life or an offer held. Some while one waits so.
+        let mut wait_until: Option<Nanos> = None;
         let mut from = 0;
         while let Some((place, start)) = self.rules.next_start(from) {
             from = place.saturating_add(1);
@@ -671,7 +690,11 @@ impl ModuleHost {
                 Start::Prepare => {
                     let facts = facts_of(settings.as_deref());
                     match self.waits_to_start(place, share.last) {
-                        Some(Ok(awake)) => keep_awake |= awake,
+                        Some(Ok(until)) => {
+                            if let Some(until) = until {
+                                wait_until = Some(wait_until.map_or(until, |at| at.min(until)));
+                            }
+                        }
                         Some(Err(code)) => {
                             self.fail_start(place, code, Some(&mut *ctx), facts);
                             report.failed += 1;
@@ -686,6 +709,7 @@ impl ModuleHost {
                                 .and_then(|inputs| self.post(place, inputs, false));
                             match posted {
                                 Ok(()) => {
+                                    report.posted += 1;
                                     let event = HostEvent::PreparationPosted(place);
                                     self.tell(event, Some(&mut *ctx), facts, None);
                                 }
@@ -738,7 +762,10 @@ impl ModuleHost {
             share.moved_on();
             let facts = facts_of(settings.as_deref());
             match self.prepare_again(place, ctx, facts) {
-                Ok(()) => self.tell(HostEvent::Unblocked(place), Some(&mut *ctx), facts, None),
+                Ok(()) => {
+                    report.posted += 1;
+                    self.tell(HostEvent::Unblocked(place), Some(&mut *ctx), facts, None);
+                }
                 Err(error) => {
                     t3dd_journal::journal!(
                         warn,
@@ -752,12 +779,15 @@ impl ModuleHost {
                 }
             }
         }
-        if keep_awake {
-            // A switch-on waits for a thread of an earlier life, whose end wakes nobody, or for
-            // a lease that may never come back: one lot per period, bounded by the time of the
-            // stop.
-            self.board.wake();
-        }
+        // A switch-on waits for a thread of an earlier life, whose end wakes nobody, or for a
+        // lease that may never come back: never the word of demand, which would bring a lot at
+        // each cycle of the conductor; a due of the host, the nearer of the instant the wait
+        // passes its time and one look later (`module.start_wait_look_us`), which the conductor
+        // sleeps until.
+        self.wait_due = wait_until.map(|until| {
+            let look = self.gap_or_step(self.wait_look);
+            until.min(Nanos(share.last.0.saturating_add(look.0)))
+        });
         true
     }
 
@@ -771,21 +801,28 @@ impl ModuleHost {
     /// never comes back — a lease forgotten — failing past its time. Judged at `now`, an
     /// instant of this pass: no reading of the clock. One atomic load per thread or lease
     /// watched.
-    fn waits_to_start(&mut self, place: usize, now: Nanos) -> Option<Result<bool, ErrorCode>> {
+    fn waits_to_start(
+        &mut self,
+        place: usize,
+        now: Nanos,
+    ) -> Option<Result<Option<Nanos>, ErrorCode>> {
         let mut thread_alive = false;
         let mut past = false;
+        let mut first_past: Option<Nanos> = None;
         for waiting in self.waiting.iter().filter(|waiting| waiting.place == place) {
             if waiting.watch.is_finished() {
                 continue;
             }
             thread_alive = true;
             past |= waiting.outlived(now);
+            let outlives = waiting.outlived_from();
+            first_past = Some(first_past.map_or(outlives, |at| at.min(outlives)));
         }
         if thread_alive {
             return Some(if past {
                 Err(codes::EARLIER_THREAD_ALIVE)
             } else {
-                Ok(true)
+                Ok(first_past)
             });
         }
         match self.offer_wait(place) {
@@ -795,7 +832,7 @@ impl ModuleHost {
             }
             // The module that makes an offer it takes is not prepared yet: the outcome of its
             // preparation wakes node S3.
-            OfferWait::Supplier => return Some(Ok(false)),
+            OfferWait::Supplier => return Some(Ok(None)),
             OfferWait::Lease => {}
         }
         let module = &mut self.modules[place];
@@ -808,7 +845,7 @@ impl ModuleHost {
             module.held_since = None;
             Err(codes::OFFER_HELD)
         } else {
-            Ok(true)
+            Ok(Some(Nanos(limit.saturating_add(1))))
         })
     }
 
@@ -848,19 +885,63 @@ impl ModuleHost {
                 running.serve(ctx);
                 running.service_due()
             });
-            match served {
+            let due = match served {
                 Some(due) => {
                     report.served += 1;
-                    self.set_due(place, due);
+                    Some(due)
                 }
-                None => report.failed += self.fail_running(place, ctx, registry, "serve"),
-            }
+                None => {
+                    report.failed += self.fail_running(place, ctx, registry, "serve");
+                    None
+                }
+            };
             let who = self.modules[place].present.name.0;
             if self.unit_done(began, who, "serve", share) {
                 report.overran += 1;
             }
+            if let Some(due) = due {
+                // The end of the service: the reading `unit_done` made.
+                self.keep_due(place, due, share.last);
+            }
         }
         true
+    }
+
+    /// Keeps `due`, the due the module at `place` gave at the end of its service, `ended`: a due
+    /// after that end as it is; one at that end or before it, never a lot at each cycle, but
+    /// `module.service_min_gap_us` after the end (one nominal step of the main track by
+    /// default), counted in `dues_in_past` and said once in the life of the module. One
+    /// comparison for a due to come.
+    fn keep_due(&mut self, place: usize, due: Option<Nanos>, ended: Nanos) {
+        let due = match due {
+            Some(at) if at <= ended => {
+                let gap = self.gap_or_step(self.min_gap);
+                self.past_due(place, ended.saturating_since(at));
+                Some(Nanos(ended.0.saturating_add(gap.0)))
+            }
+            due => due,
+        };
+        self.set_due(place, due);
+    }
+
+    /// The module at `place` gave a due `early` before the end of its service: counted, and
+    /// said in the journal once in its life.
+    fn past_due(&mut self, place: usize, early: NanoDuration) {
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.count_due_in_past();
+        }
+        let module = &mut self.modules[place];
+        if module.past_due_said == module.instance {
+            return;
+        }
+        module.past_due_said = module.instance;
+        t3dd_journal::journal!(
+            warn,
+            "module",
+            "the module {} gave a due of service {} ns before the end of its service: it is served once per gap (module.service_min_gap_us), counted in dues_in_past of module.status",
+            module.present.name.0,
+            early.0
+        );
     }
 
     /// Tells the core, then each module running, of the sets of the ranks a pass changed:
@@ -1719,10 +1800,14 @@ impl ModuleHost {
         }
     }
 
-    /// Takes `module.thread_stop_grace_ms` from `values`, the set of the settings of the host.
+    /// Takes `module.thread_stop_grace_ms`, `module.service_min_gap_us` and
+    /// `module.start_wait_look_us` from `values`, the set of the settings of the host.
     fn take_grace(&mut self, values: &dyn t3dd_settings::SettingSetValue) {
         if let Some(own) = t3dd_reflect::value_as::<ModuleStateSettings>(values) {
             self.grace = millis(u64::from(own.thread_stop_grace_ms));
+            let micros = |us: u64| NanoDuration(us.saturating_mul(t3dd_base::NS_PER_US));
+            self.min_gap = own.service_min_gap_us.map(micros);
+            self.wait_look = own.start_wait_look_us.map(micros);
         }
     }
 
@@ -2060,8 +2145,10 @@ impl ModuleHost {
     /// Applies each request deposited, in the order of the queue: the decider decides it whole,
     /// and what it gives is carried out. A change of the demand raises the generation wanted
     /// once, and marks each module whose demand changed with it.
-    pub(super) fn apply_deposited(&mut self) {
+    pub(super) fn apply_deposited(&mut self) -> u32 {
+        let mut applied = 0_u32;
         while let Some(taken) = self.take_deposited() {
+            applied = applied.saturating_add(1);
             self.rules.apply(
                 taken.place.rank,
                 taken.invocation,
@@ -2078,6 +2165,7 @@ impl ModuleHost {
             }
             self.carry_out(None, None, None);
         }
+        applied
     }
 
     /// Refuses each request deposited, the host stopped or dropped: answered

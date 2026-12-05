@@ -251,10 +251,18 @@ nearest of these instants, so nothing polls and no timer is armed. To disarm it,
 or an instant further away, at the end of a `serve`; the one that passed is already cleared
 before the `serve` it causes. A due never outlives your life: a stop, a failure or the stop of
 the host clears it, and a new life starts without one. It costs nothing while no module holds
-one; while one is held, one reading of the clock per service lot of the main track. Beware of
-giving an instant already passed at each service: you are then served at each cycle of the
-conductor, as if you asked your service at each image. `module.status` says each due held
+one; while one is held, one reading of the clock per service lot of the main track. An instant already
+passed at the end of your service is not served at once: you are served once per gap,
+`module.service_min_gap_us` later (one nominal step of the main track by default), the first
+time in each life is said in the journal, and `module.status` counts it in `dues_in_past`; to
+be served at once, ask for your service (`request_service`). `module.status` says each due held
 (`dues`: the module and its instant, in nanoseconds on the clock of the engine).
+
+**A switch-on that waits.** A module switched on again while a thread of its earlier life still
+runs, or while an offer it takes is still held, waits without keeping the conductor awake: the
+host looks at it again when the thread or the offer passes its time, and at the latest every
+`module.start_wait_look_us` (one nominal step of the main track by default). Past its time,
+the switch-on is refused (`module.earlier_thread_alive`, `module.offer_held`).
 
 **If your code panics** at the service point — in `install`, `settings_changed`,
 `facts_changed`, `serve`, `trim` or `stop` — only your module goes off, after the modules that

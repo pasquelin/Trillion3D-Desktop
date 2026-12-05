@@ -32,6 +32,12 @@ impl Waiting {
     pub(crate) fn outlived(&self, now: Nanos) -> bool {
         now > self.deadline
     }
+
+    /// The first instant it runs past its time: what a switch-on that waits for it is looked at
+    /// again by, at the latest.
+    pub(crate) fn outlived_from(&self) -> Nanos {
+        Nanos(self.deadline.0.saturating_add(1))
+    }
 }
 
 /// Reads every watch of `list` at `now`: the threads ended leave; those past their time are

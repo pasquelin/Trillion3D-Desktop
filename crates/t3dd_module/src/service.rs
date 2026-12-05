@@ -9,10 +9,13 @@
 //!   told, and says it in the journal (`module.host_not_lent`). At the end of the node, the
 //!   nearest due of service of the modules goes in the load of the main track
 //!   (`MainServiceLoad::modules_due`), which node S6 puts in the deadline of the lot; `None` in
-//!   a lot that came without the host.
+//!   a lot that came without the host. Before its pass, the host is given the nominal step of
+//!   the main track (`ModuleHost::set_main_step`), the default of its gaps; after it, what the
+//!   pass did is added to the progress of the lot (`ServiceLoad::progress`).
 //! - **The trim of the modules, the exclusive part of S5**: when the demand of the lot carries
 //!   the trim, each module running and present gives back what it keeps, from where the last
-//!   trim stopped; a module stopped by node S3 of the same lot is skipped.
+//!   trim stopped; a module stopped by node S3 of the same lot is skipped; a trim that gave
+//!   something back adds one to the progress of the lot.
 //!
 //! A lot of the main track pays, at node S3, the test of an `Option`, one downcast, what
 //! `ModuleHost::serve` pays at rest and the write of an `Option`; at the trim, the test of the
@@ -21,7 +24,7 @@
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::MonotonicClock;
+use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_frame::conductor::{MainServiceLoad, ServiceBundle, ServiceDemand, TrackLot};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
@@ -65,6 +68,7 @@ impl ExclusiveTask for ModuleServiceNode {
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
         let track = lot.track();
+        let step = NanoDuration(lot.plan.step.duration_ns);
         let TrackLot { world, service, .. } = lot;
         let (settings, budget, modules_due) = match service.main.as_deref_mut() {
             Some(MainServiceLoad {
@@ -91,10 +95,26 @@ impl ExclusiveTask for ModuleServiceNode {
             );
             return Ok(ExclusiveOutcome::Continue);
         };
-        host.serve(
+        host.set_main_step(step);
+        let report = host.serve(
             &mut ServiceContext { track, world },
             ServeLent { settings, budget },
         );
+        let done = [
+            report.installed,
+            report.stopped,
+            report.failed,
+            report.settings_told,
+            report.facts_told,
+            report.served,
+            report.applied,
+            report.outcomes,
+            report.posted,
+            u32::from(report.recipe_built),
+        ]
+        .into_iter()
+        .fold(0_u32, u32::saturating_add);
+        service.progress = service.progress.saturating_add(done);
         if let Some(modules_due) = modules_due {
             *modules_due = host.service_due();
         }
@@ -138,6 +158,9 @@ impl ExclusiveTask for ModuleTrimNode {
         let started = self.clock.now();
         let mut report = TrimReport::new();
         let finished = host.trim(TrimScope::All, &mut report, end);
+        if report.total_bytes() > 0 {
+            lot.service.progress = lot.service.progress.saturating_add(1);
+        }
         t3dd_journal::journal!(
             info,
             "module",
