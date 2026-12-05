@@ -868,8 +868,9 @@ impl StorageShare {
     /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
     /// `participant` (`TaskContext::participant`): what a task of the system writes in.
     /// `Busy` when the lane is borrowed elsewhere, the round is not begun, or the block is
-    /// taken by another task; `NoSuchRow` for a block out of the plan of the round. On a
-    /// refusal `f` is not called and nothing is left in the lane.
+    /// claimed this round by another participant or not just before on this lane;
+    /// `NoSuchRow` for a block out of the plan of the round. On a refusal `f` is not called
+    /// and nothing is left in the lane.
     pub fn write_deferred(
         &self,
         writer: WriterId,

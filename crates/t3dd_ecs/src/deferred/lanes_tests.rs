@@ -75,8 +75,8 @@ fn pending_and_local_handles_never_mix() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Fixed (format): what a deferred record weighs, its action and its key of order (row,
-/// rank): the cost of a lane per record, which the memory of the design counts.
+/// What a deferred record weighs, its action and its key of order (row, rank): the cost of
+/// a lane per record, which the memory of the design counts.
 #[test]
 fn a_record_keeps_its_size() {
     assert_eq!(size_of::<Op>(), 24);
