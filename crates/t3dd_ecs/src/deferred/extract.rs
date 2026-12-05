@@ -802,13 +802,23 @@ impl TakeOutAll for MoveAll<'_> {
     }
 }
 
+impl MoveAll<'_> {
+    /// The key in the world of arrival of `key`, a type of the entity leaving: one look in the
+    /// table of the extraction, whatever the count of types of its section.
+    fn key_there(&self, key: ComponentKey) -> Option<ComponentKey> {
+        #[cfg(test)]
+        counts::add(&counts::ARRIVAL_LOOKS);
+        there(self.arrival, key)
+    }
+}
+
 impl RowTarget for MoveAll<'_> {
     fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
-        #[cfg(test)]
-        counts::add(&counts::COLUMN_PROBES);
         let (section, _) = self.current?;
-        // A type the section lacks has no column there: its value is dropped.
-        self.out.column(section, there(self.arrival, key)?).ok()
+        // A type the section lacks has no column there: its value is dropped. Its column in
+        // the batch is then found by halves among the sorted types of the section.
+        let there = self.key_there(key)?;
+        self.out.column(section, there).ok()
     }
 }
 
@@ -871,8 +881,8 @@ mod counts {
         pub(super) static SIGNATURES_COMPARED: Cell<u64> = const { Cell::new(0) };
         /// The keyed stores asked for the value of an entity, to find its section.
         pub(super) static KEYED_PROBES: Cell<u64> = const { Cell::new(0) };
-        /// The types looked at to find the column a moved value goes to.
-        pub(super) static COLUMN_PROBES: Cell<u64> = const { Cell::new(0) };
+        /// The entries read to find the key in the world of arrival of a moved value.
+        pub(super) static ARRIVAL_LOOKS: Cell<u64> = const { Cell::new(0) };
         /// The starting values of markers made.
         pub(super) static DEFAULTS_MADE: Cell<u64> = const { Cell::new(0) };
     }
@@ -1222,17 +1232,17 @@ mod tests {
         Ok(())
     }
 
-    /// A value moved finds its column in one look, whatever the count of types of its
-    /// section.
+    /// A value moved finds its key in the world of arrival in one look, whatever the count of
+    /// types of its section (its column in the batch is then found by halves).
     #[test]
-    fn a_moved_value_finds_its_column_in_one_look() -> Result<(), EcsError> {
+    fn a_moved_value_finds_its_key_of_arrival_in_one_look() -> Result<(), EcsError> {
         let mut world = world()?;
-        let entities = made(&mut world, 20, |_| 0b1111)?;
+        let entities = made(&mut world, 20, |_| 0b1_1111)?;
         let arrival = types(&[&PASS_TYPES])?;
-        counts::take(&counts::COLUMN_PROBES);
+        counts::take(&counts::ARRIVAL_LOOKS);
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
-        // Four values per entity, each one look.
-        assert_eq!(counts::take(&counts::COLUMN_PROBES), 20 * 4);
+        // Five values per entity, each one look.
+        assert_eq!(counts::take(&counts::ARRIVAL_LOOKS), 20 * 5);
         Ok(())
     }
 
