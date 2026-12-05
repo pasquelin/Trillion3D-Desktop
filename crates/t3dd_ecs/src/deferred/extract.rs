@@ -329,7 +329,8 @@ impl World {
     /// Takes the entities of `selection` out into `out`, a batch made for the types of the
     /// world of arrival (`CreationBatch::new`), empty: in an exclusive node. In `Move` they
     /// leave this world. `WrongType` for a batch that holds sections already. A selection that
-    /// chooses nothing borrows no store and gives an empty report.
+    /// chooses nothing borrows no store of the passage and gives an empty report (a filter
+    /// still borrows the stores it judges, to find that it chooses nothing).
     ///
     /// Not all or nothing: an error leaves the batch partial, to be dropped. In `Copy`, this
     /// world is left as it was. In `Move`, the stores of columns of every archetype of the
@@ -1868,7 +1869,7 @@ mod tests {
     fn an_observer_that_rekeys_keeps_the_lists_made_for_the_new_types() -> Result<(), EcsError> {
         let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
         let entities = made(&mut world, 4, |_| 0b1)?;
-        let larger = types(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES])?;
+        let larger = types(&[&PASS_TYPES, &IDLE_TYPES, &CLING_TYPES, &KEEP_TYPES])?;
         let done = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         world.add_structure_observer(Box::new(Rekeys {
             next: Some(larger),
@@ -1878,10 +1879,26 @@ mod tests {
         extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
         assert!(done.load(Ordering::Acquire));
         assert!(world.cells.types.key_of_decl(Grip::DECL).is_some());
+        assert!(world.cells.types.key_of_decl(Keep::DECL).is_some());
         assert!(world.live_relations.capacity() >= world.cells.relations_by_name.len());
         assert!(world.live_keyed.capacity() >= world.cells.keyed_keys.len());
         Ok(())
     }
+
+    /// A keyed type the world receives only from an observer that gives it new types.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "keep.kept")]
+    struct Keep(u32);
+
+    impl Component for Keep {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Keep>().with_storage(Storage::Keyed);
+    }
+
+    static KEEP_TYPES: ComponentSet = ComponentSet {
+        module: "keep",
+        components: &[Keep::DECL],
+    };
 
     /// A link that destroys its source with its target: it closes a selection in `Move`.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
