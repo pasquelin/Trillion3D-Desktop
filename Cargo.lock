@@ -2851,6 +2851,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
+ "once_cell",
  "raw-window-handle",
  "t3dd_platform",
  "winit",
