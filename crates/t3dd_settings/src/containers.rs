@@ -319,9 +319,12 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
             .map(|value| value as &mut dyn Reflect)
     }
 
+    /// An exact copy of `other`, field by field into the room the setting holds: no
+    /// allocation while the keys of `other` fit in it.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
+        self.default.clone_from(&other.default);
+        self.values.clone_from(&other.values);
         Ok(())
     }
 
@@ -549,6 +552,24 @@ mod tests {
         assert_eq!(copied, Ok(()));
         assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
         assert_eq!(field, SettingList::of(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_keyed_setting_copied_again_keeps_its_room() {
+        let mut source = KeyedSetting::new(1_u32);
+        assert_eq!(source.write(3, &SettingValue::Unsigned(7)), Ok(()));
+        let mut copy = KeyedSetting::new(0_u32);
+        assert_eq!(copy.set_from(&source), Ok(()));
+        assert_eq!(copy, source);
+        // A version anew, the keys as many: the copy goes into the room of the first.
+        assert_eq!(source.write(1, &SettingValue::Unsigned(5)), Ok(()));
+        let mut copied = Ok(());
+        let counted = allocation_counter::measure(|| copied = copy.set_from(&source));
+        let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        assert_eq!(copied, Ok(()));
+        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        assert_eq!(copy, source);
+        assert_eq!(copy.as_slice(), [1, 5, 1, 7]);
     }
 
     #[test]
