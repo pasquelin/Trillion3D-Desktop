@@ -1223,8 +1223,20 @@ impl World {
             records,
             moved: &mut apply.moved,
         };
+        let asked = Asked {
+            relations: &cells.relations_by_name,
+            keyed: &cells.keyed_keys,
+        };
         for &doomed in cascade.iter() {
-            destroy_one(cells, &mut change, &archetypes, &mut lists, doomed, None)?;
+            destroy_one(
+                cells,
+                &mut change,
+                &archetypes,
+                &mut lists,
+                asked,
+                doomed,
+                None,
+            )?;
         }
         Ok(())
     }
@@ -1235,7 +1247,8 @@ impl World {
     /// `records`, for one notice of the whole passage (`World::extract`). The columns of each
     /// archetype of `archetypes`, every archetype of the entities of `all` named once, are held
     /// once, before the first entity leaves: a store borrowed elsewhere refuses the passage
-    /// (`Busy`) before anything moves.
+    /// (`Busy`) before anything moves. Of the keyed stores and the stores of links, only those
+    /// that hold something when the passage starts are asked about each entity.
     pub(crate) fn take_out_all(
         &mut self,
         all: &mut dyn TakeOutAll,
@@ -1255,6 +1268,24 @@ impl World {
         for &archetype in archetypes {
             change.hold(graph.get(archetype)?.columns())?;
         }
+        // The types of link and the keyed types whose store holds something, judged once for
+        // the passage: an empty store is never asked about an entity.
+        let mut relations = Vec::new();
+        for &relation in cells.relations_by_name.iter() {
+            if cells.pairs(relation)?.shared()?.len() != 0 {
+                relations.push(relation);
+            }
+        }
+        let mut keyed = Vec::new();
+        for &key in cells.keyed_keys.iter() {
+            if cells.keyed(key)?.shared()?.len() != 0 {
+                keyed.push(key);
+            }
+        }
+        let asked = Asked {
+            relations: &relations,
+            keyed: &keyed,
+        };
         let mut lists = Leaving {
             sources,
             records,
@@ -1263,7 +1294,15 @@ impl World {
         for at in 0..all.count() {
             let entity = all.entity(at).ok_or(EcsError::NoSuchRow)?;
             let target = all.target(at)?;
-            destroy_one(cells, &mut change, &graph, &mut lists, entity, Some(target))?;
+            destroy_one(
+                cells,
+                &mut change,
+                &graph,
+                &mut lists,
+                asked,
+                entity,
+                Some(target),
+            )?;
             all.left(cells)?;
         }
         Ok(())
@@ -1799,15 +1838,47 @@ struct Leaving<'a> {
     moved: &'a mut MovedEntities,
 }
 
+/// The stores outside the archetypes a destruction asks about each entity that leaves: the
+/// types of link and the keyed types of the world, or of them only those whose store holds
+/// something when the passage starts (a destruction never fills an empty store).
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    relations: &'a [ComponentKey],
+    keyed: &'a [ComponentKey],
+}
+
+/// The stores a destruction asks about an entity that leaves, on the thread that destroys:
+/// what the tests count.
+#[cfg(test)]
+pub(crate) mod destroy_counts {
+    use core::cell::Cell;
+
+    thread_local! {
+        /// The keyed stores and stores of links asked about an entity that leaves.
+        static STORES_ASKED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// One more store asked.
+    pub(super) fn add() {
+        STORES_ASKED.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    /// The count of stores asked, set back to zero.
+    pub(crate) fn take() -> u64 {
+        STORES_ASKED.with(|count| count.replace(0))
+    }
+}
+
 /// Destroys one entity of a cascade held by `change`: its records written into the records of
 /// `lists`, the entity that takes its row into its moves. Of the stores outside the archetype,
-/// only the keyed stores and the stores of links are read, never the other types; each in
-/// shared mode, and borrowed to write only when the entity is in it.
+/// only those of `asked` are read, never the other types; each in shared mode, and borrowed to
+/// write only when the entity is in it.
 fn destroy_one(
     cells: &WorldCells,
     change: &mut Change<'_>,
     archetypes: &ArchetypeGraph,
     lists: &mut Leaving<'_>,
+    asked: Asked<'_>,
     entity: EntityHandle,
     mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
@@ -1826,8 +1897,10 @@ fn destroy_one(
         0,
     ));
     // First every pair the entity is the source of, type by type in the order of the names.
-    for &relation in cells.relations_by_name.iter() {
+    for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
+        #[cfg(test)]
+        destroy_counts::add();
         if !cell.shared()?.has_targets(entity) {
             continue;
         }
@@ -1844,8 +1917,10 @@ fn destroy_one(
     }
     // Then, type by type, the pairs that target it: the rule of the type applies (a source to
     // destroy is in the cascade already).
-    for &relation in cells.relations_by_name.iter() {
+    for &relation in asked.relations {
         let cell = cells.pairs(relation)?;
+        #[cfg(test)]
+        destroy_counts::add();
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
@@ -1878,8 +1953,10 @@ fn destroy_one(
         change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.
-    for &key in cells.keyed_keys.iter() {
+    for &key in asked.keyed {
         let cell = cells.keyed(key)?;
+        #[cfg(test)]
+        destroy_counts::add();
         {
             let store = cell.shared()?;
             if store.len() == 0 || store.value(entity).is_none() {

@@ -492,6 +492,12 @@ impl World {
         for &relation in cells.relations_by_name.iter() {
             let name = cells.types.name_of(relation);
             let pairs = cells.pairs(relation)?.shared()?;
+            // An empty store holds no link of any entity.
+            if pairs.len() == 0 {
+                continue;
+            }
+            #[cfg(test)]
+            counts::add(&counts::LINK_STORES_READ);
             for placed in &placed {
                 pairs.sources_of(placed.entity, &mut |source, _| {
                     if local(source).is_none() {
@@ -1000,6 +1006,8 @@ mod counts {
         pub(super) static TYPES_JUDGED: Cell<u64> = const { Cell::new(0) };
         /// The starting values of markers made.
         pub(super) static DEFAULTS_MADE: Cell<u64> = const { Cell::new(0) };
+        /// The stores of links read entity by entity, for the links of the selection.
+        pub(super) static LINK_STORES_READ: Cell<u64> = const { Cell::new(0) };
     }
 
     /// One more of `counter`.
@@ -1015,9 +1023,10 @@ mod counts {
 
 /// What an extraction costs, counted: what it looks at and the room it takes grow with what it
 /// takes, never with the entities, the archetypes or the other types of the world, the world of
-/// arrival or the rows of a marker. Beside that, each keyed type of the world is borrowed once
-/// per extraction, to read whether it holds a value; those that hold one, and the types of link
-/// of the world, are asked about each entity taken.
+/// arrival or the rows of a marker. Beside that, in both modes, each keyed type and each type of
+/// link of the world is borrowed once per extraction (twice in `Move`), to read whether its
+/// store holds something; only those whose store does are asked about each entity taken, to
+/// place it and read its links, and in `Move` once more as it leaves.
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
@@ -1026,10 +1035,11 @@ mod tests {
 
     use super::counts;
     use crate::deferred::batch::SectionId;
+    use crate::registry::error::BorrowNow;
     use crate::{
         Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EcsFacts, EcsRules,
-        EntityHandle, ExtractMode, ExtractSelection, FrozenTypes, QueryFilter, ReflectedValues,
-        Storage, TypeRegistry, World,
+        EntityHandle, ExtractMode, ExtractSelection, FrozenTypes, OnTargetDestroyed, QueryFilter,
+        ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry, World,
     };
 
     /// A place.
@@ -1141,6 +1151,42 @@ mod tests {
     static FAR_TYPES: ComponentSet = ComponentSet {
         module: "far",
         components: &[FarOne::DECL, FarTwo::DECL],
+    };
+
+    /// A keyed type of the module `idle`, whose store stays empty unless a test fills it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "idle.memo")]
+    struct Memo(u32);
+
+    /// Another keyed type of the module `idle`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "idle.label")]
+    struct Label(u32);
+
+    /// A type of link of the module `idle`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    #[reflect(name = "idle.tie")]
+    struct Tie;
+
+    impl Component for Memo {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Memo>().with_storage(Storage::Keyed);
+    }
+
+    impl Component for Label {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Label>().with_storage(Storage::Keyed);
+    }
+
+    impl Component for Tie {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tie>().with_relation(
+            RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+        );
+    }
+
+    static IDLE_TYPES: ComponentSet = ComponentSet {
+        module: "idle",
+        components: &[Memo::DECL, Label::DECL, Tie::DECL],
     };
 
     /// The frozen types of `sets`.
@@ -1614,6 +1660,55 @@ mod tests {
             .collect();
         let odd: Vec<u32> = (1..20).step_by(2).collect();
         assert_eq!(weights, odd);
+        Ok(())
+    }
+
+    /// An empty keyed store or store of links is never asked about an entity, neither to read
+    /// its links nor as it leaves in `Move`: the stores asked follow the stores that hold
+    /// something, never the keyed types and types of link of the world.
+    #[test]
+    fn empty_stores_are_not_asked_as_entities_leave() -> Result<(), EcsError> {
+        let arrival = types(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let mut asked = Vec::new();
+        for sets in [&[&PASS_TYPES][..], &[&PASS_TYPES, &IDLE_TYPES][..]] {
+            let mut world = world_of(sets)?;
+            let entities = made(&mut world, 20, |_| 0b1)?;
+            for &entity in &entities {
+                world.insert_now(entity, Note(1))?;
+            }
+            counts::take(&counts::LINK_STORES_READ);
+            crate::entity::world::destroy_counts::take();
+            extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+            asked.push((
+                counts::take(&counts::LINK_STORES_READ),
+                crate::entity::world::destroy_counts::take(),
+            ));
+        }
+        // The one store that holds something, the notes, asked once per entity as it leaves;
+        // the empty stores of the module `idle` never.
+        assert_eq!(asked, vec![(0, 20), (0, 20)]);
+        // A link fills its store: it is read once for the links, and asked twice about each
+        // entity as it leaves (as a source, as a target).
+        let mut world = world_of(&[&PASS_TYPES, &IDLE_TYPES])?;
+        let entities = made(&mut world, 20, |_| 0b1)?;
+        for &entity in &entities {
+            world.insert_now(entity, Note(1))?;
+        }
+        let tie = world
+            .cells
+            .types
+            .key_of_decl(Tie::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        if let (Some(&source), Some(&target)) = (entities.first(), entities.last()) {
+            world.relate_now(tie, source, target, &Tie)?;
+        }
+        counts::take(&counts::LINK_STORES_READ);
+        crate::entity::world::destroy_counts::take();
+        extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        assert_eq!(counts::take(&counts::LINK_STORES_READ), 1);
+        assert_eq!(crate::entity::world::destroy_counts::take(), 20 + 2 * 20);
+        // The link left with its entities.
+        assert_eq!(world.cells.pairs(tie)?.shared()?.len(), 0);
         Ok(())
     }
 }
