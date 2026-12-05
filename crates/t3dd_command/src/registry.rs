@@ -307,8 +307,9 @@ pub struct Registry {
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
     pub(crate) overflowed: AtomicUsize,
-    /// Jobs asleep until a step of a track (a script waiting for its next line): woken by the
-    /// beginning of the boundary of that step.
+    /// Jobs asleep until a step of a track (a script waiting for its next line): woken at the
+    /// boundary of that step, or at a later one when the walk of another track holds its
+    /// entry (see `Registry::wake_sleepers`).
     pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
     /// a place per job.

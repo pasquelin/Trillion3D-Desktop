@@ -3010,9 +3010,9 @@ impl Registry {
         taken
     }
 
-    /// Puts `job` asleep until the step `tick` of `track`, woken by the beginning of that
-    /// boundary; `false` when the table of sleepers is full (the job is then taken again at
-    /// once).
+    /// Puts `job` asleep until the step `tick` of `track`, woken at the boundary of that step,
+    /// or at a later one when the walk of another track holds its entry (see `wake_sleepers`);
+    /// `false` when the table of sleepers is full (the job is then taken again at once).
     pub(crate) fn sleep_until(
         &self,
         job: JobId,
