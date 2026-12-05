@@ -281,6 +281,35 @@ fn a_birth_without_its_graphs_is_refused_by_its_code() {
 }
 
 #[test]
+fn a_birth_with_one_graph_keeps_it_when_refused() {
+    within(|| {
+        let (mut rig, mut facade, registry) = main_rig();
+        let start = rig.conductor.time();
+        // One birth without its graph of service, one without its graph of steps.
+        let mut no_service = birth(&rig, &registry, None);
+        no_service.graphs.service = None;
+        facade.births.push(no_service);
+        let mut no_step = birth(&rig, &registry, None);
+        no_step.graphs.step = None;
+        facade.births.push(no_step);
+        rig.settle_with(&mut facade, start);
+        let births: Vec<&TrackBirth> = facade
+            .back
+            .iter()
+            .flat_map(|bundle| &bundle.births)
+            .collect();
+        assert_eq!(births.len(), 2);
+        assert!(births.iter().all(|birth| {
+            birth.refused.as_ref().map(|error| error.code) == Some(codes::BIRTH_WITHOUT_GRAPHS)
+        }));
+        // The one graph each brought is still there, for the facade to see.
+        assert!(births[0].graphs.step.is_some() && births[0].graphs.service.is_none());
+        assert!(births[1].graphs.step.is_none() && births[1].graphs.service.is_some());
+        assert_eq!(rig.conductor.tracks().len(), 1);
+    });
+}
+
+#[test]
 fn service_graph_installed_between_lots() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();

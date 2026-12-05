@@ -229,8 +229,14 @@ fn bind_both(
     graphs: &mut CompiledTrackGraphs,
     world: &mut World,
 ) -> Result<(t3dd_tasks::BoundGraph, super::ServiceGraph), FrameError> {
-    let (Some(step), Some(service)) = (graphs.step.take(), graphs.service.take()) else {
-        return Err(errors::graphs_missing());
+    let (step, service) = match (graphs.step.take(), graphs.service.take()) {
+        (Some(step), Some(service)) => (step, service),
+        // The one graph a birth brings stays in it.
+        (step, service) => {
+            graphs.step = step;
+            graphs.service = service;
+            return Err(errors::graphs_missing());
+        }
     };
     let step = match step.bind(world) {
         Ok(bound) => bound,
