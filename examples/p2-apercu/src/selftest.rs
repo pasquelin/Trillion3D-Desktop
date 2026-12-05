@@ -1330,8 +1330,8 @@ impl SelfTest {
             ),
             step(Gesture::ChooseInSurface(5), Expect::Picking(false)),
             step(key(KeyCode::Escape), Expect::Surface(None)),
-            // The field of the sky is among the properties of the scene, which the properties show
-            // while nothing is chosen: the box of the history let go.
+            // The field of the sky is among the properties of the scene, which the properties panel
+            // shows while nothing is chosen: the box of the history let go.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
                 Expect::Played("preview.selection.clear"),
