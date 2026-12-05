@@ -33,7 +33,9 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
+use objc2_metal::{
+    MTLArgumentBuffersTier, MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet,
+};
 
 use crate::BridgeError;
 use crate::epoch::Epochs;
@@ -142,12 +144,44 @@ struct ThisSystem {
     metal4: bool,
 }
 
-/// The largest side of a 2D texture on a device of `family` (P9).
-fn texture_side_of(family: AppleFamily) -> u32 {
-    APPLE_TEXTURE_2D_SIDE_BY_FAMILY
+/// Fixed (standard): the total of the threads of one group of a compute dispatch, by family, from
+/// the newest down (*Metal Feature Set Tables*, page 7, "Maximum threads per threadgroup": 1024,
+/// Apple4 to Apple11, read on 2026-12-05; a theoretical bound, the pipeline's own read with it).
+const APPLE_GROUP_THREADS_BY_FAMILY: [(AppleFamily, u32); 1] = [(AppleFamily::Apple7, 1024)];
+
+/// Fixed (standard): the buffers and textures the argument tables of the second tier reach, by
+/// family, from the newest down (*Metal Feature Set Tables*, page 8, "Maximum number of textures
+/// you can access, per stage, from an argument buffer": 1M, Apple6 to Apple11, and buffers
+/// without a limit, read on 2026-12-05): the textures bound the table, which holds both; "1M" is
+/// taken as one million, the lower of its two readings.
+const APPLE_RESOURCE_SLOTS_BY_FAMILY: [(AppleFamily, u32); 1] = [(AppleFamily::Apple7, 1_000_000)];
+
+/// The value of `table` for `family`: that of the newest family of the table at or below it; none
+/// below the table.
+fn by_family(table: &[(AppleFamily, u32)], family: AppleFamily) -> u32 {
+    table
         .iter()
         .find(|(named, _)| *named <= family)
-        .map_or(0, |(_, side)| *side)
+        .map_or(0, |(_, value)| *value)
+}
+
+/// The most threads of one group on `device` of `family`: the lower of the width it gives and the
+/// total of its family; none below the floor.
+fn group_threads(device: &ProtocolObject<dyn MTLDevice>, family: Option<AppleFamily>) -> u32 {
+    let width = u32::try_from(device.maxThreadsPerThreadgroup().width).unwrap_or(u32::MAX);
+    family.map_or(0, |family| {
+        width.min(by_family(&APPLE_GROUP_THREADS_BY_FAMILY, family))
+    })
+}
+
+/// The buffers and textures the argument tables reach on a device of `family`.
+fn resource_slots_of(family: AppleFamily) -> u32 {
+    by_family(&APPLE_RESOURCE_SLOTS_BY_FAMILY, family)
+}
+
+/// The largest side of a 2D texture on a device of `family` (P9).
+fn texture_side_of(family: AppleFamily) -> u32 {
+    by_family(&APPLE_TEXTURE_2D_SIDE_BY_FAMILY, family)
 }
 
 /// Fixed (standard): the families of Apple GPUs the floor takes, from the newest down (the
@@ -208,6 +242,18 @@ pub struct AdapterInfo {
     pub metal4: bool,
     /// The largest buffer it makes, in bytes.
     pub max_buffer_bytes: u64,
+    /// The largest side of a 2D texture it makes, in texels, by its family (P9); none below the
+    /// floor.
+    pub max_texture_2d_side: u32,
+    /// The most threads of one group of a compute dispatch: the lower of the width it gives
+    /// (`maxThreadsPerThreadgroup`) and the total per group of its family. The total of a pipeline
+    /// is read with the pipeline.
+    pub max_group_threads: u32,
+    /// The samplers the argument tables reach (`maxArgumentBufferSamplerCount`).
+    pub sampler_slots: u32,
+    /// The buffers and textures the argument tables of the second tier reach, by its family; none
+    /// below the floor.
+    pub resource_slots: u32,
     /// The memory it is recommended to keep resident, in bytes.
     pub recommended_working_set_bytes: u64,
     /// Its verdict against the floor.
@@ -254,8 +300,16 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         None => FloorVerdict::Below {
             missing: "gpu.family.apple7",
         },
+        // Every family of the floor has the second tier (Apple6 and later): an adapter that says
+        // otherwise is below the floor.
+        Some(_) if device.argumentBuffersSupport() != MTLArgumentBuffersTier::Tier2 => {
+            FloorVerdict::Below {
+                missing: "gpu.argument_buffers.tier2",
+            }
+        }
         Some(_) => system.floor,
     };
+    let side = family.map_or(0, texture_side_of);
     let (low_power, removable, headless) = mac_facts(device);
     AdapterInfo {
         registry_id: device.registryID(),
@@ -267,6 +321,10 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         family,
         metal4: system.metal4 && device.supportsFamily(MTLGPUFamily::Metal4),
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
+        max_texture_2d_side: side,
+        max_group_threads: group_threads(device, family),
+        sampler_slots: u32::try_from(device.maxArgumentBufferSamplerCount()).unwrap_or(u32::MAX),
+        resource_slots: family.map_or(0, resource_slots_of),
         recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
         floor,
     }
@@ -387,16 +445,17 @@ fn open_on_system(
         .find(|device| device.registryID() == adapter)
         .ok_or(BridgeError::AdapterNotFound)?;
     let info = adapter_info(&device, system);
-    let Some(family) = info.family.filter(|_| info.floor == FloorVerdict::Meets) else {
+    // A family of the floor, which the verdict says Meets only with.
+    if info.floor != FloorVerdict::Meets {
         return Err(BridgeError::BelowFloor);
-    };
+    }
     if options.api == ApiPath::Metal4 && !info.metal4 {
         return Err(BridgeError::PathBlocked);
     }
     let id = DeviceId::new()?;
     let limits = MemoryLimits {
         max_buffer_bytes: info.max_buffer_bytes,
-        max_texture_side: texture_side_of(family),
+        max_texture_side: info.max_texture_2d_side,
     };
     let residency = ResidencyKeeper::new(&device)?;
     let queues = (0..options.queues.get())
@@ -1501,6 +1560,30 @@ pub(crate) mod tests {
         moved::<crate::encode::CommandPool>();
         moved::<crate::encode::NativeBatch>();
         moved::<crate::encode::SpentBatch>();
+    }
+
+    /// `the_adapter_says_its_limits` (F1; `docs/design/gpu.md` amendment 20 line 8): the adapter
+    /// at the floor says each limit the backend fills `GpuLimits` with, none of them zero nor the
+    /// largest number its field holds; the largest side is the one its creations are checked
+    /// against. Fault seen failing: a field left at `u32::MAX`.
+    #[test]
+    fn the_adapter_says_its_limits() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        for (limit, value) in [
+            ("max_texture_2d_side", adapter.max_texture_2d_side),
+            ("max_group_threads", adapter.max_group_threads),
+            ("sampler_slots", adapter.sampler_slots),
+            ("resource_slots", adapter.resource_slots),
+        ] {
+            assert!(value > 0 && value < u32::MAX, "{limit}: {value}");
+        }
+        let opened = open_on(ApiPath::Metal3);
+        assert_eq!(
+            opened.device.largest_texture_side(),
+            adapter.max_texture_2d_side
+        );
     }
 
     /// The adapter of the machine is read and meets the floor; on a machine without one, the
