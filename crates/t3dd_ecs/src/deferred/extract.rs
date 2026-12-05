@@ -1365,6 +1365,36 @@ mod tests {
         Ok(())
     }
 
+    /// A passage in `Move` whose second archetype has a store of columns borrowed elsewhere is
+    /// refused (`Busy`) before anything moves: every entity stays in the world, and the
+    /// passage goes through once the store is given back.
+    #[test]
+    fn a_store_borrowed_elsewhere_refuses_the_passage_before_anything_moves() -> Result<(), EcsError>
+    {
+        let mut world = world()?;
+        let entities = made(&mut world, 10, |at| if at % 2 == 0 { 0b1 } else { 0b11 })?;
+        let arrival = types(&[&PASS_TYPES])?;
+        let weight = world
+            .cells
+            .types
+            .key_of_decl(Weight::DECL)
+            .ok_or(EcsError::UnknownType)?;
+        let cells = std::sync::Arc::clone(&world.cells);
+        let borrowed = cells.stores.borrow_store(weight)?;
+        let refused = extract(&mut world, &entities, ExtractMode::Move, &arrival);
+        assert_eq!(refused.err(), Some(EcsError::Busy));
+        for &entity in &entities {
+            assert!(world.cells.entities()?.locate(entity).is_ok());
+        }
+        drop(borrowed);
+        let batch = extract(&mut world, &entities, ExtractMode::Move, &arrival)?;
+        assert_eq!(batch.section_count(), 2);
+        for &entity in &entities {
+            assert!(world.cells.entities()?.locate(entity).is_err());
+        }
+        Ok(())
+    }
+
     /// A passage in `Move` holds the columns of each archetype once, however its entities
     /// alternate between archetypes; the rows of the batch keep the order of the selection.
     #[test]
