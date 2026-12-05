@@ -696,8 +696,9 @@ impl WorldCells {
     /// the plan of the round, `NoSuchRow`; taken this round by another participant, or already
     /// written this round on this lane but not just before, `Busy`; this list is not the whole
     /// of it: any other error of the cases of the writer refuses the block as `Busy` too) is
-    /// left as it was and `f` is not called for it. The block whose `f` fails has its case closed with what it wrote, and
-    /// the failure of `f` is returned, unless that closing fails: its error is returned then.
+    /// left as it was and `f` is not called for it. The block whose `f` fails has its case
+    /// closed with what it wrote, and the failure of `f` is returned, unless that closing fails:
+    /// its error is returned then.
     pub(crate) fn write_deferred_blocks(
         &self,
         writer: WriterId,
