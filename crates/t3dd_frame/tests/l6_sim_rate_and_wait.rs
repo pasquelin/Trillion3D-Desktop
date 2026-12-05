@@ -10,7 +10,7 @@
 )]
 mod l2_common;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, MonotonicClock, Rate};
+use t3dd_base::{HostKind, HostProfile, ModuleName, Rate};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::WaitMethod;
 use t3dd_frame::settings::{FrameSimSettings, FrameWaitHelperSettings, FrameWaitSettings};

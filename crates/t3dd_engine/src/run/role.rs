@@ -49,8 +49,9 @@ impl RoleMeans {
 }
 
 /// Judges `role` against what the program holds: `Ok` for a role whose tracks the facade makes;
-/// the refusal that says what is missing and what unblocks it otherwise. A program built for the
-/// host `Server` plays the role `server` only, and only there.
+/// the refusal that says what is missing and what unblocks it otherwise. The host is judged
+/// first: a program built for the host `Server` plays the role `server` only; a program built
+/// for `Game` or `Editor` plays every other role; a program built for `Tool` plays none.
 ///
 /// # Errors
 ///
@@ -59,15 +60,16 @@ impl RoleMeans {
 /// a role played through the network, are made by the commands of the option or of the module
 /// (`frame-L9`, P9), which no program of this phase carries.
 pub(crate) fn judge(role: RoleChoice, means: &RoleMeans) -> Result<(), EngineError> {
-    let server = means.kind == HostKind::Server;
+    let plays_server = means.kind == HostKind::Server;
+    let plays_games = matches!(means.kind, HostKind::Game | HostKind::Editor);
     match role {
-        RoleChoice::Server if !server => Err(needs_host(HostKind::Server)),
+        RoleChoice::Server if !plays_server => Err(needs_host(HostKind::Server)),
         RoleChoice::Solo
         | RoleChoice::LocalPair
         | RoleChoice::Host
         | RoleChoice::Join
         | RoleChoice::ScriptedPlayer
-            if server =>
+            if !plays_games =>
         {
             Err(needs_host(HostKind::Game))
         }
@@ -112,12 +114,12 @@ mod tests {
     use crate::settings::foundation::RoleChoice;
     use t3dd_base::HostKind;
 
-    /// Every role, in a program that holds every need: a server plays `server` only, a game
-    /// every other role; the roles that make more than one track are refused as a part of the
-    /// host, never for a need that is there.
+    /// Every role, in a program of each host that holds every need: a server plays `server`
+    /// only, a game and an editor every other role, a tool none; the roles that make more than
+    /// one track are refused as a part of the host, never for a need that is there.
     #[test]
     fn a_role_whose_needs_are_there_is_never_refused_for_them() {
-        for kind in [HostKind::Game, HostKind::Server] {
+        for kind in HostKind::ALL {
             let means = RoleMeans {
                 kind,
                 pairing: true,
@@ -131,21 +133,38 @@ mod tests {
                 RoleChoice::Server,
                 RoleChoice::ScriptedPlayer,
             ] {
-                let judged = judge(role, &means).map_err(|refused| refused.code.as_str());
-                let wanted = match (kind, role) {
-                    (HostKind::Game, RoleChoice::Solo) => Ok(()),
-                    (HostKind::Game, RoleChoice::Server)
-                    | (
-                        HostKind::Server,
-                        RoleChoice::Solo
-                        | RoleChoice::LocalPair
-                        | RoleChoice::Host
-                        | RoleChoice::Join
-                        | RoleChoice::ScriptedPlayer,
-                    ) => Err("engine.role_needs_host"),
-                    _ => Err("engine.part_refused"),
+                let judged = judge(role, &means).map_err(|refused| {
+                    let host = if refused.code.as_str() == "engine.role_needs_host" {
+                        refused.to_string()
+                    } else {
+                        String::new()
+                    };
+                    (refused.code.as_str(), host)
+                });
+                let game = matches!(kind, HostKind::Game | HostKind::Editor);
+                let wanted = match role {
+                    RoleChoice::Server if kind == HostKind::Server => Err("engine.part_refused"),
+                    RoleChoice::Server => Err("engine.role_needs_host"),
+                    RoleChoice::Solo if game => Ok(()),
+                    _ if game => Err("engine.part_refused"),
+                    _ => Err("engine.role_needs_host"),
                 };
-                assert_eq!(judged, wanted, "{kind:?}, {role:?}");
+                assert_eq!(
+                    judged.as_ref().err().map(|(code, _)| *code),
+                    wanted.err(),
+                    "{kind:?}, {role:?}"
+                );
+                // The refusal of the host names the host built to play the role.
+                if let Err((_, said)) = &judged
+                    && !said.is_empty()
+                {
+                    let host = if role == RoleChoice::Server {
+                        "server"
+                    } else {
+                        "game"
+                    };
+                    assert!(said.contains(host), "{kind:?}, {role:?}: {said}");
+                }
             }
         }
     }
