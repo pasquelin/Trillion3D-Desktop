@@ -548,7 +548,7 @@ fn readback_slots_start_on_the_texture_copy_step() {
     let limits = card.device.capabilities().profile().limits;
     // The rows of a reading under Metal: on the copy step alone, its rows on the texel.
     assert_eq!(limits.copy_row_pitch_align_bytes, 1);
-    let row = texel.next_multiple_of(u64::from(limits.upload_align_bytes.max(1)));
+    let row = texel.next_multiple_of(card.device.read_row_step());
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)

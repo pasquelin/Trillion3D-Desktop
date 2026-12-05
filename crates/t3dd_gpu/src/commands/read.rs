@@ -150,7 +150,7 @@ impl ReadWhat {
     }
 
     /// The bytes the case of its ring holds: for a texture, its rows at `step`, the step of the
-    /// rows of a reading the recording computes (`GpuLimits::read_row_step`).
+    /// rows of a reading the recording computes (`GpuDevice::read_row_step`).
     fn case_bytes(self, step: u64) -> u64 {
         match self {
             Self::Buffer { bytes, .. } => bytes,
@@ -323,18 +323,12 @@ pub(crate) fn read_of(
             });
         }
     };
-    if what.case_bytes(read_row_step(device)) > limit {
+    if what.case_bytes(device.read_row_step()) > limit {
         return Err(GpuError::OutOfBounds {
             what: "a read past gpu.read.max_bytes or its limit_bytes",
         });
     }
     Ok(what)
-}
-
-/// The step of the rows of a reading of a texture on `device`, the one its recording aligns
-/// each row of a case on.
-fn read_row_step(device: &GpuDevice) -> u64 {
-    device.capabilities().profile().limits.read_row_step()
 }
 
 /// The side of the level `mip` of a texture whose first level has `side` texels: halved per
@@ -392,7 +386,7 @@ pub(crate) fn read_tight(
     until: Instant,
 ) -> Result<Vec<u8>, CommandError> {
     let ring = device
-        .create_readback_ring(1, what.case_bytes(read_row_step(device)))
+        .create_readback_ring(1, what.case_bytes(device.read_row_step()))
         .map_err(|error| gpu_refusal(&error))?;
     let held = HeldRing { device, ring };
     // The ring made now and the resource read are named by the copy only once ready: under a

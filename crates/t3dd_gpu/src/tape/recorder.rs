@@ -845,7 +845,7 @@ impl<'d> PassRecorder<'d> {
                 // The step of the rows, which the caller does not choose: the least multiple of
                 // the copy step and of the step of the rows of the device that holds a row.
                 let texel = format.texel_bytes();
-                let step = self.device.capabilities().profile().limits.read_row_step();
+                let step = self.device.read_row_step();
                 let row = u64::from(extent[0])
                     .checked_mul(texel)
                     .and_then(|row| row.checked_next_multiple_of(step))
@@ -2284,7 +2284,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("a texture: {error}"));
         let row = u64::from(width) * format.texel_bytes();
-        let step = row.next_multiple_of(device.capabilities().profile().limits.read_row_step());
+        let step = row.next_multiple_of(device.read_row_step());
         assert!(step > row, "a step past the row of texels");
         let source = ReadSource::Texture {
             from: TextureRegion::corner(texture),

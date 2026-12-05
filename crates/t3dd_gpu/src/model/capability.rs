@@ -46,18 +46,6 @@ pub struct GpuLimits {
     pub copy_row_pitch_align_bytes: u32,
 }
 
-impl GpuLimits {
-    /// The step of the rows of a reading of a texture into a case of a ring, which the recording
-    /// computes and the caller does not choose: the least common multiple of
-    /// `upload_align_bytes` and of `copy_row_pitch_align_bytes`, each taken at least 1.
-    pub(crate) const fn read_row_step(&self) -> u64 {
-        least_common_multiple(
-            widen_limit(self.upload_align_bytes),
-            widen_limit(self.copy_row_pitch_align_bytes),
-        )
-    }
-}
-
 /// A limit of bytes as a step, at least 1.
 pub(crate) const fn widen_limit(limit: u32) -> u64 {
     if limit == 0 { 1 } else { limit as u64 }

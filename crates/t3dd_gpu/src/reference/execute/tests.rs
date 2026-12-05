@@ -1001,11 +1001,11 @@ fn a_texture_read_takes_its_format_from_its_caller() {
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
     let from = TextureRegion::corner(texture);
-    let align = device.upload_align();
-    let row = 12_u64.next_multiple_of(align);
+    let step = device.read_row_step();
+    let row = 12_u64.next_multiple_of(step);
     // A case holds the rows of the wider format too: the read declared wrong is recorded.
     let ring = device
-        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(align))
+        .create_readback_ring(2, 2 * 24_u64.next_multiple_of(step))
         .unwrap_or_else(|error| panic!("a ring: {error}"));
     let read = |format| ReadSource::Texture {
         from,

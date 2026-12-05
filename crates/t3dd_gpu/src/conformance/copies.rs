@@ -50,9 +50,10 @@ const NARROW_EXTENT: [u32; 2] = [3, 3];
 /// Fixed (format): the bytes of the range of the case of the copy step, and where in it the
 /// bytes written off the step lie.
 const STEP_RANGE: (u64, u64, u64) = (32, 3, 3);
-/// Fixed (format): the bytes of the buffer of ranges of that case, room enough that the
+/// Fixed (format): the buffer of ranges of that case holds this many ranges of its size, each
+/// rounded up to the step of the slices of the upload ring: room enough, at any step, that the
 /// sub-allocator finds the range in its classes.
-const STEP_BUFFER_BYTES: u64 = 256;
+const STEP_BUFFER_RANGES: u64 = 8;
 /// Fixed (format): the uploads of the case of the slices, each in steps of the alignment
 /// of the slices of the ring, so that each slice ends where the next begins: an overlap of a
 /// single byte shows.
@@ -546,10 +547,10 @@ fn texel_rows_step(stage: &Stage<'_>, row: u64, texel: u64) -> u64 {
 }
 
 /// The step of rows of `row` bytes on the step of the rows of a reading of `stage`
-/// (`GpuLimits::read_row_step`): the step of the slices of its upload ring and that of the rows
+/// (`GpuDevice::read_row_step`): the step of the slices of its upload ring and that of the rows
 /// of a copy of texels, as the reading of a texture lays its rows.
 fn read_rows_step(stage: &Stage<'_>, row: u64) -> u64 {
-    row.next_multiple_of(stage.device.capabilities().profile().limits.read_row_step())
+    row.next_multiple_of(stage.device.read_row_step())
 }
 
 /// Whether the commands skipped by `report` are `faults` faults of bounds and nothing else.
@@ -757,7 +758,8 @@ pub(super) fn texture_copy_offset_step(stage: &mut Stage<'_>) -> Result<CaseOutc
 /// copies between buffers, then read back: the range arrives whole.
 pub(super) fn range_off_the_copy_step(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let mut ranges = stage.range_buffer(STEP_BUFFER_BYTES)?;
+    let range = STEP_RANGE.0.next_multiple_of(stage.device.upload_align());
+    let mut ranges = stage.range_buffer(range * STEP_BUFFER_RANGES)?;
     let played = send_off_the_step(stage, &mut ranges);
     let destroyed = ranges
         .destroy(stage.device)
@@ -956,6 +958,24 @@ mod tests {
     #[test]
     fn a_range_off_the_copy_step_arrives_whole() {
         played_on_the_reference(ConformanceCase::RangeOffCopyStep);
+    }
+
+    /// The case of a range off the copy step under a profile whose slices of the upload ring step
+    /// at 512 bytes (Direct3D 12 without unrestricted pitches): its buffer of ranges holds the
+    /// range at that step. Fault seen failing: the buffer of ranges at a fixed 256 bytes, its
+    /// range refused.
+    #[test]
+    fn a_range_off_the_copy_step_arrives_whole_at_a_wide_step() {
+        use crate::backend::DeviceOptions;
+        use crate::conformance::tests::PATIENCE;
+        use crate::conformance::{CaseOutcome, play};
+        use crate::retire::tests::{STRICT_TEXEL_STEPS, device_with_uploads_on_texel_steps};
+
+        let device =
+            device_with_uploads_on_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
+        assert!(device.upload_align() >= 512, "slices at 512 bytes or more");
+        let outcome = play(&device, ConformanceCase::RangeOffCopyStep, PATIENCE);
+        assert!(matches!(outcome, CaseOutcome::Played { .. }), "{outcome:?}");
     }
 
     #[test]
