@@ -703,6 +703,33 @@ impl RulesApplied {
     }
 }
 
+/// The machine of most internal tests: a first-level cache of 128 KiB, pages of 4 KiB, 16 GiB
+/// allowed and a budget of 8 GiB, a step of 1/120 s.
+#[cfg(test)]
+pub(crate) fn test_facts() -> EcsFacts {
+    EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    }
+}
+
+/// A smaller machine of the tests: a first-level cache of 32 KiB, pages of 4 KiB, 1 GiB allowed
+/// and a budget of 512 MiB, a step of 1/120 s.
+#[cfg(test)]
+pub(crate) fn small_test_facts() -> EcsFacts {
+    EcsFacts {
+        l1d_bytes: Some(32 * 1024),
+        allowed_bytes: 1 << 30,
+        memory_budget_bytes: 1 << 29,
+        ..test_facts()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use t3dd_base::{GIB, MIB};

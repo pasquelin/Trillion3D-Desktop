@@ -3862,10 +3862,11 @@ mod tests {
     use crate::change::step::{NodeRewind, next_test_time};
     use crate::change::{VersionRange, WorldVersion};
     use crate::registry::error::RekeyRefusal;
+    use crate::registry::rules::test_facts;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle,
-        GroupKey, OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage,
-        TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsRules, EntityHandle, GroupKey,
+        OnTargetDestroyed, ReflectedValues, RelationDecl, RelationTargets, Storage, TypeRegistry,
+        World,
     };
 
     /// A position: a value of a column.
@@ -3918,15 +3919,7 @@ mod tests {
         for &set in sets {
             registry.declare(set);
         }
-        let facts = EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        };
+        let facts = test_facts();
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }
 

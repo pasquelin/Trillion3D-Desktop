@@ -9,10 +9,11 @@ use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
 use crate::deferred::writer::{CACHED_TYPES, KeyCache, ValueCache};
 use crate::entity::{BundleVisitor, ComponentBundle};
 use crate::registry::decl::BundleValue;
+use crate::registry::rules::test_facts;
 use crate::settings::CACHED_TYPES_MOST;
 use crate::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsFacts, EcsRules,
-    ReflectedValues, TypeRegistry, World,
+    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, EcsRules, ReflectedValues,
+    TypeRegistry, World,
 };
 
 /// A position: a value of a column.
@@ -38,15 +39,7 @@ fn writes_world() -> Result<(World, WriterId), EcsError> {
 fn world_of(set: &'static ComponentSet) -> Result<(World, WriterId), EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(set);
-    let facts = EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    };
+    let facts = test_facts();
     let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
     world.set_lanes(1)?;
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;

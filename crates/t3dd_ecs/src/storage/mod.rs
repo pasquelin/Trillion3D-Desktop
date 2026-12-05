@@ -1785,15 +1785,7 @@ mod tests {
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let stores = Stores::new(&types, account)?;
         let rules =
-            crate::registry::rules::EcsRules::with_rules(crate::registry::rules::EcsFacts {
-                l1d_bytes: Some(128 * 1024),
-                page_bytes: 4 * 1024,
-                allowed_bytes: 16 << 30,
-                returns_to_system: true,
-                memory_budget_bytes: 8 << 30,
-                max_backlog_ticks: 16,
-                step_nanos: 8_333_333,
-            });
+            crate::registry::rules::EcsRules::with_rules(crate::registry::rules::test_facts());
         // A graph of two archetypes, those of the two layouts: a trim visits both.
         let mut graph = ArchetypeGraph::new(&types, &rules)?;
         let key = types
