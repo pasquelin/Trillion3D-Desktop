@@ -166,10 +166,22 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     let mut expected = world(4096)?;
     expected.set_world_seed(WorldSeed([7, 8]))?;
     assert_ne!(draw(&commanded), draw(&expected));
+    let seed = commanded
+        .types()
+        .resources()
+        .key_of::<WorldSeed>()
+        .ok_or("seed")?;
+    let before = commanded.resource_version(seed);
+    commanded.open_step(step(30), crate::track::next(&commanded))?;
+    commanded.enter_node(WorldVersion(30))?;
     t3dd_command::with_resource_mut::<WorldSeed, _>(&mut commanded, |seed| {
         *seed = WorldSeed([7, 8]);
     })?;
     assert_eq!(draw(&commanded), draw(&expected));
+    // Its version raised and the write noted for the step, though no node ran.
+    assert_ne!(before, WorldVersion(30));
+    assert_eq!(commanded.resource_version(seed), WorldVersion(30));
+    assert!(commanded.written_in(step(30), &NodeSet::with_capacity(4)));
     // Never written in place, where the key could not follow it.
     assert_eq!(
         set.resource_mut::<WorldSeed>().err(),
