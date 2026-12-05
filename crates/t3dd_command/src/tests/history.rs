@@ -396,51 +396,54 @@ fn a_page_of_the_list_moves_no_step() -> Outcome {
     // the first kept at place 6, the ring wrapped.
     track.history.reserve_steps(id, 8);
     for seq in 0..10 {
-        track.history.record(
-            &scope(seq, StepGroup::Call),
-            id,
-            Box::new(SetValue {
-                before: 0,
-                after: 1,
-            }),
-        )?;
+        record_on(&mut track, seq)?;
     }
     let before = track.history.step_places(id);
     assert!(
         before.windows(2).any(|pair| pair[1] < pair[0]),
         "the ring wraps: {before:?}"
     );
-    let mut source = interface();
-    let page = call_on_track(
-        &registry,
-        &mut track,
-        &mut source,
-        CallRequest::json("history.list", r#"{"document":"0v1","limit":2,"cursor":7}"#),
-    )?;
-    let page = page
-        .result_as::<crate::commands::HistoryPage>()
-        .ok_or("a page")?;
-    let numbers: Vec<u64> = page.steps.iter().map(|step| step.step).collect();
-    assert_eq!((numbers, page.next_cursor), (vec![8, 9], 9));
+    assert_eq!(list_page(&registry, &mut track, 7, 2)?, (vec![8, 9], 9));
     // A page that ends just on the last step is the last page.
     assert_eq!(list_page(&registry, &mut track, 8, 2)?, (vec![9, 10], 0));
     // The readings laid nothing out: every step is where it was.
     assert_eq!(track.history.step_places(id), before);
+    assert_eq!(get_step(&registry, &mut track, 10)?, [10]);
+    assert_eq!(track.history.step_places(id), before);
+    Ok(())
+}
+
+/// Records on `track` a step of the document `0v1`, made by the call `seq`.
+fn record_on(track: &mut Track, seq: u32) -> Outcome {
+    track.history.record(
+        &scope(seq, StepGroup::Call),
+        document(0),
+        Box::new(SetValue {
+            before: 0,
+            after: 1,
+        }),
+    )?;
+    Ok(())
+}
+
+/// The numbers of the steps `history.get` gives for `step` of the document `0v1`.
+fn get_step(
+    registry: &Registry,
+    track: &mut Track,
+    step: u64,
+) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let args = format!(r#"{{"document":"0v1","step":{step}}}"#);
     let one = call_on_track(
-        &registry,
-        &mut track,
+        registry,
+        track,
         &mut source,
-        CallRequest::json("history.get", r#"{"document":"0v1","step":10}"#),
+        CallRequest::json("history.get", &args),
     )?;
     let one = one
         .result_as::<crate::commands::HistoryPage>()
         .ok_or("a step")?;
-    assert_eq!(
-        one.steps.iter().map(|step| step.step).collect::<Vec<_>>(),
-        [10]
-    );
-    assert_eq!(track.history.step_places(id), before);
-    Ok(())
+    Ok(one.steps.iter().map(|step| step.step).collect())
 }
 
 /// The numbers of the steps of a page of `history.list`, and its next cursor.
@@ -477,24 +480,13 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
         max_steps: 4,
         max_bytes: 1 << 20,
     });
-    let id = document(0);
-    let record = |track: &mut Track, seq: u32| {
-        track.history.record(
-            &scope(seq, StepGroup::Call),
-            id,
-            Box::new(SetValue {
-                before: 0,
-                after: 1,
-            }),
-        )
-    };
     for seq in 0..10 {
-        record(&mut track, seq)?;
+        record_on(&mut track, seq)?;
     }
     let (first, cursor) = list_page(&registry, &mut track, 0, 2)?;
     assert_eq!(first, [7, 8]);
     // A new step makes the oldest leave between two pages.
-    record(&mut track, 10)?;
+    record_on(&mut track, 10)?;
     let (second, _) = list_page(&registry, &mut track, cursor, 2)?;
     assert_eq!(second, [9, 10]);
     // A cursor on a step that left starts at the first one still there.
@@ -508,38 +500,14 @@ fn a_restored_step_and_a_step_done_after_the_clear_are_both_found() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let id = document(0);
-    let record = |track: &mut Track, seq: u32| {
-        track.history.record(
-            &scope(seq, StepGroup::Call),
-            id,
-            Box::new(SetValue {
-                before: 0,
-                after: 1,
-            }),
-        )
-    };
-    record(&mut track, 1)?;
-    record(&mut track, 2)?;
+    record_on(&mut track, 1)?;
+    record_on(&mut track, 2)?;
     track.history.clear(id)?;
-    record(&mut track, 3)?;
+    record_on(&mut track, 3)?;
     // The reserve goes back under the step done since: the numbers stay in their order.
     track.history.restore(id)?;
-    let mut source = interface();
     for wanted in [1, 3] {
-        let args = format!(r#"{{"document":"0v1","step":{wanted}}}"#);
-        let one = call_on_track(
-            &registry,
-            &mut track,
-            &mut source,
-            CallRequest::json("history.get", &args),
-        )?;
-        let one = one
-            .result_as::<crate::commands::HistoryPage>()
-            .ok_or("a step")?;
-        assert_eq!(
-            one.steps.iter().map(|step| step.step).collect::<Vec<_>>(),
-            [wanted]
-        );
+        assert_eq!(get_step(&registry, &mut track, wanted)?, [wanted]);
     }
     Ok(())
 }
