@@ -21,12 +21,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::VecDeque;
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_settings::SettingRef;
 
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::registry::KeyMap;
-use crate::registry::error::EcsError;
-use crate::registry::rules::at_most;
+use crate::registry::error::{BoundValue, EcsError};
+use crate::registry::rules::name_of;
 use crate::settings::EcsLogSettings;
 
 /// The memory account of the structure log: the room of its ring of records.
@@ -67,6 +68,21 @@ const RING_GROWTH: usize = 2;
 /// The bytes of `count` values of `size` bytes, in the width of the bound.
 fn bytes_of(count: usize, size: usize) -> u64 {
     u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
+}
+
+/// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
+/// `setting`: the refusal says the range of a request, from the least value of the type (0
+/// withdraws a request), formed on the refusal only.
+fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
+    if value <= most {
+        return Ok(());
+    }
+    Err(EcsError::WindowOutOfRange {
+        setting: name_of(setting),
+        value: BoundValue(f64::from(value)),
+        min: BoundValue(f64::from(u32::MIN)),
+        max: BoundValue(f64::from(most)),
+    })
 }
 
 /// Who asks the log to keep a window: the replication, the rollback, a tool. A stable name, so

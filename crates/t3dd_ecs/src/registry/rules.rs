@@ -318,7 +318,7 @@ impl EcsRules {
 }
 
 /// The name of `setting`, as its declaration names it.
-fn name_of(setting: SettingRef) -> &'static str {
+pub(crate) fn name_of(setting: SettingRef) -> &'static str {
     setting.decl().map_or(setting.set.domain, |decl| decl.name)
 }
 
@@ -353,21 +353,6 @@ fn out_of_range(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) ->
     )
 }
 
-/// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
-/// `setting`: the refusal says the range of a request, from the least value of the type (0
-/// withdraws a request), formed on the refusal only.
-pub(crate) fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
-    if value <= most {
-        return Ok(());
-    }
-    Err(EcsError::WindowOutOfRange {
-        setting: name_of(setting),
-        value: BoundValue(f64::from(value)),
-        min: BoundValue(f64::from(u32::MIN)),
-        max: BoundValue(f64::from(most)),
-    })
-}
-
 /// `whole`, for a setting of 32 bits.
 fn narrow(setting: SettingRef, value: u32, range: &RangeInclusive<u32>) -> Result<(), EcsError> {
     whole(
@@ -386,30 +371,26 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
     }
 }
 
-/// `value` within the bounds `range` declares: the rule `auto` of the steps the log keeps is
-/// defined so.
-fn within<T: Ord + Copy>(value: T, range: &RangeInclusive<T>) -> T {
-    value.clamp(*range.start(), *range.end())
-}
-
 /// `ecs.chunk.target_bytes`: the greatest power of two at or below `l1_fraction` × the
 /// first-level data cache of the frame workers (`unread_l1d_bytes` when the fact is
-/// missing), between one page and the upper bound of the setting. 64 KiB for a cache of
-/// 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
+/// missing), between one page and the upper bound of the setting, and never under the start
+/// of its range. 64 KiB for a cache of 128 KiB at one half, 16 KiB for one of 32 or 48 KiB.
+/// The share is made whole by `fraction_of`, with its tolerance.
 pub(crate) fn chunk_target_bytes_rule(
     l1_fraction: f64,
     l1d_bytes: Option<u32>,
     unread_l1d_bytes: u32,
     page_bytes: u32,
 ) -> u32 {
+    let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
     let most = *EcsChunkSettings::TARGET_BYTES_RANGE.end();
-    let wanted = f64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)) * l1_fraction;
-    // Halve from the greatest size down to the first that fits: exact powers of two, no cast.
-    let mut size = most;
-    while size > 1 && f64::from(size) > wanted {
-        size >>= 1;
-    }
+    let wanted = fraction_of(
+        u64::from(l1d_bytes.unwrap_or(unread_l1d_bytes)),
+        l1_fraction,
+    );
+    let size = power_of_two_at_or_below(u32::try_from(wanted).unwrap_or(most).min(most));
     size.max(page_bytes.min(most).next_power_of_two().min(most))
+        .max(least)
 }
 
 /// The rows of a chunk of an archetype whose dense row weighs `row_bytes`: the greatest power
@@ -454,27 +435,29 @@ pub(crate) fn log_max_bytes_rule(
     cap_bytes: u64,
 ) -> u64 {
     // The floor last: it wins over a cap under it, which the declaration refuses.
-    share_of_bytes(allowed_bytes, memory_fraction)
+    fraction_of(allowed_bytes, memory_fraction)
         .min(cap_bytes)
         .max(floor_bytes)
 }
 
-/// The share `fraction` of `bytes`, rounded down to a whole byte and saturated: under zero, or
-/// not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is read as a real exactly up to
-/// 2⁵³, rounded to the nearest real past it (`t3dd_base::noise::real`): a share of a power of
-/// two, such as the default 1/1 024, is then exact to the byte.
-fn share_of_bytes(bytes: u64, fraction: f64) -> u64 {
-    let share = t3dd_base::noise::real(bytes) * fraction;
-    // The conversion of a real to an integer rounds toward zero and saturates, as said above.
-    share as u64
+/// The share `fraction` of a whole `count` (bytes, nanoseconds), the one writing of a share of
+/// the rules of the ECS: rounded down to a whole unit after the tolerance of
+/// `t3dd_base::noise::whole_of` (5 × 10⁻¹⁰ in absolute: a product a hair under a whole number
+/// gives that number only below about 2²², where the error of a product stays under it; above,
+/// the product is rounded down as it falls) and saturated: under zero, or not a number, gives
+/// 0; past `u64::MAX`, `u64::MAX`. `count` is read as a real exactly up to 2⁵³, rounded to the
+/// nearest real past it (`t3dd_base::noise::real`): a share of a power of two, such as the
+/// default 1/1 024 of the log, is then exact to the unit.
+pub(crate) fn fraction_of(count: u64, fraction: f64) -> u64 {
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(count) * fraction)
 }
 
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the
 /// bounds its declaration gives (32 at 120 steps per second, whose backlog is 16).
 pub(crate) fn log_retained_ticks_rule(max_backlog_ticks: u32, factor: u32) -> u32 {
-    within(
-        max_backlog_ticks.saturating_mul(factor),
-        &EcsLogSettings::RETAINED_TICKS_RANGE,
+    max_backlog_ticks.saturating_mul(factor).clamp(
+        *EcsLogSettings::RETAINED_TICKS_RANGE.start(),
+        *EcsLogSettings::RETAINED_TICKS_RANGE.end(),
     )
 }
 
@@ -637,9 +620,6 @@ impl RuleField {
 pub struct RuleFields(u32);
 
 impl RuleFields {
-    /// No field.
-    pub const NONE: Self = Self(0);
-
     /// These fields and `field`.
     #[must_use]
     pub const fn with(self, field: RuleField) -> Self {
@@ -701,8 +681,9 @@ impl RulesApplied {
         applied
     }
 
-    /// Whether nothing changed.
-    pub const fn is_empty(&self) -> bool {
+    /// Whether nothing changed: what the tests read.
+    #[cfg(test)]
+    pub(crate) const fn is_empty(&self) -> bool {
         self.now.is_empty()
             && self.next_step.is_empty()
             && self.new_archetypes.is_empty()
@@ -764,6 +745,22 @@ mod tests {
         // Never under a page, never above 1 MiB.
         assert_eq!(chunk_rule(0.125, Some(32 * KIB), 64 * KIB), 64 * KIB);
         assert_eq!(chunk_rule(4.0, Some(1024 * KIB), 4 * KIB), 1024 * KIB);
+    }
+
+    /// A page read as 0 or under the least size the setting admits, with a small share of a
+    /// small cache: the rule still gives at least the start of the range of
+    /// `ecs.chunk.target_bytes`, never a size the declaration refuses.
+    #[test]
+    fn chunk_target_never_leaves_the_range_of_its_setting() {
+        let least = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
+        for page in [0, 1024] {
+            assert_eq!(chunk_rule(0.01, Some(32 * KIB), page), least);
+            assert_eq!(chunk_rule(0.0, Some(32 * KIB), page), least);
+            assert_eq!(chunk_rule(0.5, Some(0), page), least);
+        }
+        // Above the least size, the rule is the greatest power of two at or below the share.
+        assert_eq!(chunk_rule(0.3, Some(100 * KIB), 0), 16 * KIB);
+        assert_eq!(chunk_rule(1.0, Some(32 * KIB - 1), 0), 16 * KIB);
     }
 
     #[test]
@@ -1228,26 +1225,60 @@ mod tests {
         assert_eq!(EcsRules::from_settings(&settings, facts).log_window(), 80);
     }
 
-    /// The bound of the log, rewritten as « the cap, then the floor » with a named conversion,
-    /// gives what its first form gave in every case, a floor above the cap included.
+    /// The bound of the log: the share of the memory allowed, rounded down after the tolerance
+    /// of `whole_of`, then the cap, then the floor (which wins over a cap under it); a share
+    /// under zero or not a number gives 0, one past what a count holds `u64::MAX`.
     #[test]
-    fn the_rule_of_the_log_gives_what_its_first_form_gave() {
-        let first_form = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
-            let share = (allowed as f64 * fraction) as u64;
-            share.max(floor).min(cap.max(floor))
+    fn the_rule_of_the_log_takes_the_share_then_the_cap_then_the_floor() {
+        let fraction = EcsLogSettings::MEMORY_FRACTION_DEFAULT;
+        // The default share of a power of two is exact to the byte.
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 0, u64::MAX),
+            16 * MIB
+        );
+        // A product a hair under a whole number gives that number: 100 × 0.29 is 28.999…
+        assert_eq!(fraction_of(100, 0.29), 29);
+        assert_eq!(fraction_of(10_000, 0.57), 5_700);
+        // The cap, then the floor.
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, MIB, 4 * MIB),
+            4 * MIB
+        );
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 32 * MIB, u64::MAX),
+            32 * MIB
+        );
+        assert_eq!(
+            log_max_bytes_rule(16 * GIB, fraction, 8 * MIB, MIB),
+            8 * MIB
+        );
+        // Saturated at both ends.
+        assert_eq!(fraction_of(u64::MAX, -1.0), 0);
+        assert_eq!(fraction_of(u64::MAX, f64::NAN), 0);
+        assert_eq!(fraction_of(u64::MAX, 2.0), u64::MAX);
+        assert_eq!(fraction_of(1, f64::INFINITY), u64::MAX);
+        // The ends of the range of a share: none, and the whole.
+        assert_eq!(fraction_of(100, 0.0), 0);
+        assert_eq!(fraction_of(100, 1.0), 100);
+    }
+
+    /// The bound of the log at the limits of a count: past 2⁵³ a size is read as the nearest
+    /// real, `u64::MAX` − 1 saturates, and a floor or a cap at either end holds. The loop
+    /// checks the order of the floor and the cap only: the reference takes the share by the
+    /// same formula, then the floor over a cap raised to it, for every floor and cap of the
+    /// limits; the values of the share itself are said once below.
+    #[test]
+    fn the_rule_of_the_log_holds_at_the_limits_of_a_count() {
+        let reference = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
+            fraction_of(allowed, fraction)
+                .max(floor)
+                .min(cap.max(floor))
         };
-        let bytes = [
+        let limits = [
             0,
             1,
-            2,
-            1_023,
-            1_024,
-            MIB - 1,
             MIB,
-            MIB + 1,
-            16 * GIB,
             (1 << 53) - 1,
-            1 << 53,
             (1 << 53) + 1,
             (1 << 63) + 12_345,
             u64::MAX - 1,
@@ -1256,26 +1287,40 @@ mod tests {
         let fractions = [
             0.0,
             EcsLogSettings::MEMORY_FRACTION_DEFAULT,
-            0.3,
+            0.29,
             1.0,
             2.0,
             -1.0,
             f64::NAN,
-            f64::INFINITY,
         ];
-        for allowed in bytes {
+        for allowed in limits {
             for fraction in fractions {
-                for floor in bytes {
-                    for cap in bytes {
+                for floor in limits {
+                    for cap in limits {
                         assert_eq!(
                             log_max_bytes_rule(allowed, fraction, floor, cap),
-                            first_form(allowed, fraction, floor, cap),
+                            reference(allowed, fraction, floor, cap),
                             "{allowed} × {fraction}, floor {floor}, cap {cap}"
                         );
                     }
                 }
             }
         }
+        // What the reference gives there, said once: the nearest real past 2⁵³, a share past
+        // a count saturated, the floor at the top over a cap at the bottom.
+        assert_eq!(log_max_bytes_rule((1 << 53) + 1, 1.0, 0, u64::MAX), 1 << 53);
+        assert_eq!(
+            // The reals there are 2 048 apart: 12 345 is read as 6 × 2 048.
+            log_max_bytes_rule((1 << 63) + 12_345, 1.0, 0, u64::MAX),
+            (1 << 63) + 12_288
+        );
+        assert_eq!(log_max_bytes_rule(u64::MAX - 1, 1.0, 0, u64::MAX), u64::MAX);
+        assert_eq!(log_max_bytes_rule(u64::MAX - 1, 1.0, 0, 0), 0);
+        assert_eq!(log_max_bytes_rule(0, 1.0, u64::MAX, 0), u64::MAX);
+        assert_eq!(
+            log_max_bytes_rule(u64::MAX, 2.0, 1, u64::MAX - 1),
+            u64::MAX - 1
+        );
     }
 
     /// The field after `field`, in the order the fields of `EcsRules` are written: a `match`
@@ -1419,21 +1464,21 @@ mod tests {
         new.entity_max = 1024;
         new.facts.step_nanos = 1;
         let applied = RulesApplied::between(&old, &new);
-        let now = RuleFields::NONE
+        let now = RuleFields::default()
             .with(RuleField::ChunkSparePerColumn)
             .with(RuleField::Facts);
         assert_eq!(applied.now, now);
         assert_eq!(
             applied.next_step,
-            RuleFields::NONE.with(RuleField::WorldBatchRowsPerStep)
+            RuleFields::default().with(RuleField::WorldBatchRowsPerStep)
         );
         assert_eq!(
             applied.new_archetypes,
-            RuleFields::NONE.with(RuleField::ChunkMinRows)
+            RuleFields::default().with(RuleField::ChunkMinRows)
         );
         assert_eq!(
             applied.at_reload,
-            RuleFields::NONE.with(RuleField::EntityMax)
+            RuleFields::default().with(RuleField::EntityMax)
         );
         // A real compared by its bits: the same value is no change, NaN included.
         let mut same = old;
@@ -1444,7 +1489,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_applied_allocate_nothing() {
+    fn between_allocates_nothing() {
         let facts = unread_cache_facts();
         let old = EcsRules::from_settings(&EcsSettings::default(), facts);
         let mut new = old;
