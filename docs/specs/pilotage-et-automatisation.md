@@ -5,7 +5,7 @@
 | **Chantier** | P1 (transverse) |
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
-| **Date** | 2026-11-16, complétée le 2026-11-17 (lectures pour le design des réglages) |
+| **Date** | 2026-11-16, complétée le 2026-11-17 (lectures pour le design des réglages) ; section 17 ajoutée le 2026-12-05 (P8) |
 | **Modules UE parcourus** | Core, CoreUObject, Engine, Launch, RHI, NullDrv, Slate, Messaging, EngineMessages, SessionServices, DeveloperSettings, SettingsEditor (profils d'appareil, niveaux de qualité, couches de fichiers de configuration), HTTPServer, AutomationController, AutomationWorker, UnrealEd, Blutility, ToolMenus, SlateNullRenderer ; greffons : script Python d'éditeur, utilitaires de script d'éditeur, Remote Control (et son interface WebSocket), serveur MCP, registre d'outils, assistant intégré, une vingtaine de greffons de jeux d'outils pour agents, client MCP, serveur de liaison de commandes, contrôleur d'automatisation à distance, boîte à outils utilisateur, messagerie (UDP, TCP) |
 | **Design associé** | `docs/design/commandes.md` et `docs/design/reglages.md` |
 
@@ -407,8 +407,9 @@ Questions pour le design (aucune solution proposée) :
 ## 15. Limites de cette spec
 
 - Lu en détail : le gestionnaire de console (enregistrement, priorités, historique par niveau, entrée utilisateur, vidage, commande d'écriture à niveau explicite), la chaîne d'exécution du moteur et du joueur, les commandes différées, la ligne de commande de démarrage, le cycle de vie d'un programme de traitement par lots, le choix du rendu nul, l'automatisation en ligne de commande et son rapport, le service de commandes d'ingénierie du bus de messages, le greffon Python (interface, exécution distante, règles d'exposition), le greffon de contrôle à distance (routes, sécurité, WebSocket, transactions, chemin d'écriture d'une propriété et forme des réponses HTTP), le serveur MCP, le registre d'outils (génération et description des schémas), l'assistant intégré, plusieurs jeux d'outils, le client MCP (en-tête), la liaison de console par tube nommé, la liste de commandes Slate. Ajoutés le 2026-11-17 pour le design des réglages : la pile de couches de fichiers de configuration (liste des couches, commandes de ligne, fusion, couches dynamiques et leur priorité, fichier enregistré, version, remplacements de ligne de commande), la séquence de démarrage qui pose les réglages, le système de niveaux de qualité (groupes, sections, état utilisateur, bascule temporaire, détection par indice de performance), les profils d'appareil (choix, chaîne d'héritage, fragments, règles de correspondance, application, remplacement, restauration, aperçu), la classe des réglages utilisateur (application, confirmation, retour, version), la variante bornée de variable de console, les métadonnées des classes de réglages et leur lien avec les variables de console, la fenêtre de réglages de projet (écriture, redémarrage requis, retour au défaut).
-- Survolé : le corps du client MCP, les bibliothèques d'utilitaires d'éditeur (en-têtes seulement), les protocoles de fil UDP et TCP du bus de messages (seuls les descripteurs de greffons), le service de contrôle de trace, les commandes de capture d'écran, le sélecteur de profil par module (seulement son existence et son nom dans le fichier de base), le détail de l'évaluation des règles de correspondance (structure et comptage d'erreurs lus, pas chaque opérateur).
-- Non lu : les outils de build et de test d'équipe de plus haut niveau (UAT, Gauntlet), les tests fonctionnels dans les niveaux, le pilote d'interface standard (seulement son existence), le détail de la cuisson et des autres programmes de traitement par lots, la sérialisation « amorçage » des fichiers de configuration pour les builds livrés, les profils mobiles et leurs ~170 sections (seul le profil des trois plateformes de bureau a été lu).
+- Lus le 5 décembre 2026 pour P8 (§ 17) : le pilote d'interface standard (recherche d'éléments, attentes, gestes), les commandes de capture d'écran et le code de sortie des programmes de traitement par lots (cuisson comprise). Restent non lus : la correspondance entre identifiants d'interface et éléments du pilote, l'effet des interrupteurs de cuisson un à un, les ouvriers de cuisson distribués.
+- Survolé : le corps du client MCP, les bibliothèques d'utilitaires d'éditeur (en-têtes seulement), les protocoles de fil UDP et TCP du bus de messages (seuls les descripteurs de greffons), le service de contrôle de trace, le sélecteur de profil par module (seulement son existence et son nom dans le fichier de base), le détail de l'évaluation des règles de correspondance (structure et comptage d'erreurs lus, pas chaque opérateur).
+- Non lu : les outils de build et de test d'équipe de plus haut niveau (UAT, Gauntlet), les tests fonctionnels dans les niveaux, le détail de la cuisson et des autres programmes de traitement par lots (hors son code de sortie, lu en 17.3), la sérialisation « amorçage » des fichiers de configuration pour les builds livrés, les profils mobiles et leurs ~170 sections (seul le profil des trois plateformes de bureau a été lu).
 - Points levés par lecture le 2026-11-17 : la réponse du contrôle à distance à une écriture identique (flux 4, pas de détection, pas de distinction) ; la forme des réponses d'erreur HTTP du contrôle à distance (code par défaut « requête invalide », corps vide sauf erreurs en amont) ; la reconstruction du schéma d'un jeu d'outils à chaque description (section 7) ; la stabilité des identifiants d'objets (voir ci-dessous) ; le nombre de réglages (voir ci-dessous) ; l'absence d'export d'une session d'éditeur en script (il n'y a qu'un historique des soixante-quatre dernières lignes de console, sans doublons, enregistré à chaque saisie).
 - **Comptage des réglages.** Environ 11 000 déclarations dans l'arbre de source du moteur et de ses greffons : 4 700 variables déclarées par la forme à valeur propre, 6 100 par la forme qui se lie à une variable du code, 260 par la forme sans type explicite et 90 appels directs d'enregistrement ; plus environ 830 commandes déclarées par la forme à commande automatique. Méthode : recherche textuelle de ces formes de déclaration sur tous les dossiers de code et de greffons, sans exécuter Unreal. C'est un ordre de grandeur, pas un décompte du nombre de réglages enregistrés à l'exécution : des déclarations sont conditionnelles à une plateforme ou à un type de build, d'autres sont créées par boucle (par exemple une liste par groupe) et d'autres dans des fonctions appelées plusieurs fois. [à vérifier : le nombre réel enregistré, en lançant l'application et en vidant la liste, en dernier recours.]
 - **Stabilité des identifiants d'objets dans un script rejoué.** Les canaux de pilotage (contrôle à distance, outils IA, Python) désignent un objet par son chemin de nom. Un objet créé reçoit un nom de la forme classe plus numéro, tiré d'un compteur par classe qui avance à chaque création ; le numéro de l'acteur créé dépend donc de tout ce qui a été créé avant dans le processus, y compris des objets temporaires. Un chemin gardé d'une exécution à l'autre n'est donc pas stable pour les objets créés par le script. La couche des outils IA le sait : elle refuse un chemin qui désigne un objet détruit, avec un message qui dit de réinterroger. Un identifiant stable existe dans l'éditeur (un identifiant d'instance par acteur, absent des builds hors éditeur) mais n'est pas la forme de référence de ces canaux. [à vérifier : la réutilisation des numéros de noms après destruction, dont la lecture n'a pas été menée jusqu'au bout.]
@@ -495,3 +496,63 @@ Synthèse par canal d'abord, puis inventaire des actions.
 | Lire l'état du moteur (images par seconde, mémoire, statistiques) | lecture | console, traces ; affichage à l'écran pour une partie | partiel | Beaucoup de statistiques ne s'affichent qu'à l'écran |
 
 Trous à ne pas reproduire : les commandes d'interface sans appel par nom, l'approbation d'un assistant uniquement par interface, les statistiques qui n'existent qu'en surimpression, les erreurs sans code, l'absence de transaction par défaut sur les canaux distants et l'absence de modèle commun entre tous ces canaux.
+
+## 17. Lectures du 5 décembre 2026 (P8) : pilote d'interface, captures d'écran, code de sortie de la cuisson
+
+Cette section comble trois manques que le § 15 laissait avant P8 : le pilote d'interface standard (seulement son existence était constatée), les commandes de capture d'écran (survolées) et le code de sortie des programmes de cuisson (que `editeur.md` § 20.8 laissait à vérifier). Méthode : source lu seulement, rien lancé ; repères L17-n dans la trace locale. Les numéros continuent ceux des sections précédentes (défauts à partir de AUT-F32, exigences à partir de EX-26, questions à partir de Q-19). Le détail de la cuisson elle-même relève de la spec `assets-registre-et-cook`.
+
+### 17.1 Le pilote d'interface standard
+
+Il existe, hors du greffon expérimental d'automatisation, un **pilote d'interface** qui simule la personne devant l'application : trouver un élément, le survoler, cliquer, double-cliquer, faire défiler, taper un texte ou une suite de touches, enfoncer et relâcher des touches ou des combinaisons, attendre. Il sert aux tests d'interface. [L17-1]
+
+- **Trouver un élément.** Trois manières : par un **identifiant** (une étiquette posée sur l'élément d'interface), par un **chemin** d'identifiants imbriqués, ou par un localisateur écrit en code qui renvoie des éléments ou des chemins. Un localisateur peut partir d'un élément racine déjà trouvé.
+- **Attendre.** Une attente peut être une durée ou une **condition** : l'élément existe, est visible, est caché, avec un délai maximal et un intervalle. L'attente implicite par défaut est de **3 secondes** ; un multiplicateur de vitesse d'exécution (1,0 par défaut) accélère ou ralentit les gestes.
+- **Résultats.** Chaque geste existe en deux versions : synchrone (qui bloque) et asynchrone (un résultat à venir). Le résultat d'un geste est un simple booléen : réussi ou non, sans cause.
+- **Séquences.** Une suite de gestes (déplacement, appui, relâchement, frappe) se compose en une séquence, puis s'exécute d'un bloc.
+
+Limites : le pilote simule des entrées ; parmi les opérations d'élément lues, aucune ne rend la valeur d'un champ ni un état « désactivé » (seuls l'existence, la visibilité et le survol se testent) `[à vérifier : lecture non exhaustive]` ; il suppose une fenêtre ; il n'est la forme d'aucune commande (c'est la raison d'être du greffon expérimental : les commandes d'interface sont fermées, AUT-F8).
+
+### 17.2 Les captures d'écran
+
+Une demande de capture est **un drapeau** levé à l'image suivante : le moteur écrit l'image dans un fichier, sans rien rendre à l'appelant. [L17-2]
+
+- **Nom.** Si on ne donne pas de nom, un nom est généré ; avec ou sans suffixe unique, qui est un numéro croissant ou une date selon un réglage. L'extension est png, ou exr pour une capture en grande plage dynamique.
+- **Contenu.** Avec ou sans l'interface de l'éditeur ; restreinte à la vue de jeu ou non ; région rectangulaire optionnelle. Les messages à l'écran sont coupés le temps de la capture sans interface.
+- **Haute résolution.** La commande de capture en haute résolution prend soit une **résolution** (largeur x hauteur) soit un **multiplicateur**, puis des **arguments positionnels** : région (x, y, largeur, hauteur), masque d'alpha, une valeur de capture en grande plage ; elle refuse une résolution nulle ou supérieure à la texture maximale du matériel, avec une ligne d'erreur dans le journal.
+- **Résultat.** Rien : pas de chemin renvoyé, pas de signal de fin, pas d'état de réussite pour l'appelant. Pour savoir ce qui a été écrit, il faut deviner le nom et surveiller le disque.
+
+### 17.3 Le code de sortie d'un programme de traitement par lots (cuisson comprise)
+
+Le programme de cuisson lit ses options sur la ligne de commande (cuisson à la demande par un serveur, ouvrier d'une cuisson distribuée, ou cuisson par lot), mais son point d'entrée **renvoie toujours 0**, quel que soit le résultat de la cuisson par lot. [L17-3]
+
+Le code de sortie réel vient de la boucle de lancement du moteur : si le programme renvoie 0 **et** que des **erreurs ont été écrites au journal** pendant son exécution, la boucle remplace 0 par **1** ; un programme peut déclarer que son résultat est le code de sortie, auquel cas ce remplacement n'a pas lieu. La boucle écrit aussi une synthèse (« succès » ou « échec » avec le nombre d'erreurs et d'avertissements). Conséquences : la réussite d'une cuisson dépend de **ce qui a été journalisé** (un échec qui n'écrit pas d'erreur passe pour un succès ; une erreur sans conséquence fait échouer) ; il n'y a aucun rapport structuré (quels paquets, quelle plateforme, quelle raison).
+
+### 17.4 Défauts, exigences et questions
+
+| Id | Défaut | Mécanisme en cause | Conséquence | Réf. D1–D16 | Gravité |
+|---|---|---|---|:---:|:---:|
+| `AUT-F32` | Le pilote d'interface simule la personne au lieu de nommer l'action | Éléments trouvés par étiquette ou chemin ; gestes de souris et de clavier ; attente de 3 s par défaut ; résultat booléen (17.1) | Un test dépend de la mise en page et des délais ; aucune cause d'échec ; ne se pilote pas sans fenêtre | hors liste | moyenne |
+| `AUT-F33` | Une capture d'écran ne rend rien à l'appelant | Drapeau levé, écriture asynchrone, nom généré ou suffixé, arguments positionnels sans nom (17.2) | L'appelant ne sait ni où ni quand l'image est écrite ; un scénario de test doit surveiller le disque | hors liste | moyenne |
+| `AUT-F34` | Le code de sortie d'une cuisson vient du comptage d'erreurs du journal | Le programme renvoie toujours 0 ; la boucle de lancement le remplace par 1 s'il y a eu une erreur journalisée (17.3) | Un échec silencieux passe pour un succès ; une erreur sans effet casse une chaîne de livraison ; aucun rapport lisible par machine | hors liste | haute |
+
+**Exigences.**
+
+- **EX-26** : une capture d'écran est une **commande** qui rend un résultat structuré à la fin : chemin, taille, format, numéro d'image, vue capturée ; les paramètres sont **nommés** (résolution, région, avec ou sans interface, format, nom) ; elle peut être attendue (AUT-F33).
+- **EX-27** : tout ce que le pilote d'interface permettrait est une **commande nommée** (règle 3) ; si le moteur offre aussi un pilote d'interface pour **tester l'interface elle-même**, il s'appuie sur des identifiants stables et lit l'état de chaque élément (visible, activé, valeur, texte), avec des attentes à conditions et délais explicites et des échecs qui disent pourquoi (AUT-F32).
+- **EX-28** : tout travail sans fenêtre, la cuisson comprise, rend un **code de sortie qui vient de son résultat typé** (réussi, partiel, échoué) et un **rapport structuré** (paquets, plateforme, erreurs, avertissements, durée), jamais du comptage des lignes d'un journal (AUT-F34).
+
+**Questions pour le design.**
+
+- Q-19 : le moteur offre-t-il aussi un pilote d'interface (simulation d'entrées) pour tester l'interface elle-même, alors que la règle 3 veut que tout soit une commande ? (Unreal : oui, et un greffon expérimental pour l'assistant.)
+- Q-20 : un résultat de capture peut-il être attendu par la commande appelante (bloquant ou événement), ou seulement lu ensuite ?
+
+### 17.5 Actions et états pilotables de la section 17
+
+| Action ou état | Nature | Canal dans Unreal | Pilotable sans interface graphique ? | Remarque |
+|---|---|---|:---:|---|
+| Simuler clics, frappes, défilements sur un élément trouvé | action | pilote d'interface (code de test) | non | exige une fenêtre ; résultat booléen |
+| Attendre qu'un élément existe, soit visible ou caché | action | pilote d'interface | non | attente implicite 3 s ; multiplicateur de vitesse |
+| Capturer une vue (avec ou sans interface, région, résolution) | action | console, interface, code | partiel | aucun résultat structuré ; fichier à nom généré |
+| Nommer ou numéroter les captures (suffixe, date) | réglage | configuration de capture | oui par fichier | |
+| Lancer la cuisson (par lot, à la demande, ouvrier) | action | ligne de commande | oui | code de sortie issu du comptage d'erreurs (17.3) |
+| Lire le résultat d'une cuisson | lecture | code de sortie, journal | partiel | pas de rapport structuré |

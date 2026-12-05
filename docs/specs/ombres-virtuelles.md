@@ -285,7 +285,7 @@ Non lu, partiel ou incertain :
 - Internes de Nanite (multi-vues, rastérisation, streaming) : renvoi à `geometrie-virtualisee`.
 - Recouvrement non-Nanite par page et fonctionnement exact du masque de récepteurs : lu en survol.
 - Latence réelle de la boucle de régulation de charge par message GPU : [à vérifier].
-- Bascule entre les ombres virtuelles et les autres méthodes d'ombre : aucune spec existante ne la décrit (quand une lumière, une distance ou une plateforme passe de l'une à l'autre, et ce que voit le joueur à la bascule). La spec `ombres-ciel-et-image` est à écrire au chantier P3c ; c'est un manque pour toute plateforme où les ombres virtuelles manquent, dont un M1.
+- Bascule entre les ombres virtuelles et les autres méthodes d'ombre : lue depuis, et décrite dans `ombres-ciel-et-image` (section 4.11) : le choix est global au projet et vaut pour toutes les lumières, lu à la création de chaque lumière, sans bascule par lumière ni par distance ; une plateforme sans support retombe sur les cascades et cartes classiques (un M1 entre dans ce cas). Reste non observé : ce que voit le joueur au moment d'un changement de méthode en cours d'exécution (aucun lancement d'Unreal).
 - Pool sur Metal : l'absence de ressources réservées est constatée par l'absence de toute déclaration dans le backend, pas par un essai ; l'effet à l'exécution n'est pas observé.
 - Support des VSM sur Metal : levé par lecture ; les VSM exigent la géométrie virtualisée et les atomiques 64 bits, d'où les conditions du M2 et de macOS 15 ; seul l'effet réel à l'exécution n'est pas mesuré.
 - Un changement de rayon de lumière seul invalide-t-il le cache ? La clé de cache lue ne contient que la transformation, la translation et le drapeau distant : [à vérifier].

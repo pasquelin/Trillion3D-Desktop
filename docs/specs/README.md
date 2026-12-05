@@ -33,41 +33,52 @@ Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatiq
 humaine. Chaque chantier commence par relire les siennes.
 
 Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`
-sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` est à
-écrire à son début (DEC-065).
+sert aussi P8. Le chantier P3c (DEC-065) a sa spec, `ombres-ciel-et-image`, écrite le
+2026-12-05, avant ses designs.
+
+Le 2026-12-05, pour le chantier P6b, la spec `particules` a été écrite, et `animation` et `audio` ont été
+complétées : leur section 15 ne garde que ce qui reste à lire.
+
+Le 2026-12-05, pour le chantier P6c, la spec `terrain-et-vegetation` a été écrite (terrain, végétation, vent).
+
+Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaquetage, signature, symboles, démarrage d'un jeu livré) ; `script-et-code-de-jeu` et `modules-et-build` ont reçu un complément (entrées de jeu, sauvegarde ; rechargement en livraison, descripteurs).
 
 ## Index
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 7 | 5492 |
+| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 13 | 9 | 6 | 6100 |
 | [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 2 | 8344 |
 | [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 14 | 2 | 13318 |
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
 | [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21649 |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 31 | 13 | 25 | 18 | 9 | 17711 |
-| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14356 |
-| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9518 |
-| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 5 | 8863 |
-| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 0 | 8695 |
-| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 7 | 7289 |
-| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 10 | 2 | 8856 |
-| [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
-| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 47 | 11 | 25 | 16 | 48 | 21568 |
-| [`editeur`](editeur.md) | P3b | `EDT-F#` | 46 | 10 | 51 | 43 | 104 | 28524 |
-| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
-| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
-| [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
-| [`monde`](monde.md) | P6 | `WLD-F#` | 14 | 4 | 26 | 17 | 4 | 9305 |
-| [`animation`](animation.md) | P6b | `ANI-F#` | 16 | 4 | 22 | 15 | 15 | 10237 |
-| [`audio`](audio.md) | P6b | `AUD-F#` | 16 | 6 | 17 | 12 | 13 | 8298 |
-| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 34 | 14 | 28 | 20 | 11 | 19129 |
+| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14776 |
+| [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9881 |
+| [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 21 | 6 | 21 | 12 | 11 | 11518 |
+| [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 1 | 9017 |
+| [`renderer-scene-et-culling`](renderer-scene-et-culling.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 8 | 7715 |
+| [`renderer-shading-et-eclairage`](renderer-shading-et-eclairage.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10631 |
+| [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8185 |
+| [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32086 |
+| [`editeur`](editeur.md) | P3b | `EDT-F#` | 79 | 15 | 104 | 68 | 185 | 51306 |
+| [`ombres-ciel-et-image`](ombres-ciel-et-image.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10573 |
+| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 18 | 6 | 33 | 18 | 25 | 13298 |
+| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9533 |
+| [`physique`](physique.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18899 |
+| [`monde`](monde.md) | P6 | `WLD-F#` | 20 | 5 | 39 | 25 | 10 | 13864 |
+| [`animation`](animation.md) | P6b | `ANI-F#` | 22 | 4 | 32 | 21 | 23 | 15086 |
+| [`audio`](audio.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12391 |
+| [`particules`](particules.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7876 |
+| [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
+| [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9805 |
+| [`jeu-livre`](jeu-livre.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6431 |
 | [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
-| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
-| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
+| [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
+| [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **505** | **155** | | | | **297100** |
+| **Total : 31 specs** | | | **660** | **183** | | | | **402061** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -79,23 +90,23 @@ concernées. Un défaut de spec peut citer plusieurs références.
 
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
-| D1 | 31 | 13 |
-| D2 | 51 | 19 |
-| D3 | 11 | 8 |
-| D4 | 52 | 20 |
-| D5 | 12 | 7 |
-| D6 | 24 | 10 |
-| D7 | 19 | 8 |
-| D8 | 14 | 3 |
-| D9 | 7 | 3 |
-| D10 | 28 | 10 |
-| D11 | 4 | 2 |
-| D12 | 13 | 4 |
-| D13 | 18 | 8 |
-| D14 | 7 | 2 |
-| D15 | 41 | 12 |
-| D16 | 72 | 24 |
-| hors liste | 184 | |
+| D1 | 35 | 14 |
+| D2 | 58 | 20 |
+| D3 | 13 | 9 |
+| D4 | 57 | 22 |
+| D5 | 13 | 7 |
+| D6 | 29 | 13 |
+| D7 | 24 | 11 |
+| D8 | 15 | 4 |
+| D9 | 8 | 4 |
+| D10 | 39 | 13 |
+| D11 | 7 | 2 |
+| D12 | 21 | 4 |
+| D13 | 27 | 12 |
+| D14 | 9 | 4 |
+| D15 | 48 | 13 |
+| D16 | 98 | 28 |
+| hors liste | 259 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

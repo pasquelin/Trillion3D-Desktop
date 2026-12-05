@@ -85,9 +85,10 @@ impl GlobalPlacement {
 
     /// The global placement of an entity placed `local` under a parent placed `self` in the
     /// world: `linear = parent.linear · (R · S)`, `position = parent.position + parent.linear ·
-    /// local.position`, the product made in `f64`, the matrix widened for it. The one
-    /// composition of the engine: the two forms of the propagation and the recursive
-    /// computation all call it, so that they agree to the bit.
+    /// local.position`. The linear part is composed in `f32`; only the position is made in
+    /// `f64`, the parent's matrix widened for it. The one composition of the engine: the two
+    /// forms of the propagation and the recursive computation all call it, so that they agree
+    /// to the bit.
     #[inline]
     pub fn then_local(&self, local: &Placement) -> Self {
         self.as_parent().place(local)
@@ -313,28 +314,20 @@ impl World {
     /// place, and cleared after it (`clear_jump_now`). Returns whether the bit changed.
     /// `NoComponent` for an entity without a placement.
     pub fn mark_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.placement_key()?;
+        let key = self.spatial_key::<Placement>()?;
         self.set_enabled_now(entity, key, false)
     }
 
     /// Clears the bit of the jump of `entity`, once its row is published: its switch on again.
     /// Returns whether the bit changed.
     pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.placement_key()?;
+        let key = self.spatial_key::<Placement>()?;
         self.set_enabled_now(entity, key, true)
     }
 
     /// Whether `entity` jumped since its bit was last cleared: its switch off.
     pub fn jumped(&self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.placement_key()?;
+        let key = self.spatial_key::<Placement>()?;
         Ok(!self.is_enabled(entity, key)?)
-    }
-
-    /// The key of `Placement` in this build; `UnknownType` when the module `spatial` is not
-    /// declared.
-    fn placement_key(&self) -> Result<crate::registry::ComponentKey, EcsError> {
-        self.types()
-            .key_of::<Placement>()
-            .ok_or(EcsError::UnknownType)
     }
 }

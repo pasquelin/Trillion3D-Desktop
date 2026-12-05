@@ -19,12 +19,6 @@ use crate::ids::{
 use crate::jobs::JobState;
 use crate::persist::{MemoryStorage, StoragePath};
 
-pub(super) fn runner_of(registry: &Registry) -> Arc<RecordingRunner> {
-    let runner = Arc::new(RecordingRunner::default());
-    registry.set_runner(Box::new(SharedRunner(Arc::clone(&runner))));
-    runner
-}
-
 fn doc() -> DocumentId {
     DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN))
 }
@@ -218,7 +212,7 @@ fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::er
 fn storage_never_blocks_a_frame_thread() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     storage.answer_later(true);
     let mut source = interface();
@@ -519,7 +513,7 @@ fn lock_attempts_reach_the_lock() -> Outcome {
 fn script_validate_reads_its_path_in_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
     storage
         .write(
@@ -606,7 +600,7 @@ fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
 fn export_script_writes_its_path_through_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     call_on_track(
@@ -769,7 +763,7 @@ fn job_end_applied_at_its_boundary() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let pending = registry
@@ -992,7 +986,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
     let mut small = settings();
     small.history_max_steps = 1;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let wanted = topics(
         &registry,
         &[
@@ -1048,7 +1042,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
 #[test]
 fn script_run_replays_in_a_job() -> Outcome {
     let registry = registry()?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     for value in [3, 4] {
@@ -1096,7 +1090,7 @@ fn job_max_running_bounds_the_jobs() -> Outcome {
     let mut one = settings();
     one.job_max_running = 1;
     let registry = registry_with(&one, host(true), |_| Ok(()))?;
-    let _runner = runner_of(&registry);
+    let _runner = recording_runner(&registry);
     let mut source = interface();
     let first = registry
         .call(&mut source, CallRequest::json("demo.run", "{}"))
@@ -1441,7 +1435,7 @@ fn noop_pushes_no_step() -> Outcome {
 #[test]
 fn job_wait_returns_running() -> Outcome {
     let registry = registry()?;
-    let _runner = runner_of(&registry);
+    let _runner = recording_runner(&registry);
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("demo.run", "{}"))
@@ -1645,7 +1639,7 @@ fn global_marked() -> Result<GlobalMarked, Box<dyn std::error::Error>> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let track = Track::open(&registry, MAIN)?;
     let wakes = count_service_wakes(&registry);
     Ok((registry, runner, track, wakes))
@@ -1955,7 +1949,7 @@ fn recorded_script(
 #[test]
 fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let registry = registry()?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let script = recorded_script(&registry, &mut track, &mut source)?;
@@ -2017,7 +2011,7 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
 #[test]
 fn cancelled_script_closes_its_inbox() -> Outcome {
     let registry = registry()?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let script = recorded_script(&registry, &mut track, &mut source)?;
@@ -2047,7 +2041,7 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let job = registry
@@ -2092,7 +2086,7 @@ fn job_list_filters_by_state_and_pages() -> Outcome {
     let mut paged = settings();
     paged.list_limit = 1;
     let registry = registry_with(&paged, host(true), |_| Ok(()))?;
-    let _runner = runner_of(&registry);
+    let _runner = recording_runner(&registry);
     let mut source = interface();
     for _ in 0..2 {
         registry.call(&mut source, CallRequest::json("demo.run", "{}"));
@@ -2335,7 +2329,7 @@ fn history_and_calls_read_by_pages() -> Outcome {
 fn write_resumed_emitted() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let resumed = topics(&registry, &["persist.write_resumed"])?;
     registry
@@ -2412,7 +2406,7 @@ fn script_stop_on_error_follows_its_setting() -> Outcome {
         let mut values = settings();
         values.script_stop_on_error = stop;
         let registry = registry_with(&values, host(true), |_| Ok(()))?;
-        let runner = runner_of(&registry);
+        let runner = recording_runner(&registry);
         let mut track = Track::open(&registry, MAIN)?;
         let mut source = interface();
         let args =
@@ -2462,7 +2456,7 @@ fn event_wait_bounded_by_its_setting() -> Outcome {
 fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let path = StoragePath::parse("project:replay.jsonl").ok_or("a path")?;
     storage
@@ -2630,7 +2624,7 @@ fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
     let mut small = settings();
     small.list_limit_max = 1;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
@@ -2843,7 +2837,7 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&DEBUG_SET_OF).map(|_| ())
     })?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut track = Track::open(&registry, MAIN)?;
     assert!(registry.set_module_on("demo", false));
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
@@ -3074,7 +3068,7 @@ fn one_group_number_names_one_group_batch_or_gesture() -> Outcome {
 fn checkpoint_resume_on_a_slow_storage_starts_one_job_and_answers_once() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
-    let runner = runner_of(&registry);
+    let runner = recording_runner(&registry);
     let mut source = interface();
     let started = registry
         .call(&mut source, CallRequest::json("demo.run", "{}"))
