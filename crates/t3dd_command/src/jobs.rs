@@ -3086,10 +3086,10 @@ impl Registry {
     /// its wake). The list is first in, first out and every push goes to its back, so the walk,
     /// whose takes and the others' only take entries before it, reaches it within the count. The
     /// walk of another track may hold an entry of this one across its step: it puts it back and
-    /// lowers this step again, so the entry waits for the next walk of its track. Not one step more
-    /// at most: two tracks whose walks each hold an entry of the other across its walk lower each
-    /// other's step and walk again, and may pass each other so for as many steps as their walks
-    /// meet (a test under load saw more than eight); the entry is never dropped.
+    /// lowers this step again, so the entry waits for the next walk of its track. The wait is not
+    /// bounded to one step: two tracks whose walks each hold an entry of the other across its walk
+    /// lower each other's step and walk again, and may pass each other so for as many steps as
+    /// their walks meet (a test under load saw hundreds of steps); the entry is never dropped.
     pub(crate) fn wake_sleepers(
         &self,
         inbound: &crate::registry::TrackInbound,
