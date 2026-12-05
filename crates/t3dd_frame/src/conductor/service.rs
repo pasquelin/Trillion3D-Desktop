@@ -31,6 +31,10 @@ impl ServiceDemand {
     pub const FACTS: Self = Self(1 << 4);
     /// The scene has work for the track.
     pub const SCENE: Self = Self(1 << 5);
+    /// Global work waits for node S2 (an end of a global job, room made, a pass cut by its
+    /// budget): read by the conductor for the main track, through the mark of the global work
+    /// (`Registry::global_wake_taken`), never asked by the facade.
+    pub const COMMANDS: Self = Self(1 << 6);
 
     /// Whether nothing waits.
     #[inline]
@@ -49,6 +53,12 @@ impl ServiceDemand {
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// The reasons as bits, for the journal.
+    #[inline]
+    pub const fn bits(self) -> u32 {
+        self.0
     }
 }
 

@@ -28,7 +28,8 @@ use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
 /// launch, and those the route kept for a target gone), the entries waiting are applied, then
 /// the saves of the files of the player that are due start, by the source of the saves
 /// (`start_due_saves`): a save started is no longer due, so a write of
-/// the source `user` never launches a lot of service at each cycle.
+/// the source `user` never launches a lot of service at each cycle. Adds to the progress of the
+/// lot the answers of the entries it applied and the saves it started.
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -49,7 +50,8 @@ impl ExclusiveTask for SettingsIntake {
             service: served,
             ..
         } = lot;
-        let Some(load) = served.main.as_deref_mut() else {
+        let ServiceLoad { main, progress, .. } = served;
+        let Some(load) = main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
         let MainServiceLoad {
@@ -90,9 +92,13 @@ impl ExclusiveTask for SettingsIntake {
         // next lot, in its order, in the spare list, which then changes places with the list of
         // the entries. While nothing is refused, the facade fills the same list, which keeps its
         // room: the spare list takes room only on a refusal.
+        // The lot of the service is empty here, the last node S1 having applied it all: what it
+        // applies now is what is pushed now, one answer each.
+        let mut answered = 0_u32;
         for entry in reloaded.drain(..).chain(entries.drain(..)) {
-            if let Err(entry) = service.push(entry) {
-                entries_spare.push(entry);
+            match service.push(entry) {
+                Ok(()) => answered = answered.saturating_add(1),
+                Err(entry) => entries_spare.push(entry),
             }
         }
         if !entries_spare.is_empty() {
@@ -110,11 +116,25 @@ impl ExclusiveTask for SettingsIntake {
             service.give_back(left.delta);
         }
         service.apply_waiting();
+        let mut started = 0_u32;
         if let Some(source) = saves.as_mut() {
+            let before = writing(service);
             service.start_due_saves(&self.commands, source, now);
+            started = writing(service).saturating_sub(before);
         }
+        *progress = progress.saturating_add(answered).saturating_add(started);
         Ok(ExclusiveOutcome::Continue)
     }
+}
+
+/// The files of the player being written: one look at a short list.
+fn writing(service: &SettingsService) -> u32 {
+    let count = service
+        .user_saves()
+        .iter()
+        .filter(|save| save.writing)
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Node S2, the global commands, the births and the publication of the settings: the global
@@ -126,7 +146,8 @@ impl ExclusiveTask for SettingsIntake {
 /// first step the track had not planned when the lot left (step 0 for a track the conductor
 /// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
 /// holding copies per profile in P1; then the shell of the version goes back. What the lot took
-/// up to its end is measured against the budget of the lot.
+/// up to its end is measured against the budget of the lot. Adds to the progress of the lot
+/// the commands played and the ends applied, and the tracks born.
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -151,6 +172,7 @@ impl ExclusiveTask for SettingsPublication {
             born,
             costs,
             main,
+            progress,
             ..
         } = served;
         let Some(load) = main.as_deref_mut() else {
@@ -187,7 +209,7 @@ impl ExclusiveTask for SettingsPublication {
             // its end waits for the next pass. Remains after what node S1 took: only a read of
             // the clock knows it, the pass taking a duration, not an instant.
             let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
-            t3dd_command::apply_global_writes(
+            let report = t3dd_command::apply_global_writes(
                 &self.commands,
                 global.input(
                     &mut lent,
@@ -197,6 +219,7 @@ impl ExclusiveTask for SettingsPublication {
                     Some(left),
                 ),
             );
+            *progress = progress.saturating_add(report.applied);
         }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.
@@ -207,7 +230,10 @@ impl ExclusiveTask for SettingsPublication {
                 .filter(|birth| birth.refused.is_none() && birth.place.is_some())
             {
                 match give_birth(birth, service, *costs) {
-                    Ok(made) => born.push(made),
+                    Ok(made) => {
+                        born.push(made);
+                        *progress = progress.saturating_add(1);
+                    }
                     Err(error) => birth.refused = Some(error),
                 }
             }
@@ -343,7 +369,8 @@ impl WorldAccess for ServiceLent<'_> {
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
 /// track's steps; when the demand of the lot carries the trim (`ServiceDemand::TRIM`), and only
 /// then, the world of the track gives back what it keeps beyond its need (`World::trim`), and
-/// the journal says how much. A lot without the trim pays one read of its demand.
+/// the journal says how much. A lot without the trim pays one read of its demand. A trim that
+/// gave something back adds one to the progress of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -366,8 +393,8 @@ impl ExclusiveTask for ServiceTrim {
             .bundle
             .as_ref()
             .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM));
-        if asked {
-            trim_world(&mut lot.world);
+        if asked && trim_world(&mut lot.world) > 0 {
+            lot.service.progress = lot.service.progress.saturating_add(1);
         }
         Ok(ExclusiveOutcome::Continue)
     }
@@ -376,8 +403,8 @@ impl ExclusiveTask for ServiceTrim {
 /// The trim of `world`, asked by the demand of the lot: everything the world keeps beyond its
 /// need — the pools and the buffers, `TrimScope::All` — since the lot of service is the moment
 /// it is out of a step; the nudge of the allocator is not the world's. Off the steady state:
-/// the report allocates.
-fn trim_world(world: &mut t3dd_ecs::World) {
+/// the report allocates. The bytes given back.
+fn trim_world(world: &mut t3dd_ecs::World) -> u64 {
     let mut report = TrimReport::new();
     match world.trim(TrimScope::All, &mut report) {
         Ok(()) => t3dd_journal::journal!(
@@ -393,6 +420,7 @@ fn trim_world(world: &mut t3dd_ecs::World) {
             error.code().as_str()
         ),
     }
+    report.total_bytes()
 }
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
@@ -405,6 +433,7 @@ fn trim_world(world: &mut t3dd_ecs::World) {
 /// the nearer of the deadline of the settings service and the due of the modules node S3 posed
 /// (`MainServiceLoad::modules_due`). A lot without a reload, graphs nor costs pays three tests
 /// of an `Option`, one comparison, and the comparison of two `Option`. The last node of the graph.
+/// Adds to the progress of the lot the graphs it bound and one for a reload of the clock taken.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {
@@ -421,12 +450,17 @@ impl ExclusiveTask for ServiceEnd {
             ..
         } = lot;
         if let Some(reload) = served.clock_reload.as_mut() {
+            let before = reload.done;
             served.new_ring = take_reload(world, track, reload);
+            if reload.done && !before {
+                served.progress = served.progress.saturating_add(1);
+            }
         }
         let ServiceLoad {
             bundle,
             next_step_graph,
             next_service_graph,
+            progress,
             ..
         } = served;
         if let Some(graphs) = bundle
@@ -434,6 +468,9 @@ impl ExclusiveTask for ServiceEnd {
             .and_then(|bundle| bundle.graphs.as_deref_mut())
         {
             bind_graphs(world, graphs, (next_step_graph, next_service_graph));
+            let bound =
+                u32::from(next_step_graph.is_some()) + u32::from(next_service_graph.is_some());
+            *progress = progress.saturating_add(bound);
         }
         if served.costs_due
             && let Some(costs) = served.costs

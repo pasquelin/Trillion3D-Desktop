@@ -286,6 +286,17 @@ impl TrackBoundary {
             .is_some_and(|open| open.registry.calls_waiting(track))
     }
 
+    /// Whether global work waits for node S2 of the service lot of `track`, the main one
+    /// (`Registry::global_wake_taken`): the mark of the global work read once, `global_work`
+    /// only when it is raised, and the mark lowered when it is raised without work. Read by the
+    /// conductor for the main track at home; `false` for a table not opened.
+    #[inline]
+    pub(crate) fn global_wake_taken(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.registry.global_wake_taken())
+    }
+
     /// The table of the commands of the track, once opened.
     pub fn commands(&self) -> Option<&TrackCommands> {
         self.open.as_ref().map(|open| &open.commands)
