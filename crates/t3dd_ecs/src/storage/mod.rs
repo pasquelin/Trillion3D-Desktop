@@ -39,7 +39,7 @@ use crate::registry::decl::{BundleValue, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
-use column::{Chunk, ChunkCell, DenseStore, ErasedColumns};
+use column::{Chunk, ChunkCell, ColumnMetas, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
@@ -1393,7 +1393,14 @@ impl<'s> StoreGuard<'s> {
         archetype: ArchetypeId,
         block: BlockIndex,
     ) -> Result<MetaShared<'_>, EcsError> {
-        Ok(MetaShared(self.0.chunk_meta(archetype, block.0)?))
+        self.meta_column(archetype)?.meta(block)
+    }
+
+    /// What the chunks of the column of `archetype` hold beside their rows, whatever the type:
+    /// the column found once, each chunk then read without looking for it again.
+    /// `NoComponent` when the archetype has no column of the type.
+    pub(crate) fn meta_column(&self, archetype: ArchetypeId) -> Result<MetaColumn<'_>, EcsError> {
+        Ok(MetaColumn(self.0.column_metas(archetype)?))
     }
 
     /// The version of the column of `archetype`: the version of the last change of one of its
@@ -1452,6 +1459,17 @@ impl<'s, T> ColumnCells<'s, T> {
             chunk: self.cell(block)?.exclusive()?,
             column_version: self.version,
         })
+    }
+}
+
+/// What the chunks of one column hold beside their rows, whatever its type, the column found
+/// once (`StoreGuard::meta_column`).
+pub(crate) struct MetaColumn<'s>(&'s dyn ColumnMetas);
+
+impl<'s> MetaColumn<'s> {
+    /// What the chunk `block` holds beside its rows, borrowed in shared mode.
+    pub(crate) fn meta(&self, block: BlockIndex) -> Result<MetaShared<'s>, EcsError> {
+        Ok(MetaShared(self.0.chunk_meta(block.0)?))
     }
 }
 
@@ -1516,21 +1534,27 @@ impl Deref for MetaShared<'_> {
 
 #[cfg(test)]
 thread_local! {
-    /// The stores borrowed in shared mode resolved to their type (`typed`) on this thread,
-    /// counted for the tests only.
+    /// The columns of a store borrowed in shared mode found on this thread (a store resolved
+    /// to its type, or the marks of a column looked up), counted for the tests only.
     static RESOLUTIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// The stores resolved to their type on this thread so far, for the tests only.
+/// The columns found on this thread so far, for the tests only.
 #[cfg(test)]
 pub(crate) fn resolutions() -> u64 {
     RESOLUTIONS.with(core::cell::Cell::get)
 }
 
+/// Counts one column found, for the tests only.
+#[cfg(test)]
+fn count_resolution() {
+    RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
 /// The store of `T` behind its erased form.
 fn typed<T: Reflected>(store: &dyn ErasedColumns) -> Result<&DenseStore<T>, EcsError> {
     #[cfg(test)]
-    RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
+    count_resolution();
     (store as &dyn Any)
         .downcast_ref::<DenseStore<T>>()
         .ok_or(EcsError::WrongType)

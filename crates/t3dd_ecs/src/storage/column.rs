@@ -189,6 +189,24 @@ impl<T> Column<T> {
     }
 }
 
+/// What the chunks of one column hold beside their rows, whatever the type of the column.
+pub(super) trait ColumnMetas {
+    /// What the chunk `slot` holds beside its rows, borrowed in shared mode.
+    fn chunk_meta(&self, slot: u32) -> Result<AtomicRef<'_, ChunkMeta>, EcsError>;
+}
+
+impl<T> ColumnMetas for Column<T> {
+    fn chunk_meta(&self, slot: u32) -> Result<AtomicRef<'_, ChunkMeta>, EcsError> {
+        let chunk = self
+            .chunks
+            .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
+            .ok_or(EcsError::NoSuchRow)?
+            .0
+            .shared()?;
+        Ok(AtomicRef::map(chunk, Chunk::meta))
+    }
+}
+
 /// Raises `version`, held in exclusive mode, to `to`.
 fn raise(version: &mut AtomicU64, to: u64) {
     let held = version.get_mut();
@@ -401,13 +419,9 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         on: bool,
         version: u64,
     ) -> Result<bool, EcsError>;
-    /// What the chunk `slot` of the column of `archetype` holds beside its rows, borrowed in
-    /// shared mode.
-    fn chunk_meta(
-        &self,
-        archetype: ArchetypeId,
-        slot: u32,
-    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError>;
+    /// What the chunks of the column of `archetype` hold beside their rows: the column found
+    /// once, each chunk then read without looking for it again.
+    fn column_metas(&self, archetype: ArchetypeId) -> Result<&dyn ColumnMetas, EcsError>;
     /// The version of the column of `archetype`.
     fn column_version(&self, archetype: ArchetypeId) -> Result<&AtomicU64, EcsError>;
     /// Calls `f` with the rank in the chunk and the value of each row of the chunk `slot` of
@@ -711,13 +725,10 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         Ok(changed)
     }
 
-    fn chunk_meta(
-        &self,
-        archetype: ArchetypeId,
-        slot: u32,
-    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError> {
-        let chunk = self.chunk_cell(archetype, slot)?.shared()?;
-        Ok(AtomicRef::map(chunk, Chunk::meta))
+    fn column_metas(&self, archetype: ArchetypeId) -> Result<&dyn ColumnMetas, EcsError> {
+        #[cfg(test)]
+        super::count_resolution();
+        Ok(self.column(archetype)?)
     }
 
     fn column_version(&self, archetype: ArchetypeId) -> Result<&AtomicU64, EcsError> {
@@ -1072,7 +1083,8 @@ mod tests {
         )?;
         let mark = |archetype, row| {
             store
-                .chunk_meta(archetype, 0)
+                .column_metas(archetype)
+                .and_then(|column| column.chunk_meta(0))
                 .map(|meta| meta.marks().row_version(row))
         };
         assert_eq!(mark(from, 0)?, 9);

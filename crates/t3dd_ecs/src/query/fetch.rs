@@ -12,7 +12,8 @@ use crate::entity::world::WorldCells;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{
-    BlockIndex, ChunkExclusive, ChunkMeta, ChunkShared, ColumnCells, MetaShared, StoreGuard,
+    BlockIndex, ChunkExclusive, ChunkMeta, ChunkShared, ColumnCells, MetaColumn, MetaShared,
+    StoreGuard,
 };
 
 /// One type a query reads or writes, as its declaration gave it.
@@ -102,6 +103,12 @@ impl<'w> TypedStore<'w> {
     /// What the chunk `at` holds beside its rows, borrowed in shared mode.
     pub(crate) fn meta(&self, at: ChunkAt) -> Result<MetaShared<'_>, EcsError> {
         self.columns()?.chunk_meta(at.archetype, at.block)
+    }
+
+    /// What the chunks of the column of `archetype` hold beside their rows, the column found
+    /// once for all of them: `NoComponent` for a keyed store or an archetype without the type.
+    pub(crate) fn meta_column(&self, archetype: ArchetypeId) -> Result<MetaColumn<'_>, EcsError> {
+        self.columns()?.meta_column(archetype)
     }
 }
 

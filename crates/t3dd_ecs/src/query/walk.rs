@@ -30,7 +30,7 @@ use crate::query::state::{
 };
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
-use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
+use crate::storage::{BlockIndex, LayoutsGuard, MetaColumn, MetaShared};
 
 /// What a run of a query is given: the version its writes are marked at (its node's), the
 /// version its filters of changes compare with (its last run), and the range of chunks of its
@@ -499,8 +499,18 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             {
                 continue;
             }
-            // The columns of the archetype found once, for all its chunks.
-            let columns = D::columns(walker.stores, archetype)?;
+            // The columns of the archetype found once, for all its chunks: those of the data,
+            // and those the tests of the filter read.
+            let mut columns = ArchetypeColumns::<D> {
+                data: D::columns(walker.stores, archetype)?,
+                own: Default::default(),
+            };
+            for (column, store) in columns.own.iter_mut().zip(walker.own.iter()) {
+                if let Some(store) = store {
+                    // An archetype without the type: its tests keep no row.
+                    *column = absent_as_none(store.meta_column(archetype))?;
+                }
+            }
             let mut failed = None;
             let mut each = |rank: u32, block: BlockIndex, rows: u32| -> bool {
                 let at = start.saturating_add(rank);
@@ -557,6 +567,14 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
     }
 }
 
+/// The columns of one archetype a walk reads, found once for all its chunks: those of the
+/// data, and those the tests of the filter read (`None` past them, or for a type the
+/// archetype does not hold).
+struct ArchetypeColumns<'s, D: RowAccess> {
+    data: D::Columns<'s>,
+    own: [Option<MetaColumn<'s>>; OWN_STORES_MAX],
+}
+
 /// What the walk of one task reads, borrowed from its query.
 struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     state: &'a QueryState<D, F>,
@@ -594,12 +612,12 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     }
 
     /// Walks the chunk `at` of `rows` rows: its chunks borrowed in `columns` (those of its
-    /// archetype, found once), the tests that read them first, then the stores of the filter
+    /// archetype, found once), the tests that read them first, then the marks of the filter
     /// only for a chunk still kept; `visit` called with each run kept, then the end of the
     /// chunk noted.
     fn chunk<V>(
         &self,
-        columns: &D::Columns<'_>,
+        columns: &ArchetypeColumns<'_, D>,
         at: ChunkAt,
         rows: u32,
         entities: &[EntityHandle],
@@ -613,14 +631,13 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
             .unwrap_or(usize::MAX)
             .min(entities.len());
         let mut metas: [Option<MetaShared<'_>>; OWN_STORES_MAX] = Default::default();
-        let mut chunks = D::chunks(columns, at.block)?;
+        let mut chunks = D::chunks(&columns.data, at.block)?;
         let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
         // A group reads a store of the filter exactly when the filter has one of its own.
         if kept != Kept::None && !self.state.own.is_empty() {
-            for (meta, store) in metas.iter_mut().zip(self.own.iter()) {
-                if let Some(store) = store {
-                    // An archetype without the type: its tests keep no row.
-                    *meta = absent_as_none(store.meta(at))?;
+            for (meta, column) in metas.iter_mut().zip(columns.own.iter()) {
+                if let Some(column) = column {
+                    *meta = Some(column.meta(at.block)?);
                 }
             }
             kept = kept.min(self.kept(&chunks, &metas, len, Pass::Own));
@@ -934,7 +951,13 @@ mod tests {
     #[reflect(name = "walk.size")]
     struct Size(u64);
 
-    static WALK_TYPES: ComponentSet = crate::component_set!(walk: Mass, Size);
+    /// A type with a switch, born on, read by a filter only.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "walk.lit")]
+    #[component(toggle)]
+    struct Lit(u8);
+
+    static WALK_TYPES: ComponentSet = crate::component_set!(walk: Mass, Size, Lit);
 
     /// A world of the module `walk`, on a machine of a cache of 128 KiB.
     fn walk_world() -> Result<World, EcsError> {
@@ -977,6 +1000,33 @@ mod tests {
         let resolved = crate::storage::resolutions() - before;
         assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
         assert_eq!(resolved, 2, "two types, one archetype, {chunks} chunks");
+        Ok(())
+    }
+
+    /// A filter on a type the query does not read finds its column once per archetype too,
+    /// then reads the marks of each chunk alone.
+    #[test]
+    fn a_filter_resolves_its_column_once_per_archetype() -> Result<(), EcsError> {
+        let mut world = walk_world()?;
+        for at in 0..20_000_u64 {
+            world.create_now(&mut ReflectedValues(&[
+                (Mass::DECL, &Mass(at)),
+                (Lit::DECL, &Lit(1)),
+            ]))?;
+        }
+        // Every row is born switched on: each chunk passes the filter.
+        let mut state = QueryState::<&Mass, crate::query::Enabled<Lit>>::new(world.types())?;
+        let since = world.version();
+        let mut query = world.query(&mut state, since)?;
+        let mut chunks = 0_u64;
+        let before = crate::storage::resolutions();
+        query.for_each_chunk(|_| chunks += 1)?;
+        let resolved = crate::storage::resolutions() - before;
+        assert!(chunks > 1, "the walk must cross several chunks: {chunks}");
+        assert_eq!(
+            resolved, 2,
+            "a type read and a type filtered, one archetype, {chunks} chunks"
+        );
         Ok(())
     }
 
