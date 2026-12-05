@@ -758,16 +758,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The calls held before the read, whatever becomes of them: places the read cannot take.
     let held = commands.deferred.len();
     registry.calls_about_to_be_read(inbound);
-    // One look at the count, then as many pops, then one look at the count again, for what
-    // came meanwhile, as for the reads finished: a look per round, never a look per call;
-    // the room of the boundary is checked before each pop, and a boundary out of room looks
-    // no more. The first look reads the head and the tail of the queue in the one
-    // total order of `BoundedQueue`: a deposit whose barrier comes before the barrier of
-    // `calls_about_to_be_read` is counted by it as a pop would see it, so the proof of
-    // `wake_service_for` holds; while the track is open this boundary is the one consumer of
-    // the queue, so a call counted stays until its pop. A call deposited during the pops is
-    // seen by the look after them and read in this boundary; one deposited after that look
-    // has seen the mark lowered, and the wake it asks brings the next boundary.
+    // One look at the count, then as many pops, then one look at the count again, for what came
+    // meanwhile: a look per round, never a look per call; the room of the boundary is checked
+    // before each pop, and a boundary out of room looks no more. The first look reads the head and
+    // the tail of the queue in the one total order of `BoundedQueue`: a deposit whose barrier comes
+    // before the barrier of `calls_about_to_be_read` is counted by it as a pop would see it, so the
+    // proof of `wake_service_for` holds; while the track is open this boundary is the one consumer
+    // of the queue, so a call counted stays until its pop. A call deposited during the pops is seen
+    // by the look after them and read in this boundary; one deposited after that look has seen the
+    // mark lowered, and the wake it asks brings the next boundary.
     #[cfg(test)]
     crate::probe::count(crate::probe::Probe::InboundLook);
     let mut ready = inbound.inbound.len();
