@@ -475,6 +475,8 @@ pub(crate) struct Inputs {
     /// The colour of the entity chosen; the colour of the background of the scene, which the
     /// engine does not set yet.
     pub(crate) colours: [widgets::ColorField; 2],
+    /// The shadow of the icon of a rail carried, kept while it keeps its size.
+    pub(crate) carried_shadow: widgets::Shadow,
     /// The vectors of the entity chosen, by their places (`crate::panels::VECTOR_POSITION`…): its
     /// position, its rotation, its scale, its velocity. Only the position of an entity with a
     /// shape is moved by the engine; the others wait for it.
@@ -647,6 +649,7 @@ impl Inputs {
         let look = widgets::Look::chart(1.0);
         Self {
             look,
+            carried_shadow: widgets::Shadow::default(),
             searches: std::array::from_fn(|_| {
                 widgets::TextField::new(widgets::FieldKind::Search, "", SEARCH_BYTES)
             }),

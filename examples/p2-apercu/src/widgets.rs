@@ -185,7 +185,7 @@ pub(crate) use model::{ModelChoice, ModelIntent, Models};
 pub(crate) use module_line::{ModuleLine, ModuleWords};
 pub(crate) use name::draw_unsaved_mark;
 pub(crate) use number::{NumberField, NumberSpec};
-pub(crate) use paint::floating;
+pub(crate) use paint::{Shadow, floating};
 pub(crate) use panel_head::PanelHead;
 pub(crate) use progress::{draw_status_task, draw_task, status_task_width};
 pub(crate) use property::{

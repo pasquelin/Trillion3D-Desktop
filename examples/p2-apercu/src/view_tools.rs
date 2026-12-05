@@ -643,6 +643,8 @@ pub(crate) enum ToolAsk {
 #[derive(Debug)]
 pub(crate) struct ViewTools {
     bars: [Toolbar; 2],
+    /// The shadow of each bar, kept while the bar keeps its size.
+    shadows: [crate::widgets::Shadow; 2],
     words: Words,
     /// What the lists chose; the speed of the camera is the camera's, never kept here.
     chosen: Chosen,
@@ -689,6 +691,7 @@ impl ViewTools {
                 Toolbar::new(COLUMN_ITEMS, ToolHost::Bar, Lay::Column),
                 Toolbar::new(ROW_ITEMS, ToolHost::Bar, Lay::Row),
             ],
+            shadows: Default::default(),
             words: Words::new(),
             chosen: Chosen { mode: 0, numbers },
             speed_word: SpeedWord::default(),
@@ -970,6 +973,7 @@ impl ViewTools {
         self.words.write(language);
         let Self {
             bars,
+            shadows,
             words,
             chosen,
             speed_word,
@@ -982,7 +986,8 @@ impl ViewTools {
         for bar in Bar::ALL {
             if let Some(frame) = frames[bar.index()] {
                 let (items, count) = lines.items(bar, held, *keep);
-                bars[bar.index()].draw(canvas, (text, look), (frame.x, frame.y), &items[..count]);
+                let drawn = (&mut *canvas, &mut shadows[bar.index()]);
+                bars[bar.index()].draw(drawn, (text, look), (frame.x, frame.y), &items[..count]);
             }
         }
     }

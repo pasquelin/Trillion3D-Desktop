@@ -74,9 +74,9 @@ impl RailDrag {
     }
 
     /// Draws the icon `icon` carried, its middle at `at`: the button of a rail raised, over its
-    /// shadow.
+    /// shadow, kept by `shadow` while the button keeps its size.
     pub(crate) fn draw_carried(
-        canvas: &mut Canvas,
+        (canvas, shadow): (&mut Canvas, &mut paint::Shadow),
         (text, look): (&Text, &Look),
         icon: Icon,
         at: (i64, i64),
@@ -85,7 +85,7 @@ impl RailDrag {
         let corner = (at.0 - side / 2, at.1 - side / 2);
         let (shade, blur, drop) = look.furniture_shadow;
         let square = Rect::new(corner.0, corner.1, side, side);
-        paint::shadow(canvas, square, look.radius_middle, blur, drop, shade);
+        shadow.draw(canvas, square, look.radius_middle, (blur, drop), shade);
         ToolButton::draw_kept(
             canvas,
             (text, look),
