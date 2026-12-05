@@ -134,7 +134,9 @@ impl SameBits for NameKey {
 
 /// The labels of one case each: the same case. The case that names a space: the same name.
 /// One arm per case of `self`, without a wildcard: a case added, or one that would carry a
-/// value, does not compile until it has its own comparison.
+/// value, does not compile until it has its own comparison. The named case compares the names
+/// only when both are named: the one branch here, kept because without it every comparison
+/// would copy the 31 bytes of a name.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
@@ -231,8 +233,8 @@ trait SliceSameBits<T> {
 
 impl<T: SameBits> SliceSameBits<T> for [T] {
     fn same_bits_slice(&self, other: &[T]) -> bool {
-        self.len() == other.len()
-            && self
+        (self.len() == other.len())
+            & self
                 .iter()
                 .zip(other)
                 .fold(true, |same, (left, right)| same & left.same_bits(right))
