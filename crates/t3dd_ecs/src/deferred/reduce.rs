@@ -349,6 +349,37 @@ mod tests {
         Ok(())
     }
 
+    /// Rows absent or filtered inside the blocks let the other branch pass: the sum is the
+    /// tree over every row, the same to the bit for any size of chunk, and a block where no
+    /// row counted adds nothing.
+    #[test]
+    fn absent_rows_let_the_other_branch_pass() -> Result<(), EcsError> {
+        let rows: Vec<Option<f32>> = (0..41_u16)
+            .map(|at| {
+                (at % 3 != 1 && !(16..24).contains(&at))
+                    .then(|| 1.0 / (f32::from(at) + 0.3) + f32::from(at) * 1.7e3)
+            })
+            .collect();
+        let whole = pairwise_present(&mut rows.clone());
+        // The rows added one after the other give another float: the order counts here.
+        let in_a_row = rows.iter().flatten().copied().reduce(|a, b| a + b);
+        assert_ne!(in_a_row.map(f32::to_bits), whole.map(f32::to_bits));
+        for chunk_rows in [1_usize, 2, 4, 8, 16, 64] {
+            let blocks = u32::try_from(rows.len().div_ceil(chunk_rows)).unwrap_or(0);
+            let mut sum = ReduceInOrder::<f32>::with_capacity(blocks);
+            sum.begin(blocks)?;
+            for (block, chunk) in (0_u32..).zip(rows.chunks(chunk_rows)) {
+                sum.write_block_present(block, ArchetypeId(0), 0, block, &mut chunk.to_vec())?;
+            }
+            assert_eq!(
+                sum.finish()?.map(f32::to_bits),
+                whole.map(f32::to_bits),
+                "chunks of {chunk_rows} rows"
+            );
+        }
+        Ok(())
+    }
+
     /// A plan that skips chunks (a filtered query) ends the tree as if every rank were there,
     /// absent ranks letting the other branch pass, without room for the ranks it skips.
     #[test]
