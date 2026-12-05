@@ -321,7 +321,9 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
 
     /// An exact copy of `other`, field by field into the room the setting holds: no
     /// allocation while the keys of `other` fit in it. The room already held is kept, unlike
-    /// `SettingList::set_from`, which never keeps it.
+    /// `SettingList::set_from`, which never keeps it. A setting per key is never swapped with
+    /// the box of a version (it is written key by key), and its keys are fixed at the freeze:
+    /// keeping its room never leaves room to spare.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
         self.default.clone_from(&other.default);
