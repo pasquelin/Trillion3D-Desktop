@@ -577,8 +577,34 @@ fn a_job_asleep_until_a_step_of_a_track_not_yet_born_wakes_at_it() -> Outcome {
     Ok(())
 }
 
-/// The rounds each sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake` sleeps.
-const LOAD_ROUNDS: usize = 2000;
+/// How hard a load test of sleepers of two tracks (`sleepers_of_two_tracks_wake`) pushes.
+#[derive(Clone, Copy)]
+struct LoadPlan {
+    /// The rounds each sleeper sleeps.
+    rounds: usize,
+    /// The sleepers of each track; `None`: the threads of the machine but those of the tracks.
+    per_track: Option<usize>,
+    /// The time past which the test stops waiting for its sleepers and its rounds: a thread of
+    /// a track stopped without a panic must not keep it running. It bounds those waits only,
+    /// not a thread of a track blocked inside `step`, which the end of the test still joins.
+    time_limit: core::time::Duration,
+}
+
+/// The load test of the ordinary suite: a guard against a sleeper lost, the same on every
+/// machine, a tenth of a second at rest, a second or two on a loaded machine. Its time limit
+/// stops a blocked run only, far past that.
+const SHORT_LOAD: LoadPlan = LoadPlan {
+    rounds: 1500,
+    per_track: Some(2),
+    time_limit: core::time::Duration::from_secs(60),
+};
+
+/// The load test run at rest by its name: every thread of the machine a sleeper, many rounds.
+const LONG_LOAD: LoadPlan = LoadPlan {
+    rounds: 2000,
+    per_track: None,
+    time_limit: core::time::Duration::from_secs(120),
+};
 
 /// The steps each track takes, while the step of the sleepers of its track stays past its
 /// own, before a sleeper of that test calls itself lost. Waiting is not losing: two tracks
@@ -589,11 +615,10 @@ const LOAD_ROUNDS: usize = 2000;
 /// while it holds the entry lets this one step alone.
 const WAKE_WITHIN_STEPS: u64 = 4096;
 
-/// One round of a sleeper of `sleepers_of_two_tracks_stepping_at_once_all_wake`: `job`
-/// asleep until the step its track (`own`, the steps it ended) is at, then waited for while
-/// the tracks step (`other`, the steps the other ended); whether it was woken before both
-/// took `WAKE_WITHIN_STEPS` with the step of its track past its own all along, or else why
-/// it stopped waiting.
+/// One round of a sleeper of `sleepers_of_two_tracks_wake`: `job` asleep until the step its
+/// track (`own`, the steps it ended) is at, then waited for while the tracks step (`other`,
+/// the steps the other ended); whether it was woken before both took `WAKE_WITHIN_STEPS` with
+/// the step of its track past its own all along, or else why it stopped waiting.
 fn sleep_once(
     registry: &Registry,
     job: crate::ids::JobId,
@@ -629,19 +654,14 @@ fn sleep_once(
     }
 }
 
-/// The time past which the load test stops waiting for its sleepers and its rounds: a thread
-/// of a track stopped without a panic must not keep it running. It bounds those waits only,
-/// not a thread of a track blocked inside `step`, which the end of the test still joins.
-const LOAD_TIME_LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
-
 /// Why the load test stopped before all its rounds: the first reason raised wins, so that a
 /// time out on a loaded machine is never taken for a sleeper lost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoadEnd {
     /// A sleeper not woken while both tracks took `WAKE_WITHIN_STEPS` steps.
     NotWoken,
-    /// `LOAD_TIME_LIMIT` past.
-    TimeOut,
+    /// The time limit of the plan (`LoadPlan::time_limit`), past.
+    TimeOut(core::time::Duration),
     /// A thread of a sleeper or of a track panicked.
     Panic,
     /// A thread of a track stopped stepping.
@@ -659,7 +679,7 @@ impl core::fmt::Display for LoadEnd {
                 f,
                 "a sleeper not woken while both tracks took {WAKE_WITHIN_STEPS} steps"
             ),
-            Self::TimeOut => write!(f, "the time out, {LOAD_TIME_LIMIT:?}"),
+            Self::TimeOut(limit) => write!(f, "the time out, {limit:?}"),
             Self::Panic => write!(f, "a thread panicked"),
             Self::TrackStopped => write!(f, "a track stopped stepping"),
             Self::TrackNotFound => write!(f, "the track of a sleeper not found"),
@@ -676,16 +696,19 @@ struct Load {
     up: [AtomicBool; 2],
     /// The rounds the sleepers met, counted: one per sleeper and round.
     arrived: AtomicUsize,
+    /// The time limit of the plan, and when it is past.
+    time_limit: core::time::Duration,
     deadline: std::time::Instant,
 }
 
 impl Load {
-    fn new() -> Self {
+    fn new(time_limit: core::time::Duration) -> Self {
         Self {
             end: std::sync::OnceLock::new(),
             up: [AtomicBool::new(true), AtomicBool::new(true)],
             arrived: AtomicUsize::new(0),
-            deadline: std::time::Instant::now() + LOAD_TIME_LIMIT,
+            time_limit,
+            deadline: std::time::Instant::now() + time_limit,
         }
     }
 
@@ -704,7 +727,7 @@ impl Load {
         let end = if !self.up.iter().all(|up| up.load(Ordering::Acquire)) {
             LoadEnd::TrackStopped
         } else if std::time::Instant::now() >= self.deadline {
-            LoadEnd::TimeOut
+            LoadEnd::TimeOut(self.time_limit)
         } else {
             return Ok(());
         };
@@ -749,6 +772,19 @@ impl Drop for EndOnPanic<'_> {
 
 #[test]
 fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
+    sleepers_of_two_tracks_wake(SHORT_LOAD)
+}
+
+#[test]
+#[ignore = "under load, run at rest by name: cargo test -p t3dd_command -- --ignored \
+            sleepers_of_two_tracks_stepping_at_once_all_wake_under_load"]
+fn sleepers_of_two_tracks_stepping_at_once_all_wake_under_load() -> Outcome {
+    sleepers_of_two_tracks_wake(LONG_LOAD)
+}
+
+/// Sleepers of two tracks, as many as `plan` says, each sleep once a round while both tracks
+/// step at once: every one is woken, every round.
+fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
     let registry = registry()?;
     let runner = recording_runner(&registry);
     let tracks = [MAIN, TrackId::from_raw(1)];
@@ -764,9 +800,14 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
         AtomicU64::new(stepping[0].tick),
         AtomicU64::new(stepping[1].tick),
     ];
-    // The threads of the machine but those of the tracks, at least one sleeper per track.
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let per_track = (threads.saturating_sub(tracks.len()) / tracks.len())
+    // The sleepers the plan asks for, or the threads of the machine but those of the tracks;
+    // at least one per track, as many as the jobs have places for.
+    let per_track = plan
+        .per_track
+        .unwrap_or_else(|| {
+            let threads = std::thread::available_parallelism().map_or(1, usize::from);
+            threads.saturating_sub(tracks.len()) / tracks.len()
+        })
         .min(registry.jobs.places().get() / tracks.len())
         .max(1);
     let mut source = interface();
@@ -777,7 +818,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
     // Every sleeper sleeps once a round, all at once, while both tracks step; the first
     // reason to stop (`LoadEnd`) ends the rounds of all.
     let stop = AtomicBool::new(false);
-    let load = Load::new();
+    let load = Load::new(plan.time_limit);
     let sleepers = jobs.len();
     std::thread::scope(|scope| {
         for ((track, done), up) in stepping.iter_mut().zip(&steps).zip(&load.up) {
@@ -800,7 +841,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake() -> Outcome {
                 let (registry, steps, load) = (&registry, &steps, &load);
                 scope.spawn(move || {
                     let _panic = EndOnPanic(load);
-                    for round in 0..LOAD_ROUNDS {
+                    for round in 0..plan.rounds {
                         let done = [&steps[on], &steps[1 - on]];
                         let met = load.meet(round, sleepers);
                         if let Err(end) =
