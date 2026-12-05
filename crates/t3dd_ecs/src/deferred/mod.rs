@@ -53,6 +53,8 @@ mod reduce;
 pub(crate) mod sent;
 pub(crate) mod values;
 mod writer;
+#[cfg(test)]
+mod writer_tests;
 
 pub use batch::{BatchProgress, CreationBatch, SectionId};
 pub use extract::{ExtractMode, ExtractReport, ExtractSelection};

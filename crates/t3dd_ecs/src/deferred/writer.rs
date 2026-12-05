@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::FieldPath;
 use t3dd_command::SystemSendable;
-use t3dd_tasks::OutputError;
+use t3dd_tasks::{BlockOutput, OutputError};
 
 use crate::deferred::lanes::{
     BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle_of, round,
@@ -539,6 +539,24 @@ impl WorldCells {
         block: u32,
         f: &mut dyn FnMut(&mut DeferredWriter<'_>),
     ) -> Result<(), EcsError> {
+        self.write_deferred_blocks(writer, participant, core::iter::once(block), &mut |_, w| {
+            f(w);
+            Ok(())
+        })
+    }
+
+    /// Calls `f` with the deferred writer of `writer` for each block of `blocks` in turn, in
+    /// the lane of `participant`: what one task of a node writes in. The table of the writers,
+    /// the cases of the writer and the lane are borrowed once for all the blocks, never once
+    /// per block. Stops at the first block refused or whose `f` fails, after closing its case:
+    /// a refusal of the case first, then the failure of `f`.
+    pub(crate) fn write_deferred_blocks(
+        &self,
+        writer: WriterId,
+        participant: u32,
+        blocks: impl IntoIterator<Item = u32>,
+        f: &mut dyn FnMut(u32, &mut DeferredWriter<'_>) -> Result<(), EcsError>,
+    ) -> Result<(), EcsError> {
         let table = self
             .deferred
             .writers
@@ -554,11 +572,48 @@ impl WorldCells {
             .get(usize::try_from(participant).map_err(|_| EcsError::Full)?)
             .ok_or(EcsError::Full)?;
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        let start = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
-        let next_pending = log.next_pending;
+        // The round moves only at `begin_writes`, which the cases borrowed here refuse.
         let current = writer.round.load(Ordering::Acquire);
         let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
-        let taken = cases
+        let task = TaskLane {
+            lane,
+            cases: &cases,
+            types: &self.types,
+            sent: &writer.sent,
+            participant,
+            round: current,
+        };
+        blocks
+            .into_iter()
+            .try_for_each(|block| task.write_block(&mut log, block, f))
+    }
+}
+
+/// What one task holds for all the blocks it writes: the lane of its participant, the cases
+/// of its writer, the round they were begun at.
+struct TaskLane<'t> {
+    lane: &'t Lane,
+    cases: &'t BlockOutput<BlockSpan>,
+    types: &'t FrozenTypes,
+    sent: &'t AtomicBool,
+    participant: u32,
+    round: u32,
+}
+
+impl TaskLane<'_> {
+    /// Calls `f` with the deferred writer of the block `block`, then writes where the records
+    /// of the block are in its case.
+    fn write_block(
+        &self,
+        log: &mut LaneLog,
+        block: u32,
+        f: &mut dyn FnMut(u32, &mut DeferredWriter<'_>) -> Result<(), EcsError>,
+    ) -> Result<(), EcsError> {
+        let (current, participant) = (self.round, self.participant);
+        let start = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let next_pending = log.next_pending;
+        let taken = self
+            .cases
             .write(block, |span| {
                 // A second writer of the same block in the same round, on the same lane and
                 // just after the first, extends it, going on from its row and its rank; any
@@ -588,16 +643,16 @@ impl WorldCells {
             return Err(EcsError::Busy);
         };
         let mut deferred = DeferredWriter {
-            log: &mut log,
-            lane,
-            types: &self.types,
-            sent: &writer.sent,
+            log: &mut *log,
+            lane: self.lane,
+            types: self.types,
+            sent: self.sent,
             row: taken.row,
             seq: taken.seq,
             unsorted: false,
             pending_start: taken.pending,
         };
-        f(&mut deferred);
+        let ran = f(block, &mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         let end_at = log.records.len();
         let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
@@ -621,13 +676,14 @@ impl WorldCells {
         {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }
-        cases
+        self.cases
             .write(block, |span| {
                 span.end = end;
                 span.row = row;
                 span.seq = seq;
             })
-            .map_err(|_| EcsError::Busy)
+            .map_err(|_| EcsError::Busy)?;
+        ran
     }
 }
 

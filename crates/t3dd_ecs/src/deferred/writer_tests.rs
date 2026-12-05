@@ -1,0 +1,131 @@
+//! The deferred writer of a task: several blocks written with one borrow of the writer, and
+//! what each record costs (docs/design/ecs.md §3.8).
+
+use crate::deferred::SystemId;
+use crate::deferred::lanes::{BlockSpan, WriterId};
+use crate::{
+    Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
+    TypeRegistry, World,
+};
+
+/// A position: a value of a column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "writes.spot")]
+struct Spot(f32);
+
+impl Component for Spot {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+}
+
+static WRITE_TYPES: ComponentSet = ComponentSet {
+    module: "writes",
+    components: &[Spot::DECL],
+};
+
+/// A world of the module `writes`, one lane per writer, and the writer of the node of rank 1.
+fn writes_world() -> Result<(World, WriterId), EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&WRITE_TYPES);
+    let facts = EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    };
+    let mut world = World::new(&registry.freeze()?, &EcsRules::with_rules(facts))?;
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
+    Ok((world, writer))
+}
+
+/// The cases of the round of `writer`: (start, end) of each block, in the order of the blocks.
+fn spans(world: &World, writer: WriterId) -> Result<Vec<(u32, u32)>, EcsError> {
+    let table = world
+        .cells
+        .deferred
+        .writers
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?;
+    let cases = table
+        .live(writer)?
+        .cases
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?;
+    Ok(cases
+        .read_in_order()
+        .map(|case| {
+            case.value()
+                .map_or((u32::MAX, u32::MAX), |span: &BlockSpan| {
+                    (span.start, span.end)
+                })
+        })
+        .collect())
+}
+
+/// Creates `count` entities of the block `block`.
+fn create_in(deferred: &mut crate::DeferredWriter<'_>, block: u32, count: u32) {
+    for _ in 0..count {
+        deferred.create(&mut ReflectedValues(&[(
+            Spot::DECL,
+            &Spot(f32::from(u16::try_from(block).unwrap_or(0))),
+        )]));
+    }
+}
+
+/// One task writes three blocks with one borrow of its writer: each block has its own case,
+/// where its records begin and end, as three calls of one block each would leave.
+#[test]
+fn a_task_writes_its_blocks_each_in_its_case() -> Result<(), EcsError> {
+    let (mut world, writer) = writes_world()?;
+    world.begin_writes(writer, 3)?;
+    let mut called = Vec::new();
+    world
+        .cells
+        .write_deferred_blocks(writer, 0, 0..3, &mut |block, deferred| {
+            called.push(block);
+            create_in(deferred, block, block + 1);
+            Ok(())
+        })?;
+    assert_eq!(called, [0, 1, 2]);
+    assert_eq!(spans(&world, writer)?, [(0, 1), (1, 3), (3, 6)]);
+    assert_eq!(world.write_queued_now()?.created, 6);
+    Ok(())
+}
+
+/// A block whose body fails stops the task: its case is closed with what it wrote, the
+/// failure is returned, and the blocks after it are not called. A block out of the plan of
+/// the round is refused (`NoSuchRow`) before its body runs.
+#[test]
+fn a_task_stops_at_the_first_block_that_fails() -> Result<(), EcsError> {
+    let (mut world, writer) = writes_world()?;
+    world.begin_writes(writer, 3)?;
+    let mut called = Vec::new();
+    let ran = world
+        .cells
+        .write_deferred_blocks(writer, 0, 0..3, &mut |block, deferred| {
+            called.push(block);
+            create_in(deferred, block, 1);
+            if block == 1 {
+                return Err(EcsError::WrongType);
+            }
+            Ok(())
+        });
+    assert_eq!(ran, Err(EcsError::WrongType));
+    assert_eq!(called, [0, 1]);
+    assert_eq!(spans(&world, writer)?[..2], [(0, 1), (1, 2)]);
+    let mut called = Vec::new();
+    let refused = world
+        .cells
+        .write_deferred_blocks(writer, 0, [2, 7], &mut |block, deferred| {
+            called.push(block);
+            create_in(deferred, block, 1);
+            Ok(())
+        });
+    assert_eq!(refused, Err(EcsError::NoSuchRow));
+    assert_eq!(called, [2]);
+    assert_eq!(world.write_queued_now()?.created, 3);
+    Ok(())
+}
