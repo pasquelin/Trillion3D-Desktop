@@ -683,7 +683,7 @@ impl RulesApplied {
 
     /// Whether nothing changed: what the tests read.
     #[cfg(test)]
-    pub const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.now.is_empty()
             && self.next_step.is_empty()
             && self.new_archetypes.is_empty()
