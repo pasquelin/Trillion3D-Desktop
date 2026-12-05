@@ -4680,11 +4680,11 @@ mod tests {
     use super::*;
 
     /// While a world is being made, the thing the engine places waits, greyed by the rule its key
-    /// and its row of a menu play by: a double click takes it no more, and its bubble says why;
-    /// after, it is taken again.
+    /// and its row of a menu play by: a double click takes it no more, and its bubble says why,
+    /// hung from where its line lies as last drawn; after, it is taken again.
     #[test]
     fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
-        use crate::widgets::{Event, Mods, Rect, ShelfIntent, ShelfPart, Shelves, test_kit};
+        use crate::widgets::{Event, Key, Mods, Rect, ShelfIntent, ShelfPart, Shelves, test_kit};
         let (look, text) = (Look::chart(1.0), test_kit::text(1.0));
         let rect = Rect::new(0, 0, 400, 4000);
         let Some(thing) = (0..PALETTE_CATEGORIES)
@@ -4725,6 +4725,45 @@ mod tests {
         }
         let walks = crate::widgets::WALKS.with(std::cell::Cell::get);
         assert_eq!(walks, 0, "nothing laid again while nothing changes");
+        // A panel short enough to scroll: scrolled a little under the pointer that stays, then
+        // drawn, its bubble hangs from where the line lies now; scrolled out of view by the arrows,
+        // from nowhere.
+        let short = Rect::new(0, 0, 400, at.bottom() + at.h);
+        let draw = |shelves: &mut Shelves| {
+            let mut canvas = crate::canvas::Canvas::with_capacity(0);
+            canvas.resize(400, u32::try_from(short.h).unwrap_or(u32::MAX));
+            shelves.draw_listed(&mut canvas, (&text, &look), short, (&making, all), "");
+        };
+        let middle = Rect::middle(at);
+        let short_play = |shelves: &mut Shelves, event| {
+            shelves.event_listed(event, (&text, &look), short, (&making, all))
+        };
+        short_play(&mut shelves, Event::Move(middle, Mods::NONE));
+        let nudge = 2;
+        short_play(&mut shelves, Event::Wheel(middle, nudge as f32));
+        let Some(scrolled) = shelves.part_rect(&look, (short, true), &making, part) else {
+            panic!("the thing still in view");
+        };
+        assert_eq!(
+            scrolled,
+            Rect::new(at.x, at.y - nudge, at.w, at.h),
+            "scrolled"
+        );
+        draw(&mut shelves);
+        assert_eq!(
+            shelves.greyed_under(&making),
+            Some((thing, scrolled)),
+            "where it lies"
+        );
+        while shelves
+            .part_rect(&look, (short, true), &making, part)
+            .is_some()
+        {
+            let lit = short_play(&mut shelves, Event::Key(Key::Down, Mods::NONE));
+            assert_ne!(lit, ShelfIntent::None, "a line lit further down");
+        }
+        draw(&mut shelves);
+        assert_eq!(shelves.greyed_under(&making), None, "out of view");
         editor.making = None;
         let idle = Palette::new(Language::French, &editor);
         assert_eq!(shelves.greyed_under(&idle), None);
