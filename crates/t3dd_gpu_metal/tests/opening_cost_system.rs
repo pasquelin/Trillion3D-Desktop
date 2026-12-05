@@ -25,6 +25,11 @@ fn opening_cost_under_the_system_allocator() {
     if child_opening() {
         return;
     }
+    if cfg!(debug_assertions) {
+        panic!(
+            "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
+        );
+    }
     let Some(mut first) = fresh_series(TEST, Series::Defaults) else {
         eprintln!("skipped: no adapter of this machine meets the floor");
         return;

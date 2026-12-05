@@ -29,7 +29,7 @@ pub(crate) struct ServicePointHeld<'d> {
     /// Its device: its queue of one place, and the sleep of the threads that wait for it.
     device: &'d MetalDevice,
     /// The service point, if it was taken.
-    point: Option<bridge::ServicePoint>,
+    pub(crate) point: Option<bridge::ServicePoint>,
 }
 
 impl Drop for ServicePointHeld<'_> {

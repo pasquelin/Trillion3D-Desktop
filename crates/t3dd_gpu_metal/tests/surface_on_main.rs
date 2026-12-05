@@ -11,9 +11,10 @@
 //! every update comes and every acquisition finds its image. Fault seen failing: the image given
 //! back at its acquisition, the acquisition finds none.
 //!
-//! Without a screen, an adapter at the floor, or an update of the display link (a screen asleep or
-//! locked), the test says "skipped", with the reason, and passes. Off the systems of Apple, the
-//! binary does nothing.
+//! Without a screen or an adapter at the floor, or without an update of the display link while the
+//! window is hidden (a screen asleep or locked, said by the occlusion of the window), the test says
+//! "skipped", with the reason, and passes; a window visible whose link gives no update fails it.
+//! Off the systems of Apple, the binary does nothing.
 
 #[cfg(target_os = "macos")]
 mod apple {
@@ -91,6 +92,9 @@ mod apple {
         link: Option<DisplayLinkControl>,
         presenter: Option<JoinHandle<Ran>>,
         stop: Arc<AtomicBool>,
+        /// Whether the window is hidden, as its last occlusion said: the thread of presentation
+        /// reads it when no update comes.
+        hidden: Arc<AtomicBool>,
         began: Option<Instant>,
         ran: Option<Ran>,
     }
@@ -132,13 +136,23 @@ mod apple {
         }
     }
 
-    /// The body of the thread of presentation, on `surface` of `device`.
-    fn present_thread(device: &GpuDevice, mut surface: GpuSurface, stop: &AtomicBool) -> Ran {
+    /// The body of the thread of presentation, on `surface` of `device`; `hidden` says whether the
+    /// window is hidden.
+    fn present_thread(
+        device: &GpuDevice,
+        mut surface: GpuSurface,
+        stop: &AtomicBool,
+        hidden: &AtomicBool,
+    ) -> Ran {
         let now = NanoDuration(0);
         if !next_update(&mut surface, FIRST_UPDATE, stop) {
-            return Ok(Outcome::Skipped(
-                "no update of the display link: the screen asleep or locked",
-            ));
+            return if hidden.load(Ordering::Acquire) {
+                Ok(Outcome::Skipped(
+                    "no update of the display link: the window hidden, the screen asleep or locked",
+                ))
+            } else {
+                Err("no update of the display link while the window is visible".to_owned())
+            };
         }
         let first = surface
             .acquire(device, now)
@@ -221,13 +235,14 @@ mod apple {
             let (lend, lent) = std::sync::mpsc::channel::<GpuSurface>();
             let shared = Arc::clone(&device);
             let stop = Arc::clone(&self.stop);
+            let hidden = Arc::clone(&self.hidden);
             let presenter = std::thread::Builder::new()
                 .name("presentation".into())
                 .spawn(move || {
                     let surface = lent
                         .recv()
                         .map_err(|_| "the surface never came".to_owned())?;
-                    present_thread(&shared, surface, &stop)
+                    present_thread(&shared, surface, &stop, &hidden)
                 })
                 .map_err(|error| format!("the thread of presentation: {error}"))?;
             let link = surface
@@ -289,7 +304,11 @@ mod apple {
             }
         }
 
-        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            if let WindowEvent::Occluded(hidden) = event {
+                self.hidden.store(hidden, Ordering::Release);
+            }
+        }
 
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             let Some(began) = self.began else {
@@ -308,11 +327,17 @@ mod apple {
         }
     }
 
-    /// Whether the arguments choose the test: a filter of names (`--exact` taken), and the test
-    /// of no allocation, so none under `--ignored` alone; `--list` lists it.
+    /// The options of the standard harness that take a value, as the next argument or after `=`:
+    /// those this binary takes and lets be.
+    const WITH_A_VALUE: [&str; 3] = ["--test-threads", "--color", "--format"];
+
+    /// Whether the arguments choose the test: a filter of names and those `--skip` leaves out
+    /// (`--exact` taken), and the test of no allocation, so none under `--ignored` alone; `--list`
+    /// lists it.
     fn chosen() -> Result<(bool, bool), String> {
         let (mut ignored, mut include, mut exact, mut list) = (false, false, false, false);
         let mut filter = None;
+        let mut skips = Vec::new();
         let mut arguments = std::env::args().skip(1);
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -320,11 +345,21 @@ mod apple {
                 "--include-ignored" => include = true,
                 "--exact" => exact = true,
                 "--list" => list = true,
-                "--nocapture" | "--quiet" | "-q" => {}
-                "--test-threads" => {
+                "--nocapture" | "--show-output" | "--quiet" | "-q" => {}
+                "--skip" => skips.push(
+                    arguments
+                        .next()
+                        .ok_or_else(|| "`--skip` without its filter".to_owned())?,
+                ),
+                other if WITH_A_VALUE.contains(&other) => {
                     arguments.next();
                 }
-                other if other.starts_with("--test-threads=") => {}
+                other
+                    if WITH_A_VALUE.iter().any(|option| {
+                        other
+                            .strip_prefix(option)
+                            .is_some_and(|rest| rest.starts_with('='))
+                    }) => {}
                 other if other.starts_with('-') => {
                     return Err(format!("unknown argument `{other}`"));
                 }
@@ -332,13 +367,15 @@ mod apple {
                 other => return Err(format!("unknown argument `{other}`")),
             }
         }
-        let named = filter.as_deref().is_none_or(|filter| {
+        let matches = |filter: &str| {
             if exact {
                 NAME == filter
             } else {
                 NAME.contains(filter)
             }
-        });
+        };
+        let named =
+            filter.as_deref().is_none_or(matches) && !skips.iter().any(|skip| matches(skip));
         Ok((named && (include || !ignored), list))
     }
 
@@ -374,6 +411,7 @@ mod apple {
             link: None,
             presenter: None,
             stop: Arc::new(AtomicBool::new(false)),
+            hidden: Arc::new(AtomicBool::new(false)),
             began: None,
             ran: None,
         };

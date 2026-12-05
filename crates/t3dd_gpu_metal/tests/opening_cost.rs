@@ -40,9 +40,12 @@ fn opening_cost_follows_the_objects_made() {
         eprintln!("skipped: no adapter of this machine meets the floor");
         return;
     };
-    let mut second = fresh_series(TEST, Series::LowObjects).unwrap_or_default();
-    let mut third = fresh_series(TEST, Series::LowObjectsAndSlots).unwrap_or_default();
-    let Some((mut system, adapter)) = metal_system() else {
+    let (Some(mut second), Some(mut third), Some((mut system, adapter))) = (
+        fresh_series(TEST, Series::LowObjects),
+        fresh_series(TEST, Series::LowObjectsAndSlots),
+        metal_system(),
+    ) else {
+        eprintln!("skipped: no adapter of this machine meets the floor");
         return;
     };
     let defaults = Series::Defaults.options();

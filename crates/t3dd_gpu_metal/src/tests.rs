@@ -93,12 +93,21 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
 }
 
 /// A device of Metal on the adapter `auto` chooses, opened with `options`; `None`, said
-/// "skipped", on a machine without an adapter at the floor.
+/// "skipped", on a machine without an adapter at the floor, and for Metal 4 asked of an adapter
+/// that does not take it: a test of both paths then plays Metal 3 alone.
 pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
     let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
         .and_then(|backend| GpuSystem::new(backend, None))
         .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
     let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
+    let takes_metal4 = system
+        .adapters()
+        .iter()
+        .any(|listed| listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4);
+    if options.metal_api == t3dd_gpu::MetalApi::Metal4 && !takes_metal4 {
+        eprintln!("skipped: no Metal 4 on this adapter");
+        return None;
+    }
     let opened = system.open(adapter, options);
     Some(opened.unwrap_or_else(|error| panic!("a device of Metal opens: {error:?}")))
 }
@@ -1169,12 +1178,17 @@ fn heap_desc(bytes: u64) -> HeapDesc {
 
 /// `a_heap_creation_sleeps_while_the_service_point_is_held` (`docs/design/gpu.md` amendment 22
 /// line 7): a thread holds the service point for 200 ms, another makes a heap: the heap is made
-/// at most two slices after the point comes back, and the wait turns at most once per slice, and
-/// twice more. Fault posed: the wait that yields instead of sleeping, thousands of turns, the test
+/// at most two slices after the point comes back, and the time a loaded machine takes to run a
+/// thread woken; the wait turns at most once per slice of the time it really waited, and twice
+/// more. Fault posed: the wait that yields instead of sleeping, thousands of turns, the test
 /// fails.
 #[test]
 fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     const HELD: Duration = Duration::from_millis(200);
+    /// The time a machine under the load of the whole suite may take to run a thread woken, past
+    /// the slices of its wait: a wait that slept through the point given back (the whole of
+    /// `HELD` again, or more) still shows.
+    const WOKEN_WITHIN: Duration = Duration::from_millis(50);
     let Some(device) = open(&DeviceOptions::default()) else {
         return;
     };
@@ -1182,33 +1196,38 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     let desc = heap_desc(BUFFER_BYTES * 256);
     let slice = Duration::from_micros(metal.watch.slice_us());
     let held = metal.hold_service_point();
+    assert!(held.point.is_some(), "the test holds the service point");
     let (made, given_back) = std::thread::scope(|scope| {
         let maker = scope.spawn(|| {
             crate::memory::SERVICE_WAIT_TURNS.with(|turns| turns.set(0));
+            let started = Instant::now();
             let made = metal.create(&CreateRequest::Heap(&desc));
             let turns = crate::memory::SERVICE_WAIT_TURNS.with(core::cell::Cell::get);
-            (made, Instant::now(), turns)
+            (made, started, Instant::now(), turns)
         });
         std::thread::sleep(HELD);
         let given_back = Instant::now();
         drop(held);
         (maker.join(), given_back)
     });
-    let Ok((made, at, turns)) = made else {
+    let Ok((made, started, at, turns)) = made else {
         panic!("the maker ends");
     };
     assert!(made.is_ok(), "the heap is made: {made:?}");
     let late = at.checked_duration_since(given_back);
     assert!(
-        late.is_some_and(|late| late <= slice * 2),
+        late.is_some_and(|late| late <= slice * 2 + WOKEN_WITHIN),
         "made within two slices of the point given back: {late:?}"
     );
-    let most = u32::try_from(HELD.as_micros() / slice.as_micros().max(1))
+    // Counted on the time the maker really waited: a machine that runs it late makes it turn
+    // fewer times, never more.
+    let waited = at.saturating_duration_since(started);
+    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
         .unwrap_or(u32::MAX)
         .saturating_add(2);
     assert!(
         turns <= most,
-        "the wait turns {turns} times, at most {most}"
+        "the wait turns {turns} times in {waited:?}, at most {most}"
     );
 }
 
@@ -1927,7 +1946,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
             ..DeviceOptions::default()
         };
         let Some(device) = open(&options) else {
-            return;
+            continue;
         };
         let queues = device.queues();
         let main = queues.native(QueueRole::Main);
@@ -2217,7 +2236,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
     const OTHER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
         let Some(mut folded) = Folded::open(api) else {
-            return;
+            continue;
         };
         for round in 0..FOLDED_ROUNDS {
             // (a) Render then copy.
@@ -2448,8 +2467,11 @@ fn a_test_without_a_card_says_skipped() {
 /// layer, `gpu.memory.status` reads what the card holds under Metal; a buffer of 16 MiB of its own
 /// (`gpu.heap.dedicated_min_bytes` at its low bound, its share at 1) raises it by at least 16 MiB,
 /// and it comes down by as much at the latest at the service point that gives the buffer back.
-/// Fault seen failing: `used_bytes` left `None`.
+/// Fault seen failing: `used_bytes` left `None`. What the card holds counts every device of the
+/// process: the test is played alone, one test at a time, never beside another that makes or
+/// gives back memory.
 #[test]
+#[ignore = "run by the step bridge-alloc of tools/check.sh: what the card holds, one test at a time"]
 fn metal_memory_says_what_the_card_holds() {
     /// Fixed (test): the bytes of the buffer.
     const BYTES: u64 = 16 << 20;

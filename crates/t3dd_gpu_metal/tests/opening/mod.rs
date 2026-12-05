@@ -72,10 +72,11 @@ impl Series {
 }
 
 /// The system of Metal and the adapter `auto` chooses; `None` on a machine without an adapter
-/// at the floor.
+/// at the floor, and only then: any other refusal fails the test.
 pub fn metal_system() -> Option<(GpuSystem, AdapterId)> {
-    let backend = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default());
-    let system = GpuSystem::new(backend.ok()?, None).ok()?;
+    let system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
+        .and_then(|backend| GpuSystem::new(backend, None))
+        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
     match system.choose(AdapterChoice::Auto, false, None) {
         Ok(adapter) => Some((system, adapter)),
         Err(GpuError::NoUsableAdapter { .. }) => None,
@@ -131,7 +132,11 @@ pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Duration>> {
             .output()
             .unwrap_or_else(|error| panic!("the child runs: {error}"));
         let said = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "the child of {series:?}: {said}");
+        assert!(
+            output.status.success(),
+            "the child of {series:?}: {said}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         if said.contains(SKIPPED) {
             return None;
         }

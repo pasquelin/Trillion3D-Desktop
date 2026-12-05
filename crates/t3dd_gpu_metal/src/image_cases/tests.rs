@@ -29,6 +29,9 @@ use crate::tests::{
 const LONG_FILL_BYTES: u64 = 256 << 20;
 /// The bytes of the buffer an image writes its rank into, read back.
 const MARK_BYTES: u64 = 4;
+/// The tries of a claim while the batch of the case is in flight: a loaded machine may run the
+/// long fill out before the claim, now and then.
+const IN_FLIGHT_TRIES: usize = 8;
 /// The images of the steady state, over every region of image.
 const STEADY_IMAGES: u32 = 100;
 /// The images a test keeps in flight: one fewer than the regions, as the rhythm of the images
@@ -193,10 +196,12 @@ impl Card {
 }
 
 /// `image_pools_are_taken_before_the_recording` (amendment 20 line 3): a case of region r whose
-/// reserve a batch in flight holds is exchanged at `claim_image_cases`, without an allocation;
-/// the image then encodes into the reserve it received and reaches the card. The count of the
-/// allocations holds without debug assertions only (`objc2` checks every message under them,
-/// which allocates), so the test runs in the step `bridge-alloc` of `tools/check.sh`.
+/// reserve a batch in flight holds is exchanged at `claim_image_cases`, without an allocation,
+/// the batch still in flight after the claim; the image then encodes into the reserve it received
+/// and reaches the card. Fault posed, seen failing: the batch of the case reached before the
+/// claim. The count of the allocations holds without debug assertions only (`objc2` checks every
+/// message under them, which allocates), so the test runs in the step `bridge-alloc` of
+/// `tools/check.sh`.
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn image_pools_are_taken_before_the_recording() {
@@ -218,14 +223,27 @@ fn image_pools_are_taken_before_the_recording() {
         let _ = card.device.serve_objects();
     }
     // The long fill holds the reserve of region 0 in flight while the same region is claimed
-    // again.
-    let _ = card.image(0, 7, false);
-    let mut claimed = None;
-    let counted = allocation_counter::measure(|| {
-        claimed = Some(card.device.claim_image_cases(0));
+    // again: proved by the value of that image not reached after the claim, else tried again.
+    let device = Arc::clone(&card.device);
+    let bridge = metal(&device).bridge();
+    let main = bridge
+        .queue(0)
+        .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
+    let in_flight = (0..IN_FLIGHT_TRIES).any(|_| {
+        let _ = card.image(0, 7, false);
+        let value = bridge.submitted(main);
+        let mut claimed = None;
+        let counted = allocation_counter::measure(|| {
+            claimed = Some(card.device.claim_image_cases(0));
+        });
+        assert_eq!(claimed, Some(Ok(())), "the busy reserve is exchanged");
+        assert_eq!(counted.count_total, 0, "the allocations of the claim");
+        device.completed(QueueRole::Main) < value
     });
-    assert_eq!(claimed, Some(Ok(())), "the busy reserve is exchanged");
-    assert_eq!(counted.count_total, 0, "the allocations of the claim");
+    assert!(
+        in_flight,
+        "a claim while the batch of its case is in flight"
+    );
     let ticket = card.run(8, true);
     let Some(ticket) = ticket else {
         panic!("a ticket of the mark");
@@ -418,7 +436,7 @@ fn reserves_stay_within_max_per_queue_on_both_paths() {
         };
         options.tapes.pools.image_cases = FEW_CASES;
         let Some(device) = open(&options) else {
-            return;
+            continue;
         };
         let bound = options
             .image_case_bound()
@@ -516,10 +534,11 @@ const LEAK_WINDOW: core::time::Duration = core::time::Duration::from_millis(50);
 
 /// `leaked_guard_stalls_and_is_reported` (`docs/design/gpu.md` amendment 10 line 222 (1),
 /// amendment 26 line 2): the layer open under Metal, `gpu.epoch.stall_ms` at 10, a batch of an
-/// image opened and its guard kept out of it (never submitted), no destruction, then images for 50 ms with a service
-/// point after each: the layer says the epoch held once, by one batch, of the delay of an image;
-/// then a buffer destroyed is never given back. Fault seen failing: the note of the realization
-/// left empty, nothing said.
+/// image opened and its guard kept out of it (never submitted), no destruction, then images with a
+/// service point after each, for 50 ms at least and until the hold is said (a loaded machine may
+/// run few images in 50 ms), never past the patience of the tests: the layer says the epoch held
+/// once, by one batch, of the delay of an image; then a buffer destroyed is never given back.
+/// Fault seen failing: the note of the realization left empty, nothing said.
 #[test]
 fn leaked_guard_stalls_and_is_reported() {
     let mut options = DeviceOptions::default();
@@ -546,7 +565,9 @@ fn leaked_guard_stalls_and_is_reported() {
     let began = Instant::now();
     let mut said = Vec::new();
     let mut image = 0_u32;
-    while began.elapsed() < LEAK_WINDOW {
+    while (began.elapsed() < LEAK_WINDOW || said.is_empty() || image < 2)
+        && began.elapsed() < PATIENCE
+    {
         card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));
         let _ = card.image(image % regions, 0, false);
         said.extend(card.device.serve_objects().epoch_stalled);

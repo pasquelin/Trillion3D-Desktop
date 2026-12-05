@@ -3916,8 +3916,10 @@ pub(crate) mod tests {
     /// 211), on the machine of measure: after a buffer of 16 MiB of its own, what the device holds
     /// rose by at least 16 MiB, and comes down by as much once it is given back; the budget is
     /// read. Fault seen failing: what is held read on the recommended working set, which does not
-    /// move.
+    /// move. What the card holds counts every device of the process: played alone, one test at a
+    /// time.
     #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: what the card holds, one test at a time"]
     fn the_memory_the_card_holds_rises_with_a_buffer() {
         /// Fixed (test): the bytes of the buffer.
         const BYTES: u64 = 16 << 20;
