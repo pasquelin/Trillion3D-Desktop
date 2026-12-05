@@ -540,20 +540,15 @@ mod tests {
         Some(open(adapter.registry_id, &options(ApiPath::Metal3)).must())
     }
 
-    /// `a_rung_wait_returns_at_once` (F19; `docs/design/gpu.md` amendment 20 line 6): the watch
-    /// thread waits with a deadline of 10 s, another thread rings the bell once the wait has
-    /// begun, a hundred times: each wait says `Rung`, the median from the ring to the return is
-    /// under 1 ms, none above 100 ms. The median and the worst are said, for the report. Fault
-    /// seen failing: the mark raised without `unpark`, the wait lasts its 10 s.
-    #[test]
-    fn a_rung_wait_returns_at_once() {
-        const ROUNDS: usize = 100;
+    /// Rings the bell of `opened`, bound to this thread, `rounds` times, each once the wait of
+    /// this thread, with a deadline of 10 s, has begun: each wait says `Rung`, none above 100 ms
+    /// from the ring to the return. Gives the delays, sorted.
+    fn ring_rounds(opened: &OpenedDevice, rounds: usize) -> Vec<Duration> {
         const DEADLINE: Duration = Duration::from_secs(10);
         /// How long the ringer lets the waiter fall asleep: never a condition of success.
         const LET_SLEEP: Duration = Duration::from_millis(1);
-        let Some(opened) = opened() else {
-            return;
-        };
+        /// The longest a ring may take to end the wait, under the load of the other tests.
+        const BOUND: Duration = Duration::from_millis(100);
         opened.watcher.bind_to_this_thread().must();
         let bell = opened.watcher.bell();
         let (ready, asked) = mpsc::channel::<()>();
@@ -568,23 +563,50 @@ mod tests {
                 }
             }
         });
-        let mut delays = Vec::with_capacity(ROUNDS);
-        for round in 0..ROUNDS {
+        let mut delays = Vec::with_capacity(rounds);
+        for round in 0..rounds {
             ready.send(()).must();
             let outcome = opened.watcher.wait(DEADLINE).must();
             let returned = Instant::now();
             let at = heard.recv().must();
             let delay = returned.saturating_duration_since(at);
             assert_eq!(outcome, WakeOutcome::Rung, "round {round}");
-            assert!(
-                delay < Duration::from_millis(100),
-                "round {round}: {delay:?}"
-            );
+            assert!(delay < BOUND, "round {round}: {delay:?}");
             delays.push(delay);
         }
         drop(ready);
         ringer.join().must();
         delays.sort_unstable();
+        delays
+    }
+
+    /// `a_rung_wait_ends_at_the_ring` (F19; `docs/design/gpu.md` amendment 20 line 6): the watch
+    /// thread waits with a deadline of 10 s, another thread rings the bell once the wait has
+    /// begun, ten times: each wait says `Rung`, none above 100 ms, whatever the load of the
+    /// machine. Fault seen failing: the mark raised without `unpark`, the wait lasts its 10 s.
+    #[test]
+    fn a_rung_wait_ends_at_the_ring() {
+        /// The rounds: enough to see a ring lost, few enough under the load of the suite.
+        const ROUNDS: usize = 10;
+        let Some(opened) = opened() else {
+            return;
+        };
+        assert_eq!(ring_rounds(&opened, ROUNDS).len(), ROUNDS);
+    }
+
+    /// `a_rung_wait_returns_at_once` (F19; `docs/design/gpu.md` amendment 20 line 6): as
+    /// `a_rung_wait_ends_at_the_ring`, a hundred times, and the median from the ring to the return
+    /// under 1 ms. A median of time, run in the step `bridge-alloc` of `tools/check.sh`, by its
+    /// few tests, not under the load of the whole suite. The median and the worst are said, for
+    /// the report. Fault seen failing: the mark raised without `unpark`, the wait lasts its 10 s.
+    #[test]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh: a median of time, off the load of the suite"]
+    fn a_rung_wait_returns_at_once() {
+        const ROUNDS: usize = 100;
+        let Some(opened) = opened() else {
+            return;
+        };
+        let delays = ring_rounds(&opened, ROUNDS);
         let (median, worst) = (delays[ROUNDS / 2], delays[ROUNDS - 1]);
         eprintln!("a ring to the return of the wait: median {median:?}, worst {worst:?}");
         assert!(median < Duration::from_millis(1), "median {median:?}");
