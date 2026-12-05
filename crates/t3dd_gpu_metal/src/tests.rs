@@ -951,7 +951,7 @@ fn a_heap_footprint_is_what_metal_makes() {
         return;
     };
     let metal = metal(&device);
-    let page = metal.bridge.heap_round_bytes();
+    let page = metal.bridge().heap_round_bytes();
     for bytes in [1, page - 1, page + 1, (64 << 20) + 1] {
         let desc = heap_desc(bytes);
         let footprint = metal
@@ -1122,7 +1122,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         .create(&CreateRequest::Heap(&heap_desc(BUFFER_BYTES * 256)))
         .unwrap_or_else(|error| panic!("a heap: {error:?}"));
     assert_eq!(metal.retire(heap), Ok(()));
-    let Found::Live(held) = metal.objects.find(heap) else {
+    let Found::Live(held) = metal.objects().find(heap) else {
         panic!("the heap is live");
     };
     let Some(Native::Heap { creator, .. }) = held.as_deref() else {
@@ -1201,10 +1201,10 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     let metal = metal(&device);
     let slot = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
     // The retirement is being marked: the boundary is not asked yet.
-    assert_eq!(metal.objects.mark_retiring(slot), Ok(()));
+    assert_eq!(metal.objects().mark_retiring(slot), Ok(()));
     assert_eq!(metal.release(slot), Err(NotYet));
-    assert!(matches!(metal.objects.find(slot), Found::Live(_)));
-    metal.objects.end_marking(slot, false);
+    assert!(matches!(metal.objects().find(slot), Found::Live(_)));
+    metal.objects().end_marking(slot, false);
     assert_eq!(metal.retire(slot), Ok(()));
     let deadline = Instant::now() + PATIENCE;
     while metal.release(slot) != Ok(Released::Gone) {
@@ -1217,7 +1217,7 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
 /// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
 /// held, given back.
 fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSlot {
-    let Found::Live(held) = metal.objects.find(slot) else {
+    let Found::Live(held) = metal.objects().find(slot) else {
         panic!("the object is live");
     };
     let Some(native) = held.as_deref().and_then(Native::bridge_slot) else {
@@ -1243,10 +1243,10 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     let first = native_buffer(metal, BUFFER_BYTES, BufferUsage::COPY_SOURCE);
     let given_back = release_to_the_end(metal, first);
     // A cell that still names it, retired: the boundary refuses it as stale, and it is gone.
-    let Some(rank) = metal.objects.reserve() else {
+    let Some(rank) = metal.objects().reserve() else {
         panic!("a cell is free");
     };
-    let stale = metal.objects.fill(
+    let stale = metal.objects().fill(
         rank,
         Native::Buffer {
             slot: given_back,
@@ -1256,17 +1256,17 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
             },
         },
     );
-    assert_eq!(metal.objects.mark_retiring(stale), Ok(()));
-    metal.objects.end_marking(stale, true);
+    assert_eq!(metal.objects().mark_retiring(stale), Ok(()));
+    metal.objects().end_marking(stale, true);
     assert_eq!(metal.release(stale), Ok(Released::Gone));
-    assert!(matches!(metal.objects.find(stale), Found::Stale));
+    assert!(matches!(metal.objects().find(stale), Found::Stale));
     // The same for the buffer of a ring let go: its rank is free again.
     assert!(metal.rings.hold_back(given_back));
     let _ = metal.service();
     assert_eq!(metal.rings.pending(), 0);
     // A buffer the boundary did not retire stays held back, its rank with it.
     let live = metal
-        .bridge
+        .bridge()
         .create_buffer(&bridge::BufferDesc {
             bytes: BUFFER_BYTES,
             kind: bridge::MemoryKind::Device,
@@ -1278,7 +1278,7 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     let _ = metal.service();
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
-    assert_eq!(metal.bridge.retire(live), Ok(()));
+    assert_eq!(metal.bridge().retire(live), Ok(()));
     let deadline = Instant::now() + PATIENCE;
     while metal.rings.pending() != 0 {
         assert!(Instant::now() < deadline, "the buffer is given back");
@@ -1309,7 +1309,7 @@ fn refusals_say_what_only_their_caller_knows() {
     let queue = device.queues().native(QueueRole::Main);
     let submitted = metal
         .native_queue(queue)
-        .map_or(0, |native| metal.bridge.submitted(native));
+        .map_or(0, |native| metal.bridge().submitted(native));
     let past = submitted + 1_000;
     let refused = metal.open_upload_region(0, Some(NativeWait { queue, value: past }));
     assert_eq!(
@@ -1401,8 +1401,8 @@ fn a_wait_refused_names_the_one_furthest_past_its_queue_or_none() {
         .copied()
         .find(|queue| *queue != native)
         .unwrap_or_else(|| panic!("a second native queue"));
-    let submitted = metal.bridge.submitted(native);
-    let other_submitted = metal.bridge.submitted(other);
+    let submitted = metal.bridge().submitted(native);
+    let other_submitted = metal.bridge().submitted(other);
     assert!(submitted > 0, "a value is submitted");
     let wait = |queue, value| bridge::NativeWait { queue, value };
     // Of the waits past their queues, on two queues, the one furthest past its own is said,
@@ -1603,7 +1603,7 @@ fn metal_watch_wakes_on_first_queue() {
             .native_queue(queue)
             .unwrap_or_else(|error| panic!("a native queue: {error:?}"))
     };
-    let submitted = |queue| metal.bridge.submitted(native(queue));
+    let submitted = |queue| metal.bridge().submitted(native(queue));
     // The main queue waits for a value never submitted during the test; the copy queue for the
     // value of its next submission.
     let never = submitted(main) + 1_000;
@@ -1656,7 +1656,7 @@ fn metal_watch_wakes_on_first_queue() {
         "the copy queue wakes the watch: {outcome:?} after {took:?}"
     );
     assert!(
-        metal.bridge.completed(native(main)) < never,
+        metal.bridge().completed(native(main)) < never,
         "the main queue is still short of its value"
     );
 }

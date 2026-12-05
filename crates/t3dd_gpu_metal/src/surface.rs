@@ -16,10 +16,10 @@
 //! the way the presentation takes under Apple (§3.20, demand 2), on a thread of its own, never
 //! the main thread, which runs the link.
 //!
-//! **The device.** The surface never keeps its device alive (P194): it holds weak references to
-//! the device of the boundary and to the cases of the batches, found again only during a
-//! presentation, while the layer lends the device; a presentation once the device is closed is
-//! refused, the image held.
+//! **The device.** The surface never keeps its device alive (P194): it holds one weak reference to
+//! the parts of the device it shares (the cases of the batches, the objects and the device of the
+//! boundary), found again once per presentation, while the layer lends the device; a presentation
+//! once the device is closed is refused, the image held.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
@@ -35,10 +35,10 @@ use t3dd_gpu::{
 };
 use t3dd_metal_bridge as bridge;
 
-use crate::device::{MetalDevice, refusal};
-use crate::encode_base::{Batches, pass_stages};
+use crate::device::{MetalDevice, SurfaceShared, refusal};
+use crate::encode_base::pass_stages;
 use crate::memory::format_of;
-use crate::table::{Found, Native, ObjectTable, widen};
+use crate::table::{Found, Native, widen};
 
 /// Fixed (structure): the capability a path that needs the acquired image as a target is
 /// refused by, the name the layer and the reference give it.
@@ -234,7 +234,7 @@ fn making_refusal(
     match error {
         bridge::BridgeError::PoolExhausted => GpuError::PoolExhausted {
             reservoir: "present_reserves",
-            size: u32::try_from(device.bridge.present_reserve_places()).unwrap_or(u32::MAX),
+            size: u32::try_from(device.bridge().present_reserve_places()).unwrap_or(u32::MAX),
         },
         bridge::BridgeError::WindowKindUnsupported => {
             GpuError::SurfaceWindowKindUnsupported { kind }
@@ -289,12 +289,9 @@ type Pending = (usize, FrameIndex);
 pub(crate) struct MetalSurface {
     /// The surface of the boundary: its layer, its images held, its link.
     surface: bridge::BridgeSurface,
-    /// The device of the boundary, never kept alive by the surface.
-    bridge: Weak<bridge::BridgeDevice>,
-    /// The cases of the batches of the device, never kept alive by the surface.
-    batches: Weak<Batches>,
-    /// The native objects of the device, where the output is found; never kept alive.
-    objects: Weak<ObjectTable>,
+    /// The batches, the objects (where the output is found) and the device of the boundary,
+    /// never kept alive by the surface.
+    shared: Weak<SurfaceShared>,
     /// The images acquired, each in its case, until their presentation or their giving back.
     cases: Box<[Option<bridge::SurfaceImage>]>,
     /// The generation of the chain: moved on by `recreate` only.
@@ -353,7 +350,7 @@ impl MetalSurface {
             height: desc.extent[1],
         };
         let surface = bridge::create_surface(
-            &device.bridge,
+            device.bridge(),
             &handle,
             &layer,
             extent,
@@ -366,9 +363,7 @@ impl MetalSurface {
         let history_images = widen(making.history_images.get());
         Ok(Self {
             surface,
-            bridge: Arc::downgrade(&device.bridge),
-            batches: Arc::downgrade(&device.batches),
-            objects: Arc::downgrade(&device.objects),
+            shared: Arc::downgrade(&device.surface_shared),
             cases: (0..made).map(|_| None).collect(),
             generation: 0,
             mode,
@@ -555,15 +550,16 @@ impl SurfaceBackend for MetalSurface {
         let output = output.ok_or(GpuError::InvalidDescription {
             reason: "a present on the path copy names its output",
         })?;
-        let (Some(device), Some(batches), Some(objects)) = (
-            self.bridge.upgrade(),
-            self.batches.upgrade(),
-            self.objects.upgrade(),
-        ) else {
+        let Some(shared) = self.shared.upgrade() else {
             return Err(GpuError::StaleHandle {
                 object: "the device of a surface, closed",
             });
         };
+        let SurfaceShared {
+            batches,
+            objects,
+            bridge: device,
+        } = &*shared;
         let source = match objects.find(output.slot) {
             Found::Live(held) => match held.as_deref() {
                 Some(Native::Texture { slot, .. }) => *slot,
@@ -586,9 +582,9 @@ impl SurfaceBackend for MetalSurface {
             let image = taken.take().ok_or(bridge::BridgeError::StaleHandle)?;
             let drawable = image.drawable_id().unwrap_or_default();
             if let Some(cut) = entry_cut(output.last_write) {
-                open.cut(&device, &cut)?;
+                open.cut(device, &cut)?;
             }
-            open.present(&device, surface, Some(source), image, at)?;
+            open.present(device, surface, Some(source), image, at)?;
             Ok::<usize, bridge::BridgeError>(drawable)
         })?;
         let drawable = presented.map_err(refusal)?;

@@ -159,7 +159,7 @@ impl Watch {
                 let Ok(queue) = device.native_queue(wait.queue) else {
                     continue;
                 };
-                let (event, floor) = device.bridge.completed_parts(queue);
+                let (event, floor) = device.bridge().completed_parts(queue);
                 if event.min(floor) >= wait.value {
                     reached = true;
                     break;
@@ -167,9 +167,9 @@ impl Watch {
                 if event >= wait.value {
                     // The value awaited at the return, then the floor read again: the return
                     // that raises it past the value rings the bell, or this read sees it.
-                    device.bridge.await_return(queue, wait.value);
+                    device.bridge().await_return(queue, wait.value);
                     awaiting |= 1_u32.checked_shl(wait.queue.0).unwrap_or(0);
-                    if device.bridge.completed_parts(queue).1 >= wait.value {
+                    if device.bridge().completed_parts(queue).1 >= wait.value {
                         reached = true;
                         break;
                     }
@@ -221,7 +221,7 @@ impl Watch {
                     .unwrap_or(0)
                 != 0
             {
-                device.bridge.await_return(*queue, NOTHING_ARMED);
+                device.bridge().await_return(*queue, NOTHING_ARMED);
             }
         }
         outcome

@@ -33,15 +33,30 @@ const OPENING_RING_SLOT_BYTES: u64 = 1;
 /// Fixed (structure): the one ring of the opening of the boundary.
 const OPENING_RINGS: usize = 1;
 
-/// A device of Metal opened. Its fields are given back in their order: what names the objects
-/// of the boundary first (the batches, the reserves of image, the objects, the rings), then the
-/// service point and the watcher, which give what they hold back to the device, and the device
-/// of the boundary last, whose destruction waits once for the work in flight (F3).
+/// The parts of a device a surface shares, under one reference count: a surface keeps one weak
+/// reference to them, found again once per presentation (P194).
+///
+/// Invariant of structure: its fields are given back in their order, the device of the boundary
+/// last, after the batches and the objects, which name its objects (F3).
+#[derive(Debug)]
+pub(crate) struct SurfaceShared {
+    /// The cases of the batches open, and the scratch of each submission; a presentation goes
+    /// into a batch of a case (§3.20).
+    pub(crate) batches: Batches,
+    /// The native objects, as the layer names them; a presentation finds its output in it.
+    pub(crate) objects: ObjectTable,
+    /// The device of the boundary, given back last: its destruction waits once for the work in
+    /// flight and settles what comes back (F3).
+    pub(crate) bridge: bridge::BridgeDevice,
+}
+
+/// A device of Metal opened. Its fields are given back in their order: the reserves of image,
+/// the rings and the upload ring first, then the service point and the watcher, which give what
+/// they hold back to the device, then the batches, the table of the objects and the device of the
+/// boundary, last, whose destruction waits once for the work in flight (F3); the last three are
+/// the parts shared with its surfaces, which give them back in that order.
 #[derive(Debug)]
 pub(crate) struct MetalDevice {
-    /// The cases of the batches open, and the scratch of each submission; shared, weakly, with its
-    /// surfaces, whose presentation goes into a batch of a case (§3.20).
-    pub(crate) batches: Arc<Batches>,
     /// The cases of the reserves of image, by queue, region and part.
     pub(crate) image_cases: ImageCases,
     /// The rings of readback slots the layer made.
@@ -50,9 +65,6 @@ pub(crate) struct MetalDevice {
     pub(crate) upload: ArcSwapOption<bridge::UploadRing>,
     /// The regions of every upload ring: the images in flight and the regions of background.
     pub(crate) upload_regions: NonZeroUsize,
-    /// The native objects, as the layer names them; shared, weakly, with its surfaces, which
-    /// find the output of a presentation in it.
-    pub(crate) objects: Arc<ObjectTable>,
     /// The service point, taken and given back by the one thread of the service point.
     pub(crate) service: ArrayQueue<bridge::ServicePoint>,
     /// The sleep of the threads that wait for the service point.
@@ -63,9 +75,10 @@ pub(crate) struct MetalDevice {
     pub(crate) awaiting_ready: AtomicU32,
     /// The watcher and the marks of its wait.
     pub(crate) watch: Watch,
-    /// The device of the boundary; shared, weakly, with its surfaces: a surface never keeps it
-    /// alive (P194), and finds it again only while the layer lends the device to a presentation.
-    pub(crate) bridge: Arc<bridge::BridgeDevice>,
+    /// The batches, the objects and the device of the boundary; shared, weakly, with its
+    /// surfaces: a surface never keeps them alive (P194), and finds them again only while the
+    /// layer lends the device to a presentation.
+    pub(crate) surface_shared: Arc<SurfaceShared>,
     /// The native queue of the layer that plays the main role, the one a surface presents on.
     pub(crate) main_queue: NativeQueue,
     /// The native queues of the boundary, by the rank the layer gives them.
@@ -76,6 +89,26 @@ pub(crate) struct MetalDevice {
     pub(crate) pools_per_queue: NonZeroU32,
     /// The largest side of a 2D texture of the adapter, in texels.
     pub(crate) max_texture_side: u32,
+}
+
+impl MetalDevice {
+    /// The device of the boundary.
+    #[inline]
+    pub(crate) fn bridge(&self) -> &bridge::BridgeDevice {
+        &self.surface_shared.bridge
+    }
+
+    /// The cases of the batches open, and the scratch of each submission.
+    #[inline]
+    pub(crate) fn batches(&self) -> &Batches {
+        &self.surface_shared.batches
+    }
+
+    /// The native objects, as the layer names them.
+    #[inline]
+    pub(crate) fn objects(&self) -> &ObjectTable {
+        &self.surface_shared.objects
+    }
 }
 
 impl DeviceBackend for MetalDevice {
@@ -186,14 +219,12 @@ pub(crate) fn open(
     // An empty queue of one place: the push never fails.
     let _ = service.push(opened.service);
     Ok(MetalDevice {
-        batches: Arc::new(Batches::new(tag, natives, pools.max_per_queue)),
         image_cases: cases,
         rings: ReadRings::new(max_rings),
         upload: ArcSwapOption::empty(),
         upload_regions: NonZeroUsize::new(widen(regions)).ok_or(GpuError::InvalidDescription {
             reason: "an upload ring without a region",
         })?,
-        objects: Arc::new(ObjectTable::new(tag, capacity, chunk_slots)),
         service,
         service_sleep: ServiceSleep::default(),
         awaiting_ready: AtomicU32::new(0),
@@ -203,7 +234,11 @@ pub(crate) fn open(
             options.watch.metal_mode(),
             slice_us,
         ),
-        bridge: Arc::new(device),
+        surface_shared: Arc::new(SurfaceShared {
+            batches: Batches::new(tag, natives, pools.max_per_queue),
+            objects: ObjectTable::new(tag, capacity, chunk_slots),
+            bridge: device,
+        }),
         main_queue: map.native(QueueRole::Main),
         queues,
         sizes,

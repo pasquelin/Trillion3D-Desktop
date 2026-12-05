@@ -186,7 +186,7 @@ impl MetalDevice {
         heap: NativeSlot,
         place: impl FnOnce(&mut bridge::HeapCreator) -> Result<R, bridge::BridgeError>,
     ) -> Result<R, GpuError> {
-        let held = self.objects.live(heap, "a heap")?;
+        let held = self.objects().live(heap, "a heap")?;
         let Some(Native::Heap { creator, .. }) = held.as_deref() else {
             return Err(GpuError::UsageMismatch {
                 what: "a placement into an object that is not a heap",
@@ -303,7 +303,7 @@ impl MetalDevice {
                 // comes with the device's own, live while the device is: the boundary has no
                 // call that takes back a heap made and not made resident.
                 let made = self
-                    .bridge
+                    .bridge()
                     .create_heap(&bridge::HeapDesc {
                         bytes: desc.bytes,
                         kind: kind_of(desc.kind),
@@ -311,7 +311,7 @@ impl MetalDevice {
                     .map_err(refused)?;
                 let bytes = made.bytes();
                 let mut held = NewHeapHeld {
-                    device: &self.bridge,
+                    device: self.bridge(),
                     heap: Some(made),
                 };
                 #[cfg(test)]
@@ -321,7 +321,7 @@ impl MetalDevice {
                 let creator = self.wait_with_service_point(|service| {
                     let heap = held.heap.take().ok_or(bridge::BridgeError::NotLive)?;
                     service
-                        .make_resident(&self.bridge, heap)
+                        .make_resident(self.bridge(), heap)
                         .map_err(|(error, heap)| {
                             // Back to the guard, which gives it back to its device.
                             held.heap = Some(heap);
@@ -345,7 +345,7 @@ impl MetalDevice {
                     });
                 }
                 let ring = self
-                    .bridge
+                    .bridge()
                     .create_upload_ring(&buffer_of(desc, true), self.upload_regions)
                     .map_err(refused)?;
                 Ok(Native::Ring {
@@ -359,10 +359,10 @@ impl MetalDevice {
             CreateRequest::Buffer { desc, at, .. } => {
                 let native = buffer_of(desc, false);
                 let slot = match at {
-                    None => self.bridge.create_buffer(&native).map_err(refused)?,
+                    None => self.bridge().create_buffer(&native).map_err(refused)?,
                     Some(NativePlacement { heap, offset }) => {
                         self.place(request, heap, |creator| {
-                            self.bridge.place_buffer(creator, &native, offset)
+                            self.bridge().place_buffer(creator, &native, offset)
                         })?
                     }
                 };
@@ -377,10 +377,10 @@ impl MetalDevice {
             CreateRequest::Texture { desc, at } => {
                 let native = texture_of(desc)?;
                 let slot = match at {
-                    None => self.bridge.create_texture(&native).map_err(refused)?,
+                    None => self.bridge().create_texture(&native).map_err(refused)?,
                     Some(NativePlacement { heap, offset }) => {
                         self.place(request, heap, |creator| {
-                            self.bridge.place_texture(creator, &native, offset)
+                            self.bridge().place_texture(creator, &native, offset)
                         })?
                     }
                 };
@@ -397,7 +397,7 @@ impl MetalDevice {
                 resource,
                 case,
             } => {
-                let held = self.objects.live(resource, "the resource of a view")?;
+                let held = self.objects().live(resource, "the resource of a view")?;
                 let named = match (desc.resource, held.as_deref()) {
                     (ViewResource::Buffer(_), Some(Native::Buffer { slot, .. }))
                     | (ViewResource::Texture(_), Some(Native::Texture { slot, .. })) => *slot,
@@ -408,7 +408,7 @@ impl MetalDevice {
                     }
                 };
                 let slot = self
-                    .bridge
+                    .bridge()
                     .create_view(&bridge::ViewDesc {
                         resource: named,
                         case: case.0,
@@ -437,7 +437,7 @@ impl MetalDevice {
 impl ObjectBackend for MetalDevice {
     fn create(&self, request: &CreateRequest<'_>) -> Result<NativeSlot, GpuError> {
         let rank = self
-            .objects
+            .objects()
             .reserve()
             .ok_or_else(|| self.table_full(request))?;
         match self.make(request) {
@@ -455,59 +455,59 @@ impl ObjectBackend for MetalDevice {
                 let awaits = matches!(native, Native::Buffer { .. } | Native::Texture { .. })
                     && native
                         .bridge_slot()
-                        .is_some_and(|slot| !self.bridge.is_ready(slot).unwrap_or(true));
+                        .is_some_and(|slot| !self.bridge().is_ready(slot).unwrap_or(true));
                 if awaits {
                     self.awaiting_ready.fetch_add(1, Ordering::SeqCst);
                 }
-                Ok(self.objects.fill(rank, native))
+                Ok(self.objects().fill(rank, native))
             }
             Err(error) => {
-                self.objects.unreserve(rank);
+                self.objects().unreserve(rank);
                 Err(error)
             }
         }
     }
 
     fn retire(&self, slot: NativeSlot) -> Result<(), GpuError> {
-        let held = self.objects.live(slot, "an object")?;
-        self.objects.mark_retiring(slot)?;
+        let held = self.objects().live(slot, "an object")?;
+        self.objects().mark_retiring(slot)?;
         // A heap is given back through its placer: nothing of the boundary to mark.
         let retired = held
             .as_deref()
             .and_then(Native::bridge_slot)
-            .map_or(Ok(()), |native| self.bridge.retire(native));
+            .map_or(Ok(()), |native| self.bridge().retire(native));
         // Its release is tried only once the boundary took the retirement.
-        self.objects.end_marking(slot, retired.is_ok());
+        self.objects().end_marking(slot, retired.is_ok());
         retired.map_err(refusal)
     }
 
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
-        let held = match self.objects.find(slot) {
+        let held = match self.objects().find(slot) {
             Found::Live(held) => held,
             Found::OtherDevice | Found::Stale => return Ok(Released::Gone),
         };
-        if !self.objects.is_retiring(slot) {
+        if !self.objects().is_retiring(slot) {
             return Err(NotYet);
         }
         // The service point held by another thread: the release comes again.
         let outcome = self.try_with_service_point(|service| match held.as_deref() {
             // Never waited for: a placement in progress makes the release come again.
             Some(Native::Heap { creator, .. }) => match creator.try_lock() {
-                Ok(mut placer) => release_heap(&self.bridge, service, &mut placer),
+                Ok(mut placer) => release_heap(self.bridge(), service, &mut placer),
                 Err(TryLockError::Poisoned(poisoned)) => {
-                    release_heap(&self.bridge, service, &mut poisoned.into_inner())
+                    release_heap(self.bridge(), service, &mut poisoned.into_inner())
                 }
                 Err(TryLockError::WouldBlock) => Err(NotYet),
             },
             Some(native) => match native.bridge_slot() {
-                Some(bridge_slot) => match service.release(&self.bridge, bridge_slot) {
+                Some(bridge_slot) => match service.release(self.bridge(), bridge_slot) {
                     // Given back now, or already (stale): the cell goes.
                     Ok(())
                     | Err(bridge::ReleaseRefusal::Refused(bridge::BridgeError::StaleHandle)) => {
                         Ok(Released::Gone)
                     }
                     Err(bridge::ReleaseRefusal::NotYet(bridge::NotYet::StepPoint))
-                        if native.two_steps() && self.objects.note_first_step(slot) =>
+                        if native.two_steps() && self.objects().note_first_step(slot) =>
                     {
                         Ok(Released::Nulled)
                     }
@@ -524,7 +524,7 @@ impl ObjectBackend for MetalDevice {
         let outcome = outcome.unwrap_or(Err(NotYet));
         drop(held);
         if outcome == Ok(Released::Gone) {
-            self.objects.remove(slot);
+            self.objects().remove(slot);
             self.image_cases.note_destroyed();
         }
         outcome
@@ -537,13 +537,13 @@ impl ObjectBackend for MetalDevice {
             // after the read wait for the next one.
             let made_ready = self.awaiting_ready.swap(0, Ordering::SeqCst) > 0;
             // A second caller of the epochs returns at once: nothing to say here.
-            let report = service.service(&self.bridge).ok();
-            self.rings.release_pending(&self.bridge, service);
+            let report = service.service(self.bridge()).ok();
+            self.rings.release_pending(self.bridge(), service);
             // The reserves of image a growth of the workers asked, off the image (`docs/design/
             // gpu.md` amendment 20 line 1, amendment 25 line 4): refused, the parts made are
             // kept, the image takes those, encoded more in series, and the layer says it.
             ServiceNote {
-                growth_refused: self.image_cases.grow(&self.bridge, &self.queues),
+                growth_refused: self.image_cases.grow(self.bridge(), &self.queues),
                 epochs_held: report.and_then(epochs_held_of),
                 made_ready,
             }
@@ -552,18 +552,18 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn is_ready(&self, slot: NativeSlot) -> bool {
-        match self.objects.find(slot) {
+        match self.objects().find(slot) {
             Found::Live(held) => held
                 .as_deref()
                 .and_then(Native::bridge_slot)
-                .is_none_or(|native| self.bridge.is_ready(native).unwrap_or(false)),
+                .is_none_or(|native| self.bridge().is_ready(native).unwrap_or(false)),
             Found::OtherDevice | Found::Stale => false,
         }
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
         self.native_queue(queue)
-            .map_or(0, |native| self.bridge.completed(native))
+            .map_or(0, |native| self.bridge().completed(native))
     }
 
     fn footprint(&self, resource: ResourceDesc<'_>) -> Result<Footprint, GpuError> {
@@ -573,7 +573,7 @@ impl ObjectBackend for MetalDevice {
             ResourceDesc::Heap(desc) => {
                 // The rule Metal is known to round a heap by: to the page of the system read at
                 // the opening; the layer compares it with the bytes made (`heap_bytes`).
-                let step = self.bridge.heap_round_bytes().max(1);
+                let step = self.bridge().heap_round_bytes().max(1);
                 let bytes = desc.bytes.checked_next_multiple_of(step).ok_or(
                     GpuError::InvalidDescription {
                         reason: "a heap past the largest size",
@@ -582,7 +582,7 @@ impl ObjectBackend for MetalDevice {
                 return Ok(Footprint { bytes, align: step });
             }
         };
-        let room = self.bridge.resource_footprint(&desc).map_err(refusal)?;
+        let room = self.bridge().resource_footprint(&desc).map_err(refusal)?;
         Ok(Footprint {
             bytes: room.bytes,
             align: room.align,
@@ -590,7 +590,7 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
-        match self.objects.find(heap) {
+        match self.objects().find(heap) {
             Found::Live(held) => match held.as_deref() {
                 Some(Native::Heap { bytes, .. }) => Ok(*bytes),
                 _ => Err(GpuError::UsageMismatch {
@@ -604,7 +604,7 @@ impl ObjectBackend for MetalDevice {
 
     fn memory(&self) -> MemoryReading {
         // F25: the budget and what the device holds, two messages, at the service point.
-        let read = self.bridge.memory_budget();
+        let read = self.bridge().memory_budget();
         MemoryReading {
             budget_bytes: read.budget_bytes,
             used_bytes: Some(read.used_bytes),
@@ -630,7 +630,7 @@ impl ObjectBackend for MetalDevice {
         };
         // The word of the region is the boundary's: a live slice, or a switch of the ring in
         // progress, makes it say not yet.
-        match ring.begin_region(&self.bridge, region, after) {
+        match ring.begin_region(self.bridge(), region, after) {
             Ok(bridge::RegionOutcome::Opened) => Ok(RegionOutcome::Opened),
             Ok(bridge::RegionOutcome::NotYet) => Ok(RegionOutcome::NotYet),
             Err(error) => Err(self.wait_refusal(error, after.as_slice())),
@@ -683,7 +683,7 @@ impl ObjectBackend for MetalDevice {
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
-        let held = self.objects.live(ring, "an upload ring")?;
+        let held = self.objects().live(ring, "an upload ring")?;
         let Some(Native::Ring { ring, .. }) = held.as_deref() else {
             return Err(GpuError::UsageMismatch {
                 what: "a buffer without the mark of the upload ring",
@@ -698,7 +698,7 @@ impl ObjectBackend for MetalDevice {
                 });
             }
             // Retired once no slice of it lives: a slice alive leaves everything as it was.
-            match current.retire(&self.bridge).map_err(refusal)? {
+            match current.retire(self.bridge()).map_err(refusal)? {
                 bridge::RetireOutcome::Retired => {}
                 bridge::RetireOutcome::NotYet => return Ok(RegionOutcome::NotYet),
             }

@@ -486,7 +486,7 @@ impl MetalDevice {
                 ));
             }
         };
-        match self.objects.find(slot) {
+        match self.objects().find(slot) {
             Found::Live(held) => Ok(held),
             Found::OtherDevice => Err((
                 SkipReason::Faulty,
@@ -589,7 +589,7 @@ impl MetalDevice {
             }
             // The one refusal of a clear the checks above leave: an allocation of its own named
             // before the service point that makes it resident.
-            if !self.bridge.is_ready(texture.slot).map_err(skip)? {
+            if !self.bridge().is_ready(texture.slot).map_err(skip)? {
                 return Err((SkipReason::NotResidentYet, GpuError::NotResidentYet));
             }
             if let LoadAction::Clear(colour) = load {
@@ -706,10 +706,10 @@ impl MetalDevice {
         };
         // The case last, as the reference takes it.
         let slot = self
-            .bridge
+            .bridge()
             .readback_slot_in(ring.native, widen(index))
             .map_err(skip)?;
-        batch.read_back(&self.bridge, from, slot).map_err(skip)
+        batch.read_back(self.bridge(), from, slot).map_err(skip)
     }
 
     /// The rows of a buffer a copy names, `rows` from `offset` for `bytes`, read `row_bytes`
@@ -774,7 +774,7 @@ impl MetalDevice {
             extent,
         };
         batch
-            .copy_buffer_to_texture(&self.bridge, &copy)
+            .copy_buffer_to_texture(self.bridge(), &copy)
             .map_err(skip)
     }
 
@@ -815,7 +815,7 @@ impl MetalDevice {
             bytes_per_row: row_bytes,
         };
         batch
-            .copy_texture_to_buffer(&self.bridge, &copy)
+            .copy_texture_to_buffer(self.bridge(), &copy)
             .map_err(skip)
     }
 
@@ -869,7 +869,7 @@ impl MetalDevice {
             destination_origin: origin(to_place),
             extent,
         };
-        batch.copy_texture(&self.bridge, &copy).map_err(skip)
+        batch.copy_texture(self.bridge(), &copy).map_err(skip)
     }
 
     /// Encodes a fill of a range of a buffer by a word: the range inside the buffer, on a word,
@@ -920,7 +920,7 @@ impl MetalDevice {
             bytes,
             byte,
         };
-        batch.fill_buffer(&self.bridge, &fill).map_err(skip)
+        batch.fill_buffer(self.bridge(), &fill).map_err(skip)
     }
 
     /// Encodes one command into `open`.
@@ -947,7 +947,7 @@ impl MetalDevice {
                         {
                             continue;
                         }
-                        batch.cut(&self.bridge, &cut).map_err(skip)?;
+                        batch.cut(self.bridge(), &cut).map_err(skip)?;
                     }
                 }
                 Ok(())
@@ -963,7 +963,7 @@ impl MetalDevice {
                     destination_offset: to_offset,
                     bytes,
                 };
-                batch.copy_buffer(&self.bridge, &copy).map_err(skip)
+                batch.copy_buffer(self.bridge(), &copy).map_err(skip)
             }
             Opcode::CopyTexture => match CopyKind::of(words.word()).ok_or(OUTSIDE)? {
                 CopyKind::BufferToTexture => self.copy_rows_in(handles, words, batch),
@@ -984,7 +984,7 @@ impl MetalDevice {
                 self.attachments(handles, words, colours, &mut clears)?;
                 for (slot, colour) in clears.iter().flatten() {
                     batch
-                        .clear(&self.bridge, *slot, colour.map(f64::from))
+                        .clear(self.bridge(), *slot, colour.map(f64::from))
                         .map_err(skip)?;
                 }
                 Ok(())
@@ -1046,7 +1046,7 @@ impl MetalDevice {
             before: EVERY_STAGE,
             after: EVERY_STAGE,
         };
-        if let Err(error) = open.batch.cut(&self.bridge, &cut) {
+        if let Err(error) = open.batch.cut(self.bridge(), &cut) {
             let (reason, error) = skip(error);
             if let Some(count) = report.skipped.get_mut(reason as usize) {
                 *count += 1;
@@ -1073,13 +1073,13 @@ impl MetalDevice {
     /// Opens a background batch for `queue` in a case: the case and the batch.
     fn open_background(&self, queue: NativeQueue) -> Result<(u32, OpenBatch), GpuError> {
         let native = self.native_queue(queue)?;
-        let case = self.batches.free.pop().ok_or(GpuError::TableFull {
+        let case = self.batches().free.pop().ok_or(GpuError::TableFull {
             table: "batches open",
-            capacity: u32::try_from(self.batches.cases.len()).unwrap_or(u32::MAX),
+            capacity: u32::try_from(self.batches().cases.len()).unwrap_or(u32::MAX),
             setting: "gpu.pools.max_per_queue",
         })?;
         let opened = self
-            .bridge
+            .bridge()
             .take_background_pool(native)
             .map_err(|refused| match refused {
                 bridge::BackgroundRefusal::Exhausted(exhausted) => GpuError::PoolExhausted {
@@ -1089,7 +1089,7 @@ impl MetalDevice {
                 bridge::BackgroundRefusal::Refused(error) => self.pool_refusal(queue, error),
             })
             .and_then(|mut pool| {
-                self.bridge
+                self.bridge()
                     .open_batch(&mut pool, bridge::BatchKind::Background)
                     .map(|batch| OpenBatch {
                         pool: BatchPool::Background(pool),
@@ -1102,7 +1102,7 @@ impl MetalDevice {
             Ok(open) => Ok((case, open)),
             Err(error) => {
                 // The case was free: it goes back as it was.
-                let _ = self.batches.free.push(case);
+                let _ = self.batches().free.push(case);
                 Err(error)
             }
         }
@@ -1116,10 +1116,10 @@ impl MetalDevice {
                 BatchKind::Image => self.open_image(out.queue(), part)?,
                 BatchKind::Background => self.open_background(out.queue())?,
             };
-            out.fill(case, self.batches.generation(case), self.batches.device)?;
+            out.fill(case, self.batches().generation(case), self.batches().device)?;
             return Ok((case, open));
         };
-        let held = self.batches.case(case, generation, device)?;
+        let held = self.batches().case(case, generation, device)?;
         match held.open.pop() {
             Some(open) if open.queue == out.queue() => Ok((case, open)),
             Some(open) => {
@@ -1149,13 +1149,13 @@ impl MetalDevice {
         let rank = widen(queue.0);
         let part = widen(part);
         let mut reserve = self.image_cases.take(rank, region, part)?;
-        let case = self.batches.free.pop().ok_or(GpuError::TableFull {
+        let case = self.batches().free.pop().ok_or(GpuError::TableFull {
             table: "batches open",
-            capacity: u32::try_from(self.batches.cases.len()).unwrap_or(u32::MAX),
+            capacity: u32::try_from(self.batches().cases.len()).unwrap_or(u32::MAX),
             setting: "gpu.pools.max_per_queue",
         })?;
         match self
-            .bridge
+            .bridge()
             .open_batch(&mut reserve, bridge::BatchKind::Frame)
         {
             Ok(batch) => Ok((
@@ -1172,7 +1172,7 @@ impl MetalDevice {
             )),
             Err(error) => {
                 // The case was free: it goes back as it was.
-                let _ = self.batches.free.push(case);
+                let _ = self.batches().free.push(case);
                 Err(self.pool_refusal(queue, error))
             }
         }
@@ -1228,7 +1228,7 @@ impl MetalDevice {
             self.discard_in(&mut pool, batch);
         }
         for case in scratch.cases.drain(..) {
-            self.batches.end(case);
+            self.batches().end(case);
         }
     }
 }
@@ -1250,7 +1250,7 @@ impl MetalDevice {
             self.encode_tape(tape, handles, &mut open, &mut report);
         }
         self.discard_in(&mut open.pool, open.batch);
-        self.batches.end(case);
+        self.batches().end(case);
         report
     }
 }
@@ -1278,7 +1278,7 @@ impl SubmitBackend for MetalDevice {
             }
             self.encode_tape(tape, handles, &mut open, &mut report);
         }
-        if let Some(held) = self.batches.cases.get(widen(case)) {
+        if let Some(held) = self.batches().cases.get(widen(case)) {
             // Its case is empty: the push never fails.
             let _ = held.open.push(open);
         }
@@ -1287,7 +1287,7 @@ impl SubmitBackend for MetalDevice {
 
     fn reserve_image_pools(&self, region: u32, parts: u32) -> Result<u32, GpuError> {
         self.image_cases
-            .reserve(&self.bridge, self.queues.len(), region, parts)
+            .reserve(self.bridge(), self.queues.len(), region, parts)
     }
 
     fn encode_kept(
@@ -1306,7 +1306,7 @@ impl SubmitBackend for MetalDevice {
         waits: &[NativeWait],
     ) -> Result<u64, GpuError> {
         let cell = self
-            .batches
+            .batches()
             .scratch
             .get(widen(queue.0))
             .ok_or(GpuError::UnknownQueue { queue: queue.0 })?;
@@ -1323,12 +1323,12 @@ impl SubmitBackend for MetalDevice {
             let Some((case, generation, device)) = batch.take() else {
                 continue;
             };
-            match self.batches.case(case, generation, device) {
+            match self.batches().case(case, generation, device) {
                 Ok(held) => {
                     if let Some(mut open) = held.open.pop() {
                         self.discard_in(&mut open.pool, open.batch);
                     }
-                    self.batches.end(case);
+                    self.batches().end(case);
                 }
                 Err(error) => {
                     first.get_or_insert(error);
@@ -1350,7 +1350,7 @@ impl SubmitBackend for MetalDevice {
         // The instant of the stop first, before the flag and the bell: the destruction of the
         // boundary counts `gpu.device.close_wait_ms` from it (`docs/design/gpu.md` amendment 26
         // line 1).
-        self.bridge.note_stop();
+        self.bridge().note_stop();
         self.watch.cut();
     }
 
@@ -1367,7 +1367,7 @@ impl SubmitBackend for MetalDevice {
         // Its rank taken, the ring of the boundary is never refused for its own: a refusal of a
         // full table is the one of its buffer.
         let made = self
-            .bridge
+            .bridge()
             .create_readback_ring(widen(slots), slot_bytes)
             .map_err(|error| match error {
                 bridge::BridgeError::TableFull => self.buffers_full(),
@@ -1391,7 +1391,9 @@ impl SubmitBackend for MetalDevice {
     fn release_readback_ring(&self, ring: ReadRingId) -> Result<(), GpuError> {
         let native = held(&self.rings.find(ring)?)?.native;
         // Of two releases of one ring, the boundary takes one.
-        self.bridge.release_readback_ring(native).map_err(refusal)?;
+        self.bridge()
+            .release_readback_ring(native)
+            .map_err(refusal)?;
         if let Some(cell) = self.rings.cells.get(widen(ring.rank())) {
             cell.ring.store(None);
             cell.generation.fetch_add(1, Ordering::Release);
@@ -1411,10 +1413,10 @@ impl SubmitBackend for MetalDevice {
         let found = self.rings.find(ring)?;
         let held = held(&found)?;
         let native = self
-            .bridge
+            .bridge()
             .readback_slot_in(held.native, widen(slot))
             .map_err(refusal)?;
-        match self.bridge.try_take(native) {
+        match self.bridge().try_take(native) {
             Ok(bridge::ReadOutcome::Ready(mapped)) => {
                 // Taken off while the slot is borrowed: no writer asks it again before the
                 // borrow ends.
@@ -1434,10 +1436,10 @@ impl SubmitBackend for MetalDevice {
         let found = self.rings.find(ring)?;
         let held = held(&found)?;
         let native = self
-            .bridge
+            .bridge()
             .readback_slot_in(held.native, widen(slot))
             .map_err(refusal)?;
-        match self.bridge.abandon(native) {
+        match self.bridge().abandon(native) {
             Ok(()) => {
                 held.take_mark(slot);
                 Ok(())
@@ -1455,7 +1457,7 @@ impl SubmitBackend for MetalDevice {
             return false;
         };
         held(&found).is_ok_and(|held| {
-            self.bridge
+            self.bridge()
                 .is_ready(held.native.buffer_slot())
                 .unwrap_or(false)
         })
@@ -1488,7 +1490,9 @@ impl MetalDevice {
                 .ok_or(GpuError::UsageMismatch {
                     what: "an empty batch in a list",
                 })
-                .and_then(|(case, generation, device)| self.batches.case(case, generation, device));
+                .and_then(|(case, generation, device)| {
+                    self.batches().case(case, generation, device)
+                });
             if let Err(error) = checked {
                 let _ = self.discard(batches);
                 return Err(error);
@@ -1499,7 +1503,7 @@ impl MetalDevice {
                 continue;
             };
             let open = self
-                .batches
+                .batches()
                 .cases
                 .get(widen(case))
                 .and_then(|held| held.open.pop());
@@ -1529,7 +1533,7 @@ impl MetalDevice {
             }
         }
         match self
-            .bridge
+            .bridge()
             .submit(&mut scratch.batches, &scratch.waits, &mut scratch.spent)
         {
             Ok(value) => {
@@ -1537,7 +1541,7 @@ impl MetalDevice {
                     self.recycle_in(&mut pool, spent);
                 }
                 for case in scratch.cases.drain(..) {
-                    self.batches.end(case);
+                    self.batches().end(case);
                 }
                 let _ = batches.drain();
                 Ok(value)
@@ -1555,7 +1559,7 @@ impl MetalDevice {
                     .zip(scratch.pools.drain(..))
                     .zip(scratch.cases.drain(..))
                 {
-                    if let Some(held) = self.batches.cases.get(widen(case)) {
+                    if let Some(held) = self.batches().cases.get(widen(case)) {
                         let _ = held.open.push(OpenBatch { pool, batch, queue });
                     }
                 }

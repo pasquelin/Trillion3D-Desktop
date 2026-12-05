@@ -372,7 +372,7 @@ fn steady_state_never_takes_a_spare() {
         let _ = card.device.serve_objects();
     }
     card.reach(first + u64::from(STEADY_IMAGES));
-    let counts = metal(&card.device).bridge.pool_counts();
+    let counts = metal(&card.device).bridge().pool_counts();
     assert_eq!(
         (
             counts.spare_refused,
@@ -450,12 +450,12 @@ fn a_refused_growth_is_said_and_not_retried() {
     );
     assert_eq!(made(), GROWN_PARTS / 2, "the parts made kept");
     // Nothing changed: never tried again.
-    let counts = metal.bridge.pool_counts();
+    let counts = metal.bridge().pool_counts();
     for _ in 0..3 {
         let _ = metal.reserve_image_pools(0, GROWN_PARTS);
         assert_eq!(metal.service(), ServiceNote::default());
         assert_eq!(made(), GROWN_PARTS / 2);
-        assert_eq!(metal.bridge.pool_counts(), counts);
+        assert_eq!(metal.bridge().pool_counts(), counts);
     }
     // A native object destroyed: tried again, and made.
     let buffer = device
@@ -649,15 +649,15 @@ fn leaked_guard_stalls_and_is_reported() {
     let realization = metal(&card.device);
     let regions = u32::try_from(realization.image_cases.regions).unwrap_or(u32::MAX);
     let queue = realization
-        .bridge
+        .bridge()
         .queue(0)
         .unwrap_or_else(|error| panic!("the main queue: {error:?}"));
     let mut pool = realization
-        .bridge
+        .bridge()
         .create_pool(queue)
         .unwrap_or_else(|error| panic!("a pool: {error:?}"));
     let leaked = realization
-        .bridge
+        .bridge()
         .open_batch(&mut pool, bridge::BatchKind::Frame)
         .unwrap_or_else(|error| panic!("a batch: {error:?}"));
     // The guard is kept out of its batch: never submitted nor let go until the end of the test.

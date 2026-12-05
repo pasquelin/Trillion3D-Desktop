@@ -46,7 +46,7 @@ impl MetalDevice {
         if error != bridge::BridgeError::WaitNotSubmitted {
             return refusal(error);
         }
-        let read = |wait: &bridge::NativeWait| (wait.value, self.bridge.submitted(wait.queue));
+        let read = |wait: &bridge::NativeWait| (wait.value, self.bridge().submitted(wait.queue));
         waits
             .iter()
             .map(read)
