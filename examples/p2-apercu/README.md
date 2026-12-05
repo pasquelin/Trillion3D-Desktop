@@ -190,7 +190,8 @@ are forgotten, and the preview says how many.
 An image is composed only when something asks for it (EX-2, EX-3): an input, a command, a world made
 on its thread, a change of the window. While the swarm moves, a world is being made, or a key of
 the flight is held, the view is drawn image after image; that demand has its reason
-(`Running::live_reason`) and ends with it. A test checks that a hundred turns of the loop without an event ask no image.
+(`Running::live_reason`) and ends with it. That the loop at rest asks no image is not measured yet:
+its proof is the bench of the editor at rest, still to write.
 
 ## Words and languages
 
