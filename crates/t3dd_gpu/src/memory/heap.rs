@@ -757,8 +757,14 @@ impl GpuDevice {
             ) else {
                 continue;
             };
+            // The bytes the API made of the block, which the budget took and gets back at its
+            // release: never the bytes it asked. A read of its information, under its own lock.
+            let taken = objects
+                .heaps
+                .held_at(block_open.heap.raw().index())
+                .map_or(objects.blocks.block_bytes, |held| held.info.taken);
             if dry_run {
-                report.given_back_bytes += objects.blocks.block_bytes;
+                report.given_back_bytes += taken;
                 continue;
             }
             // Destroying takes no lock of the blocks: it is called under this one, so that no
@@ -768,7 +774,7 @@ impl GpuDevice {
                 objects.blocks.refused(&error, block);
                 continue;
             }
-            report.given_back_bytes += objects.blocks.block_bytes;
+            report.given_back_bytes += taken;
             ranges.close_block(block);
             open[number] = BlockSlot::Free;
             of_kind[block_open.kind.rank()].remove(number);

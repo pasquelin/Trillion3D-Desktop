@@ -371,7 +371,7 @@ struct ImageOrder {
     /// Per native queue, its groups.
     group_count: [u8; QueueRole::COUNT],
     /// Every native queue, in the order of their submissions: those that hold a tape by the
-    /// waits of this image, then the others by their rank.
+    /// waits of this image, then the others by their rank; `u8::MAX` past them.
     natives: [u8; QueueRole::COUNT],
     /// One bit per logical queue whose first tape begins with a cut: it waits for another
     /// folded on its native queue, by value or in this image.
@@ -409,7 +409,11 @@ impl ImageOrder {
                 }
             }
         }
-        let mut order = Self::default();
+        // The places past the native queues name none (`u8::MAX`), never the queue of rank 0.
+        let mut order = Self {
+            natives: [u8::MAX; QueueRole::COUNT],
+            ..Self::default()
+        };
         let mut sorted = [0_u8; QueueRole::COUNT];
         sort_by_waits(present, &after, first, &mut sorted).ok_or(WaitCycle::OfTheImage)?;
         // The same waits between the native queues: a cycle there is the folding's alone.
@@ -721,8 +725,14 @@ impl ImageWork {
             kept: AtomicRefCell::new(Vec::with_capacity(kept_places)),
             kept_reencoded: AtomicU64::new(0),
             image_case_growth_refused: AtomicU64::new(0),
+            // Before the first plan: the native queues by their rank, none past them.
             native_order: core::array::from_fn(|rank| {
-                AtomicU8::new(u8::try_from(rank).unwrap_or(u8::MAX))
+                AtomicU8::new(
+                    u8::try_from(rank)
+                        .ok()
+                        .filter(|_| rank < widen(natives))
+                        .unwrap_or(u8::MAX),
+                )
             }),
             wait_cycles: AtomicU64::new(0),
             folded_wait_cycles: AtomicU64::new(0),
@@ -3069,6 +3079,32 @@ pub(crate) mod tests {
             assert_eq!(device.image.folded_wait_cycles(), 0);
             // Ordered by the wait of this image alone: the fill of the compute queue first.
             assert_eq!(words(&device, to), [5]);
+        }
+    }
+
+    /// The order of the native queues names each queue once, and no queue past those the device
+    /// has: with every logical queue folded on one native queue, the places past it name none.
+    /// Fault seen failing: the places past the queues left at 0, the main queue named four times.
+    #[test]
+    fn the_native_order_names_each_queue_once() {
+        for options in folded_then_separate() {
+            let device = Arc::new(device(&options));
+            let mut images = Images::new(&device, 2);
+            let target = buffer(&device, 1);
+            run_waiting(
+                &device,
+                &mut images,
+                vec![fill_on(&device, QueueRole::Main, target, 1)],
+                &[],
+            );
+            let natives = device.queues().native_count();
+            let order = device.image.native_order();
+            let named: Vec<u8> = order.into_iter().filter(|rank| *rank != u8::MAX).collect();
+            assert_eq!(named.len(), widen(natives), "{order:?}");
+            assert!(
+                (0..natives).all(|rank| named.contains(&u8::try_from(rank).unwrap_or(u8::MAX))),
+                "{order:?}"
+            );
         }
     }
 

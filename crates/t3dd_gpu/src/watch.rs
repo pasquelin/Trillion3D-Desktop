@@ -174,6 +174,13 @@ struct WatchShared {
     /// For the tests: the watcher stopped there.
     #[cfg(test)]
     held_before_done: AtomicBool,
+    /// For the tests: the watcher, found with nothing armed, stops before it says itself idle
+    /// while this is set: between its read of the deadline of service and its sleep.
+    #[cfg(test)]
+    hold_before_idle: AtomicBool,
+    /// For the tests: the watcher stopped there.
+    #[cfg(test)]
+    held_before_idle: AtomicBool,
     /// For the tests: the times the watcher found nothing armed and went to sleep without a
     /// deadline; past this count, it reads nothing until a wake.
     #[cfg(test)]
@@ -327,6 +334,17 @@ impl WatchShared {
         }
     }
 
+    /// For the tests: the watcher found with nothing armed stops here while a test holds it.
+    #[cfg(test)]
+    fn hold_before_idle(&self) {
+        if self.hold_before_idle.load(Ordering::SeqCst) {
+            self.held_before_idle.store(true, Ordering::SeqCst);
+            while self.hold_before_idle.load(Ordering::SeqCst) {
+                thread::yield_now();
+            }
+        }
+    }
+
     /// For the tests: the watcher that ends stops here while a test holds it.
     #[cfg(test)]
     fn hold_before_done(&self) {
@@ -430,6 +448,10 @@ impl DeviceWatch {
                 hold_before_done: AtomicBool::new(false),
                 #[cfg(test)]
                 held_before_done: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_before_idle: AtomicBool::new(false),
+                #[cfg(test)]
+                held_before_idle: AtomicBool::new(false),
                 #[cfg(test)]
                 idle_parks: AtomicU64::new(0),
                 #[cfg(test)]
@@ -1101,12 +1123,16 @@ fn watch(
         }
         if armed.is_empty() {
             hang_at = None;
+            #[cfg(test)]
+            shared.hold_before_idle();
             shared.idle.store(true, Ordering::SeqCst);
             if !anything_armed(shared, &completed) {
                 #[cfg(test)]
                 shared.idle_parks.fetch_add(1, Ordering::SeqCst);
-                // Asleep until an arm, or until the deadline of service when one is set.
-                match due {
+                // Asleep until an arm, or until the deadline of service when one is set: read
+                // again after `idle` (SeqCst both sides), for a deadline asked since `serve_due`
+                // by a caller that found the watcher not idle yet, so did not nudge it.
+                match due_after_idle(shared) {
                     Some(due) => {
                         thread::park_timeout(due.saturating_duration_since(Instant::now()))
                     }
@@ -1216,9 +1242,21 @@ fn serve_due(
                 .min(next);
         }
     }
+    due_instant(shared, due)
+}
+
+/// The deadline of service `due`, in nanoseconds since the origin, as an instant; `None` for none.
+fn due_instant(shared: &WatchShared, due: u64) -> Option<Instant> {
     (due != u64::MAX)
         .then(|| shared.origin.checked_add(Duration::from_nanos(due)))
         .flatten()
+}
+
+/// The deadline of service as an instant, read after the watcher wrote `idle`: never later than
+/// the one `serve_due` left, which it holds or lowered since (`fetch_min`). One atomic load.
+fn due_after_idle(shared: &WatchShared) -> Option<Instant> {
+    // SeqCst: against `ask_service_at`, which sets it then reads `idle`.
+    due_instant(shared, shared.service_due.load(Ordering::SeqCst))
 }
 
 /// Wakes every handle armed and every tool that waits, those the watcher took and those still
@@ -2319,6 +2357,39 @@ pub(crate) mod tests {
         assert_eq!(
             device.serve_objects().epoch_stalled.map(|hold| hold.epoch),
             Some(7)
+        );
+        drop(device);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// A deadline of service asked between the watcher's read of it and its sleep, the watcher
+    /// not idle yet, so not nudged, is served at its time: the watcher reads it again once it says
+    /// itself idle. Fault seen failing: the watcher asleep without a deadline, no service point.
+    #[test]
+    fn a_deadline_asked_as_the_watcher_goes_idle_is_served() -> Outcome {
+        let scheduler = scheduler()?;
+        let device = watched(&DeviceOptions::default(), &scheduler)?;
+        let shared = &device.watch.shared;
+        shared.hold_before_idle.store(true, Ordering::SeqCst);
+        // A service at once: the watcher serves it, then stops before it goes idle, nothing due.
+        device
+            .watch
+            .ask_service_at(Instant::now(), device.backend_ref());
+        assert!(
+            until(|| shared.held_before_idle.load(Ordering::SeqCst)),
+            "the watcher stops before it goes idle"
+        );
+        assert!(!device.watch.service_due_set(), "nothing due at the hold");
+        let asks = device.watch.service_asks();
+        device.watch.ask_service_at(
+            Instant::now() + Duration::from_millis(u64::from(STALL_MS)),
+            device.backend_ref(),
+        );
+        shared.hold_before_idle.store(false, Ordering::SeqCst);
+        assert!(
+            until(|| device.watch.service_asks() > asks),
+            "the deadline asked as the watcher went idle is served"
         );
         drop(device);
         scheduler.stop();

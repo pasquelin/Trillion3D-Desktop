@@ -1021,10 +1021,10 @@ impl GpuDevice {
 
     /// Submits the deposit of the case `index` of `queue`, then does what the node does around
     /// its submission: the seal of the region of the image, the word of the case written
-    /// last, which frees it, the counts, the ask of service; on a queue other than the main
-    /// one, it then resumes the main queue when an image is deposited there, which may wait for
-    /// this case. `false` when the token is held, or when a case the deposit waits for still
-    /// holds its list deposited: nothing changed.
+    /// last, which frees it, the counts, the ask of service; then it resumes every other native
+    /// queue, the main one or not, that holds a deposit of image, which may wait for this case.
+    /// `false` when the token is held, or when a case the deposit waits for still holds its list
+    /// deposited: nothing changed.
     fn submit_deposit(&self, queue: NativeQueue, deposits: &QueueDeposits, index: u32) -> bool {
         let Some(case) = deposits.images.get(widen(index)) else {
             return true;

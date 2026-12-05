@@ -3807,6 +3807,27 @@ fn a_refused_creation_leaves_the_blocks_as_they_were() {
     assert_eq!(device.memory_report().blocks, 0);
 }
 
+/// A trim says the bytes it gives back to the budget: the bytes the API made of each block, as
+/// the budget took them, not the bytes a block asks. Fault seen failing: the bytes asked counted.
+#[test]
+fn a_trim_says_the_bytes_the_blocks_took() {
+    /// Fixed (test): the step the reference rounds its heaps to, and the bytes it makes past it.
+    const HEAP_STEP: u64 = 4_096;
+    let device = device(&DeviceOptions::default());
+    reference(&device).make_heaps(HEAP_STEP, HEAP_STEP);
+    let block = an_emptied_block(&device);
+    let taken = device
+        .resource(DeviceObject::Heap(block))
+        .and_then(|entry| entry.taken_bytes)
+        .unwrap_or_else(|| panic!("the bytes the block took"));
+    assert_ne!(
+        taken, device.objects.sizes.block_bytes,
+        "made past its bytes"
+    );
+    assert_eq!(device.trim(true).given_back_bytes, taken, "counted");
+    assert_eq!(device.trim(false).given_back_bytes, taken, "given back");
+}
+
 /// Makes a small buffer on `device` while the take in a new block is refused: the new block
 /// fails, and stays listed open and empty, as its destruction was refused.
 fn a_new_block_fails(device: &GpuDevice) {
