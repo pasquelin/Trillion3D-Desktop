@@ -695,8 +695,9 @@ impl WorldCells {
     /// the lane of `participant`: what one task of a node writes in. The table of the writers,
     /// the cases of the writer and the lane are borrowed once for all the blocks, never once
     /// per block. Stops at the first block refused or whose `f` fails. A block refused (out of
-    /// the plan of the round, or taken by another participant) is left as it was and `f` is not
-    /// called for it. The block whose `f` fails has its case closed with what it wrote, and
+    /// the plan of the round, `NoSuchRow`; taken this round by another participant, or already
+    /// written this round on this lane but not just before, `Busy`) is left as it was and `f`
+    /// is not called for it. The block whose `f` fails has its case closed with what it wrote, and
     /// the failure of `f` is returned, unless that closing fails: its error is returned then.
     pub(crate) fn write_deferred_blocks(
         &self,
