@@ -1298,10 +1298,7 @@ mod tests {
         holding.layout.prepare()?;
         let _held = holding.layout.lock()?;
         let taking = check(&options, second.path())?;
-        assert_eq!(
-            taking.layout.build,
-            Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
-        );
+        assert_eq!(Some(&taking.layout.build), options.build_directory.as_ref());
         taking.layout.prepare()?;
         let _taken = taking.layout.lock()?;
         Ok(())
@@ -1318,7 +1315,12 @@ mod tests {
         let test_program = env::current_exe().map_err(Error::io("locate", "the test program"))?;
         for variable in TARGET_DIRECTORY_VARIABLES {
             // The test harness says a failure on the standard output: both streams are kept.
-            let output = Command::new(&test_program)
+            let mut command = Command::new(&test_program);
+            // Each variable alone: `CARGO_TARGET_DIR`, read first by Cargo, would hide the other.
+            for other in TARGET_DIRECTORY_VARIABLES {
+                command.env_remove(other);
+            }
+            let output = command
                 .args([
                     "build_time::tests::two_measures_at_once_keep_to_their_own_build_directories",
                     "--exact",
