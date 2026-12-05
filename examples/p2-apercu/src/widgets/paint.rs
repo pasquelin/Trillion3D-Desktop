@@ -3,7 +3,7 @@
 //! center to the shape; the inside of a box away from its corners is filled row by row.
 
 use super::{Look, Rect};
-use crate::canvas::{Canvas, Pixel};
+use crate::canvas::{Canvas, Pixel, mix};
 
 /// Fixed (geometry): half a pixel, the reach of the smoothing on each side of an edge.
 const HALF: f32 = 0.5;
@@ -235,10 +235,10 @@ const BLUR_REACH: i64 = 2;
 /// (0, 0) of the canvas it is given, `size` large) and gives its size. The surface is drawn into
 /// `content`, cleared first, its corners left clear; then the window is cleared, the shadow of the
 /// surface laid by `shadow` in the margins of [`super::Floating::margins`], and the surface laid
-/// over it, its
-/// clear pixels showing what lies under; every pixel premultiplied by its alpha, as the window,
-/// whose layer is not opaque, presents it. The shadow takes the corners of the surface: those of a
-/// bubble of help when `bubble`, of every other surface otherwise ([`corners`]).
+/// over it, its clear pixels showing what lies under; every pixel premultiplied by its alpha, as
+/// the window, whose layer is not opaque, presents it. The shadow takes the corners of the
+/// surface: those of a bubble of help when `bubble`, of every other surface otherwise
+/// ([`corners`]).
 ///
 /// Cost: two clearings and one laying, the shadow over the window. No allocation once `content`
 /// holds the largest surface.
@@ -411,20 +411,19 @@ impl Shadow {
         }
         let blur = making.blur;
         let (left, top) = (rect.x - blur, rect.y + drop - blur);
-        let (width, height) = (i64::from(canvas.width()), i64::from(canvas.height()));
+        let width = self.width as usize;
         for (row, spans) in self.spans.iter().enumerate() {
             let y = top + row as i64;
-            if !(0..height).contains(&y) {
-                continue;
-            }
-            let amounts = &self.amounts[row * self.width as usize..][..self.width as usize];
+            let amounts = &self.amounts[row * width..][..width];
             for &(start, end) in spans {
-                let from = start.max(-left);
-                let to = end.min(width - left);
-                for column in from..to {
-                    let amount = amounts[column as usize];
+                // The span cut to the clip once, its pixels then laid with no bound to check.
+                let Some((from, pixels)) = canvas.span_mut(y, left + start, end - start) else {
+                    continue;
+                };
+                let amounts = &amounts[(from - left) as usize..][..pixels.len()];
+                for (pixel, &amount) in pixels.iter_mut().zip(amounts) {
                     if amount > 0 {
-                        canvas.blend(left + column, y, color, amount);
+                        *pixel = mix(*pixel, color, amount);
                     }
                 }
             }

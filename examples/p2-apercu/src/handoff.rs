@@ -24,7 +24,7 @@
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Instant;
 
@@ -266,10 +266,10 @@ impl<S: Screen> Handoff<S> {
         };
         // One place per image alive: never full.
         self.frames.try_send(frame).map_err(|error| match error {
-            std::sync::mpsc::TrySendError::Full(_) => {
+            TrySendError::Full(_) => {
                 "more images handed over than the hand-off holds".to_owned()
             }
-            std::sync::mpsc::TrySendError::Disconnected(_) => {
+            TrySendError::Disconnected(_) => {
                 "the thread of presentation ended".to_owned()
             }
         })?;
