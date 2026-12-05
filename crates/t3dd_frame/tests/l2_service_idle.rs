@@ -50,8 +50,8 @@ use std::time::Instant;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::{
-    BackgroundRunner, BoundaryBudget, CallRequest, CallSource, CallTicket, Envelope, InvocationId,
-    JobPoll, JobTask, PlayLimits, Registry, ServiceWaker, SpawnRefused, Status, command_args,
+    BackgroundRunner, BoundaryBudget, CallRequest, CallSource, CallTicket, InvocationId, JobPoll,
+    JobTask, PlayLimits, Registry, ServiceWaker, SpawnRefused, Status, command_args,
     command_result, command_set,
 };
 use t3dd_ecs::{EcsRules, World};
@@ -246,7 +246,7 @@ struct Outside {
     waits: Arc<Waits>,
     jobs: Arc<HeldJobs>,
     source: Arc<Mutex<CallSource>>,
-    answers: Arc<Mutex<Vec<Box<Envelope>>>>,
+    answers: Arc<Mutex<Vec<(InvocationId, Status)>>>,
     wake: WakeHandle,
 }
 
@@ -307,13 +307,13 @@ impl Outside {
     fn status(&self, invocation: InvocationId) -> Option<Status> {
         let mut answers = locked(&self.answers);
         while let Some(envelope) = self.registry.take_outbound() {
-            answers.push(envelope);
+            answers.push((envelope.invocation, envelope.status));
         }
         answers
             .iter()
             .rev()
-            .find(|envelope| envelope.invocation == invocation)
-            .map(|envelope| envelope.status)
+            .find(|(answered, _)| *answered == invocation)
+            .map(|&(_, status)| status)
     }
 
     /// Whether `invocation` was answered `Done`.
