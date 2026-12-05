@@ -546,12 +546,17 @@ mod tests {
             grown
         };
         let mut field = SettingList::<u32>::of(&[0; 3]);
+        copies_without_allocation(&mut field, &grown);
+        assert_eq!(field, SettingList::of(&[1, 2, 3]));
+    }
+
+    /// `into` takes a copy of `from` (`set_from`), and neither allocates nor frees, counted.
+    fn copies_without_allocation(into: &mut dyn Reflect, from: &dyn Reflect) {
         let mut copied = Ok(());
-        let counted = allocation_counter::measure(|| copied = field.set_from(&grown));
+        let counted = allocation_counter::measure(|| copied = into.set_from(from));
         let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
         assert_eq!(copied, Ok(()));
         assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
-        assert_eq!(field, SettingList::of(&[1, 2, 3]));
     }
 
     #[test]
@@ -563,11 +568,7 @@ mod tests {
         assert_eq!(copy, source);
         // A version anew, the keys as many: the copy goes into the room of the first.
         assert_eq!(source.write(1, &SettingValue::Unsigned(5)), Ok(()));
-        let mut copied = Ok(());
-        let counted = allocation_counter::measure(|| copied = copy.set_from(&source));
-        let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
-        assert_eq!(copied, Ok(()));
-        assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
+        copies_without_allocation(&mut copy, &source);
         assert_eq!(copy, source);
         assert_eq!(copy.as_slice(), [1, 5, 1, 7]);
     }
