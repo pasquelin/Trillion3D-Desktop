@@ -3504,6 +3504,50 @@ fn room_made_falls_when_nothing_waits() -> Outcome {
 }
 
 #[test]
+fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Outcome {
+    let mut host = Prepared3::with(&settings_with(least_queues), true, &WITNESSES_DROPPED)?;
+    let wakes = count_service_wakes(&host.registry);
+    let call = host.save(SLICED, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Its first slice: the end goes on in the list of the ends in slices.
+    host.lot();
+    while host.registry.global_queue.pop().is_some() {}
+    assert!(!host.registry.poses.is_empty());
+    // The client reads no more: the outbound queue and the waiting table of node S2 full.
+    fill_the_outbound_queue(&host.registry);
+    while host.waiting.len() < host.registry.global_queue.capacity() {
+        host.waiting.push_back(filler());
+    }
+    // The lots the wakes bring: the one asked already, then none while nothing is read.
+    let most = 8;
+    let mut served = 0;
+    let mut lots = 0;
+    while served < wakes_of(&wakes) && lots < most {
+        served = wakes_of(&wakes);
+        host.lot();
+        lots += 1;
+    }
+    assert_eq!(lots, 1, "a lot for nothing at each wake");
+    assert!(!host.registry.poses.is_empty());
+    // A take makes room: the service is woken, and the end goes on.
+    host.registry.take_outbound().ok_or("an envelope out")?;
+    assert!(wakes_of(&wakes) > served);
+    let mut done = None;
+    for _ in 0..most * 4 {
+        host.lot();
+        let out = drain(&host.registry);
+        if let Ok(answer) = answer_of(&out, call) {
+            done = Some(answer.status);
+            break;
+        }
+    }
+    assert_eq!(done, Some(Status::Done));
+    Ok(())
+}
+
+#[test]
 fn no_global_record_at_a_capacity_of_zero() -> Outcome {
     let mut host = Prepared3::with(
         &settings_with(|values| {

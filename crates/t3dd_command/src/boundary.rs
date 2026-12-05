@@ -1872,8 +1872,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
     // What the next pass goes on with asks for it now: what the budget cut, and the ends whose
-    // next slice is due (an end applied in several slices goes on once per pass).
-    registry.service_pass_ended(report.deferred_by_budget > 0 || !registry.poses.is_empty());
+    // next slice is due (an end applied in several slices goes on once per pass) while the
+    // waiting table has a place for their answers; a full table waits for a take of the
+    // outbound queue, which wakes the service (`wait_for_room`, `outbound_room_made`).
+    let table_has_room = waiting.len() < registry.global_queue.capacity();
+    registry.service_pass_ended(
+        report.deferred_by_budget > 0 || (table_has_room && !registry.poses.is_empty()),
+    );
     report
 }
 
