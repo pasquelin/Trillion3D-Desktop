@@ -2735,6 +2735,7 @@ dependencies = [
  "t3dd_metal_bridge",
  "t3dd_tasks",
  "t3dd_topology",
+ "winit",
 ]
 
 [[package]]

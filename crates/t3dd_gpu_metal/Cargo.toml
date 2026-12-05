@@ -43,6 +43,15 @@ t3dd_journal = { path = "../t3dd_journal" }
 # The scheduler the images of the tests run on: their encoding node and their submission node.
 t3dd_tasks = { path = "../t3dd_tasks" }
 t3dd_topology = { path = "../t3dd_topology" }
+# The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
+winit = { workspace = true }
+
+# The test of the surface needs the main thread, which the standard harness does not give: its
+# `main` runs on it (`docs/design/gpu.md` amendment 27 line 5).
+[[test]]
+name = "surface_on_main"
+path = "tests/surface_on_main.rs"
+harness = false
 
 [lints]
 workspace = true
