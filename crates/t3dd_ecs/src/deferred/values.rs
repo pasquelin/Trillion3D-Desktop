@@ -1,7 +1,9 @@
 //! The queue of the values of one type in one lane (docs/design/ecs.md §3.8): what a deferred
 //! writer records with a creation, an insertion or a link, in the order of its records, its
 //! capacity kept from one step to the next. A value is taken out once, by the node that
-//! places it; a copy is made in the spare slot of the queue, without allocation.
+//! places it; a copy is made in the spare slot of the queue, which the node takes in its turn:
+//! the slot costs no allocation, but a copy of a value that owns memory (a `String`, a `Vec`)
+//! allocates that memory, once per copy, since each entity made from a model owns its own.
 
 use core::any::Any;
 
@@ -32,8 +34,9 @@ pub(crate) trait ValueQueue: Any + Send + Sync {
     /// The value of rank `index`, to write through the reflection (its pending entities
     /// replaced).
     fn value_mut(&mut self, index: u32) -> Option<&mut dyn Reflect>;
-    /// A copy of the value of rank `index` in the spare slot, returned as an `Option<T>`;
-    /// `NotCopyable` unless the type copies.
+    /// A copy of the value of rank `index` in the spare slot, returned as an `Option<T>` for
+    /// the caller to take; `NotCopyable` unless the type copies. The slot allocates nothing;
+    /// the copy allocates what the value owns.
     fn copy_to_spare(&mut self, index: u32) -> Result<&mut dyn Any, EcsError>;
     /// Whether the type copies: what a creation of many checks when it is recorded.
     fn copies(&self) -> bool;
@@ -753,6 +756,67 @@ mod tests {
         let first = types.key_of::<First>().ok_or(EcsError::UnknownType)?;
         assert_eq!(by_key.get(third.index()), Some(&true));
         assert_eq!(by_key.get(first.index()), Some(&false));
+        Ok(())
+    }
+
+    /// A value that owns memory.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.trail")]
+    struct Trail {
+        points: Vec<u32>,
+    }
+
+    /// The queue of `T` behind `queue`.
+    fn values_of<T: Reflected>(queue: &mut dyn ValueQueue) -> Result<&mut Values<T>, EcsError> {
+        (queue as &mut dyn Any)
+            .downcast_mut::<Values<T>>()
+            .ok_or(EcsError::WrongType)
+    }
+
+    /// Copies the value `index` of `queue` and takes the copy out of the spare slot, as the
+    /// node that places it does; the allocations it made.
+    fn copy_and_take<T: Reflected>(
+        queue: &mut dyn ValueQueue,
+        index: u32,
+        taken: &mut Vec<T>,
+    ) -> Result<u64, EcsError> {
+        let mut copied = Err(EcsError::NoComponent);
+        let allocations = allocation_counter::measure(|| {
+            copied = queue.copy_to_spare(index).and_then(|slot| {
+                slot.downcast_mut::<Option<T>>()
+                    .and_then(Option::take)
+                    .ok_or(EcsError::WrongType)
+            });
+        })
+        .count_total;
+        taken.push(copied?);
+        Ok(allocations)
+    }
+
+    /// A copy costs the slot nothing: a value that owns nothing copies without an allocation,
+    /// one that owns a list allocates that list once per copy (each entity made from the model
+    /// owns its own), and nothing more.
+    #[test]
+    fn a_copy_allocates_only_what_the_value_owns() -> Result<(), EcsError> {
+        const COPIES: usize = 4;
+        let model = Trail {
+            points: vec![1, 2, 3],
+        };
+        let mut queue = value_queue_cloned_for::<Trail>();
+        let rank = values_of::<Trail>(&mut *queue)?.push(model.clone())?;
+        let mut taken: Vec<Trail> = Vec::with_capacity(COPIES);
+        for _ in 0..COPIES {
+            assert_eq!(copy_and_take(&mut *queue, rank, &mut taken)?, 1);
+        }
+        assert!(taken.iter().all(|copy| *copy == model));
+
+        let mut numbers = value_queue_cloned_for::<u32>();
+        let rank = values_of::<u32>(&mut *numbers)?.push(7)?;
+        let mut taken: Vec<u32> = Vec::with_capacity(COPIES);
+        for _ in 0..COPIES {
+            assert_eq!(copy_and_take(&mut *numbers, rank, &mut taken)?, 0);
+        }
+        assert_eq!(taken, [7; COPIES]);
         Ok(())
     }
 }
