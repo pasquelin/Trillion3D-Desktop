@@ -73,12 +73,12 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`terrain-et-vegetation`](terrain-et-vegetation.md) | P6c | `TVG-F#` | 18 | 5 | 26 | 15 | 12 | 8094 |
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9805 |
 | [`jeu-livre`](jeu-livre.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6431 |
-| [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
+| [`reseau`](reseau.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16116 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8382 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7592 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 31 specs** | | | **660** | **183** | | | | **402061** |
+| **Total : 31 specs** | | | **667** | **184** | | | | **407855** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
@@ -101,12 +101,12 @@ concernées. Un défaut de spec peut citer plusieurs références.
 | D9 | 8 | 4 |
 | D10 | 39 | 13 |
 | D11 | 7 | 2 |
-| D12 | 21 | 4 |
+| D12 | 23 | 4 |
 | D13 | 27 | 12 |
 | D14 | 9 | 4 |
 | D15 | 48 | 13 |
 | D16 | 98 | 28 |
-| hors liste | 259 | |
+| hors liste | 264 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.
