@@ -142,7 +142,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-29 quitter valide, Échap abandonne partout | suivi dans tous les champs | suivi | `widgets/edit.rs` |
 | EX-30 grille de vignettes au clavier | grille de tuiles des modèles et du navigateur | suivi | `widgets/tile.rs` |
 | EX-31 liste déroulante | se ferme au clic sur son bouton sans changer la valeur ; molette sans effet fermée | suivi | `widgets/select.rs` |
-| EX-32 capture d'un raccourci | toute touche, Échap compris ; conflit signalé avec remplacement accordé | suivi | `widgets/capture.rs` |
+| EX-32 capture d'un raccourci | toute touche, Échap compris ; conflit signalé avec remplacement accordé ; **sauf une direction du vol, qui ne prend qu'une touche seule** (une lettre qui a une majuscule, ou une touche nommée : flèche, Espace), refusée à la page, par `editor.shortcut.set` et à la lecture du fichier (amendement 1, point 2) | en partie | `widgets/capture.rs` ; la restriction levée au pas 2 (amendement 1, point 2) |
 | EX-33 sélecteur de couleur | fenêtre du système non modale, valeur en direct, un pas d'annulation | suivi | `picker.rs` |
 | EX-34 onglets trop nombreux | règle écrite dans le composant des onglets | suivi | `widgets/tabs.rs` |
 | EX-35 à EX-37 document principal, onglets, documents d'un autre genre | onglets de documents, accueil sans document (DEC-283) ; aucun document réel | en partie | P3b (document de scène), P4 |
@@ -290,7 +290,7 @@ composants. La validation du design arrête le nom.
 | Un panneau détaché | « Détacher dans une fenêtre » : le panneau part dans une fenêtre du système, « Rattacher » le ramène | §17.2 |
 | Menus du clic droit | aujourd'hui les nôtres (`panel_menu.rs`, `scene_menu.rs`), dans une fenêtre du système sans cadre ; **écart à DEC-275 (1)** (« menu contexte system ») : le menu du clic droit du système, servi par `system_ui` (lot `fenetre-menu-natif` de `presentation.md`, `ContextMenuRequest`), au pas 8b, d'une seule table de lignes que l'éditeur donne ; sous Linux, où le système n'en sert pas, la nôtre dans une fenêtre de la réserve (`presentation.md`, demande 26 (c)). `muda` en offre un, mais par un appel `unsafe` (§10) : l'éditeur, sans `unsafe`, attend le service | EX-18, DEC-275 |
 | Listes, sous-menus d'un contrôle, propositions | une fenêtre du système sans cadre, à fond transparent (couche non opaque, DEC-280), coins arrondis et ombre de la charte ; une par sorte, faite une fois et gardée, déplacée et redimensionnée à chaque ouverture (contre EDT-F21) ; placée dans l'écran de l'ancre, bascule de côté (DEC-275 (2) : le système n'en a pas à notre style) | EX-19, Q-18 |
-| Bulles d'aide | aujourd'hui les nôtres, dans une fenêtre du système que le pointeur traverse, après un repos de 0,5 s ; **décidé (DEC-276 (2))** : celles du système sous macOS et Windows, par le lot `fenetre-bulles-systeme` de `presentation.md`, au pas 8b ; les nôtres sous Linux, qui n'en a pas ; **la bulle à courbes du compteur reste la nôtre** (écart voulu 9 (b), plus récent, qui fait foi ; le système ne dessine pas de courbes : DEC-275 (2), une fenêtre du système avec notre contenu). **D'ici le pas 8b : nos bulles gardées** (réponse du mainteneur du 2026-12-03, « Les garder en attendant », qui lève pour l'éditeur la conséquence écrite de DEC-276, « aucune bulle sur Mac tant que la pièce du moteur n'existe pas ») : sous macOS et Windows comme sous Linux, l'éditeur garde ses bulles, la bulle à courbes du compteur comprise (réglage `editor.tooltip.host`, défaut `own` d'ici le temps des bulles du pas 8b, §9) ; ce temps passe le défaut à `system` sous macOS et Windows. Une personne qui choisit `system` avant ce temps n'a plus aucune bulle, sauf celle du compteur : la capacité « bulle du système » est bloquée et dite (DEC-142), et la raison d'un contrôle grisé se lit alors par la commande d'état (`editor.unbuilt.list` aujourd'hui, `editor.state.get` au pas 3 ; `ui.status` et `ui.element.get` au passage à `t3dd_ui`, comme le dit `interface-de-jeu.md`), la barre de menus du système gardant ses lignes grisées | DEC-276, DEC-275, réponse du mainteneur du 2026-12-03 |
+| Bulles d'aide | aujourd'hui les nôtres, dans une fenêtre du système que le pointeur traverse, après un repos d'une seconde (DEC-287, amendement 1 point 4) ; **décidé (DEC-276 (2))** : celles du système sous macOS et Windows, par le lot `fenetre-bulles-systeme` de `presentation.md`, au pas 8b ; les nôtres sous Linux, qui n'en a pas ; **la bulle à courbes du compteur reste la nôtre** (écart voulu 9 (b), plus récent, qui fait foi ; le système ne dessine pas de courbes : DEC-275 (2), une fenêtre du système avec notre contenu). **D'ici le pas 8b : nos bulles gardées** (réponse du mainteneur du 2026-12-03, « Les garder en attendant », qui lève pour l'éditeur la conséquence écrite de DEC-276, « aucune bulle sur Mac tant que la pièce du moteur n'existe pas ») : sous macOS et Windows comme sous Linux, l'éditeur garde ses bulles, la bulle à courbes du compteur comprise (réglage `editor.tooltip.host`, défaut `own` d'ici le temps des bulles du pas 8b, §9) ; ce temps passe le défaut à `system` sous macOS et Windows. Une personne qui choisit `system` avant ce temps n'a plus aucune bulle, sauf celle du compteur : la capacité « bulle du système » est bloquée et dite (DEC-142), et la raison d'un contrôle grisé se lit alors par la commande d'état (`editor.unbuilt.list` aujourd'hui, `editor.state.get` au pas 3 ; `ui.status` et `ui.element.get` au passage à `t3dd_ui`, comme le dit `interface-de-jeu.md`), la barre de menus du système gardant ses lignes grisées | DEC-276, DEC-275, réponse du mainteneur du 2026-12-03 |
 | Alertes, ouvrir un dossier | l'alerte du système, en feuille attachée à la fenêtre ; la boîte du système (`rfd`, écrites par l'éditeur) ; aucune n'attend : la boucle lit la réponse à son tour suivant ; Entrée n'approuve jamais ce qui perd du travail ; au pas 8b, servies par `system_ui` (`fenetre-alertes-notifications`, `fenetre-boites-fichiers`), l'écriture de l'éditeur retirée | EX-20, EX-21, EX-38 |
 | Notifications | aucune aujourd'hui | au pas 8b, celles du système par `system_ui` (`fenetre-alertes-notifications`) ; jamais dessinées (DEC-275 (1)) |
 
@@ -811,6 +811,13 @@ le même lot, aucun alias). Les noms ci-dessous sont ceux d'après le pas 2.
 | `editor.project.open` (pas 2) | dossier | — | ouvre un dossier de projet (la boîte du système, ou un récent) et l'inscrit parmi les récents | non | (pas 3) `editor.project.changed` |
 | `editor.scroll.move` étendu (pas 2) | panneau, lignes | — | le défilement de **tout** panneau, plus seulement de l'arbre de la scène | non | — |
 | `editor.settings.open` étendu (pas 2 ; une seule extension, `editeur-reglages.md` §9 la reprend sans la changer) | `page?`, `search?`, `name?` | — | ouvre la fenêtre Réglages sur une page, avec une recherche, ou sur la ligne d'un réglage nommé (sa page, défilée jusqu'à elle, le focus dessus ; EX-25) ; dès L4 d'`editeur-reglages.md`, `page` nomme une page tirée du schéma | non | — |
+| `editor.camera.move_head` (amendement 1, point 3) | `across`, `up` (radians, ±2π au plus par appel), `forward` (mètres, ±`editor.camera.travel_most_m`) | — | tourne la tête de la caméra là où elle est, puis la fait marcher au ras du sol dans le sens où elle regarde (en arrière si négatif) ; ce qu'elle regarde suit | non | — |
+| `editor.camera.step` (amendement 1, point 3) | `forward`, `right`, `rise` (chacun de -1 à 1), `metres` (±`editor.camera.travel_most_m`) | — | un pas de vol : `metres` le long de la somme des directions données ; refusée sans direction (`editor.no_way`, les trois nulles) | non | — |
+| `editor.camera.move_across` (amendement 1, point 3) | `right`, `up` (mètres, ±`editor.camera.travel_most_m`) | — | fait glisser la caméra dans le plan de sa vue, sans la tourner | non | — |
+| `editor.camera_speed.set` (amendement 1, point 3) | `speed` (mètres par seconde, dans les bornes d'`editor.navigation.fly_speed`) | — | la vitesse de vol et de marche de la caméra (la liste « Vitesse » de la barre de la vue l'appelle) | non | — |
+| `editor.visibility.set_chosen` (amendement 1, point 3) | `on` | — | montre ou masque l'entité choisie, comme `editor.visibility.set` ; refusée sans entité choisie (`editor.none_chosen`), pendant une fabrication (`editor.making`), entité disparue (`editor.gone`) | non | (pas 3) `editor.scene.changed` |
+| `editor.history_step.set` (amendement 1, point 3) | `row` (0 : le plus ancien état que l'historique atteint ; puis une ligne par édition) | — | revient ou avance jusqu'à ce pas de l'historique du document devant, autant d'annulations ou de rétablissements, chacun joué comme `editor.edit.undo` ou `.redo` ; refusée quand le document devant ne tient pas d'historique (`editor.no_history`), pendant une fabrication (`editor.making`), pour une ligne qui n'existe pas (`editor.unknown`) | non (chaque pas reste annulable) | (pas 3) `editor.scene.changed` |
+| `editor.shortcut.set` (manquait au tableau, déjà dans le code avant la finition ; amendement 1, point 3) | `action` (son numéro à la page des raccourcis), `slot` (0 ou 1), `keys` (écrites comme la page les écrit ; vide : aucune), `default` | — | donne une combinaison à un emplacement d'un raccourci, le vide, ou lui rend son défaut ; refusée (`editor.bad_keys`) pour des touches qu'une ligne des menus du système garde, pour une combinaison donnée avec `default`, et pour une direction du vol qui n'est pas une touche seule (point 2) | non | — |
 
 **Les gestes encore sans commande** (B2 de la conformité ; lus dans le code à la tête `41b918d7`). Chacun
 change ce que l'éditeur garde sans passer par le registre, et reçoit sa commande au pas 2 :
@@ -828,6 +835,7 @@ change ce que l'éditeur garde sans passer par le registre, et reçoit sa comman
 | ouvrir un dossier de projet ; les projets récents | `app.rs` `take_files` (`recent_projects`), `take_project` (`FileAsk::Project`) | `editor.project.open` |
 | faire défiler un panneau autre que l'arbre de la scène | les listes et tables de chaque panneau | `editor.scroll.move` (le panneau en argument) |
 | la page et la recherche de la fenêtre Réglages | `config.rs` | `editor.settings.open` (`page`, `search` ; et `name`, EX-25), accordé avec `editeur-reglages.md` |
+| **la remise en place d'un geste abandonné au début de la fabrication d'un monde** : la position tirée dans son champ, l'entité tirée par une poignée de la vue, la couleur tirée dans le sélecteur ; écrite directement sur le monde, sans commande, sans pas d'annulation, sans ligne de journal (amendement 1, point 1) | `app.rs` `give_up_edits`, `GivenUp::put_back` (`swarm.place`, `swarm.paint`) | **aucune au pas 2** : la seule écriture sur le monde hors d'une commande, gardée par décision du conducteur (DEC-090, DEC-277) ; l'essai `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` la nomme comme seule exception admise et rougit sur toute autre ; levée au pas 6, où le geste est une transaction ouverte du moteur que le début de la fabrication annule |
 
 **Ce qui n'est pas une action** (et ne reçoit pas de commande) : l'état d'un geste en cours — le survol,
 le focus, une liste ouverte, les touches tapées dans un champ avant validation, la poignée tenue. Le
@@ -883,7 +891,7 @@ séance seulement.
 | `editor.history.depth` | entier | 64 (choix de l'éditeur, `--history`) ; remplacé au pas 6 par le budget de `commandes.md` | 1 à 100 000 | pas | utilisateur | immédiat | — |
 | `editor.readout.period_ms` | décimal | 200 (mainteneur, écart voulu 9) | 50 à 2 000 | ms | utilisateur | immédiat | — |
 | `editor.readout.per_image` | booléen | vrai (mainteneur, écart voulu 9) | — | — | utilisateur | immédiat | — |
-| `editor.tooltip.delay_ms` | entier | 500 (relevé par l'éditeur sur l'éditeur web, `theme.rs` ; la charte §4.14 écrit 1 000 : à mesurer de nouveau sur l'éditeur web au lot E2) ; devient `ui.tooltip.delay_ms` au passage à `t3dd_ui` (un nom, jamais deux) ; sans effet avec la bulle du système (REG-14), sauf pour la bulle à courbes du compteur | 0 à 5 000 | ms | utilisateur | immédiat | — |
+| `editor.tooltip.delay_ms` | entier | 1 000 (DEC-287, choix du mainteneur, qui suit la charte §4.14 ; `theme.rs` `TOOLTIP_DELAY` ; plus de mesure à refaire : amendement 1 point 4) ; devient `ui.tooltip.delay_ms` au passage à `t3dd_ui` (un nom, jamais deux) ; sans effet avec la bulle du système (REG-14), sauf pour la bulle à courbes du compteur | 0 à 5 000 | ms | utilisateur | immédiat | — |
 | `editor.tooltip.host` | choix : `system`, `own` | **`own` partout d'ici le temps des bulles du pas 8b** (réponse du mainteneur du 2026-12-03, « Les garder en attendant » : nos bulles gardées sous macOS et Windows en attendant celles du système) ; ce temps passe le défaut à `system` sous macOS et Windows, `own` restant sous Linux (DEC-276 (2) ; lu du système au démarrage) ; avec `system` choisi avant ce temps, aucune bulle n'est montrée (la capacité bloquée et dite), sauf la bulle à courbes du compteur, toujours la nôtre ; au pas 8b, `system` ouvre la bulle du système ; devient `ui.tooltip.host` au passage à `t3dd_ui` (un nom, jamais deux) | — | — | utilisateur | immédiat | — |
 | `editor.click.slop_px` | décimal | 4 | 0 à 32 | pixel | utilisateur | immédiat | — |
 | `editor.wheel.points_per_step` | décimal | 40 | 1 à 400 | point | utilisateur | immédiat | — |
@@ -899,6 +907,15 @@ séance seulement.
 | `editor.present.assumed_rate_hz` | entier | 60, seulement si l'écran n'en dit aucune | 24 à 1 000 | Hz | poste | immédiat | — |
 | `editor.view.bands` | entier | lu des cœurs donnés à l'image (0 = la règle) | 0 à 1 024 | bande | poste | rechargement | — |
 | `editor.measure.least_presented`, `editor.measure.most_idle_wakes` | décimal, entier | 0,5 ; 1 000 (mesure) | 0 à 1 ; 1 à 10⁶ | — | poste | immédiat | — |
+| `editor.navigation.fly_speed` | décimal | 4 (le web, `stores/bindings.ts` `FLY_SPEED`, commit `7a9fe9d0` ; `theme.rs` `CAMERA_SPEED`) : la vitesse au lancement, que `editor.camera_speed.set` et la liste « Vitesse » changent pour la séance | 0,5 à 200 (le web, même source ; `theme.rs` `CAMERA_SPEED_BOUNDS`) ; les mêmes bornes pour l'argument de `editor.camera_speed.set`, une seule source | m/s | utilisateur | immédiat | — |
+| `editor.navigation.boost_factor` | décimal | 3 (le web, `BOOST_FACTOR` ; `theme.rs` `FLY_BOOST`) | 1 à 10 (le web) | fois | utilisateur | immédiat | — |
+| `editor.navigation.boost_key` | choix : `shift`, `option`, `control` | `shift`, l'une ou l'autre touche Maj (le web : Maj gauche seule ; ici les deux, la seconde n'ayant pas d'autre usage pendant un vol) ; amendement 1, point 2 | — | — | utilisateur | immédiat | — |
+| `editor.navigation.orbit_turn_per_height` | décimal | 2π : un tour pour un glissé de toute la hauteur de la vue (le web, `engine/navigationMath.ts` `ORBIT_TURN_PER_HEIGHT` ; `theme.rs`) | 0,1 à 8π (choix de l'architecte) | rad | utilisateur | immédiat | — |
+| `editor.navigation.look_turn_per_point` | décimal | 0,005 (le web, `LOOK_SENSITIVITY` ; `theme.rs` `LOOK_TURN_PER_POINT`) | 0,0001 à 0,1 (choix de l'architecte) | rad par point | utilisateur | immédiat | — |
+| `editor.navigation.walk_seconds_per_point` | décimal | 0,01 : cent points glissés marchent une seconde de vol (le web, `WALK_SECONDS_PER_PIXEL` ; `theme.rs`) | 0,001 à 1 (choix de l'architecte) | s par point | utilisateur | immédiat | — |
+| `editor.navigation.dolly_points_per_step` | décimal | 60 (le web, `DRAG_PIXELS` ; `theme.rs` `DOLLY_POINTS_PER_STEP`) | 1 à 1 000 (choix de l'architecte) | point | utilisateur | immédiat | — |
+| `editor.navigation.fly_step_most_ms` | entier | 100 : une image en retard ne jette pas la caméra au loin (le web, `engine/navigation.ts`, le pas borné à 0,1 s ; `theme.rs` `FLY_STEP_MOST`) | 1 à 1 000 (choix de l'architecte) | ms | utilisateur | immédiat | — |
+| `editor.camera.travel_most_m` | décimal | 1 000 000 : plus loin que tout monde de l'aperçu n'est large (choix de l'aperçu, `theme.rs` `CAMERA_TRAVEL_MOST`) ; la borne de chaque argument de distance des commandes de caméra | 1 à 10⁹ | m | utilisateur | immédiat | — |
 | `controls.look.*` (couleurs, rayons, tailles, espacements, délais des composants) | selon | les valeurs de `theme.rs`, relevées de la charte du web à la valeur près | celles de la charte | selon | utilisateur | immédiat | — ; deviennent les jetons `ui.theme.*`, `ui.metric.*` au passage à `t3dd_ui` (un nom, jamais deux) |
 
 Constantes gardées en dur, et pourquoi :
@@ -1050,6 +1067,10 @@ règle c'est de mesurer en full screen »).
 | deux doublons (`ui.rs`, le second `Rect`) | DEC-265 | pas 5 |
 | la racine ne se tape pas dans un champ de nombre | EX-28 | pas 5 |
 | la cadence en plein écran n'est pas tenue | DEC-285 | pas 1 (mesurée) ; pas 3b (jugée par la mire) |
+| la remise en place d'un geste abandonné au début de la fabrication d'un monde s'écrit sur le monde sans commande (amendement 1, point 1) | règle 09, PIL-3 | pas 6 (le geste est une transaction ouverte, annulée par le moteur) ; d'ici là, nommée seule exception de l'essai du pas 2 |
+| une direction du vol ne prend qu'une touche seule, alors que la spec §18.4 accepte toute combinaison (amendement 1, point 2) | spec §18.4, EX-32 | pas 2 (les directions lues par la touche physique) |
+| la touche qui accélère le vol est Maj, fixe, alors que l'éditeur web en fait une touche qu'on change (`trillion3d-interface.md` §5.1) (amendement 1, point 2) | règle 10, notion du web | lot E2 (`editor.navigation.boost_key`) |
+| les valeurs de la navigation (vitesse et bornes, accélération, sensibilités, pas le plus long d'un vol, borne d'un déplacement) sont des constantes de `theme.rs` (amendement 1, point 4) | règle 10 (REG-1, REG-3) | lot E2 (les réglages `editor.navigation.*` et `editor.camera.travel_most_m` de la table « Réglages ») |
 
 ### 13.2 Ce qui n'est pas mesuré
 
@@ -1259,7 +1280,7 @@ ouvert quand il part (l'agent qui conduit l'accorde).
 
 ## 15. Amendements
 
-Aucun : ce design est un brouillon. Le 2026-12-03, après `d174565a`, sa seconde conformité (4 majeurs, 3
+Avant l'amendement 1 (ci-dessous), aucun : ce design est un brouillon. Le 2026-12-03, après `d174565a`, sa seconde conformité (4 majeurs, 3
 mineurs) est versée au corps et le design est accordé avec `editeur-reglages.md` (une seule vérité entre
 les deux) : les bulles sous macOS éteintes par défaut au lot E2, sauf la bulle à courbes du compteur, et
 une question au mainteneur (M1, §3.3, §9, §13.1, §13.4, §13.5) ; les six contradictions avec
@@ -1274,6 +1295,114 @@ nos bulles gardées sous macOS et Windows d'ici le service du système, la bulle
 comprise, `editor.tooltip.host = own` par défaut jusqu'au temps des bulles du pas 8b, qui le passe à
 `system` ; la question du §13.4 retirée, tranchée (§3.3, §3.16, §9, §11, §12, §13.1, §13.4, §13.5, §14.1,
 §14.2) ; rien d'autre ne change.
+
+### Amendement 1 — ce que la finition de l'aperçu a fait (2026-12-05)
+
+| | |
+|---|---|
+| **Écrit par** | l'architecte, le 2026-12-05, d'après la conformité de la finition (`.claude/worktrees/comptes-rendus/conformite/editeur-finition-2026-12-05.md`, M3 à M8 et m2) et le compte rendu de sa relecture complète (`.claude/worktrees/comptes-rendus/full-review-finition-2026-12-04.md`) |
+| **Code lu** | branche `apercu/finition`, tête `90e4c6d5e` (`examples/p2-apercu/src/` : `app.rs`, `command.rs`, `navigation.rs`, `session.rs`, `theme.rs`) |
+| **Nature** | amendement de précision : il écrit ce que le code fait et ce que le conducteur a tranché en l'absence du mainteneur (DEC-090, DEC-277) ; **aucune promesse n'est retirée** (DEC-264) : chaque restriction est un écart suivi au §13.1, avec ce qui la lève |
+| **Validé par** | |
+
+**Point 1 — un geste abandonné au début de la fabrication d'un monde (M3, M1).** Quand un monde
+commence à se faire (`editor.swarm.add`, par la fenêtre, une touche, un menu du système, le terminal), les
+commandes qui modifient le monde sont refusées (`editor.making`) jusqu'à sa fin. Ce qui était en cours se
+traite selon sa nature :
+
+- (a) **un geste tiré** — la position tirée dans son champ, une poignée de la vue, la couleur tirée dans le
+  sélecteur — est **abandonné et remis en place** : l'entité reprend la valeur qu'elle avait au début du
+  geste, écrite directement sur le monde (`app.rs` `give_up_edits`, puis `GivenUp::put_back` par
+  `swarm.place` et `swarm.paint`), **sans commande, sans pas d'annulation, sans ligne de journal**.
+  Décision du conducteur (DEC-090 ; DEC-277, la logique de l'éditeur étudié : un geste en cours est annulé
+  sans transaction au début d'une longue opération). Pourquoi pas une commande : la fabrication refuse
+  justement les commandes qui modifient le monde, et la remise d'un geste jamais validé n'est pas une
+  action de la personne ; passer par une commande ferait soit refuser la remise, soit ouvrir une porte
+  dans la règle de refus. C'est la **seule écriture sur le monde hors d'une commande** : elle entre à
+  l'inventaire du §9 (« Les gestes encore sans commande »), avec ce que le pas 2 en fait (l'essai
+  `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` la nomme comme seule exception admise et
+  rougit sur toute autre), et à l'écart du §13.1, levé au pas 6, où le geste est une transaction ouverte
+  du moteur que le début de la fabrication annule par le moteur lui-même. Les autres remises en place
+  (Échap, perte du focus pendant un geste) restent des commandes ;
+- (b) **un texte en cours de frappe** — le nom dans les Détails, le renommage d'une ligne de l'arbre, la
+  position tapée, la saisie hexadécimale ou par canal de la couleur — **n'est pas jeté** : le champ garde
+  son texte, grisé, sa validation refusée par la même règle (`Editor::edits_refused`), et il est rendu à
+  la personne à la fin de la fabrication, où quitter le champ le valide (spec §18.5, « quitter un champ le
+  valide, il ne l'abandonne pas » ; la perte d'activation de la fenêtre laisse le champ en saisie).
+  Décision du conducteur, en cours de code sur la branche de la finition (M1 de la conformité). Le
+  passage de la tête `90e4c6d5e`, qui abandonne aussi le texte, n'est pas conforme à ce point ;
+- (c) **une touche qui modifie le monde ne fait rien pendant une fabrication** (décision du conducteur,
+  DEC-090) : sa commande serait refusée ; la ligne du menu qui la porte est grisée et dit pourquoi
+  (« monde en fabrication »), comme les contrôles de la vue, la palette, l'Historique et les champs ;
+  une seule règle les grise, `Editor::edits_refused`, qui vaut aussi pour un monde demandé plus tôt dans
+  la même image.
+
+**Point 2 — les touches du vol (M4, m2).**
+
+- (a) **Une direction du vol ne prend qu'une touche seule** : une lettre qui a une majuscule, ou une
+  touche nommée (flèche, Espace) ; sans modificateur. Les six directions (W/↑, S/↓, A/←, D/→, E, Q) sont
+  des raccourcis déclarés, portée « vol » (`KeyContext::Flight`), qu'on change à la page des raccourcis,
+  par `editor.shortcut.set` et dans le fichier ; une combinaison avec un modificateur, ou un signe que Maj
+  change (`1` qui tape `!`), y est refusée et le refus est dit en quinze langues (`command.rs` `may_hold`,
+  `BAD_KEYS` ; `config.rs`, la capture). **Pourquoi** : Maj (accélérer) et Option restent tenus pendant un
+  vol, et l'aperçu lit la touche par le signe qu'elle tape (`logical_key`), que ces deux touches changent ;
+  une direction donnée avec un modificateur ne serait plus reconnue, ou ferait aller dans un autre sens
+  (V1, V2 de la relecture). Le vol n'est jamais pris avec ⌘ ou Contrôle. C'est une **restriction de la
+  promesse validée** d'EX-32 (« toute touche », spec §18.4 : une combinaison avec ou sans modificateurs est
+  acceptée) : EX-32 passe à « en partie » (§2) et l'écart est suivi au §13.1. **Ce qui la lève, au pas 2**
+  (la table des raccourcis en données de commandes) : une direction se lit par sa **touche physique**
+  (`KeyEvent::physical_key` de winit, la place de la touche sur le clavier, que ni la disposition ni Maj ni
+  Option ne changent ; documentation de winit 0.30.13, https://docs.rs/winit/latest/winit/event/struct.KeyEvent.html,
+  lue le 2026-12-05) et par ses modificateurs autres que la touche d'accélération ; toute combinaison est
+  alors acceptée, sauf une qui tient la touche d'accélération elle-même (elle serait la vitesse, pas une
+  direction), refus qui reste dit. L'éditeur web lit déjà ses directions par la touche physique, sans
+  modificateur (`shared/domain/shortcut.ts`, `DEFAULT_MOTION`, commit `7a9fe9d0`) : le moteur fera plus ;
+- (b) **Maj accélère, et reste une touche fixe d'ici le lot E2** (choix du conducteur au tour 1 de la
+  relecture, tranché ici). L'éditeur web en fait une touche de mouvement qu'on change (« accélérer »,
+  `trillion3d-interface.md` §5.1 ; Maj gauche par défaut, facteur 3 réglable de 1 à 10). **Tranché : un
+  écart suivi au web, pas un raccourci du vol.** Raison : la spec §18.4 fait valider une capture par la
+  première touche qui n'est **pas** un modificateur ; un raccourci ne peut donc pas tenir Maj seule, et en
+  faire un demanderait une capture à part pour une touche tenue, que la spec ne décrit pas. La touche qui
+  accélère n'est pas une action jouée à l'appui mais un état tenu : elle devient **un réglage**,
+  `editor.navigation.boost_key` (choix `shift`, `option`, `control` ; défaut `shift`, l'une ou l'autre
+  touche Maj), avec son facteur `editor.navigation.boost_factor` (défaut 3, bornes 1 à 10, du web), tous
+  deux au lot E2 (§9 « Réglages ») ; l'écart au web se ferme alors (la touche se change, comme au web,
+  par la fenêtre Réglages). Lu dans `navigation.rs` (`Flight::step`, la Maj lue sur les modificateurs de
+  l'image) et `theme.rs` (`FLY_BOOST`).
+
+**Point 3 — la surface de commande (M5).** Six commandes neuves de la finition entrent au tableau du §9,
+sous leur nom d'après le pas 2 : `editor.camera.move_head`, `editor.camera.step` (erreur
+`editor.no_way`), `editor.camera.move_across`, `editor.camera_speed.set`, `editor.visibility.set_chosen`
+(erreurs `editor.none_chosen`, `editor.making`, `editor.gone`), `editor.history_step.set` (erreurs
+`editor.no_history`, `editor.making`, `editor.unknown`, `editor.gone`), avec leurs arguments ; et
+`editor.shortcut.set` (erreur `editor.bad_keys`), qui existait avant la finition et manquait au tableau.
+Les bornes de leurs arguments viennent des réglages du point 4. **`destructive`** : `editor.history.clear`
+et `editor.entity.remove`, que le tableau marque déjà « oui », portent la marque `destructive` du registre
+(PIL-9 ; DEC-270, DEC-274), si bien qu'un appel par nom (terminal et MCP au pas 3) demande l'accord comme
+l'alerte de la fenêtre ; après l'effacement de l'historique, la réponse et le journal disent « cette
+action ne peut pas être annulée ». En cours de code sur la branche de la finition (M2) ; le tableau ne
+change pas.
+
+**Point 4 — les réglages (M6).** `editor.tooltip.delay_ms` passe à **1 000 ms** (DEC-287, sans nouvelle
+mesure ; §3.3 et la ligne de la table). Neuf réglages neufs entrent à la table « Réglages » du §9, chacun
+avec son défaut et sa provenance (le web, `stores/bindings.ts`, `engine/navigationMath.ts`,
+`engine/navigation.ts`, commit `7a9fe9d0` ; l'aperçu, `theme.rs:371-410`) : `editor.navigation.fly_speed`
+(4 m/s, bornes 0,5 à 200), `editor.navigation.boost_factor` (3), `editor.navigation.boost_key` (`shift`),
+`editor.navigation.orbit_turn_per_height` (2π), `editor.navigation.look_turn_per_point` (0,005 rad),
+`editor.navigation.walk_seconds_per_point` (0,01 s), `editor.navigation.dolly_points_per_step` (60),
+`editor.navigation.fly_step_most_ms` (100 ms), `editor.camera.travel_most_m` (10⁶ m). Les bornes
+marquées « choix de l'architecte » ne viennent d'aucune source : elles encadrent largement le défaut et se
+changent par amendement si un usage le demande. Aujourd'hui ce sont des constantes nommées de `theme.rs` :
+c'est l'écart B déjà déclaré (« les valeurs sont des constantes ou des options de lancement »), qui se
+ferme au lot E2 avec les autres réglages `editor.*` (§13.1, une ligne à part pour la navigation).
+
+**Point 5 — le suivi (M7, M8).** Les quatre décisions prises en l'absence du mainteneur (point 1 (a), point
+2 (a), point 2 (b), point 1 (c)) et la liste des écarts C restants, un par un avec ce qui les ferme, sont
+écrites en tête de « Où on en est » de `docs/plan/ETAT.md`, le 2026-12-05 (DEC-090, DEC-266).
+
+**Ce que l'amendement touche** : §2 (EX-32), §3.3 (la bulle), §9 (le tableau des commandes, l'inventaire
+des gestes sans commande, la table « Réglages »), §13.1 (quatre lignes). Rien d'autre ne change ; le statut
+et le bloc « Validation » ne changent pas.
 
 ## 16. Validation
 
