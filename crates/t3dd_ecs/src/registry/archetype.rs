@@ -4,7 +4,7 @@
 //! up (docs/design/ecs.md §3.5). Above the gate of the storage: whatever stores the rows, the
 //! archetypes and their numbers are these.
 
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::{BitSet, FastHash, FastMap};
 
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::frozen::FrozenTypes;
@@ -38,10 +38,12 @@ fn edge_of(key: ComponentKey, add: bool) -> u32 {
     (u32::from(key.raw()) << 1) | u32::from(add)
 }
 
-/// The type of `edge` and whether it adds it (`edge_of`).
-fn edge_parts(edge: u32) -> Result<(ComponentKey, bool), EcsError> {
-    let key = u16::try_from(edge >> 1).map_err(|_| EcsError::Full)?;
-    Ok((ComponentKey(key), edge & 1 == 1))
+/// The type of `edge` and whether it adds it (`edge_of`): an edge holds a key of 16 bits and
+/// one bit, so the key comes back whole.
+fn edge_parts(edge: u32) -> (ComponentKey, bool) {
+    // The cast keeps the 16 bits `edge_of` shifted in, and only them.
+    let key = (edge >> 1) as u16;
+    (ComponentKey(key), edge & 1 == 1)
 }
 
 impl Archetype {
@@ -125,16 +127,13 @@ impl ArchetypeGraph {
         self.archetypes.len()
     }
 
-    /// The archetypes and their numbers, in the order of creation.
+    /// The archetypes and their numbers, in the order of creation: `create` refuses an
+    /// archetype whose number does not hold in 32 bits, so each rank is its number.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
         self.archetypes
             .iter()
             .enumerate()
-            .filter_map(|(at, archetype)| {
-                u32::try_from(at)
-                    .ok()
-                    .map(|raw| (ArchetypeId(raw), archetype))
-            })
+            .map(|(at, archetype)| (ArchetypeId(at as u32), archetype))
     }
 
     /// The archetype reached from `from` by adding (`add`) or removing the dense type `key`,
@@ -207,7 +206,8 @@ impl ArchetypeGraph {
             keys.iter().map(|&key| renamed(key)).collect()
         };
         let mut archetypes = Vec::with_capacity(self.archetypes.len());
-        let mut by_keys = FastMap::default();
+        let mut by_keys =
+            FastMap::with_capacity_and_hasher(self.archetypes.len(), FastHash::default());
         for (id, archetype) in self.iter() {
             let mut keys = renamed_all(&archetype.keys)?;
             keys.sort_unstable();
@@ -217,9 +217,10 @@ impl ArchetypeGraph {
             for key in keys.iter() {
                 bits.insert(key.index());
             }
-            let mut edges = FastMap::default();
+            let mut edges =
+                FastMap::with_capacity_and_hasher(archetype.edges.len(), FastHash::default());
             for (&edge, &to) in &archetype.edges {
-                let (key, add) = edge_parts(edge)?;
+                let (key, add) = edge_parts(edge);
                 edges.insert(edge_of(renamed(key)?, add), to);
             }
             // A type found by a former name has another stable name: sorted again.
@@ -294,5 +295,21 @@ impl ArchetypeGraph {
             edges: FastMap::default(),
         });
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edge gives back its type and its way whole, up to the last key of 16 bits.
+    #[test]
+    fn an_edge_gives_back_its_type_and_its_way() {
+        for raw in [0, 1, 0x7fff, 0x8000, u16::MAX] {
+            for add in [false, true] {
+                let key = ComponentKey(raw);
+                assert_eq!(edge_parts(edge_of(key, add)), (key, add));
+            }
+        }
     }
 }
