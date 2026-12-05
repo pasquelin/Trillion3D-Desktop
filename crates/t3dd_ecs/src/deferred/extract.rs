@@ -121,12 +121,6 @@ fn ask(
         .or_insert_with(|| types.type_by_name(cells.types.name_of(key)).ok())
 }
 
-/// The key in the world of arrival of the type `key` of this world, by the table `arrival`:
-/// `None` for a type it lacks (or not looked up).
-fn there(arrival: &Arrivals, key: ComponentKey) -> Option<ComponentKey> {
-    arrival.get(&key).copied().flatten()
-}
-
 /// No section, in the chains of the sections of an archetype.
 const NO_SECTION: u32 = u32::MAX;
 
@@ -810,7 +804,7 @@ fn push_markers(
 struct MoveAll<'a> {
     placed: &'a [Placed],
     types: &'a SectionTypes,
-    /// The key in the world of arrival of each type of this world, by its key here.
+    /// The key in the world of arrival of each type of the extraction, by its key here.
     arrival: &'a Arrivals,
     out: &'a mut CreationBatch,
     local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
@@ -851,11 +845,12 @@ impl TakeOutAll for MoveAll<'_> {
 
 impl MoveAll<'_> {
     /// The key in the world of arrival of `key`, a type of the entity leaving: one look in the
-    /// table of the extraction, whatever the count of types of its section.
+    /// table of the extraction, whatever the count of types of its section; `None` for a type
+    /// the world of arrival lacks.
     fn key_there(&self, key: ComponentKey) -> Option<ComponentKey> {
         #[cfg(test)]
         counts::add(&counts::ARRIVAL_LOOKS);
-        there(self.arrival, key)
+        self.arrival.get(&key).copied().flatten()
     }
 }
 
