@@ -436,6 +436,10 @@ impl<T> NativeTable<T> {
     /// image: one allocation, of a chunk. No thread waits for another.
     fn make_chunk(&self) -> Making {
         let count = self.chunks.len();
+        // Tests only: where a test stops this thread to order a race; nothing in the delivered
+        // code.
+        #[cfg(test)]
+        tests::before_taking();
         let taking = self
             .chunks_taken
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
@@ -1471,6 +1475,63 @@ mod tests {
         }
     }
 
+    std::thread_local! {
+        /// What this thread runs where [`NativeTable::make_chunk`] is about to take a chunk.
+        static BEFORE_TAKING: core::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { core::cell::RefCell::new(None) };
+    }
+
+    /// Runs the stop set on this thread, if any, before a chunk is taken.
+    pub(super) fn before_taking() {
+        BEFORE_TAKING.with_borrow_mut(|stop| {
+            if let Some(stop) = stop {
+                stop();
+            }
+        });
+    }
+
+    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (`docs/design/gpu.md`
+    /// amendment 20 line 9 (b)): the race played in order on a table of two chunks of two slots,
+    /// the first taken: a creation finds the free stack empty and stops before taking a chunk;
+    /// another takes the last chunk and chains it; the first resumes, finds every chunk taken,
+    /// reads the free stack again and takes the slot chained. Fault seen failing: the free stack
+    /// not read again (`gpu.table_full` while a slot is on the stack).
+    #[test]
+    fn a_creation_takes_a_chunk_chained_while_it_found_none_left() {
+        /// The slots of a chunk.
+        const SLOTS: NonZeroUsize = match NonZeroUsize::new(2) {
+            Some(slots) => slots,
+            None => NonZeroUsize::MIN,
+        };
+        let epochs = epochs(1, 8);
+        let table: TestTable = NativeTable::new(Arc::clone(&epochs), 2 * SLOTS.get(), SLOTS).must();
+        let first: Vec<usize> = (0..SLOTS.get()).map(|_| create(&table).rank()).collect();
+        assert_eq!(first, [0, 1]);
+        let (stopped, on_stop) = std::sync::mpsc::channel::<()>();
+        let (resume, on_resume) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let late = scope.spawn(|| {
+                BEFORE_TAKING.with_borrow_mut(|stop| {
+                    *stop = Some(Box::new(move || {
+                        stopped.send(()).must();
+                        on_resume.recv().must();
+                    }));
+                });
+                table.reserve(None).map(|reservation| reservation.rank())
+            });
+            on_stop.recv().must();
+            let maker = table.reserve(None).must();
+            assert_eq!(maker.rank(), 2, "the last chunk made by the other creation");
+            resume.send(()).must();
+            assert_eq!(
+                late.join().must(),
+                Ok(3),
+                "the slot chained while it found none left"
+            );
+            drop(maker);
+        });
+    }
+
     /// Whether every chunk of `table` is taken by a making, done or under way.
     fn every_chunk_taken(table: &TestTable) -> bool {
         table.chunks_taken.load(Ordering::Relaxed) == table.chunks.len()
@@ -1569,8 +1630,9 @@ mod tests {
     /// chunk is taken and with at most seven chunks of slots left, every rank is given once, and
     /// the full table refuses. Faults seen failing: a creation that finds the stack filled again
     /// while chunks are left is refused (refused with a chunk left); a making that chains none of
-    /// its slots (34 slots left at a refusal, past 14). The fault of a refusal without reading the
-    /// free stack again stays green: its window is not seen from outside the table.
+    /// its slots (34 slots left at a refusal, past 14). The refusal without reading the free stack
+    /// again is checked by `a_creation_takes_a_chunk_chained_while_it_found_none_left`, whose
+    /// window is not seen from outside the table.
     #[test]
     fn a_table_refuses_no_creation_while_a_chunk_is_left() {
         /// The threads that create together.
