@@ -311,6 +311,28 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
     Ok(())
 }
 
+/// Whether a region at `place`, of `extent`, lies inside a texture of `whole`, on its one level
+/// and its one layer.
+fn region_inside(
+    place: [u32; PLACE_FIELDS],
+    extent: [u32; EXTENT_AXES],
+    whole: [u32; EXTENT_AXES],
+) -> bool {
+    let [level, layer, x, y] = place;
+    let fits = |start: u32, axis: usize| {
+        u64::from(start) + u64::from(extent[axis]) <= u64::from(whole[axis])
+    };
+    level == 0 && layer == 0 && fits(x, 0) && fits(y, 1)
+}
+
+/// The bytes `rows` rows `row_bytes` apart take, the last one `row` long and tight; past the
+/// widest number, the widest number, which no range holds.
+fn rows_span(rows: u32, row_bytes: u64, row: u64) -> u64 {
+    u64::from(rows.saturating_sub(1))
+        .saturating_mul(row_bytes)
+        .saturating_add(row)
+}
+
 /// The skip of a command the boundary does not encode yet.
 const fn later(capability: &'static str) -> (SkipReason, GpuError) {
     (SkipReason::PathBlocked, blocked(capability))
@@ -535,20 +557,12 @@ impl MetalDevice {
                         },
                     ));
                 }
-                let [level, layer, x, y] = place;
-                let fits = |start: u32, axis: usize| {
-                    u64::from(start) + u64::from(extent[axis]) <= u64::from(named.extent[axis])
-                };
                 let texel = named.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
-                let in_slot = u64::from(extent[1].saturating_sub(1))
-                    .checked_mul(row_bytes)
-                    .and_then(|rows| rows.checked_add(row))
-                    .is_some_and(|needed| needed <= ring.slot_bytes);
-                if !(level == 0 && layer == 0 && fits(x, 0) && fits(y, 1))
+                if !region_inside(place, extent, named.extent)
                     || row_bytes < row
                     || !row_bytes.is_multiple_of(texel)
-                    || !in_slot
+                    || rows_span(extent[1], row_bytes, row) > ring.slot_bytes
                 {
                     return Err(OUTSIDE);
                 }
@@ -623,20 +637,13 @@ impl MetalDevice {
                 // range the tape declares inside it, the rows read inside that range, each as
                 // long as a row of the region, the last one tight, their start and their step
                 // on a texel, then the uses of both, a texture of colour and its memory.
-                let [level, layer, x, y] = place;
-                let fits = |start: u32, axis: usize| {
-                    u64::from(start) + u64::from(extent[axis])
-                        <= u64::from(destination.extent[axis])
-                };
-                if !(level == 0 && layer == 0 && fits(x, 0) && fits(y, 1)) {
+                if !region_inside(place, extent, destination.extent) {
                     return Err(OUTSIDE);
                 }
                 let (source, shape) = self.buffer(handles, rows)?;
                 let texel = destination.format.texel_bytes();
                 let row = u64::from(extent[0]) * texel;
-                let needed = u64::from(extent[1].saturating_sub(1))
-                    .saturating_mul(u64::from(row_bytes))
-                    .saturating_add(row);
+                let needed = rows_span(extent[1], u64::from(row_bytes), row);
                 let in_buffer = offset
                     .checked_add(bytes)
                     .is_some_and(|end| end <= shape.bytes);
