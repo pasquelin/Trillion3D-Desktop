@@ -51,9 +51,8 @@ fn waiter_made_from_its_settings() {
             Err(error) => panic!("{error}"),
         };
         let helpers = FrameWaitHelperSettings::default();
-        let clock = MonotonicClock::start();
         for method in carried() {
-            let made = wait_of(method, 100).make_waiter(&helpers, clock, &scheduler);
+            let made = wait_of(method, 100).make_waiter(&helpers, &scheduler);
             let waiter = match made {
                 Ok(waiter) => waiter,
                 Err(error) => panic!("{method:?} is carried: {error}"),
@@ -63,7 +62,7 @@ fn waiter_made_from_its_settings() {
             assert_eq!(waiter.precision().method, method, "{method:?}");
         }
         // The margin is that of the setting: none, and the park then spin is a park.
-        let made = wait_of(WaitMethod::ParkThenSpin, 0).make_waiter(&helpers, clock, &scheduler);
+        let made = wait_of(WaitMethod::ParkThenSpin, 0).make_waiter(&helpers, &scheduler);
         match made {
             Ok(waiter) => assert_eq!(waiter.precision().method, WaitMethod::Park),
             Err(error) => panic!("{error}"),
@@ -72,7 +71,7 @@ fn waiter_made_from_its_settings() {
         // give, is refused with them.
         let above = FrameWaitSettings::SPIN_MARGIN_US_RANGE.end() + 1;
         let made =
-            wait_of(WaitMethod::ParkThenSpin, above).make_waiter(&helpers, clock, &scheduler);
+            wait_of(WaitMethod::ParkThenSpin, above).make_waiter(&helpers, &scheduler);
         match made {
             Ok(_) => panic!("a margin of {above} us is outside its bounds"),
             Err(error) => {
@@ -92,7 +91,6 @@ fn an_unavailable_wait_method_is_refused() {
             Err(error) => panic!("{error}"),
         };
         let helpers = FrameWaitHelperSettings::default();
-        let clock = MonotonicClock::start();
         let refused: Vec<WaitMethod> = [
             WaitMethod::Park,
             WaitMethod::ParkThenSpin,
@@ -103,7 +101,7 @@ fn an_unavailable_wait_method_is_refused() {
         .filter(|method| !carried().contains(method))
         .collect();
         for method in refused {
-            let Err(error) = wait_of(method, 0).make_waiter(&helpers, clock, &scheduler) else {
+            let Err(error) = wait_of(method, 0).make_waiter(&helpers, &scheduler) else {
                 panic!("{method:?} is not carried, and refused");
             };
             assert_eq!(

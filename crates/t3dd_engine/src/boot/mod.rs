@@ -962,6 +962,8 @@ pub(crate) fn start_parts(
             .map(|(module, declared)| (module, declared.codes())),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
+    // One origin per host: the registry reads its deadlines on the clock of the freeze.
+    builder.with_clock(clock);
     builder.project(&project_name(&project));
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),

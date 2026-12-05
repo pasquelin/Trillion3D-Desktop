@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
-use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration};
+use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -142,7 +142,7 @@ impl PressureOut {
 /// The conductor's side of the reading: its timer, armed on a change of values only.
 pub(crate) struct PressureTimer {
     out: std::sync::Arc<PressureOut>,
-    clock: MonotonicClock,
+    /// The scheduler of the timer, whose clock the first due is read on.
     scheduler: std::sync::Arc<Scheduler>,
     armed: Option<TimerHandle>,
 }
@@ -155,7 +155,7 @@ impl PressureTimer {
         values: MemorySettingsValues,
         allowed_bytes: u64,
         wake: WakeHandle,
-        (clock, scheduler): (MonotonicClock, std::sync::Arc<Scheduler>),
+        scheduler: std::sync::Arc<Scheduler>,
     ) -> Self {
         let out = std::sync::Arc::new(PressureOut {
             values: BoundedQueue::new(NonZeroUsize::MIN),
@@ -176,7 +176,6 @@ impl PressureTimer {
         });
         Self {
             out,
-            clock,
             scheduler,
             armed: None,
         }
@@ -209,7 +208,7 @@ impl PressureTimer {
             module: FACADE_MODULE,
             kind: &PRESSURE_READING,
             payload: TaskPayload::default(),
-            first_due: self.clock.now(),
+            first_due: self.scheduler.clock().now(),
             period: Some(period_of(ms)),
             tolerance_ns: None,
         });

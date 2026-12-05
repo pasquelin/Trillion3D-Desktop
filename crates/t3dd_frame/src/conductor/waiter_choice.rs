@@ -20,9 +20,10 @@ impl FrameWaitSettings {
     /// The wait of the conductor, of the method `method`: a park (`park`), a park then a spin
     /// over `spin_margin_us` (`park_then_spin`), helpers that sleep to the deadline
     /// (`helper_sleep`, which takes `helpers` and the threads of `scheduler`), a futex with an
-    /// absolute deadline (`futex_deadline`). `clock` is the engine's; the precision of the wait
-    /// is measured over `precision_window` wakes. Called on the conductor's thread, whose park
-    /// the wait wakes.
+    /// absolute deadline (`futex_deadline`). The wait reads `scheduler.clock()`, the clock the
+    /// conductor reads its deadlines on: no caller can give it another origin. The precision of
+    /// the wait is measured over `precision_window` wakes. Called on the conductor's thread,
+    /// whose park the wait wakes.
     ///
     /// # Errors
     ///
@@ -33,9 +34,9 @@ impl FrameWaitSettings {
     pub fn make_waiter(
         &self,
         helpers: &FrameWaitHelperSettings,
-        clock: MonotonicClock,
         scheduler: &Scheduler,
     ) -> Result<Box<dyn ConductorWaiter>, FrameError> {
+        let clock = scheduler.clock();
         let window = window_of(self.precision_window)?;
         within(
             FrameWaitSettings::SPIN_MARGIN_US,
@@ -123,4 +124,51 @@ fn unavailable(method: WaitMethod) -> FrameError {
                  hint = "write another frame.wait.method, or remove it to take the rule of the platform";
                  hint_command = "setting.describe"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conductor::WakeCause;
+    use t3dd_base::Nanos;
+
+    /// Fixed (test): how long after the start of the scheduler the wait is made, so that a
+    /// clock started then has an origin this far from the scheduler's.
+    const ORIGIN_GAP: core::time::Duration = core::time::Duration::from_millis(300);
+    /// Fixed (test): the deadline, on the scheduler's clock, past the instant it is asked.
+    const DEADLINE_AHEAD_NS: u64 = 5_000_000;
+    /// Fixed (test): how late a wake may come past its deadline on a loaded machine: half the
+    /// gap, so that a wait on another origin, late by the whole gap, is seen.
+    const LATE_AT_MOST_NS: u64 = 150_000_000;
+
+    #[test]
+    fn the_waiter_wakes_on_the_conductors_clock() -> crate::step::tests::Outcome {
+        let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
+        std::thread::sleep(ORIGIN_GAP);
+        let clock = scheduler.clock();
+        let helpers = FrameWaitHelperSettings::default();
+        for method in [WaitMethod::Park, WaitMethod::ParkThenSpin] {
+            let settings = FrameWaitSettings {
+                method,
+                spin_margin_us: 100,
+                ..FrameWaitSettings::default()
+            };
+            let mut waiter = settings.make_waiter(&helpers, &scheduler)?;
+            let deadline = Nanos(clock.now().0 + DEADLINE_AHEAD_NS);
+            // A spurious return is allowed: the wait is asked again until the deadline.
+            while let WakeCause::Woken = waiter.wait_until(Some(deadline)) {}
+            let woke = clock.now();
+            assert!(
+                woke >= deadline,
+                "{method:?}: woke {} ns before its deadline on the conductor's clock",
+                deadline.0 - woke.0
+            );
+            assert!(
+                woke.0 - deadline.0 <= LATE_AT_MOST_NS,
+                "{method:?}: woke {} ns past its deadline: the wait reads another origin",
+                woke.0 - deadline.0
+            );
+        }
+        Ok(())
+    }
 }

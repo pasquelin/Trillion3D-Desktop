@@ -213,7 +213,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let sets = conductor_sets(registry);
     let settings = FrameSettings::read(&sets)?;
     let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
-    let waiter = sets.wait.make_waiter(&helpers, clock, &scheduler)?;
+    let waiter = sets.wait.make_waiter(&helpers, &scheduler)?;
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .map_err(|refused| error::scheduler(&refused))?;
@@ -248,7 +248,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         memory_values,
         socle.memory_facts.allowed_bytes,
         conductor.wake_handle(),
-        (clock, Arc::clone(&scheduler)),
+        Arc::clone(&scheduler),
     );
     pressure.follow(true);
     // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
