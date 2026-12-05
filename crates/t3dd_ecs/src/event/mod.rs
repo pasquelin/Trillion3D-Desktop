@@ -393,8 +393,12 @@ pub(crate) struct Ring<E> {
 impl<E: Reflected> Ring<E> {
     /// A ring of `steps` queues, boxed.
     fn boxed(steps: u32) -> Box<dyn EventRing> {
-        let steps = usize::try_from(steps.max(1)).unwrap_or(1);
-        Box::new(Self {
+        Box::new(Self::new(usize::try_from(steps.max(1)).unwrap_or(1)))
+    }
+
+    /// A ring of `steps` queues, empty.
+    fn new(steps: usize) -> Self {
+        Self {
             queues: (0..steps)
                 .map(|_| StepQueue {
                     first: 0,
@@ -406,7 +410,7 @@ impl<E: Reflected> Ring<E> {
             readers: Vec::new(),
             retired_lost: 0,
             turns_left: 0,
-        })
+        }
     }
 
     /// Pushes `value` in the queue of the step.
@@ -659,6 +663,21 @@ fn turning_marks(rings: usize) -> Box<[AtomicU64]> {
         .collect()
 }
 
+/// The word of `marks` that holds the mark of the ring `at`, and its bit in the word.
+fn turning_bit(marks: &[AtomicU64], at: usize) -> Option<(&AtomicU64, u64)> {
+    let word = marks.get(at / TURNING_BITS)?;
+    Some((word, 1_u64 << (at % TURNING_BITS)))
+}
+
+/// Sets the mark of the ring `at` in `marks`, written only if it is not set yet.
+fn set_turning(marks: &[AtomicU64], at: usize) {
+    if let Some((word, bit)) = turning_bit(marks, at)
+        && word.load(Ordering::Relaxed) & bit == 0
+    {
+        word.fetch_or(bit, Ordering::Relaxed);
+    }
+}
+
 impl EventCells {
     /// The rings of the events of `events`, each of `steps` queues.
     pub(crate) fn new(events: &FrozenEvents, steps: u32) -> Self {
@@ -679,13 +698,7 @@ impl EventCells {
 
     /// Marks the ring of `event` as one the turns of the steps move, from now on.
     fn mark_turning(&self, event: EventKey) {
-        let at = event.index();
-        let bit = 1_u64 << (at % TURNING_BITS);
-        if let Some(word) = self.turning.get(at / TURNING_BITS)
-            && word.load(Ordering::Relaxed) & bit == 0
-        {
-            word.fetch_or(bit, Ordering::Relaxed);
-        }
+        set_turning(&self.turning, event.index());
     }
 
     /// The ring of the type `event`, to read.
@@ -758,7 +771,9 @@ impl EventCells {
 
     /// The step ends: every ring marked turns; one a turn leaves with nothing to move is no
     /// longer marked. A ring never marked, or emptied by its turns, is not read: its turn would
-    /// leave it as it is.
+    /// leave it as it is. Marks are only cleared here, under `&mut World` once the plan has
+    /// run, so no mark is set at the same time: clearing a bit after the word was read loses
+    /// none.
     pub(crate) fn next_step(&self) {
         for (at, word) in self.turning.iter().enumerate() {
             let mut bits = word.load(Ordering::Relaxed);
@@ -890,10 +905,8 @@ impl EventCells {
                 let ring: Box<dyn EventRing> = match from {
                     Some(before) => {
                         // A ring kept keeps its mark, at its new key.
-                        if self.is_turning(*before)
-                            && let Some(word) = turning.get(at / TURNING_BITS)
-                        {
-                            word.fetch_or(1_u64 << (at % TURNING_BITS), Ordering::Relaxed);
+                        if self.is_turning(*before) {
+                            set_turning(&turning, at);
                         }
                         Box::new(KeptPlace)
                     }
@@ -907,10 +920,8 @@ impl EventCells {
 
     /// Whether the ring of `event` is marked for the turns of the steps.
     fn is_turning(&self, event: EventKey) -> bool {
-        let at = event.index();
-        self.turning
-            .get(at / TURNING_BITS)
-            .is_some_and(|word| word.load(Ordering::Relaxed) & (1_u64 << (at % TURNING_BITS)) != 0)
+        turning_bit(&self.turning, event.index())
+            .is_some_and(|(word, bit)| word.load(Ordering::Relaxed) & bit != 0)
     }
 
     /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
@@ -1266,9 +1277,7 @@ mod tests {
 
     /// A world of the events of the tests.
     fn world() -> Result<World, EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare_resources(&UNIT_EVENTS);
-        let types = registry.freeze()?;
+        let types = types_of(&UNIT_EVENTS)?;
         let rules = EcsRules::with_rules(EcsFacts {
             l1d_bytes: Some(32 * 1024),
             page_bytes: 4 * 1024,
@@ -1314,23 +1323,6 @@ mod tests {
         Ok(())
     }
 
-    /// A ring of `Tick` of `steps` queues.
-    fn ring(steps: usize) -> Ring<Tick> {
-        Ring {
-            queues: (0..steps)
-                .map(|_| StepQueue {
-                    first: 0,
-                    values: Vec::new(),
-                })
-                .collect(),
-            head: 0,
-            next: 0,
-            readers: Vec::new(),
-            retired_lost: 0,
-            turns_left: 0,
-        }
-    }
-
     /// Pushes the events numbered `from..to`, each holding its number.
     fn push(ring: &mut Ring<Tick>, from: u64, to: u64) -> Result<(), EcsError> {
         for number in from..to {
@@ -1352,7 +1344,7 @@ mod tests {
     /// cursor older than the oldest kept counts the losses, the read starting at the oldest.
     #[test]
     fn a_read_numbers_its_events_and_counts_its_losses() -> Result<(), EcsError> {
-        let mut ring = ring(2);
+        let mut ring = Ring::<Tick>::new(2);
         push(&mut ring, 0, 3)?;
         ring.next_step();
         push(&mut ring, 3, 5)?;

@@ -2789,12 +2789,12 @@ fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsErro
     items.get(start..end).ok_or(EcsError::NoSuchRow)
 }
 
-/// The index of `entity`, as a rank of a set of bits.
 /// Whether `op` emits an event of the type `event`.
 fn emits(op: Op, event: EventKey) -> bool {
     matches!(op, Op::Emit { event: other, .. } if other == event)
 }
 
+/// The index of `entity`, as a rank of a set of bits.
 fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }

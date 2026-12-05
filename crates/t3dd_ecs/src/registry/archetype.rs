@@ -41,9 +41,9 @@ fn edge_of(key: ComponentKey, add: bool) -> u32 {
 /// The type of `edge` and whether it adds it (`edge_of`): an edge holds a key of 16 bits and
 /// one bit, so the key comes back whole.
 fn edge_parts(edge: u32) -> (ComponentKey, bool) {
-    // The cast keeps the 16 bits `edge_of` shifted in, and only them.
-    let key = (edge >> 1) as u16;
-    (ComponentKey(key), edge & 1 == 1)
+    // The two low bytes after the shift are the 16 bits `edge_of` shifted in, and only them.
+    let [low, high, _, _] = (edge >> 1).to_le_bytes();
+    (ComponentKey(u16::from_le_bytes([low, high])), edge & 1 == 1)
 }
 
 impl Archetype {
@@ -132,8 +132,8 @@ impl ArchetypeGraph {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
         self.archetypes
             .iter()
-            .enumerate()
-            .map(|(at, archetype)| (ArchetypeId(at as u32), archetype))
+            .zip(0_u32..)
+            .map(|(archetype, raw)| (ArchetypeId(raw), archetype))
     }
 
     /// The archetype reached from `from` by adding (`add`) or removing the dense type `key`,
